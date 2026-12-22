@@ -2,24 +2,31 @@
 
 ``recall`` rows (its ``user_facts`` rows and the recall component of the agent
 bootstrap included) and the MCP ``reference`` carry one field, ``origin``, when
-the memory is not the caller's own manual write. Without the field the row is
-the caller's own (or a linked account's), written without an agent credential.
+the memory is not the caller's own manual write. Without the field the text was
+last written under the caller's account (or a linked one) without an agent or a
+connector credential: by hand, or by a client signed in as the caller.
 
 Every value is read from columns and logs only the server writes; nothing the
 client sends (``details``, tags, ``source_type``, ``client``) decides it:
 
-- ``connector``: ``source_type='connector'``, or ``source='resource_ingest'``
-  (the resource indexer);
+- ``connector``: ``source_type='connector'``, ``source='resource_ingest'`` (the
+  resource indexer), or ``source='connector_write'`` (stored with a connector's
+  shared write key);
 - ``turns``: a stored conversation turn (``source='conversation_turn'``);
-- ``agent``: the last write came through an agent credential
-  (``Memory.agent_id``);
-- ``member``: another user created it;
+- ``agent``: the text was last written through an agent credential;
+- ``member``: the text was last written by another user;
 - ``sleep``: Sleep changed the row after its last edit: it merged a duplicate
   into it, or changed its type. The text is still the author's.
 
 One memory can match several. The first in the order above is returned: who
 wrote the text says more than what maintenance did to the row afterwards, so
 ``sleep`` appears only on a row that would otherwise carry nothing.
+
+Who wrote the text is the newest revision that created it or changed one of its
+text fields. A retag, an importance change, a forget and restore, or a transfer
+of the row to another account changes neither the text nor its writer. A row the
+log says nothing about (older than the log, or a context merge's copy) is read
+from ``Memory.user_id`` and ``Memory.agent_id``.
 
 A row names no user: ``member`` says "someone else", never who.
 """
@@ -30,18 +37,34 @@ from collections.abc import Collection, Iterable
 from typing import Any, Final
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Text, exists, func, literal, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    and_,
+    case,
+    exists,
+    false,
+    func,
+    literal,
+    or_,
+    select,
+    true,
+)
+from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.memory import (
+    CONNECTOR_WRITE_SOURCE,
+    REVISION_KIND_CREATED,
     REVISION_KIND_UPDATED,
+    REVISION_WRITER_ERASURE,
     REVISION_WRITER_SLEEP,
     SOURCE_TYPE_CONNECTOR,
     TURN_SOURCE,
     Memory,
     MemoryRevision,
 )
-from models.sleep import SLEEP_ACTION_MERGE, SleepAction, SleepReport
+from models.sleep import SLEEP_ACTION_MERGE, SleepAction
 from services.identity_link_service import linked_user_ids
 from utils.logger import get_logger
 
@@ -52,6 +75,30 @@ ORIGIN_TURNS: Final = "turns"
 ORIGIN_AGENT: Final = "agent"
 ORIGIN_MEMBER: Final = "member"
 ORIGIN_SLEEP: Final = "sleep"
+
+_TEXT_FIELDS: Final = ("summary", "context_summary", "content")
+
+
+def _text_writer(version: int | None) -> Any:
+    """The newest revision that wrote the row's text, up to ``version``."""
+    stmt = select(MemoryRevision.actor_user_id, MemoryRevision.agent_id).where(
+        MemoryRevision.memory_id == Memory.id,
+        MemoryRevision.writer.not_in((REVISION_WRITER_SLEEP, REVISION_WRITER_ERASURE)),
+        or_(
+            MemoryRevision.kind == REVISION_KIND_CREATED,
+            and_(
+                MemoryRevision.kind == REVISION_KIND_UPDATED,
+                MemoryRevision.prior.has_any(array(_TEXT_FIELDS)),
+            ),
+        ),
+    )
+    if version is not None:
+        stmt = stmt.where(MemoryRevision.version <= version)
+    return (
+        stmt.order_by(MemoryRevision.version.desc(), MemoryRevision.id.desc())
+        .limit(1)
+        .lateral("text_writer")
+    )
 
 
 def _retyped_by_sleep() -> ColumnElement[bool]:
@@ -68,8 +115,8 @@ def _merged_by_sleep() -> ColumnElement[bool]:
     """A merge folded a duplicate into the row, and nobody edited it since.
 
     A merge writes the winner's tags without a revision (#3019), so the audit
-    log is its only record. A shadow merge changes neither row, and a rolled
-    back run put the winner's tags back: neither counts.
+    log is its only record. A shadow merge changes neither row and does not
+    count. A rolled back run does: it restores the duplicate, not the tags.
     """
     edited_since = exists().where(
         # Tied to the action, the query right around it: a nested EXISTS does
@@ -85,8 +132,6 @@ def _merged_by_sleep() -> ColumnElement[bool]:
         SleepAction.action_type == literal(SLEEP_ACTION_MERGE, literal_execute=True),
         func.coalesce(SleepAction.details.op("->>", return_type=Text)("mode"), "remove")
         != "shadow",
-        SleepReport.id == SleepAction.report_id,
-        SleepReport.status != "rolled_back",
         ~edited_since,
     )
 
@@ -95,7 +140,10 @@ def _origin(row: Any, own: Collection[str]) -> str | None:
     """The origin of one selected row, or ``None`` for the caller's own write."""
     from services.resource_indexer import INDEXER_SOURCE
 
-    if row.source_type == SOURCE_TYPE_CONNECTOR or row.source == INDEXER_SOURCE:
+    if row.source_type == SOURCE_TYPE_CONNECTOR or row.source in (
+        INDEXER_SOURCE,
+        CONNECTOR_WRITE_SOURCE,
+    ):
         return ORIGIN_CONNECTOR
     if row.source == TURN_SOURCE:
         return ORIGIN_TURNS
@@ -107,7 +155,7 @@ def _origin(row: Any, own: Collection[str]) -> str | None:
 
 
 async def load_origins(
-    db: AsyncSession, memory_ids: Iterable[UUID], *, user_id: str
+    db: AsyncSession, memory_ids: Iterable[UUID], *, user_id: str, version: int | None = None
 ) -> dict[UUID, str]:
     """The origin of each memory that is not ``user_id``'s own manual write.
 
@@ -122,6 +170,8 @@ async def load_origins(
         db: The request's session.
         memory_ids: The memories the reply ships.
         user_id: The caller.
+        version: Read the text as of this version (a historical ``reference``);
+            what Sleep did to the live row is then left out.
 
     Returns:
         Memory id to origin. A memory without an entry is the caller's own.
@@ -129,18 +179,23 @@ async def load_origins(
     ids = set(memory_ids)
     if not ids:
         return {}
+    writer = _text_writer(version)
+    logged = writer.c.actor_user_id.is_not(None)
+    by_sleep = false() if version is not None else or_(_retyped_by_sleep(), _merged_by_sleep())
     try:
         async with db.begin_nested():
             rows = (
                 await db.execute(
                     select(
                         Memory.id,
-                        Memory.user_id,
-                        Memory.agent_id,
+                        func.coalesce(writer.c.actor_user_id, Memory.user_id).label("user_id"),
+                        case((logged, writer.c.agent_id), else_=Memory.agent_id).label("agent_id"),
                         Memory.source,
                         Memory.source_type,
-                        or_(_retyped_by_sleep(), _merged_by_sleep()).label("by_sleep"),
-                    ).where(Memory.id.in_(ids))
+                        by_sleep.label("by_sleep"),
+                    )
+                    .outerjoin(writer, true())
+                    .where(Memory.id.in_(ids))
                 )
             ).all()
             own: Collection[str] = {user_id}

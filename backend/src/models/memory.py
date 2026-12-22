@@ -96,6 +96,10 @@ MEMORY_TYPE_TIME = "time"
 # turn class by ``source`` alone, which only the server sets (MemoryService._prepare_remember).
 MEMORY_TYPE_CONVERSATION = "conversation"
 TURN_SOURCE = "conversation_turn"
+
+# #3288: ``Memory.source`` of a memory stored through the remember path with a
+# connector's shared write key. Stamped by the server only.
+CONNECTOR_WRITE_SOURCE = "connector_write"
 # Predicate of idx_memories_turns_live; copied byte for byte into the migration.
 TURN_ROWS_LIVE_SQL = "deleted_at IS NULL AND source = 'conversation_turn'"
 

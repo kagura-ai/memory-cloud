@@ -654,7 +654,7 @@ class MemoryResponse(TZAwareBaseModel):
     event_end: str | None = Field(default=None, exclude=True)
     # #3288: who wrote it and by which path, when it is not the caller's own
     # manual write (``services.memory_origin``). Set by the MCP recall tool and
-    # the agent bootstrap only; excluded from REST, whose rows stay as they were.
+    # the agent bootstrap only; the REST /memory rows stay as they were.
     origin: Literal["connector", "turns", "agent", "member", "sleep"] | None = Field(
         default=None, exclude=True
     )

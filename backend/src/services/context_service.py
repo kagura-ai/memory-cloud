@@ -1565,6 +1565,9 @@ class ContextService:
                 # context clears the other half of that gate at the same moment.
                 source_type=mem.source_type,
                 source_uri=mem.source_uri,
+                # #3288: the copy has no revision log, so its last writer's
+                # agent is what says an agent wrote the text.
+                agent_id=mem.agent_id,
                 delivery_mode=mem.delivery_mode,
                 # #1497: a row with no vector is copied as `pending` so the #1496
                 # sweep embeds it into its NEW home — process_pending_embedding

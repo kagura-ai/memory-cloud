@@ -20,6 +20,7 @@ from sqlalchemy import delete, select, update
 
 from models.auth import User, WorkspaceMember, WorkspaceRole
 from models.memory import (
+    CONNECTOR_WRITE_SOURCE,
     REVISION_KIND_UPDATED,
     REVISION_WRITER_API,
     REVISION_WRITER_SLEEP,
@@ -28,7 +29,7 @@ from models.memory import (
     Memory,
     MemoryRevision,
 )
-from models.schemas import RememberRequest
+from models.schemas import RememberRequest, UpdateMemoryRequest
 from models.sleep import SLEEP_ACTION_MERGE, SleepAction, SleepReport
 from services.memory_origin import load_origins
 from services.memory_service import MemoryService
@@ -75,6 +76,12 @@ async def _member(db, ws, ctx) -> str:
 
 async def _set(db, memory_id: UUID, **values) -> None:
     await db.execute(update(Memory).where(Memory.id == memory_id).values(**values))
+    if "agent_id" in values:  # an agent's write stamps its revision too
+        await db.execute(
+            update(MemoryRevision)
+            .where(MemoryRevision.memory_id == memory_id)
+            .values(agent_id=values["agent_id"])
+        )
     await db.commit()
 
 
@@ -136,13 +143,13 @@ async def _recall(db, caller, ws, ctx, main, lane=(), **args) -> dict:
     return json.loads(block.text)
 
 
-async def _reference(db, caller, ws, ctx, memory_id: UUID) -> dict:
+async def _reference(db, caller, ws, ctx, memory_id: UUID, **args) -> dict:
     from mcp_server.tools.memory import handle_reference
 
     get_db, usage = _handler_env(db)
     with get_db, usage:
         (block,) = await handle_reference(
-            {"memory_id": str(memory_id), "context_id": str(ctx.id)}, caller, ws.id
+            {"memory_id": str(memory_id), "context_id": str(ctx.id), **args}, caller, ws.id
         )
     return json.loads(block.text)["memory"]
 
@@ -180,6 +187,7 @@ async def test_the_lane_rows_carry_it_too(db_session, quiet_write):  # noqa: F81
     [
         ({"source_type": SOURCE_TYPE_CONNECTOR}, "connector"),
         ({"source": INDEXER_SOURCE}, "connector"),
+        ({"source": CONNECTOR_WRITE_SOURCE}, "connector"),
         ({"source": TURN_SOURCE}, "turns"),
         ({"agent_id": uuid4()}, "agent"),
         # Several at once: how the text got here comes first.
@@ -209,7 +217,7 @@ async def test_the_path_decides_the_kind(db_session, quiet_write, stored, expect
         ({}, "sleep"),
         ({"mode": None}, "sleep"),  # a run from before the mode was recorded
         ({"mode": "shadow"}, None),
-        ({"status": "rolled_back"}, None),
+        ({"status": "rolled_back"}, "sleep"),  # the merged tags stay
     ],
 )
 async def test_a_sleep_merged_row(db_session, quiet_write, merge, expected):  # noqa: F811
@@ -284,6 +292,72 @@ async def test_a_client_cannot_set_or_hide_it(db_session, quiet_write):  # noqa:
 
     assert await load_origins(db_session, [mine, theirs], user_id=owner) == {theirs: "member"}
     assert "origin" not in await _reference(db_session, owner, ws, ctx, mine)
+
+
+async def _edit(db, caller, ws, ctx, memory_id: UUID, **changes) -> None:
+    with patch("services.memory_service.update_memory_payload_in_qdrant", new=AsyncMock()):
+        await MemoryService(db).update_memory(
+            UpdateMemoryRequest(memory_id=memory_id, **changes),
+            user_id=caller,
+            current_context_id=ctx.id,
+            current_workspace_id=ws.id,
+        )
+    await db.commit()
+
+
+async def test_whoever_last_wrote_the_text_counts(db_session, quiet_write):  # noqa: F811
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    member = await _member(db_session, ws, ctx)
+    row = await _remember(db_session, owner, ws, ctx, "The owner's decision", "A.", "decision")
+
+    await _edit(db_session, member, ws, ctx, row, tags=["retagged"])
+    assert await load_origins(db_session, [row], user_id=owner) == {}
+
+    await _edit(db_session, member, ws, ctx, row, content="Rewritten by the member.")
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "member"}
+    assert await load_origins(db_session, [row], user_id=member) == {}
+
+    # Version 1 is still the owner's text.
+    first = await _reference(db_session, owner, ws, ctx, row, version=1)
+    assert first["content"] == "A." and "origin" not in first
+    assert (await _reference(db_session, member, ws, ctx, row, version=1))["origin"] == "member"
+
+
+async def test_a_retag_does_not_adopt_an_agents_text(db_session, quiet_write):  # noqa: F811
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    row = await _remember(db_session, owner, ws, ctx, "An agent's guess", "A.", "note")
+    await _set(db_session, row, agent_id=uuid4())
+
+    await _edit(db_session, owner, ws, ctx, row, tags=["checked"])
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "agent"}
+
+    await _edit(db_session, owner, ws, ctx, row, content="Checked by hand.")
+    assert await load_origins(db_session, [row], user_id=owner) == {}
+
+
+async def test_a_transferred_row_keeps_its_writer(db_session, quiet_write):  # noqa: F811
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    member = await _member(db_session, ws, ctx)
+    row = await _remember(db_session, member, ws, ctx, "The member's note", "B.", "note")
+    await _set(db_session, row, user_id=owner)
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "member"}
+
+    # A row the log knows nothing about is read from its own columns.
+    await db_session.execute(delete(MemoryRevision).where(MemoryRevision.memory_id == row))
+    await db_session.commit()
+    assert await load_origins(db_session, [row], user_id=owner) == {}
+
+
+async def test_a_write_with_a_connectors_key(db_session, quiet_write):  # noqa: F811
+    from auth.credential_delegation import set_credential_connector
+
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    set_credential_connector(True)
+    try:
+        row = await _remember(db_session, owner, ws, ctx, "A chat message", "Text.", "note")
+    finally:
+        set_credential_connector(False)
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "connector"}
 
 
 async def test_a_linked_accounts_row_is_the_callers_own(db_session, quiet_write):  # noqa: F811

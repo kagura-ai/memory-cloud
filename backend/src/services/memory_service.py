@@ -26,6 +26,7 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import NoInspectionAvailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth.credential_delegation import credential_is_connector
 from auth.workspace_roles import ACCESS_READ, ACCESS_WRITE, Access
 from config.retention import should_promote_to_persistent
 from db.graph_learning_lock import try_lock_graph_learning
@@ -36,6 +37,7 @@ from db.qdrant import (
 )
 from models.auth import CONTEXT_TRUST_TIER_TRUSTED, Context
 from models.memory import (
+    CONNECTOR_WRITE_SOURCE,
     DELIVERY_MODE_ALWAYS,
     EDGE_ORIGIN_DECLARED,
     EDGE_ORIGIN_HEBBIAN,
@@ -1874,6 +1876,9 @@ class MemoryService:
         if turn_kind == "turn":
             # #3091: the turn class, stamped by the server only.
             memory.source = TURN_SOURCE
+        elif credential_is_connector():
+            # #3288: outside text, whoever owns the connector's key.
+            memory.source = CONNECTOR_WRITE_SOURCE
         # #2044: the writer's agent / session go into the INSERT itself (the
         # created revision reads the same values and leaves the row clean).
         stamp_writer(memory, current_provenance())

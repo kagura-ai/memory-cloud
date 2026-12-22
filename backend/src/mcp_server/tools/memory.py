@@ -3405,7 +3405,12 @@ async def handle_reference(
                 )
                 return _reference_not_found(request.memory_id, similar)
 
-            origins = await load_origins(db, [result.memory_id], user_id=user_id)
+            origins = await load_origins(
+                db,
+                [result.memory_id],
+                user_id=user_id,
+                version=result.version if result.historical else None,
+            )
             origin = origins.get(result.memory_id)
 
             # Surface the FULL ReferenceResponse the service already builds: the
