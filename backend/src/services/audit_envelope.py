@@ -254,7 +254,7 @@ def filtered(stored: object, kinds: Mapping[str, str]) -> dict[str, Any]:
 # Never exported, whatever the catalog answers: addresses (``promoted_by``,
 # ``demoted_by``, ``initiated_by_email``), names and typed text (``name``,
 # ``renamed_from``, ``reason``, ``aborted_reason``), client-supplied tokens
-# (``run_id``, ``issuer``), a file path and feedback text.
+# (``run_id``, ``issuer``), a file path, redirect URIs and feedback text.
 ENVELOPE_DROPPED_KEYS: frozenset[str] = frozenset(
     {
         "initiated_by_email",
@@ -266,6 +266,7 @@ ENVELOPE_DROPPED_KEYS: frozenset[str] = frozenset(
         "demoted_by",
         "run_id",
         "path",
+        "redirect_uris",
         "issuer",
         "feedback",
     }
@@ -437,7 +438,7 @@ def _per_action() -> dict[str, dict[str, Kind]]:
             "plans": "id_list",
         },
         "mcp_notice.withdrawn": {"text_chars": "int"},
-        # ``name`` (the entry's name) is not exported.
+        # ``name`` (the entry's name) and ``redirect_uris`` are not exported.
         REGISTRATION_CLIENT_CREATED_ACTION: {"enabled": "bool"},
         REGISTRATION_CLIENT_UPDATED_ACTION: {"enabled": "bool", "changed_fields": "id_list"},
         REGISTRATION_CLIENT_DELETED_ACTION: {"enabled": "bool"},

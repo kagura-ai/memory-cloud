@@ -219,16 +219,23 @@ async def test_create_list_change_delete(api, maker) -> None:
 
     rows = await _audit(maker, entry_id)
     assert [(row.action, row.user_metadata) for row in rows] == [
-        ("oauth_registration_client.created", {"name": "Example Directory", "enabled": True}),
+        (
+            "oauth_registration_client.created",
+            {"name": "Example Directory", "enabled": True, "redirect_uris": uris},
+        ),
         (
             "oauth_registration_client.updated",
             {
                 "name": "Example Directory",
                 "enabled": False,
+                "redirect_uris": replaced,
                 "changed_fields": ["redirect_uris", "enabled"],
             },
         ),
-        ("oauth_registration_client.deleted", {"name": "Example Directory", "enabled": False}),
+        (
+            "oauth_registration_client.deleted",
+            {"name": "Example Directory", "enabled": False, "redirect_uris": replaced},
+        ),
     ]
     assert {(row.user_id, row.user_email) for row in rows} == {(ACTOR, ACTOR)}
     # The audit-log read answers them, newest first.
@@ -563,11 +570,16 @@ async def test_builtin_clients_come_first_and_keep_their_rules(api, monkeypatch)
         assert body["redirect_uris"] == list(uris)
         assert body["provider"] == provider
 
-    # A Google connected apps URI next to any other accepted one is dropped.
+    # A list the built-in clients accept as Google connected apps stays that
+    # client: an entry never costs it its own callback, in either order.
     configured = "https://oauth-redirect.googleusercontent.com/r/example-app"
     monkeypatch.setattr(get_settings(), "google_connected_apps_redirect_uris", configured)
-    body = (await _register(api, configured, uri)).json()
-    assert (body["redirect_uris"], body["provider"]) == ([uri], "operator_registered")
+    for uris in ((configured, uri), (uri, configured)):
+        body = (await _register(api, *uris)).json()
+        assert (body["redirect_uris"], body["provider"]) == ([configured], "google_connected_apps")
+    # Next to another built-in callback it is dropped, as without an entry.
+    body = (await _register(api, configured, claude, uri)).json()
+    assert (body["redirect_uris"], body["provider"]) == ([claude, uri], "claude")
     assert (await _register(api, configured)).json()["provider"] == "google_connected_apps"
 
 

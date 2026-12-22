@@ -187,7 +187,7 @@ class OAuthRegistrationClientService:
         except IntegrityError as exc:
             raise await self._conflict_of(exc) from exc
         await self.db.refresh(entry)
-        self._add_audit_row(actor, REGISTRATION_CLIENT_CREATED_ACTION, entry)
+        self._add_audit_row(actor, REGISTRATION_CLIENT_CREATED_ACTION, entry, redirect_uris)
         return _view(entry, redirect_uris)
 
     async def update(
@@ -246,10 +246,11 @@ class OAuthRegistrationClientService:
         except IntegrityError as exc:
             raise await self._conflict_of(exc) from exc
         await self.db.refresh(entry)
+        stored_uris = current_uris if new_uris is None else new_uris
         self._add_audit_row(
-            actor, REGISTRATION_CLIENT_UPDATED_ACTION, entry, changed_fields=changed
+            actor, REGISTRATION_CLIENT_UPDATED_ACTION, entry, stored_uris, changed_fields=changed
         )
-        return _view(entry, current_uris if new_uris is None else new_uris), changed
+        return _view(entry, stored_uris), changed
 
     async def delete(self, entry_id: uuid.UUID, *, actor: RegistrationClientActor) -> str:
         """Delete the entry, after :meth:`begin_write`, and return its name.
@@ -261,7 +262,8 @@ class OAuthRegistrationClientService:
         """
         entry = await self._entry(entry_id)
         name = entry.name
-        self._add_audit_row(actor, REGISTRATION_CLIENT_DELETED_ACTION, entry)
+        uris = (await self._redirect_uris([entry.id]))[entry.id]
+        self._add_audit_row(actor, REGISTRATION_CLIENT_DELETED_ACTION, entry, uris)
         # The redirect URIs go with it (ON DELETE CASCADE).
         await self.db.delete(entry)
         await self.db.flush()
@@ -343,15 +345,22 @@ class OAuthRegistrationClientService:
         actor: RegistrationClientActor,
         action: str,
         entry: OAuthRegistrationClient,
+        redirect_uris: Sequence[str],
         **metadata: Any,
     ) -> None:
+        """Record the write with the entry's URIs: a change or a delete removes them."""
         self.db.add(
             AuditLog(
                 user_email=actor.email,
                 user_id=actor.user_id,
                 action=action,
                 resource=f"oauth_registration_client:{entry.id}",
-                user_metadata={"name": entry.name, "enabled": entry.enabled, **metadata},
+                user_metadata={
+                    "name": entry.name,
+                    "enabled": entry.enabled,
+                    "redirect_uris": list(redirect_uris),
+                    **metadata,
+                },
                 ip_address=actor.ip_address[:45] if actor.ip_address else None,
                 user_agent=actor.user_agent[:512] if actor.user_agent else None,
             )

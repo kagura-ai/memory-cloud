@@ -2902,6 +2902,9 @@ refusals: [API reference](api-reference.md#oauth-registration-clients).
   every form the client uses (up to 10). Nothing in an entry is a pattern. Take
   the URIs from the client's own documentation: users who approve the client on
   the consent page are sent to that address with an authorization code.
+- **Beside Google connected apps.** When a registration names a configured
+  Google connected apps URI and no other built-in callback, the entries are not
+  read: only the configured URIs are stored, as without any entry.
 - **When a change applies.** Registration reads the entries at each request and
   no process keeps a copy, so a change applies to the next registration in every
   process once the call has answered.
@@ -2913,7 +2916,8 @@ refusals: [API reference](api-reference.md#oauth-registration-clients).
   the registration itself, since a client that registered dynamically has no
   owner. To remove it for everyone, disable the entry first, then delete the
   client's row in the database; its tokens go with it, and a client that is
-  still in use has to register again. Find the clients by the redirect URI they
+  still in use has to register again. The audit rows of the entry
+  (`oauth_registration_client.*`) list the URIs it had at each change. Find the clients by the redirect URI they
   stored, once per URI of the entry, not by `provider`: that column holds the
   provider of the client's first accepted URI, so a client that also sent a
   built-in client's URI may be stored as `claude`, for example:

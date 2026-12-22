@@ -1253,7 +1253,9 @@ async def dynamic_client_registration(
     #
     # A URI no built-in client uses is then looked up among the enabled entries
     # an operator added (#3298): the whole string as sent, one query for all of
-    # them. The built-in answer is never changed by an entry.
+    # them. An entry never costs a built-in client a callback: a list accepted
+    # as google_connected_apps alone is registered as it would be without any
+    # entry, since one more accepted URI would drop the configured ones (below).
     judged: list[tuple[str, str | None]] = []
     not_builtin: list[str] = []
     for uri in data.redirect_uris:
@@ -1279,7 +1281,12 @@ async def dynamic_client_registration(
             judged.append((uri, None))
             not_builtin.append(uri)
 
-    operator_listed = await _operator_listed_uris(not_builtin)
+    builtin_providers = {provider for _, provider in judged if provider is not None}
+    operator_listed = (
+        set()
+        if builtin_providers == {GOOGLE_CONNECTED_APPS_PROVIDER}
+        else await _operator_listed_uris(not_builtin)
+    )
     accepted: list[tuple[str, str]] = []
     refused: list[str] = []
     for uri, provider in judged:

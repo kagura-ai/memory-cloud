@@ -294,10 +294,14 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
     "mcp_notice.withdrawn": _spec("admin", "text_chars"),
     # ``name`` is the entry's name: a client product an admin or operator
     # named for the whole deployment (as ``context_restore`` answers its
-    # context's name), never a person's. The redirect URIs are not stored.
-    REGISTRATION_CLIENT_CREATED_ACTION: _spec("admin", "name", "enabled"),
-    REGISTRATION_CLIENT_UPDATED_ACTION: _spec("admin", "name", "enabled", "changed_fields"),
-    REGISTRATION_CLIENT_DELETED_ACTION: _spec("admin", "name", "enabled"),
+    # context's name), never a person's. ``redirect_uris``: the whole
+    # list, as stored after a create or change and before a delete, so the
+    # history of what was allowed outlives the entry.
+    REGISTRATION_CLIENT_CREATED_ACTION: _spec("admin", "name", "enabled", "redirect_uris"),
+    REGISTRATION_CLIENT_UPDATED_ACTION: _spec(
+        "admin", "name", "enabled", "redirect_uris", "changed_fields"
+    ),
+    REGISTRATION_CLIENT_DELETED_ACTION: _spec("admin", "name", "enabled", "redirect_uris"),
     # ``phases`` (#3245): the requested phase names in run order, only on a
     # run that named them; not on the undo, which shares the id keys.
     "sleep_run_trigger": _spec("admin", *_SLEEP_RUN_KEYS, "phases"),
@@ -558,6 +562,7 @@ STRING_LIST_KEYS: frozenset[str] = frozenset(
     {
         "plans",
         "changed_fields",
+        "redirect_uris",
         "suspended_agent_ids",
         "reowned_agent_ids",
         "actions",

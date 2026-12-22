@@ -3014,7 +3014,7 @@ Some actions and what their three columns hold:
 | `context_restore` | the actor | the actor | `context:<id>` | `workspace_id`, `name`, `renamed_from`, `deleted_at`, `deleted_by`, `memories_restored`, `memories_left_deleted`, `files_restored`, `file_bytes_restored` |
 | `bm25_drift_reveal_terms` | the actor | the actor | `bm25_drift_log:<id>` | `outcome`, `context_id`, `reason`, `num_terms_resolved`, `num_terms_total` |
 | `mcp_notice.created`, `mcp_notice.withdrawn` | the actor | the actor | `mcp_notice:<id>` | `text_chars`; a create also `starts_at`, `expires_at`, `plans` |
-| `oauth_registration_client.created`, `oauth_registration_client.updated`, `oauth_registration_client.deleted` | the actor | the actor | `oauth_registration_client:<id>` | `name`, `enabled` (as stored after a create or change, before a delete); a change also `changed_fields` (of `name`, `redirect_uris`, `enabled`) |
+| `oauth_registration_client.created`, `oauth_registration_client.updated`, `oauth_registration_client.deleted` | the actor | the actor | `oauth_registration_client:<id>` | `name`, `enabled`, `redirect_uris` (as stored after a create or change, before a delete); a change also `changed_fields` (of `name`, `redirect_uris`, `enabled`) |
 | `signup_blocked` | the subject | `oauth-callback` | `signup_gate:<provider>` | `provider` |
 | `signup_admitted` | the subject | the sign-up path | `signup_gate:<provider>` | `provider`, `admission`, `invitations` (each `id`, `workspace_id`, `invited_by`), `invitation_count` |
 | `beta_invite.redeemed` | the subject | `email-signup` or `oauth-callback` | `beta_invite:<id>` | `provider`, `inviter_user_id`, `allowlist_entry_id` |
@@ -3038,7 +3038,7 @@ Some actions and what their three columns hold:
 | `audit_export_read` | the exporter (`cli:audit-export` for the CLI, `audit_reader:<n>` for the audit reader token, the admin or `operator:<address>` over HTTP) | the exporter | `audit_export:<trail>` | `trail`, `workspace_id`, `categories`, `from`, `to` (the end actually exported), `cursor_given`, `max_rows`, `via`; written only for an export that wrote rows |
 
 - `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `role_assign`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers) and for `agent_updated` and `agent_enforcement_widened` (the old and new agent status or enforcement mode), and `null` for every other action: their writers store nothing there or a keyed hash.
-- `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `suspended_agent_ids`, `reowned_agent_ids`, `actions`, `categories` and `phases` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
+- `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `redirect_uris`, `suspended_agent_ids`, `reowned_agent_ids`, `actions`, `categories` and `phases` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
 - A row of an action no writer stores (a removed writer, a row written by hand) is not returned; asking for one with `action` is a `422`. Plan changes have their own read, `GET /api/v1/admin/plans/audit`.
 
 ### Access events
@@ -3146,7 +3146,7 @@ The rules of a field (`422 VAL-001`, with `loc`, `msg` and `type` per field in `
 
 An unknown id is `404 RES-001`.
 
-Registration reads the entries in the database at each request and keeps no copy per process, so a change applies to the next registration in every process once the call has answered; no restart. `enabled: false` and `DELETE` both stop new registrations only: clients already registered, and their tokens, keep working. Every create, change and delete writes an audit row (`oauth_registration_client.created`, `.updated`, `.deleted`; see [Audit log](#audit-log)) and one INFO log line `oauth_registration_client_created` / `_updated` / `_deleted` with the actor, the id, the name and, for a change, the fields that changed.
+Registration reads the entries in the database at each request and keeps no copy per process, so a change applies to the next registration in every process once the call has answered; no restart. `enabled: false` and `DELETE` both stop new registrations only: clients already registered, and their tokens, keep working. Every create, change and delete writes an audit row (`oauth_registration_client.created`, `.updated`, `.deleted`; see [Audit log](#audit-log)) with the redirect URIs, and one INFO log line `oauth_registration_client_created` / `_updated` / `_deleted` with the actor, the id, the name and, for a change, the fields that changed.
 
 ### Sleep Maintenance
 
