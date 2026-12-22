@@ -16,9 +16,10 @@ client sends (``details``, tags, ``source_type``, ``client``) decides it:
 - ``agent``: a part of the text was last written through an agent credential;
 - ``member``: a part of the text was last written by another user;
 - ``sleep``: Sleep changed the row after its last edit: it merged a duplicate
-  into it, or changed its type. The text is still the author's.
-
-- ``unknown``: the lookup failed; the reply goes out all the same.
+  into it, or changed its type. The text is still the author's;
+- ``unknown``: nothing tells who wrote a part of the text (``_author_unsure``,
+  and an old session rollback that does not say what it reverted), or the lookup
+  failed. It comes before ``sleep``.
 
 One memory can match several. The first in the order above is returned: who
 wrote the text says more than what maintenance did to the row afterwards, so
@@ -32,7 +33,8 @@ another account changes neither the text nor its writer; two accounts of one
 person count as one when they are linked (``identity_link_service``). ``Memory.agent_id`` is
 not read: it names the last agent to touch the row. When the log does not hold
 the write (a text older than the log, a context merge's copy), the row's author
-counts, with what the merge carried (``Memory.carried_text_origin``).
+counts, with what the merge carried (``Memory.carried_text_origin``), unless
+that is unsure too (``_author_unsure``).
 
 A row names no user: ``member`` says "someone else", never who.
 """
@@ -89,6 +91,7 @@ from services.memory_versions import (
     PRIOR_ERASED_KEY,
     PRIOR_RESTORED_FROM_KEY,
     TEXT_EDIT_READ_CHUNK,
+    revision_log_began_query,
 )
 from utils.logger import get_logger
 
@@ -100,6 +103,9 @@ ORIGIN_AGENT: Final = "agent"
 ORIGIN_MEMBER: Final = "member"
 ORIGIN_SLEEP: Final = "sleep"
 ORIGIN_UNKNOWN: Final = "unknown"
+
+# ``Memory.source`` of a row an admin's context recovery rebuilt.
+ADMIN_RECOVERY_SOURCE: Final = "admin_recovery"
 
 _MAX_VERSION: Final = 2**31 - 1  # ``memory_revisions.version`` is an int4
 # Each statement of the lookup, waiting for a lock included.
@@ -116,6 +122,7 @@ class _Writer:
     agent: bool = False
     connector: bool = False
     mark: str | None = None
+    unknown: bool = False
 
     def is_one_of(self, own: Collection[str]) -> bool:
         if self.mark is not None:
@@ -142,8 +149,9 @@ async def _logged_writers(
     Reads backwards by ``idx_memory_revisions_memory``: the newest revision that
     wrote the field, or a session rollback. A rollback names the lowest version
     it reverted, also when it changed no text itself, and the next round looks
-    below that. One that names none and changed the field reverted every edit
-    (the rule of ``memory_versions.text_edit_times``): the creation is left.
+    below that. One that names none (they predate #2266) and changed the field
+    put back the creation when it reverted the only edit; after more edits
+    nothing tells whose text it put back.
     """
     bound = _MAX_VERSION if version is None else version + 1
     below = {(memory_id, field): bound for memory_id in memory_ids for field in ORIGIN_TEXT_FIELDS}
@@ -202,6 +210,9 @@ async def _logged_writers(
             try:
                 restored_from = int(row.restored_from)
             except (TypeError, ValueError):
+                if row.changed and row.version > _FIRST_EDIT + 1:
+                    writers[key] = _Writer(unknown=True)
+                    continue
                 restored_from = _FIRST_EDIT if row.changed else row.version
             # Never above the rollback itself, so every round moves down.
             below[key] = min(restored_from, row.version)
@@ -217,8 +228,8 @@ async def _text_writers(
 ) -> dict[UUID, set[_Writer]]:
     """Everyone who wrote a part of the text each of ``rows`` holds.
 
-    ``rows`` carry ``id``, ``user_id``, ``carried_text_origin`` and the text
-    fields (or ``has_<field>`` flags); an empty field has no writer. ``written``
+    ``rows`` carry ``id``, ``user_id``, ``carried_text_origin``,
+    ``author_unsure`` and ``has_<field>`` flags; an empty field has no writer. ``written``
     names the fields that hold text at ``version``. A field the log does not
     know is ``_unlogged_writer``'s.
     """
@@ -227,17 +238,44 @@ async def _text_writers(
     for row in rows:
         fields = written if written is not None else [f for f in ORIGIN_TEXT_FIELDS if _has(row, f)]
         writers[row.id] = {
-            logged.get((row.id, field)) or _unlogged_writer(row, field) for field in fields
+            logged.get((row.id, field)) or _unlogged_writer(row, field, unsure=row.author_unsure)
+            for field in fields
         }
     return writers
 
 
-def _unlogged_writer(row: Any, field: str) -> _Writer:
+def _author_unsure() -> ColumnElement[bool]:
+    """Whether ``user_id`` may not be the writer of the texts the row's log does
+    not hold.
+
+    An admin's context recovery rebuilds a row from its search point, which does
+    not say who wrote it. A merge before ``carried_text_origin`` existed left no
+    trace of the writer either: such a copy carries an edit time, or keeps a
+    creation time at which every new memory was already logged. A row older than
+    the log is its author's, as far as anything tells.
+    """
+    return and_(
+        Memory.carried_text_origin.is_(None),
+        or_(
+            func.coalesce(Memory.source, "") == ADMIN_RECOVERY_SOURCE,
+            Memory.carried_text_edited_at.is_not(None),
+            func.coalesce(
+                Memory.created_at >= revision_log_began_query().scalar_subquery(), false()
+            ),
+        ),
+    )
+
+
+def _unlogged_writer(row: Any, field: str, *, unsure: bool) -> _Writer:
     """Who wrote a field the log does not know: whom ``carried_text_origin``
-    names, else the row's author."""
+    names, else the row's author unless that is ``unsure``."""
+    if unsure:
+        return _Writer(unknown=True)
     carried = (row.carried_text_origin or {}).get(field)
     if carried is None:
         return _Writer(row.user_id)
+    if carried == ORIGIN_UNKNOWN:
+        return _Writer(unknown=True)
     if carried in (ORIGIN_AGENT, ORIGIN_CONNECTOR):
         return _Writer(agent=carried == ORIGIN_AGENT, connector=carried == ORIGIN_CONNECTOR)
     return _Writer(mark=carried)
@@ -255,8 +293,10 @@ def _kind(writers: Collection[_Writer], own: Collection[str]) -> str | None:
         return ORIGIN_CONNECTOR
     if any(writer.agent for writer in writers):
         return ORIGIN_AGENT
-    if not all(writer.is_one_of(own) for writer in writers):
+    if not all(writer.unknown or writer.is_one_of(own) for writer in writers):
         return ORIGIN_MEMBER
+    if any(writer.unknown for writer in writers):
+        return ORIGIN_UNKNOWN
     return None
 
 
@@ -317,8 +357,13 @@ async def keep_writer_on_transfer(
 ) -> None:
     """Before ``memories.user_id`` moves to another account: mark ``from_user_id``
     as the writer of the texts only that column attributes to them, which are
-    those of a row whose log holds no creation. The caller commits."""
+    those of a row whose log holds no creation. An unsure author stays unsure.
+    The caller commits."""
     mark = _member_mark(from_user_id)
+    kept = case(
+        (_author_unsure(), type_coerce(dict.fromkeys(ORIGIN_TEXT_FIELDS, ORIGIN_UNKNOWN), JSONB)),
+        else_=type_coerce(dict.fromkeys(ORIGIN_TEXT_FIELDS, mark), JSONB),
+    )
     await db.execute(
         update(Memory)
         .where(
@@ -329,9 +374,9 @@ async def keep_writer_on_transfer(
             ),
         )
         .values(
-            carried_text_origin=type_coerce(dict.fromkeys(ORIGIN_TEXT_FIELDS, mark), JSONB).op(
-                "||"
-            )(func.coalesce(Memory.carried_text_origin, type_coerce({}, JSONB)))
+            carried_text_origin=kept.op("||")(
+                func.coalesce(Memory.carried_text_origin, type_coerce({}, JSONB))
+            )
         )
         .execution_options(synchronize_session=False)
     )
@@ -343,20 +388,26 @@ async def carried_text_origins(
     """What a context merge writes to each copy's ``carried_text_origin``.
 
     The copy has no revision log, so what the source's log says about the writer
-    of each text field travels as a kind: ``connector``, ``agent``, or a
-    ``_member_mark`` when somebody other than the row's author wrote it. The
-    author's own fields are absent, and so is a row that is all theirs.
+    of each text field travels as a kind: ``connector``, ``agent``, ``unknown``,
+    or a ``_member_mark`` when somebody other than the row's author wrote it. The
+    author's own fields are absent; a row that is all theirs carries ``{}``.
     """
     memories = list(memories)
     linked: dict[str, Collection[str]] = {}
     origins: dict[UUID, dict[str, str]] = {}
     for start in range(0, len(memories), TEXT_EDIT_READ_CHUNK):
         chunk = memories[start : start + TEXT_EDIT_READ_CHUNK]
-        logged = await _logged_writers(db, [mem.id for mem in chunk])
+        ids = [mem.id for mem in chunk]
+        logged = await _logged_writers(db, ids)
+        unsure = set(
+            await db.scalars(select(Memory.id).where(Memory.id.in_(ids), _author_unsure()))
+        )
         for mem in chunk:
             carried: dict[str, str] = {}
             for field in ORIGIN_TEXT_FIELDS:
-                writer = logged.get((mem.id, field)) or _unlogged_writer(mem, field)
+                writer = logged.get((mem.id, field)) or _unlogged_writer(
+                    mem, field, unsure=mem.id in unsure
+                )
                 if writer == _Writer(mem.user_id):
                     continue
                 if mem.user_id not in linked:
@@ -366,8 +417,7 @@ async def carried_text_origins(
                     kind = writer.mark or _member_mark(str(writer.user_id))
                 if kind is not None:
                     carried[field] = kind
-            if carried:
-                origins[mem.id] = carried
+            origins[mem.id] = carried
     return origins
 
 
@@ -473,6 +523,7 @@ async def load_origins(
                         Memory.source,
                         Memory.source_type,
                         Memory.carried_text_origin,
+                        _author_unsure().label("author_unsure"),
                         # ``octet_length`` reads no stored text.
                         *(
                             (func.coalesce(func.octet_length(getattr(Memory, field)), 0) > 0).label(

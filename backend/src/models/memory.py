@@ -405,10 +405,11 @@ class Memory(Base):
     carried_text_edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # #3288: per text field (``summary``, ``context_summary``, ``content``) that
     # somebody other than ``user_id`` wrote and the row's own log does not hold:
-    # ``agent``, ``connector``, or ``member`` with a salted digest of the writer
+    # ``agent``, ``connector``, ``unknown``, or ``member`` with a salted digest of the writer
     # (never a user id; account erasure clears it). Written by ``merge_contexts``
     # on the copy, which has no log, and by an account transfer
-    # (``services.memory_origin``). NULL on every other row. No index.
+    # (``services.memory_origin``). ``{}``: the merge found it all ``user_id``'s.
+    # NULL on every other row. No index.
     carried_text_origin: Mapped[dict[str, str] | None] = mapped_column(NullableJSONB, nullable=True)
     accessed_by_clients: Mapped[list[str] | None] = mapped_column(ARRAY(String), nullable=True)
     # ``access_count`` counts *surfacing*: every recall top-k return + explore

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
@@ -91,6 +91,11 @@ async def _set(db, memory_id: UUID, **values) -> None:
             .values(agent_id=values["agent_id"])
         )
     await db.commit()
+
+
+async def _older_than_the_log(db, memory_id: UUID) -> None:
+    await db.execute(delete(MemoryRevision).where(MemoryRevision.memory_id == memory_id))
+    await _set(db, memory_id, created_at=datetime(2020, 1, 1))
 
 
 async def _merged(db, owner, ws, ctx, winner: UUID, *, mode="remove", status="completed") -> None:
@@ -373,8 +378,7 @@ async def test_a_transferred_row_keeps_its_writer(db_session, quiet_write):  # n
     assert await load_origins(db_session, [row], user_id=owner) == {row: "member"}
 
     # A row the log knows nothing about is read from its own columns.
-    await db_session.execute(delete(MemoryRevision).where(MemoryRevision.memory_id == row))
-    await db_session.commit()
+    await _older_than_the_log(db_session, row)
     assert await load_origins(db_session, [row], user_id=owner) == {}
 
 
@@ -500,7 +504,7 @@ async def test_a_rollback_that_restored_only_tags(db_session, quiet_write):  # n
 async def test_an_agents_retag_of_a_text_older_than_the_log(db_session, quiet_write):  # noqa: F811
     owner, ws, ctx = await _scope(db_session, lane=False)
     row = await _remember(db_session, owner, ws, ctx, "Written long ago", "A.", "note")
-    await db_session.execute(delete(MemoryRevision).where(MemoryRevision.memory_id == row))
+    await _older_than_the_log(db_session, row)
     await _edit(db_session, owner, ws, ctx, row, tags=["retagged"])
     await _set(db_session, row, agent_id=uuid4())
     assert await load_origins(db_session, [row], user_id=owner) == {}
@@ -622,9 +626,8 @@ async def test_a_transfer_keeps_the_writer_of_a_text_without_a_log(db_session, q
     logged = await _remember(db_session, owner, ws, ctx, "A text with a log", "A.", "note")
     bare = await _remember(db_session, owner, ws, ctx, "A text with no log", "B.", "note")
     by_agent = await _remember(db_session, owner, ws, ctx, "Carries an agent", "C.", "note")
-    await db_session.execute(
-        delete(MemoryRevision).where(MemoryRevision.memory_id.in_([bare, by_agent]))
-    )
+    for row in (bare, by_agent):
+        await _older_than_the_log(db_session, row)
     await _set(db_session, by_agent, carried_text_origin={"content": "agent"})
 
     await keep_writer_on_transfer(db_session, owner, Memory.context_id == ctx.id)
@@ -653,8 +656,7 @@ async def test_a_removed_members_text_does_not_become_the_owners(db_session, qui
     await db_session.execute(update(Context).where(Context.id == ctx.id).values(is_private=False))
     member = await _member(db_session, ws, ctx)
     row = await _remember(db_session, member, ws, ctx, "The member's note", "B.", "note")
-    await db_session.execute(delete(MemoryRevision).where(MemoryRevision.memory_id == row))
-    await db_session.commit()
+    await _older_than_the_log(db_session, row)
 
     await MemberCredentialsService(db_session).cleanup_member_memories(ws.id, member, owner)
     await db_session.commit()
@@ -714,3 +716,49 @@ async def test_a_blocked_lookup_ends_and_restores_the_timeout(db_session, quiet_
 
     assert found == {row: "unknown"}
     assert await db_session.scalar(setting) == "45s"
+
+
+@pytest.mark.parametrize(
+    ("row_values", "expected"),
+    [
+        ({"source": "admin_recovery"}, "unknown"),
+        ({"source": "admin_recovery", "created_at": datetime(2020, 1, 1)}, "unknown"),
+        # A merge's copy from before the writer travelled with it.
+        ({}, "unknown"),
+        (
+            {"created_at": datetime(2020, 1, 1), "carried_text_edited_at": datetime(2025, 1, 1)},
+            "unknown",
+        ),
+        ({"created_at": datetime(2020, 1, 1)}, None),  # older than the log
+        ({"carried_text_origin": {}}, None),  # a merge found it all the author's
+    ],
+)
+async def test_a_text_nobody_can_be_named_for(db_session, quiet_write, row_values, expected):  # noqa: F811
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    member = await _member(db_session, ws, ctx)
+    await _remember(db_session, owner, ws, ctx, "The log's first line", "A.", "note")
+    row = await _remember(db_session, owner, ws, ctx, "A line without a log", "B.", "note")
+    await db_session.execute(delete(MemoryRevision).where(MemoryRevision.memory_id == row))
+    if row_values:
+        await _set(db_session, row, **row_values)
+    want = {row: expected} if expected else {}
+    assert await load_origins(db_session, [row], user_id=owner) == want
+
+    # A transfer does not make an unsure author sure.
+    await keep_writer_on_transfer(db_session, owner, Memory.id == row)
+    await _set(db_session, row, user_id=member)
+    assert await load_origins(db_session, [row], user_id=owner) == want
+    assert await load_origins(db_session, [row], user_id=member) == {row: expected or "member"}
+
+    await _edit(db_session, member, ws, ctx, row, summary="Rewritten by the member", content="C.")
+    assert await load_origins(db_session, [row], user_id=member) == {}
+
+
+async def test_an_old_rollback_after_two_edits_is_unsure(db_session, quiet_write):  # noqa: F811
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    member = await _member(db_session, ws, ctx)
+    row = await _remember(db_session, owner, ws, ctx, "The owner's line", "A.", "note")
+    await _edit(db_session, member, ws, ctx, row, content="B.")
+    await _edit(db_session, owner, ws, ctx, row, content="C.")
+    await _rolled_back(db_session, owner, ctx, row, version=4, restored_from=None, content="B.")
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "unknown"}

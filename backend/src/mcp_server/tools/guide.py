@@ -411,7 +411,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "member: another member of the shared context last wrote a part of its text; sleep: yours, but "
         "Sleep merged a duplicate into it or changed its type since the last edit (the "
         "text is as written). A row that matches several shows the first in this order. "
-        "unknown: the lookup failed this time. It names no user. Weigh a row by it; it is not a verdict on the text.\n"
+        "unknown: nothing tells who wrote it, or the lookup failed. It names no user. Weigh a row by it; it is not a verdict on the text.\n"
         "• superseded_by — the later memory that updates this row. This row is an "
         "earlier state and may still matter (a risk, a constraint or a detail the "
         "later memory does not repeat): read it together with the later one instead "

@@ -1595,7 +1595,7 @@ class ContextService:
                 # with, or when a session rollback naming no reverted block
                 # left it unknown which edit's text it holds.
                 carried_text_edited_at=written.last if written is not None else None,
-                # #3288: who wrote the text, when not the row's author.
+                # #3288: who wrote the text; ``{}`` when it is all the author's.
                 carried_text_origin=text_origins.get(mem.id),
             )
             self.db.add(new_mem)
