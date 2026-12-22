@@ -97,7 +97,7 @@ SAFETY_RULES = {
     ),
     "session-summary": (
         "before the first save there, by the name `get_context_info(context_id=...)` returns",
-        "or a project context needs confirming",
+        "needs no confirming and fits (a personal fact needs a private one)",
         "not a shared project context, whatever context is named below",
         "the fields go into that item's own save, never a second one",
         "save only the ones the user chooses to keep",

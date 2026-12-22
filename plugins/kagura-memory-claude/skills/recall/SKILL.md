@@ -10,7 +10,7 @@ Use the Kagura Memory Cloud MCP tools to search for: $ARGUMENTS
 
 **Load the tools once.** When this client lists the kagura-memory tools as deferred, load every tool this skill may call in one call before step 1:
 `ToolSearch(query="select:mcp__kagura-memory__recall,mcp__kagura-memory__list,mcp__kagura-memory__reference")`
-— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list only when no default or project context is named, or a project context needs confirming. `mcp__kagura-memory__` is the client's prefix for the server entry named `kagura-memory`; use the one your deferred tool list shows. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
+— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list unless a default or project context is named, needs no confirming and fits (a personal fact needs a private one). `mcp__kagura-memory__` is the client's prefix for the server entry named `kagura-memory`; use the one your deferred tool list shows. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
 
 `list_tags` (for a tag filter), `update_memory` and `explore` are loaded only when a later step needs them.
 

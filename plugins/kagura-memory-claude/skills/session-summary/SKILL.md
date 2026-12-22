@@ -18,13 +18,13 @@ When the user asks for it: this command, or a workflow the user started.
 
 `auto` picks one of the three: a short session with few or no decisions or traps → `light`; one ordinary implementation → `standard`; several design decisions, a change of direction, or an existing memory overturned → `deep`.
 
-Open the run with one line naming the mode and, for `auto`, why: `auto → standard (2 decisions, 1 trap)`.
+Open with one line naming the mode and, for `auto`, why: `auto → standard (2 decisions, 1 trap)`.
 
 ## Steps
 
 **Load the tools once.** When this client lists the kagura-memory tools as deferred, load every tool this skill may call in one call before step 1:
 `ToolSearch(query="select:mcp__kagura-memory__remember_batch,mcp__kagura-memory__remember,mcp__kagura-memory__update_memory,mcp__kagura-memory__create_edge,mcp__kagura-memory__forget,mcp__kagura-memory__load_pinned,mcp__kagura-memory__reference")`
-— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list only when no default or project context is named, or a project context needs confirming. `mcp__kagura-memory__` is the client's prefix for the server entry named `kagura-memory`; use the one your deferred tool list shows. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
+— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list unless a default or project context is named, needs no confirming and fits (a personal fact needs a private one). `mcp__kagura-memory__` is the client's prefix for the server entry named `kagura-memory`; use the one your deferred tool list shows. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
 
 ### 1. Collect the related GitHub issue numbers
 
@@ -118,7 +118,7 @@ Related issues: #12, #34
 
 Total: N items saved to context {context_name}
 
-💡 If you're **continuing** work, run `/compact` to free context.
+💡 **Continuing**? Run `/compact` to free context.
 ```
 
-Omit the `/compact` line when the session ends; never run it.
+Omit that line when the session ends; never run `/compact`.
