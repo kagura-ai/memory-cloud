@@ -18,6 +18,24 @@ export const localeFlags: Record<Locale, string> = {
   ja: '🇯🇵',
 };
 
+const LOCALE_STORAGE_KEY = 'kagura_locale';
+
+/**
+ * Inline script for the root layout's <head>: sets <html lang> to the locale
+ * getStoredLocale() will pick, before the page is painted (#3280). The server
+ * cannot know the locale, and a browser that reads lang="en" on a Japanese page
+ * offers to translate it, which moves text nodes React still holds.
+ */
+export const htmlLangScript = `
+          try {
+            var locales = ${JSON.stringify(locales)};
+            var lang = null;
+            try { lang = localStorage.getItem('${LOCALE_STORAGE_KEY}'); } catch (e) {}
+            if (locales.indexOf(lang) < 0) { lang = navigator.language.split('-')[0]; }
+            if (locales.indexOf(lang) >= 0) { document.documentElement.lang = lang; }
+          } catch (e) {}
+        `;
+
 /**
  * Get locale from localStorage or browser settings
  */
@@ -27,7 +45,7 @@ export function getStoredLocale(): Locale {
   }
 
   // Check localStorage first
-  const stored = localStorage.getItem('kagura_locale');
+  const stored = localStorage.getItem(LOCALE_STORAGE_KEY);
   if (stored && locales.includes(stored as Locale)) {
     return stored as Locale;
   }
@@ -46,6 +64,6 @@ export function getStoredLocale(): Locale {
  */
 export function setStoredLocale(locale: Locale): void {
   if (typeof window !== 'undefined') {
-    localStorage.setItem('kagura_locale', locale);
+    localStorage.setItem(LOCALE_STORAGE_KEY, locale);
   }
 }
