@@ -18,7 +18,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import delete, select, update
 
-from models.auth import User, WorkspaceMember, WorkspaceRole
+from models.auth import Context, User, WorkspaceMember, WorkspaceRole
 from models.memory import (
     CONNECTOR_WRITE_SOURCE,
     REVISION_KIND_UPDATED,
@@ -371,11 +371,40 @@ async def test_a_write_with_a_connectors_key(db_session, quiet_write):  # noqa: 
     assert await load_origins(db_session, [mine], user_id=owner) == {}
 
 
+async def _rolled_back(db, owner, ctx, row, *, version, restored_from, content) -> None:
+    """What a session rollback of the versions from ``restored_from`` leaves."""
+    marker = {} if restored_from is None else {"restored_from": restored_from}
+    db.add(
+        MemoryRevision(
+            memory_id=row,
+            context_id=ctx.id,
+            version=version,
+            kind=REVISION_KIND_UPDATED,
+            prior={"content": "Reverted.", **marker},
+            writer=REVISION_WRITER_ROLLBACK,
+            actor_user_id=owner,
+            at=utcnow(),
+        )
+    )
+    await _set(db, row, version=version, content=content)
+
+
+async def _as_agent(db, row, version: int) -> None:
+    await db.execute(
+        update(MemoryRevision)
+        .where(MemoryRevision.memory_id == row, MemoryRevision.version == version)
+        .values(agent_id=uuid4())
+    )
+    await db.commit()
+
+
+@pytest.mark.parametrize("restored_from", [2, None])
 @pytest.mark.parametrize("original", ["agent", "member", None])
 async def test_a_rollback_shows_the_writer_of_the_text_it_put_back(
     db_session,
     quiet_write,  # noqa: F811
     original,
+    restored_from,
 ):
     owner, ws, ctx = await _scope(db_session, lane=False)
     member = await _member(db_session, ws, ctx)
@@ -384,23 +413,109 @@ async def test_a_rollback_shows_the_writer_of_the_text_it_put_back(
     if original == "agent":
         await _set(db_session, row, agent_id=uuid4())
     await _edit(db_session, owner, ws, ctx, row, content="Second.")
-    # What a session rollback of version 2 records.
-    db_session.add(
-        MemoryRevision(
-            memory_id=row,
-            context_id=ctx.id,
-            version=3,
-            kind=REVISION_KIND_UPDATED,
-            prior={"content": "Second.", "restored_from": 2},
-            writer=REVISION_WRITER_ROLLBACK,
-            actor_user_id=owner,
-            at=utcnow(),
-        )
+    await _rolled_back(
+        db_session, owner, ctx, row, version=3, restored_from=restored_from, content="A."
     )
-    await _set(db_session, row, version=3, content="A.")
 
     expected = {row: original} if original else {}
     assert await load_origins(db_session, [row], user_id=owner) == expected
+
+
+async def test_a_second_rollback_does_not_revive_an_undone_edit(db_session, quiet_write):  # noqa: F811
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    row = await _remember(db_session, owner, ws, ctx, "The first text", "A.", "note")
+    await _edit(db_session, owner, ws, ctx, row, content="An agent's text.")
+    await _as_agent(db_session, row, 2)
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "agent"}
+
+    await _rolled_back(db_session, owner, ctx, row, version=3, restored_from=2, content="A.")
+    await _edit(db_session, owner, ws, ctx, row, content="Another text.")
+    await _rolled_back(db_session, owner, ctx, row, version=5, restored_from=4, content="A.")
+    assert await load_origins(db_session, [row], user_id=owner) == {}
+    assert await load_origins(db_session, [row], user_id=owner, version=2) == {row: "agent"}
+
+
+async def test_an_agents_retag_of_a_text_older_than_the_log(db_session, quiet_write):  # noqa: F811
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    row = await _remember(db_session, owner, ws, ctx, "Written long ago", "A.", "note")
+    await db_session.execute(delete(MemoryRevision).where(MemoryRevision.memory_id == row))
+    await _edit(db_session, owner, ws, ctx, row, tags=["retagged"])
+    await _set(db_session, row, agent_id=uuid4())
+    assert await load_origins(db_session, [row], user_id=owner) == {}
+
+    await _edit(db_session, owner, ws, ctx, row, content="An agent's text.")
+    await _as_agent(db_session, row, 3)
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "agent"}
+    assert await load_origins(db_session, [row], user_id=owner, version=1) == {}
+
+
+async def test_a_context_merge_carries_the_writer(db_session, quiet_write):  # noqa: F811
+    from auth.credential_delegation import set_credential_connector
+    from services.context_service import ContextService
+
+    owner, ws, source = await _scope(db_session, lane=False)
+    member = await _member(db_session, ws, source)
+    targets = [
+        Context(
+            workspace_id=ws.id,
+            created_by=owner,
+            name=f"target_{uuid4().hex[:8]}",
+        )
+        for _ in range(2)
+    ]
+    db_session.add_all(targets)
+    await db_session.commit()
+
+    async def write(summary: str) -> UUID:
+        return await _remember(
+            db_session, owner, ws, source, f"Last written: {summary}", "A.", "note"
+        )
+
+    by_agent = await write("agent")
+    await _set(db_session, by_agent, agent_id=uuid4())
+    await _edit(db_session, owner, ws, source, by_agent, tags=["checked"])
+    by_connector = await write("connector")
+    set_credential_connector(True)
+    try:
+        await _edit(db_session, owner, ws, source, by_connector, content="From the connector.")
+    finally:
+        set_credential_connector(False)
+    by_member = await write("member")
+    await _edit(db_session, member, ws, source, by_member, content="From the member.")
+    by_hand = await write("by hand")
+    await _edit(db_session, owner, ws, source, by_hand, tags=["x"])
+    await _as_agent(db_session, by_hand, 2)  # an agent only retagged it
+    await _set_row_agent(db_session, by_hand)
+
+    # A copy of a copy passes on what it carries.
+    for origin_ctx, target in ((source, targets[0]), (targets[0], targets[1])):
+        with (
+            patch("services.permission_service.PermissionService.check_context_owner", AsyncMock()),
+            patch("db.qdrant.copy_context_points", AsyncMock(return_value=set())),
+        ):
+            await ContextService(db_session).merge_contexts(owner, origin_ctx.id, target.id)
+        copies = {
+            summary.removeprefix("Last written: "): memory_id
+            for memory_id, summary in await db_session.execute(
+                select(Memory.id, Memory.summary).where(Memory.context_id == target.id)
+            )
+        }
+        assert len(copies) == 4
+        assert await load_origins(db_session, copies.values(), user_id=owner) == {
+            copies[kind]: kind for kind in ("agent", "connector", "member")
+        }
+
+    # A retag of the copy changes nothing; a new text does.
+    copy = copies["agent"]
+    await _edit(db_session, owner, ws, targets[1], copy, tags=["again"])
+    assert await load_origins(db_session, [copy], user_id=owner) == {copy: "agent"}
+    await _edit(db_session, owner, ws, targets[1], copy, content="By hand.")
+    assert await load_origins(db_session, [copy], user_id=owner) == {}
+
+
+async def _set_row_agent(db, memory_id: UUID) -> None:
+    await db.execute(update(Memory).where(Memory.id == memory_id).values(agent_id=uuid4()))
+    await db.commit()
 
 
 async def test_a_linked_accounts_row_is_the_callers_own(db_session, quiet_write):  # noqa: F811

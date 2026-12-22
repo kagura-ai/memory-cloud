@@ -1465,6 +1465,10 @@ class ContextService:
         from services.memory_versions import text_edit_times_of
 
         text_written = await text_edit_times_of(self.db, source_memories)
+        # #3288: likewise who wrote it, which the copy has no log to tell.
+        from services.memory_origin import carried_text_origins
+
+        text_origins = await carried_text_origins(self.db, source_memories)
         # #3245: a row Sleep's lane picker typed ``fact`` (a pick, or a yes
         # relayed by a client) is copied with the type it had before, as the
         # ``user_fact`` mark is not carried: a server judgement about the
@@ -1565,9 +1569,6 @@ class ContextService:
                 # context clears the other half of that gate at the same moment.
                 source_type=mem.source_type,
                 source_uri=mem.source_uri,
-                # #3288: the copy has no revision log, so its last writer's
-                # agent is what says an agent wrote the text.
-                agent_id=mem.agent_id,
                 delivery_mode=mem.delivery_mode,
                 # #1497: a row with no vector is copied as `pending` so the #1496
                 # sweep embeds it into its NEW home — process_pending_embedding
@@ -1594,6 +1595,8 @@ class ContextService:
                 # with, or when a session rollback naming no reverted block
                 # left it unknown which edit's text it holds.
                 carried_text_edited_at=written.last if written is not None else None,
+                # #3288: who wrote the text, when not the row's author.
+                carried_text_origin=text_origins.get(mem.id),
             )
             self.db.add(new_mem)
             rows_by_new_id[str(new_id)] = new_mem

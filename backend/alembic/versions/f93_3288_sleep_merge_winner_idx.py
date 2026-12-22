@@ -1,4 +1,8 @@
-"""#3288: index the merge rows of ``sleep_actions`` on ``memory_id``.
+"""#3288: ``memories.carried_text_origin`` and an index on Sleep's merge rows.
+
+``carried_text_origin``: a nullable column without a default (no rewrite); a
+context merge writes it on the copies it makes. The ALTER takes ACCESS
+EXCLUSIVE on ``memories`` for an instant and commits before the index build.
 
 ``idx_sleep_actions_merge_winner``: a partial btree on ``(memory_id)`` for
 ``action_type = 'merge'``. ``recall`` and ``reference`` ask whether Sleep merged
@@ -10,11 +14,12 @@ EXCLUSIVE, writes continue during the build, which waits for older
 transactions by design (the migration ``lock_timeout`` does not apply to
 that wait). Only the read-only INVALID probe runs before the block, so the
 upgrade can simply be run again after an interrupted build; an INVALID
-leftover is dropped before the ``IF NOT EXISTS`` create. It does not run
+leftover is dropped before the ``IF NOT EXISTS`` create, and the column is
+added ``IF NOT EXISTS``. It does not run
 offline (``--sql``): the probe needs a live connection.
 
-Blue/green: additive; the previous release ignores the index. The new code
-works without it, reading the whole log on each recall.
+Blue/green: additive; the previous release ignores both. The new code reads the
+column, so it needs this revision.
 
 Revision ID: f93_3288_sleep_merge_winner_idx
 Revises: f92_3264_announcement_prompt
@@ -41,7 +46,12 @@ _DROP_DDL = "DROP INDEX CONCURRENTLY IF EXISTS idx_sleep_actions_merge_winner"
 
 
 def upgrade() -> None:
-    """Build the merge-winner index without a write lock on the log."""
+    """Add the column, then build the index without a write lock on the log."""
+    op.add_column(
+        "memories",
+        sa.Column("carried_text_origin", sa.String(16), nullable=True),
+        if_not_exists=True,
+    )
     # CONCURRENTLY cannot run inside a transaction → the autocommit block.
     invalid = index_is_invalid(_INDEX_NAME)
     with op.get_context().autocommit_block():
@@ -51,7 +61,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Drop the merge-winner index, again without a write lock."""
+    """Drop the index, again without a write lock, and the column."""
     check_downgrade_floors()
     with op.get_context().autocommit_block():
         op.execute(sa.text(_DROP_DDL))
+    op.drop_column("memories", "carried_text_origin", if_exists=True)

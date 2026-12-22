@@ -403,6 +403,12 @@ class Memory(Base):
     # whose text was never edited, and on copies made before the column
     # existed. Written once, by ``merge_contexts``. No index.
     carried_text_edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # #3288: on a context-merge copy, who wrote the text it was copied with
+    # when that is not the row's author: ``agent``, ``connector`` or ``member``
+    # (a kind, never a user id). The copy has no revision log to read it from
+    # (``services.memory_origin``). NULL on every other row. Written once, by
+    # ``merge_contexts``. No index.
+    carried_text_origin: Mapped[str | None] = mapped_column(String(16), nullable=True)
     accessed_by_clients: Mapped[list[str] | None] = mapped_column(ARRAY(String), nullable=True)
     # ``access_count`` counts *surfacing*: every recall top-k return + explore
     # spreading-activation hit + reference(). It is the signal Sleep
