@@ -224,6 +224,42 @@ class TestDerivedFernetKey:
         assert derive_fernet_key(secret) == key
         assert APIKeyEncryption(key).decrypt(token) == "sk-secret"
 
+    # Fixed bytes whose encoding holds "-" and "_", so the standard alphabet differs.
+    _KEY_BYTES = bytes(range(224, 256))
+
+    @pytest.mark.parametrize(
+        "spell",
+        [
+            pytest.param(lambda key: f'"{key}"', id="quoted"),
+            pytest.param(lambda key: f"{key}=", id="extra-padding"),
+            pytest.param(lambda key: f"{key[:20]} {key[20:]}\n", id="blanks"),
+            pytest.param(
+                lambda key: key.replace("-", "+").replace("_", "/"), id="standard-alphabet"
+            ),
+        ],
+    )
+    def test_the_same_bytes_give_the_same_key_in_any_spelling(self, spell):
+        # Which spellings Fernet itself accepts differs between cryptography
+        # releases; the key a configured secret stands for must not.
+        key = base64.urlsafe_b64encode(self._KEY_BYTES).decode()
+        assert "-" in key and "_" in key
+        assert spell(key) != key
+        assert derive_fernet_key(spell(key)) == key
+
+    def test_a_secret_without_padding_is_hashed(self):
+        # The shape of secrets.token_urlsafe(32): 43 characters, no "=".
+        secret = base64.urlsafe_b64encode(self._KEY_BYTES).decode().rstrip("=")
+        assert len(secret) == 43
+        expected = base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()).decode()
+        assert derive_fernet_key(secret) == expected
+        token = APIKeyEncryption(secret).encrypt("sk-secret")
+        assert APIKeyEncryption(expected).decrypt(token) == "sk-secret"
+
+    def test_a_non_ascii_secret_is_hashed(self):
+        secret = "ひみつの合言葉"
+        expected = base64.urlsafe_b64encode(hashlib.sha256(secret.encode()).digest()).decode()
+        assert derive_fernet_key(secret) == expected
+
     @pytest.mark.parametrize("old", [" a passphrase with blanks ", "a,passphrase,with,commas"])
     def test_a_key_the_list_alters_rotates_through_its_derived_key(self, old):
         new = generate_fernet_key()
