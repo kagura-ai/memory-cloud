@@ -107,7 +107,7 @@ Fields:
 - `forget` by `memory_id` only, never the `query` mode. Before a delete, show the summary and full id again, and warn when its importance is above 0.8 (`reference(memory_id=..., context_id=..., fields=[])`).
 - Copy ids verbatim from tool results.
 
-For a sweep of the whole context, use `/kagura-memory:maintain`.
+For the whole context, use `/kagura-memory:maintain`.
 
 ### 5. Report
 
