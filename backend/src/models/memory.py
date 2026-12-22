@@ -404,8 +404,9 @@ class Memory(Base):
     # existed. Written once, by ``merge_contexts``. No index.
     carried_text_edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # #3288: on a context-merge copy, who wrote the text it was copied with
-    # when that is not the row's author: ``agent``, ``connector`` or ``member``
-    # with a salted digest of the writer (never a user id). The copy has no revision log to read it from
+    # when that is not (only) the row's author: ``agent``, ``connector`` or ``member``,
+    # the last with a salted digest of a sole writer (never a user id; account
+    # erasure clears it). The copy has no revision log to read it from
     # (``services.memory_origin``). NULL on every other row. Written once, by
     # ``merge_contexts``. No index.
     carried_text_origin: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -940,6 +941,10 @@ class MemoryRevision(Base):
     # continues where it left off. No FK: the rollback row and this one share
     # the context's lifetime.
     undone_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # #3288: which of summary / context_summary / content the event changed, so
+    # finding a field's last writer need not load ``prior``, which holds the
+    # overwritten text. NULL on rows older than the column: read ``prior``.
+    text_fields: Mapped[list[str] | None] = mapped_column(ARRAY(String(16)), nullable=True)
 
     __table_args__ = (
         # Derived like valid_delivery_mode: byte-identical to the f03 literal.

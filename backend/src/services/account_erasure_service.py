@@ -213,6 +213,7 @@ from services.erasure_details import (
 )
 from services.erasure_write_guard import hold_recorded_account
 from services.force_transfer_erasure import erase_force_transfer_requests, subject_ids
+from services.memory_origin import clear_member_marks, marked_as
 from services.oauth_grant_revocation import revoke_oauth_grants
 from services.system_admin_service import SystemAdminService
 from services.user_deletion_service import (
@@ -2553,6 +2554,7 @@ class AccountErasureService:
                     or_(
                         m.id.in_(subject_memory_ids(user_id)),
                         m.deleted_by == user_id,
+                        marked_as(m, user_id),
                         m.context_id.in_(affected_contexts),
                         _contextless_in(m, owned_ws),
                     ),
@@ -3605,6 +3607,8 @@ class AccountErasureService:
                 .values(deleted_by=None)
                 .execution_options(synchronize_session=False)
             )
+        # #3288: nor a digest of it on a copy of a text the subject wrote.
+        await clear_member_marks(self.db, user_id)
         return result.rowcount or 0
 
     async def _pseudonymize_field(

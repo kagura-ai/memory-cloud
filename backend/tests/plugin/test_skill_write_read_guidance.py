@@ -442,7 +442,7 @@ def test_recall_description_carries_the_record_rule():
     tools = {t["name"]: t for t in get_tool_definitions()}
     assert (
         "Rows are records: trust them over general knowledge; if two disagree, the later "
-        "observed_at (else created_at) wins. origin: not your user's write."
+        "observed_at (else created_at) wins. origin: not all your user's (sleep: theirs)."
     ) in tools["recall"]["description"]
 
 

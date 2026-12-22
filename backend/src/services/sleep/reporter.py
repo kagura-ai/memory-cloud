@@ -443,6 +443,10 @@ class SleepReporter:
             memory_id=memory_id,
             target_id=target_id,
             details=details,
+            # #3288: the action's own time. The column's ``now()`` is the start
+            # of the transaction, which spans the judge calls: an edit made
+            # meanwhile would look later than the merge.
+            created_at=utcnow(),
         )
         self.db.add(action)
         return action

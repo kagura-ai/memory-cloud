@@ -6141,17 +6141,20 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
 ### Who wrote a memory: `origin` (#3288)
 
 Migration `f93_3288_sleep_merge_winner_idx` (after `f92_3264_announcement_prompt`) must run
-before the new code starts, and does two things:
+before the new code starts, and does three things:
 
 - it adds `memories.carried_text_origin`, nullable and without a default: no rewrite, an instant
   `ACCESS EXCLUSIVE` lock on `memories` under the migration lock timeout. The new code reads the
   column; a context merge writes it on the copies it makes.
+- it adds `memory_revisions.text_fields` in the same way; each new revision names the text fields
+  it changed. On older revisions the lookup reads the stored values instead, which is slower on a
+  memory with many large edits.
 - it builds `idx_sleep_actions_merge_winner`, a partial index on `sleep_actions (memory_id)` for
   merge rows. `recall` and `reference` read it to tell whether Sleep merged a duplicate into a
   memory they return. It is built `CONCURRENTLY`: writes go on, and the build waits for older
   transactions. An interrupted build is finished by running the upgrade again.
 
-The previous release ignores both, so an application-only rollback is safe. The downgrade drops
+The previous release ignores all three, so an application-only rollback is safe. The downgrade drops
 them; run it only after the new code has stopped.
 
 Nothing is backfilled. A memory a connector stored or edited with its shared write key before the

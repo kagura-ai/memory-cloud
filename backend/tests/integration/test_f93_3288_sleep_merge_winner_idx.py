@@ -1,5 +1,5 @@
 """DB contract for f93 (#3288): the merge-winner index on ``sleep_actions``
-and ``memories.carried_text_origin``.
+and the columns ``memories.carried_text_origin``, ``memory_revisions.text_fields``.
 
 - upgrade builds ``idx_sleep_actions_merge_winner`` on ``(memory_id)`` for
   merge rows, valid;
@@ -60,14 +60,15 @@ def _index(conn: Connection) -> tuple[bool, str] | None:
     return None if row is None else (bool(row[0]), str(row[1]))
 
 
-def _has_column(conn: Connection) -> bool:
-    return bool(
+def _columns(conn: Connection) -> int:
+    return len(
         conn.execute(
             text(
                 "SELECT 1 FROM information_schema.columns"
-                " WHERE table_name = 'memories' AND column_name = 'carried_text_origin'"
+                " WHERE (table_name, column_name) IN (('memories', 'carried_text_origin'),"
+                " ('memory_revisions', 'text_fields'))"
             )
-        ).first()
+        ).all()
     )
 
 
@@ -93,12 +94,12 @@ class TestF93SleepMergeWinnerIndex:
             _upgrade(PRIOR_REV)
             engine = _sync_engine()
             with engine.begin() as conn:
-                assert _index(conn) is None and not _has_column(conn)
+                assert _index(conn) is None and _columns(conn) == 0
 
             _upgrade(F93_REV)
             with engine.begin() as conn:
                 found = _index(conn)
-                assert found is not None and _has_column(conn)
+                assert found is not None and _columns(conn) == 2
                 valid, definition = found
                 assert valid
                 assert "ON public.sleep_actions" in definition
@@ -122,11 +123,11 @@ class TestF93SleepMergeWinnerIndex:
 
             _downgrade(PRIOR_REV)
             with engine.begin() as conn:
-                assert _index(conn) is None and not _has_column(conn)
+                assert _index(conn) is None and _columns(conn) == 0
 
             # Repeatable.
             _upgrade(F93_REV)
             with engine.begin() as conn:
-                assert _index(conn) is not None and _has_column(conn)
+                assert _index(conn) is not None and _columns(conn) == 2
         finally:
             _upgrade("head")

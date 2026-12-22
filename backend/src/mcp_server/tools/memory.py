@@ -59,6 +59,7 @@ from services.memory_service import (
     DedupeUnavailableError,
     DuplicateCandidateError,
 )
+from services.memory_versions import ORIGIN_TEXT_FIELDS
 from services.permission_service import VIEWER_READ_ONLY_REASON
 from services.plan_headroom import MEMORIES, drop_quota_reading, memory_cap_help
 from utils.datetime import to_utc_iso
@@ -3410,6 +3411,11 @@ async def handle_reference(
                 [result.memory_id],
                 user_id=user_id,
                 version=result.version if result.historical else None,
+                written=(
+                    [f for f in ORIGIN_TEXT_FIELDS if getattr(result, f, None)]
+                    if result.historical
+                    else None
+                ),
             )
             origin = origins.get(result.memory_id)
 

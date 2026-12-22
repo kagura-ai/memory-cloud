@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 
 from models.auth import Context, User, WorkspaceMember, WorkspaceRole
 from models.memory import (
@@ -32,7 +32,7 @@ from models.memory import (
 )
 from models.schemas import RememberRequest, UpdateMemoryRequest
 from models.sleep import SLEEP_ACTION_MERGE, SleepAction, SleepReport
-from services.memory_origin import load_origins
+from services.memory_origin import clear_member_marks, load_origins, marked_as
 from services.memory_service import MemoryService
 from services.resource_indexer import INDEXER_SOURCE
 from tests.integration.test_3014_user_facts_lane_db import (  # noqa: F401
@@ -253,6 +253,23 @@ async def test_a_sleep_merged_row(db_session, quiet_write, merge, expected):  # 
     assert await load_origins(db_session, [row], user_id=owner) == {}
 
 
+async def test_an_edit_during_the_run_does_not_hide_the_merge(db_session, quiet_write):  # noqa: F811
+    """The action carries its own time, not the start of Sleep's transaction."""
+    from services.sleep.reporter import SleepReporter
+
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    row = await _remember(db_session, owner, ws, ctx, "A merged line", "Text.", "note")
+    await _merged(db_session, owner, ws, ctx, row, mode="shadow")
+    began = await db_session.scalar(select(func.now()))
+    await _revision(db_session, ctx, row, writer=REVISION_WRITER_API, version=2)
+    action = await SleepReporter(db_session).add_action(
+        _reports[-1], "dedup_merge", SLEEP_ACTION_MERGE, row, uuid4(), {"mode": "remove"}
+    )
+    await db_session.commit()
+    assert action.created_at > began.replace(tzinfo=None)
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "sleep"}
+
+
 async def test_a_sleep_retyped_row(db_session, quiet_write):  # noqa: F811
     owner, ws, ctx = await _scope(db_session, lane=False)
     row = await _remember(db_session, owner, ws, ctx, "A retyped line", "Text.", "note")
@@ -316,6 +333,9 @@ async def test_whoever_last_wrote_the_text_counts(db_session, quiet_write):  # n
 
     await _edit(db_session, member, ws, ctx, row, content="Rewritten by the member.")
     assert await load_origins(db_session, [row], user_id=owner) == {row: "member"}
+    # The summary is still the owner's: for both, a part is somebody else's.
+    assert await load_origins(db_session, [row], user_id=member) == {row: "member"}
+    await _edit(db_session, member, ws, ctx, row, summary="The member's own summary")
     assert await load_origins(db_session, [row], user_id=member) == {}
 
     # Version 1 is still the owner's text.
@@ -333,6 +353,8 @@ async def test_a_retag_does_not_adopt_an_agents_text(db_session, quiet_write):  
     assert await load_origins(db_session, [row], user_id=owner) == {row: "agent"}
 
     await _edit(db_session, owner, ws, ctx, row, content="Checked by hand.")
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "agent"}
+    await _edit(db_session, owner, ws, ctx, row, summary="Rewritten by hand")
     assert await load_origins(db_session, [row], user_id=owner) == {}
 
 
@@ -366,6 +388,15 @@ async def test_a_write_with_a_connectors_key(db_session, quiet_write):  # noqa: 
         await _edit(db_session, owner, ws, ctx, mine, content="Replaced by the connector.")
     finally:
         set_credential_connector(False)
+    assert await load_origins(db_session, [mine], user_id=owner) == {mine: "connector"}
+    # A corrected summary does not make the content the owner's.
+    await _edit(db_session, owner, ws, ctx, mine, summary="The owner's corrected line")
+    assert await load_origins(db_session, [mine], user_id=owner) == {mine: "connector"}
+    # Nor on revisions older than ``text_fields``, which answer from ``prior``.
+    await db_session.execute(
+        update(MemoryRevision).where(MemoryRevision.memory_id == mine).values(text_fields=None)
+    )
+    await db_session.commit()
     assert await load_origins(db_session, [mine], user_id=owner) == {mine: "connector"}
     await _edit(db_session, owner, ws, ctx, mine, content="Written by hand again.")
     assert await load_origins(db_session, [mine], user_id=owner) == {}
@@ -504,8 +535,18 @@ async def test_a_context_merge_carries_the_writer(db_session, quiet_write):  # n
         await _edit(db_session, owner, ws, source, by_connector, content="From the connector.")
     finally:
         set_credential_connector(False)
-    by_member = await write("member")
-    await _edit(db_session, member, ws, source, by_member, content="From the member.")
+    by_member = await write("the owner")
+    await _edit(
+        db_session,
+        member,
+        ws,
+        source,
+        by_member,
+        summary="Last written: member",
+        content="From the member.",
+    )
+    by_both = await write("both")
+    await _edit(db_session, member, ws, source, by_both, content="From the member.")
     by_hand = await write("by hand")
     await _edit(db_session, owner, ws, source, by_hand, tags=["x"])
     await _as_agent(db_session, by_hand, 2)  # an agent only retagged it
@@ -524,9 +565,10 @@ async def test_a_context_merge_carries_the_writer(db_session, quiet_write):  # n
                 select(Memory.id, Memory.summary).where(Memory.context_id == target.id)
             )
         }
-        assert len(copies) == 4
+        assert len(copies) == 5
         assert await load_origins(db_session, copies.values(), user_id=owner) == {
-            copies[kind]: kind for kind in ("agent", "connector", "member")
+            copies["both"]: "member",
+            **{copies[kind]: kind for kind in ("agent", "connector", "member")},
         }
 
         # The member recognises the text as their own; the rest is not theirs.
@@ -534,17 +576,30 @@ async def test_a_context_merge_carries_the_writer(db_session, quiet_write):  # n
             copies["agent"]: "agent",
             copies["connector"]: "connector",
             copies["by hand"]: "member",
+            copies["both"]: "member",
         }
         marks = await db_session.scalars(
             select(Memory.carried_text_origin).where(Memory.context_id == target.id)
         )
         assert not any(member in (mark or "") for mark in marks)
 
+    # Account erasure leaves nothing that can be matched to the member.
+    marked = select(Memory.id).where(marked_as(Memory, member))
+    assert set(await db_session.scalars(marked)) >= {copies["member"]}
+    await clear_member_marks(db_session, member)
+    await db_session.commit()
+    assert (await db_session.scalars(marked)).all() == []
+    for caller in (owner, member):
+        found = await load_origins(db_session, [copies["member"]], user_id=caller)
+        assert found == {copies["member"]: "member"}
+
     # A retag of the copy changes nothing; a new text does.
     copy = copies["agent"]
     await _edit(db_session, owner, ws, targets[1], copy, tags=["again"])
     assert await load_origins(db_session, [copy], user_id=owner) == {copy: "agent"}
-    await _edit(db_session, owner, ws, targets[1], copy, content="By hand.")
+    await _edit(
+        db_session, owner, ws, targets[1], copy, summary="Now written by hand", content="B."
+    )
     assert await load_origins(db_session, [copy], user_id=owner) == {}
 
 

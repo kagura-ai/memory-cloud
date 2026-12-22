@@ -202,12 +202,12 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "recall": {
         _D: (
-            "433ecd483372e09f",
+            "25caa7979e64b5dd",
             "Search by meaning and keywords. Read-only here: a search changes no memory and no "
             "association. confidence.level (high|moderate|low|none): none/low suggests an "
             "external source; degraded=true: no semantic search. Rows are records: "
             "trust them over general knowledge; if two disagree, the later observed_at (else "
-            "created_at) wins. origin: not your user's write.\n"
+            "created_at) wins. origin: not all your user's (sleep: theirs).\n"
             "Every item of a kind: read every result, not only the top ones; recall once more "
             "per kind found; answer with all of them.\n"
             'When did / in a period: `filters={"event_after": ..., "event_before": ...}` (the '

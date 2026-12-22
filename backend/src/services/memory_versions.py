@@ -187,6 +187,7 @@ def revision_values(
         "agent_id": prov.agent_id,
         "session_id": prov.session_id,
         "at": at,
+        "text_fields": [f for f in ORIGIN_TEXT_FIELDS if f in (prior or {})],
     }
     return values
 
@@ -303,6 +304,8 @@ PRIOR_LANE_REVERT_KEY = "lane_revert"
 # #3288: the edit came with a connector's shared write key (``memory_origin``).
 # Not a versioned field either.
 PRIOR_CONNECTOR_KEY = "connector"
+# The fields whose writer ``origin`` names; ``MemoryRevision.text_fields``.
+ORIGIN_TEXT_FIELDS: tuple[str, ...] = ("summary", "context_summary", "content")
 
 
 def lane_retype_revision(revision: Any = MemoryRevision) -> ColumnElement[bool]:
