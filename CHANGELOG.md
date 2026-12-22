@@ -4,6 +4,23 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.215.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.215.0) — 2026-12-22
+
+A smaller and faster Claude Code plugin, and a context per repository.
+
+### Added
+- **A context per repository** ([#3295](https://github.com/kagura-ai/memory-cloud/issues/3295)). `.claude/kagura-memory.json` with `{"context": "<context-id>"}` names the context the plugin's skills use in that repository, ahead of `?context=` in the MCP URL. When your plugin settings do not name that context, you see a notice at session start and are asked before the first save there. Tool guardrails and stored turns stay those of the plugin's own `context_id`.
+
+### Changed
+- **The Claude Code plugin installs its own directory** ([#3293](https://github.com/kagura-ai/memory-cloud/issues/3293)). `plugins/kagura-memory-claude/` replaces the whole repository: under 0.5 MB instead of 67 MB per version. The Codex plugin and its hooks are unchanged.
+- **Shorter session skills** ([#3294](https://github.com/kagura-ai/memory-cloud/issues/3294)). `session-start` is less than half its size and `session-summary` about half; rarely used steps moved to files read only when needed.
+- **Less hook time per tool call** ([#3295](https://github.com/kagura-ai/memory-cloud/issues/3295)). A call with no guardrail of its kind ends early: 33 ms instead of 55–58 ms, measured for the two hooks of one call.
+- **Dependencies** ([#3292](https://github.com/kagura-ai/memory-cloud/pull/3292), [#3270](https://github.com/kagura-ai/memory-cloud/pull/3270)). `transformers` 5.27.1 and `huggingface-hub` 2.8.0. The encryption key derived from `API_KEY_SECRET` no longer depends on the installed `cryptography` version; it is the same key as before.
+
+### Notes
+- No migration, no new environment variables, no operator action. The API and the MCP tools do not change.
+- To update the plugin: `claude plugin marketplace update <marketplace>`, then `claude plugin update kagura-memory@<marketplace>`. Without the first command the plugin keeps working, but still downloads the whole repository.
+
 ## [v0.214.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.214.0) — 2026-12-22
 
 Recall says who wrote a memory when it was not you, and three fixes in the web UI.
