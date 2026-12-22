@@ -3,7 +3,8 @@
 ``memories.carried_text_origin`` (a context merge writes it on the copies it
 makes) and ``memory_revisions.text_fields`` (the text fields a revision changed):
 nullable, no default, no rewrite. Each ALTER takes ACCESS EXCLUSIVE on its table
-for an instant; both commit before the rest.
+for an instant and commits before the next statement, so neither table is held
+while the other is waited for.
 
 ``text_fields`` is then filled in for the existing ``updated`` revisions, in id
 order, BATCH_SIZE per committed statement. Each batch reads the stored values of
@@ -37,6 +38,7 @@ from sqlalchemy.dialects import postgresql
 from alembic import op
 from db.migration_helpers import (
     check_downgrade_floors,
+    commit_point,
     index_is_invalid,
     migration_lock_timeout,
     session_lock_timeout,
@@ -91,6 +93,8 @@ def upgrade() -> None:
         sa.Column("carried_text_origin", postgresql.JSONB(), nullable=True),
         if_not_exists=True,
     )
+    # Release ``memories`` before waiting for the log.
+    commit_point()
     op.add_column(
         "memory_revisions",
         sa.Column("text_fields", sa.ARRAY(sa.String(16)), nullable=True),
@@ -111,4 +115,5 @@ def downgrade() -> None:
     with op.get_context().autocommit_block():
         op.execute(sa.text(_DROP_DDL))
     op.drop_column("memory_revisions", "text_fields", if_exists=True)
+    commit_point()
     op.drop_column("memories", "carried_text_origin", if_exists=True)
