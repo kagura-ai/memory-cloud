@@ -24,6 +24,7 @@ import models.management_grant  # noqa: F401  # Scoped integration delegation
 import models.mcp_notice  # noqa: F401  # Issue #2762: service notices over MCP + consent
 import models.measurement  # noqa: F401  # Issue #1333: HOW-MUCH measurement lane
 import models.memory_access_event  # noqa: F401  # Issue #1278: agent access audit (P0-5)
+import models.oauth_registration_client  # noqa: F401  # Issue #3298: operator registration entries
 import models.observation_credential  # noqa: F401  # Issue #2679: observability credentials
 import models.operation_history  # noqa: F401  # Issue #2739: standalone create_all parity
 import models.operations_status  # noqa: F401  # Issue #2768: scheduled job runs, LLM lanes

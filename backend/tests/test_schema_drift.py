@@ -99,6 +99,7 @@ _MODEL_MODULES: tuple[str, ...] = (
     "models.mcp_notice",
     "models.memory",
     "models.neural",
+    "models.oauth_registration_client",
     "models.oidc",
     "models.integration_entitlement",
     "models.sync_installation",
