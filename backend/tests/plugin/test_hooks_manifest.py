@@ -57,6 +57,7 @@ ENV_ALLOWLIST = {
     "CLAUDE_PLUGIN_OPTION_API_KEY",
     "CLAUDE_PLUGIN_OPTION_CONTEXT_ID",
     "CLAUDE_PLUGIN_OPTION_MAX_ACTION",
+    "CLAUDE_PROJECT_DIR",  # #3295: the project file that names a context
 }
 
 # Assembled at runtime so this file never contains the tokens it forbids.

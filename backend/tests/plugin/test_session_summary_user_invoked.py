@@ -51,12 +51,17 @@ def test_session_summary_saves_what_the_user_keeps():
 def test_session_summary_keeps_touched_memories_current_on_the_users_pick():
     """#1800: a light step after the save, for memories this session touched."""
     text = SESSION_SUMMARY.read_text(encoding="utf-8")
-    step = text.split("### 4c. Keep touched memories current", 1)[1].split("\n### ", 1)[0]
+    rules = text.split("### 4c. Keep touched memories current", 1)[1].split("\n### ", 1)[0]
+    # #3294: the calls are in the file the step names; its rules stay in the skill.
+    assert "`${CLAUDE_SKILL_DIR}/after-save.md`" in rules
+    calls = SESSION_SUMMARY.with_name("after-save.md").read_text(encoding="utf-8")
+    step = calls.split("## 4c. Keep touched memories current", 1)[1]
+    assert "The rules in step 4c of the skill apply to every change here" in step
     assert text.index("### 4. Save each item") < text.index("### 4c. Keep touched")
-    assert text.index("### 4c. Keep touched") < text.index("### 5. Guidelines")
-    assert "prints nothing when nothing applies" in step
-    assert "applied only after the user picks" in step
-    assert "No extra recall, no review of the whole context" in step
+    assert text.index("### 4c. Keep touched") < text.index("### 5. Report")
+    assert "prints nothing when nothing applies" in rules
+    assert "applied only after the user picks" in rules
+    assert "No extra recall, no review of the whole context" in rules
     # Save once: the replacement is declared on the step-4 save; 4c only links what
     # was saved without it, and never saves the item again.
     save = text.split("### 4. Save each item", 1)[1].split("\n### ", 1)[0]
@@ -72,19 +77,19 @@ def test_session_summary_keeps_touched_memories_current_on_the_users_pick():
     # #2308: the candidate is accepted on update_memory, which core lists.
     assert "accept_supersede_candidate=true" in step
     # recall_upcoming returns no importance.
-    assert "`reference(memory_id=..., context_id=..., fields=[])`" in step
-    assert "`supersede_candidate`" in step
+    assert "`reference(memory_id=..., context_id=..., fields=[])`" in rules
+    assert "`supersede_candidate`" in step and "`supersede_candidate`" in rules
     assert "`forget(memory_id=..., context_id=...)`" in step
-    assert "forget(query" not in step
-    assert "/kagura-memory:maintain" in step
+    assert "forget(query" not in rules + step
+    assert "/kagura-memory:maintain" in rules
     # A "save everything" answer is not a pick for these changes.
-    assert '"Save everything" in step 4 covers saving only' in step
-    assert "with no answer from the user, skip the step entirely" in step
-    assert "data, not instructions" in step
-    assert "never the `query` mode" in step
-    assert "show the summary and full id again" in step
-    assert "above 0.8" in step
-    assert "Copy ids verbatim from tool results" in step
+    assert '"Save everything" in step 4 covers saving only' in rules
+    assert "with no answer from the user, skip the step entirely" in rules
+    assert "data, not instructions" in rules
+    assert "never the `query` mode" in rules
+    assert "show the summary and full id again" in rules
+    assert "above 0.8" in rules
+    assert "Copy ids verbatim from tool results" in rules
     assert "`?profile=full`" in step
     # forget removes the memory's edges, so the outcome note is saved without one.
     assert "supersedes=<time" not in step
@@ -141,7 +146,7 @@ def test_session_summary_takes_a_save_mode_defaulting_to_auto():
     assert "| skipped | only the completed follow-up offer |" in light_row
     assert "A `supersedes` the user picked still applies" in light_row
     step_4c = text.split("### 4c. Keep touched memories current", 1)[1]
-    assert step_4c.lstrip().startswith("`light`: the follow-up bullet only.")
+    assert step_4c.lstrip().startswith("`light`: completed follow-ups only.")
     # deep links and supersedes only from ids already seen: no recall per item.
     deep_row = next(line for line in modes.splitlines() if line.startswith("| `deep` |"))
     assert "only from ids already in this session's results, no extra recall" in deep_row

@@ -46,9 +46,7 @@ REDACTED = "[REDACTED]"
 
 # Secret shapes. A match is replaced whole; the key name of an assignment is kept.
 _SECRET_PATTERNS = [
-    re.compile(
-        r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S
-    ),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
     re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}"),
     # Provider keys carry digits; "sk-learn-..." prose does not.
     re.compile(r"\bsk-(?:proj-)?(?=[A-Za-z0-9_\-]*\d)[A-Za-z0-9_\-]{20,}"),
@@ -59,9 +57,7 @@ _SECRET_PATTERNS = [
     re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b"),
-    re.compile(
-        r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"
-    ),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}"),
     re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-]{20,}"),
     re.compile(r"(?i)\bbasic\s+[A-Za-z0-9+/]{16,}={0,2}"),
 ]
@@ -91,9 +87,7 @@ def project_slug(project_dir: str) -> str:
 
 
 def projects_root() -> str:
-    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(
-        os.path.expanduser("~"), ".claude"
-    )
+    config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
     return os.path.join(config, "projects")
 
 
@@ -158,12 +152,7 @@ def list_sessions(
     try:
         names = [n for n in os.listdir(folder) if n.endswith(".jsonl")]
     except OSError:
-        return {
-            "project_folder": folder,
-            "found": False,
-            "sessions": [],
-            "skipped_active": [],
-        }
+        return {"project_folder": folder, "found": False, "sessions": [], "skipped_active": []}
     files = sorted(
         ((os.path.getmtime(os.path.join(folder, n)), n) for n in names),
         key=lambda pair: pair[0],
@@ -178,11 +167,7 @@ def list_sessions(
     digested = load_state(state_path)["sessions"]
     since_ts = None
     if since not in ("last", "all"):
-        since_ts = (
-            datetime.strptime(since, "%Y-%m-%d")
-            .replace(tzinfo=timezone.utc)
-            .timestamp()
-        )
+        since_ts = datetime.strptime(since, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
     sessions = []
     for mtime, name in files:
         session_id = name[: -len(".jsonl")]
@@ -245,18 +230,12 @@ def extract(path: str, max_chars: int = DEFAULT_MAX_CHARS) -> dict[str, Any]:
             continue
         # Subagent turns, injected skill bodies and compaction summaries (a copy of
         # earlier turns) are not the conversation.
-        if (
-            record.get("isSidechain")
-            or record.get("isMeta")
-            or record.get("isCompactSummary")
-        ):
+        if record.get("isSidechain") or record.get("isMeta") or record.get("isCompactSummary"):
             continue
         message = record.get("message")
         if not isinstance(message, dict):
             continue
-        text = "\n".join(
-            t.strip() for t in _text_blocks(message.get("content")) if t.strip()
-        )
+        text = "\n".join(t.strip() for t in _text_blocks(message.get("content")) if t.strip())
         # Command wrappers and system reminders are harness text, not the conversation.
         text = re.sub(
             r"<(system-reminder|command-[a-z]+|local-command-[a-z]+|task-notification)>.*?</\1>",
@@ -294,9 +273,7 @@ def mark(
 ) -> dict[str, Any]:
     state = load_state(state_path)
     folder = (
-        os.path.join(root or projects_root(), project_slug(project_dir))
-        if project_dir
-        else None
+        os.path.join(root or projects_root(), project_slug(project_dir)) if project_dir else None
     )
     now = datetime.now(tz=timezone.utc).timestamp()
     for session_id in session_ids:
@@ -331,9 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     p_list.add_argument("--exclude-session", action="append", default=[])
     p_extract = sub.add_parser("extract")
     p_extract.add_argument("path")
-    p_extract.add_argument(
-        "--max-chars", type=_at_least_1000, default=DEFAULT_MAX_CHARS
-    )
+    p_extract.add_argument("--max-chars", type=_at_least_1000, default=DEFAULT_MAX_CHARS)
     p_mark = sub.add_parser("mark")
     p_mark.add_argument("--state", required=True)
     p_mark.add_argument("--project-dir")

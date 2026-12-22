@@ -27,12 +27,18 @@ def _flat(relative: str) -> str:
     return " ".join((REPO_ROOT / relative).read_text(encoding="utf-8").split())
 
 
+def _with_older_servers(relative: str) -> str:
+    """The Claude skill keeps the older servers' calls in a file of its own (#3294)."""
+    older = (REPO_ROOT / relative).with_name("older-servers.md")
+    return _flat(relative) + (" " + _flat(str(older)) if older.is_file() else "")
+
+
 @pytest.mark.parametrize("relative", SKILLS)
 def test_skill_asks_for_the_index_when_bootstrap_lists_format(relative):
-    text = _flat(relative)
-    assert INDEX_CALL in text
+    assert INDEX_CALL in _flat(relative)
+    text = _with_older_servers(relative)
     assert PLAIN_CALL in text  # older servers and the one retry
-    assert "parameters include `format`" in text
+    assert "parameters include `format`" in text or "parameters do not include `format`" in text
     assert "never a third time" in text or "never try a third time" in text
 
 

@@ -452,7 +452,9 @@ Derive it from B1 — never invent it, never ask the user to:
   `https://<host>/mcp/w/<workspace-id>`.
 - Drop the query, except that `guardrails=off` may stay and `context=<context-id>` **must** stay
   when the MCP URL carries it and it is the A2 context: the SessionStart hook then names the
-  default context to the model, so no `list_contexts` call is made. A `guardrails=<context-id>`
+  default context to the model, so no `list_contexts` call is made. When the user works in
+  several contexts, a repository can name its own in `.claude/kagura-memory.json`
+  (`{"context": "<context-id>"}`); offer it, and write the file only when they agree. A `guardrails=<context-id>`
   left in `server_url` makes the hook print a warning at every session start.
 
 Write the derived endpoint to `<values dir>/server_url` and the context id to

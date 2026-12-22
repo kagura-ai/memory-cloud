@@ -8,13 +8,13 @@ Save the following to memory: $ARGUMENTS
 
 ## Steps
 
-**Load the tools once.** When this client lists the kagura-memory tools as deferred (a `ToolSearch` tool is present), load every tool this skill may call in one call before step 1:
+**Load the tools once.** When this client lists the kagura-memory tools as deferred, load every tool this skill may call in one call before step 1:
 `ToolSearch(query="select:mcp__kagura-memory__remember,mcp__kagura-memory__remember_batch,mcp__kagura-memory__recall,mcp__kagura-memory__update_memory")`
-— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list only when step 1 has no default context to skip to. `mcp__kagura-memory__` is the prefix the client gives the tools of the server entry named `kagura-memory`; when your deferred tool list shows another prefix for these tools, use that one. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
+— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list only when there is no default or project context to skip to. `mcp__kagura-memory__` is the client's prefix for the server entry named `kagura-memory`; use the one your deferred tool list shows. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
 
 ### 1. Resolve the target context
 
-**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the session-start line from the kagura-memory plugin hook begins "Kagura Memory: default context" (either way the MCP URL carries `?context=<context-id>`, or the credential carries a default) — skip this step: call `remember` / `remember_batch` without `context_id`. The response's `context_id` / `context_name` confirm which context it is; switch with `list_contexts(name_contains="...")` only when the user asks for another one.
+**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the plugin hook's session-start line begins "Kagura Memory: default context" — skip `list_contexts()` and the rest of this step, and call the tools without `context_id`. When the hook's line begins "Kagura Memory: project context" instead, skip them too and pass the id it names as `context_id` in every call. The reply's `context_id` / `context_name` confirm the context; switch only when the user asks for another one.
 
 Otherwise:
 
@@ -22,9 +22,9 @@ Otherwise:
 list_contexts()
 ```
 
-`list_contexts()` returns a slim name→id directory (`id`, `name`, `is_private`, `is_locked`, `last_used_at` — no summaries), most recently used first, 100 per page (when `has_more` is true, pass `next_cursor` as `cursor`). If you already know the context name, narrow it with `list_contexts(name_contains="...")`; if you already resolved the id earlier in this session, reuse it instead of listing again.
+`list_contexts()` returns a name→id directory, most recently used first (`has_more`: pass `next_cursor` as `cursor`). Narrow it with `name_contains="..."` when you know the name; reuse an id already resolved in this session. Pick the context whose name best matches the current project. When names alone don't settle it, call `get_context_info(context_id=...)` for the candidate only; if still unclear, ask the user.
 
-If only one context exists, use it. If multiple, pick the one whose name best matches the current project; a conversation about the user's own life goes to the context the user names or a private one (`is_private`), not a shared project context. When names alone don't settle it, call `get_context_info(context_id=...)` for the candidate only — do not load details for every context. If still unclear, ask the user.
+A conversation about the user's own life goes to the context the user names or a private one (`is_private`), not a shared project context.
 
 ### 2. Parse the input
 

@@ -143,17 +143,13 @@ class OutOfTime(Exception):
 # ---------------------------------------------------------------------------
 
 
-def handle(
-    core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float
-) -> None:
+def handle(core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float) -> None:
     """One turn-hook event; never raises, never prints on stdout."""
     try:
         name = event.get("hook_event_name")
         client = getattr(adapter, "client", None)
         if name == "SessionStart" and client in ("claude", "codex"):
-            budget = (
-                CLAUDE_START_BUDGET_S if client == "claude" else CODEX_START_BUDGET_S
-            )
+            budget = CLAUDE_START_BUDGET_S if client == "claude" else CODEX_START_BUDGET_S
             _session_start(core, adapter, event, env, started + budget)
         elif client == "claude" and name == "Stop":
             _claude_stop(core, adapter, event, env, started)
@@ -224,9 +220,7 @@ class TurnState:
         return os.path.join(self.dir, name)
 
     def read(self, name: str) -> dict[str, Any] | None:
-        flags = (
-            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        )
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         try:
             fd = os.open(self.path(name), flags)
         except OSError:
@@ -262,11 +256,7 @@ class TurnState:
         """Entries starting with ``prefix``, oldest first (by mtime); never a temp file
         another hook is writing (``<name>.tmp-<pid>``)."""
         try:
-            found = [
-                n
-                for n in os.listdir(self.dir)
-                if n.startswith(prefix) and TEMP_MARK not in n
-            ]
+            found = [n for n in os.listdir(self.dir) if n.startswith(prefix) and TEMP_MARK not in n]
         except OSError:
             return []
         aged = []
@@ -445,9 +435,7 @@ def scrub_other_sessions(core: Any, state: TurnState, deadline: float) -> None:
             os.close(fd)
 
 
-def _open_state(
-    core: Any, adapter: Any, env: Any, session_id: str
-) -> tuple[Any, TurnState] | None:
+def _open_state(core: Any, adapter: Any, env: Any, session_id: str) -> tuple[Any, TurnState] | None:
     config = adapter.resolve(env).config
     if config is None:
         return None
@@ -579,13 +567,7 @@ def sends(decision: dict[str, Any] | None) -> bool:
 def stop_sending(state: TurnState, reason: str) -> None:
     """Rule 4: nothing more this session (the decision file says so)."""
     state.write(
-        "decision",
-        {
-            "context_id": state.context_id,
-            "send": False,
-            "type": None,
-            "stopped": reason,
-        },
+        "decision", {"context_id": state.context_id, "send": False, "type": None, "stopped": reason}
     )
     state.clear_kept()
 
@@ -672,17 +654,11 @@ def reply_outcome(payload: dict[str, Any]) -> str:
         return "sent"
     if server_failure(payload):
         return "unknown"
-    if (
-        payload.get("error") == "conflict"
-        and payload.get("reason") == "store_turns_off"
-    ):
+    if payload.get("error") == "conflict" and payload.get("reason") == "store_turns_off":
         return "stop"
     if "store_turns_paused" in payload:
         return "stop"
-    if (
-        payload.get("error") == "quota_exceeded"
-        and payload.get("quota_type") in STOP_QUOTA_TYPES
-    ):
+    if payload.get("error") == "quota_exceeded" and payload.get("quota_type") in STOP_QUOTA_TYPES:
         return "stop"
     return "drop"
 
@@ -728,11 +704,7 @@ def deliver(
         return "drop"
     digest = hashlib.sha256(utf8(content)).hexdigest()
     last = state.read("last")
-    if (
-        last is not None
-        and last.get("external_id") == external_id
-        and last.get("sha256") == digest
-    ):
+    if last is not None and last.get("external_id") == external_id and last.get("sha256") == digest:
         return "sent"
     remaining = deadline - time.monotonic()
     if remaining < MIN_CALL_S:
@@ -767,9 +739,7 @@ def deliver(
         return outcome
     if outcome == "stop":
         core._debug("turns stopped for the session")
-        stop_sending(
-            state, str(payload.get("reason") or payload.get("error") or "refused")
-        )
+        stop_sending(state, str(payload.get("reason") or payload.get("error") or "refused"))
         return outcome
     if outcome == "drop":
         core._debug("turns refused")
@@ -782,9 +752,7 @@ def deliver(
 # ---------------------------------------------------------------------------
 
 
-def _claude_stop(
-    core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float
-) -> None:
+def _claude_stop(core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float) -> None:
     session_id = valid_id(event.get("session_id"))
     transcript = event.get("transcript_path")
     if (
@@ -825,9 +793,7 @@ def _claude_stop(
             return
         if current is None:
             if prompt_id is not None:
-                state.add_pending(
-                    prompt_id
-                )  # not in the transcript yet; bounded retries
+                state.add_pending(prompt_id)  # not in the transcript yet; bounded retries
             return  # without a prompt id: no turn with a reply to pair (old Claude Code)
         # Without a prompt id (Claude Code before it had one) the final message
         # can only be paired with the last prompt when that prompt already has a
@@ -861,17 +827,7 @@ def _claude_stop(
                 state.add_pending(key)  # counted: a key that never resolves is given up
                 continue
             outcome = _claude_send(
-                core,
-                adapter,
-                env,
-                config,
-                state,
-                decision,
-                session_id,
-                turn,
-                None,
-                deadline,
-                key,
+                core, adapter, env, config, state, decision, session_id, turn, None, deadline, key
             )
             if outcome == "stop":
                 return
@@ -1023,11 +979,7 @@ def assistant_text(record: dict[str, Any]) -> str | None:
     if record.get("type") != "assistant":
         return None
     message = record.get("message")
-    if (
-        _skipped(record)
-        or record.get("isApiErrorMessage") is True
-        or not isinstance(message, dict)
-    ):
+    if _skipped(record) or record.get("isApiErrorMessage") is True or not isinstance(message, dict):
         return None
     if message.get("model") == "<synthetic>":
         return None
@@ -1039,9 +991,7 @@ def assistant_text(record: dict[str, Any]) -> str | None:
     texts = [
         b["text"].strip()
         for b in content
-        if isinstance(b, dict)
-        and b.get("type") == "text"
-        and isinstance(b.get("text"), str)
+        if isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)
     ]
     text = "\n\n".join(t for t in texts if t)
     return text or None
@@ -1060,12 +1010,7 @@ class Turn:
     __slots__ = ("key", "index", "user_text", "parts", "is_last")
 
     def __init__(
-        self,
-        key: str,
-        index: int | None,
-        user_text: str,
-        parts: list[str],
-        is_last: bool,
+        self, key: str, index: int | None, user_text: str, parts: list[str], is_last: bool
     ) -> None:
         self.key = key
         self.index = index
@@ -1114,9 +1059,7 @@ def _open_transcript(path: str) -> Any:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or (
-            os.name == "posix" and st.st_uid != os.getuid()
-        ):
+        if not stat.S_ISREG(st.st_mode) or (os.name == "posix" and st.st_uid != os.getuid()):
             os.close(fd)
             return None
         return os.fdopen(fd, "rb")
@@ -1221,9 +1164,7 @@ def _codex_ids(event: dict[str, Any]) -> tuple[str, str] | None:
     return session_id, turn_id
 
 
-def _codex_prompt(
-    core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float
-) -> None:
+def _codex_prompt(core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float) -> None:
     """Keep the prompt for its turn - local work only, and only while this session sends."""
     ids = _codex_ids(event)
     prompt = event.get("prompt")
@@ -1260,9 +1201,7 @@ def _codex_prompt(
         if kept is not None and kept.get("turn_id") == turn_id:
             prompts = kept.get("prompts")
             prompts = (
-                [p for p in prompts if isinstance(p, str)]
-                if isinstance(prompts, list)
-                else []
+                [p for p in prompts if isinstance(p, str)] if isinstance(prompts, list) else []
             )
         else:
             kept, prompts = None, []
@@ -1297,9 +1236,7 @@ def _prune_codex_turns(state: TurnState, keep: str) -> None:
         state.remove(entry)
 
 
-def _codex_stop(
-    core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float
-) -> None:
+def _codex_stop(core: Any, adapter: Any, event: dict[str, Any], env: Any, started: float) -> None:
     """Send the kept prompt with the turn's replies; earlier unanswered turns after it."""
     ids = _codex_ids(event)
     if ids is None:
@@ -1331,11 +1268,7 @@ def _codex_stop(
         # Deliberate when nothing was kept: UserPromptSubmit keeps a prompt only
         # while the session sends (no decision then, no prompt now), and a turn
         # given up or pruned is not sent again. A null reply sends nothing yet.
-        if (
-            kept is not None
-            and kept.get("turn_id") == turn_id
-            and isinstance(reply, str)
-        ):
+        if kept is not None and kept.get("turn_id") == turn_id and isinstance(reply, str):
             if (
                 _codex_send(
                     core,
@@ -1408,9 +1341,7 @@ def _codex_send(
     turn_id = valid_id(kept.get("turn_id"))
     prompts = kept.get("prompts")
     stored = kept.get("replies")
-    replies = (
-        [r for r in stored if isinstance(r, str)] if isinstance(stored, list) else []
-    )
+    replies = [r for r in stored if isinstance(r, str)] if isinstance(stored, list) else []
     if isinstance(reply, str) and reply.strip():
         reply = clean_text(reply).strip()
         if not replies or _normalized(replies[-1]) != _normalized(reply):
@@ -1422,15 +1353,12 @@ def _codex_send(
     first = _number(kept.get("first"))
     attempts = _number(kept.get("attempts")) or 0
     if kept.get("status") == "pending" and (
-        attempts >= MAX_ATTEMPTS
-        or (first is not None and time.time() - first > STALE_S)
+        attempts >= MAX_ATTEMPTS or (first is not None and time.time() - first > STALE_S)
     ):
         state.remove(name)
         core._debug("turns gave up a turn")
         return "skip"  # deliberate: MAX_ATTEMPTS sends or STALE_S without an answer
-    user_text = "\n\n".join(
-        p.strip() for p in prompts if isinstance(p, str) and p.strip()
-    )
+    user_text = "\n\n".join(p.strip() for p in prompts if isinstance(p, str) and p.strip())
     outcome = deliver(
         core,
         adapter,

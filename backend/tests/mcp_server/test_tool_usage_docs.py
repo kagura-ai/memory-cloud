@@ -25,7 +25,7 @@ SUPERSEDE_WORKFLOW_DOCS = [
     "plugins/kagura-memory-claude/skills/guide/SKILL.md",
     "plugins/kagura-memory-claude/skills/recall/SKILL.md",
     "plugins/kagura-memory-claude/skills/maintain/SKILL.md",
-    "plugins/kagura-memory-claude/skills/session-summary/SKILL.md",
+    "plugins/kagura-memory-claude/skills/session-summary/after-save.md",
     "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
 ]
 

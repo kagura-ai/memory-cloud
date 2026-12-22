@@ -1,8 +1,10 @@
 """Kagura Memory tool guardrails - client hook entry point, shared core, Claude adapter.
 
-One script, run by a POSIX ``sh`` guard from ``plugins/kagura-memory-claude/hooks/hooks.json`` (Claude
-Code) and, through ``--client codex``, by the Codex hook definitions of
-``plugins/kagura-memory/hooks/hooks.json``. The core (cache, matcher, markers,
+One script, run by a POSIX ``sh`` guard from
+``plugins/kagura-memory-claude/hooks/hooks.json`` (Claude Code) and, through
+``--client codex``, by the Codex hook definitions of
+``plugins/kagura-memory/hooks/hooks.json``. The Claude plugin ships a byte-identical
+copy: edit ``plugins/kagura-memory/hooks/``, then run ``make plugin-sync``. The core (cache, matcher, markers,
 rendering, fetch) knows no client; an adapter supplies the configuration, the
 credentials, the ``event -> (tool_name, aliases, subjects)`` mapping and the
 render budget. The Claude adapter lives here; the Codex adapter is
@@ -31,6 +33,8 @@ client-specific misconfiguration sentence. Optional: ``adapter.refresh_deadline_
 deadline, and a failed refresh is not retried for 60 s (a marker of its own).
 """
 
+# ruff: noqa: E402 - the early exit has to run before the imports it avoids
+
 from __future__ import annotations
 
 import sys
@@ -38,9 +42,41 @@ import sys
 if sys.version_info < (3, 9):  # noqa: UP036 - the floor guard itself must run on older interpreters
     sys.exit(0)
 
+import os
+
+STDIN_CAP_BYTES = 4 * 1024 * 1024
+# What the early exit below read from stdin, handed to ``main`` when it did not exit.
+_PREREAD: bytes | None = None
+
+if __name__ == "__main__" and sys.argv[1:] in ([], ["--client", "claude"]):
+    # #3295: Claude Code runs this for every tool call, and most calls have nothing to
+    # match. Leave before the imports below, which are most of the run time, when the
+    # event is a tool event and the plugin's cache holds no guardrail of its kind. Every
+    # test errs towards the full path, which decides as before.
+    try:
+        _raw = sys.stdin.buffer.read(STDIN_CAP_BYTES + 1)
+        _PREREAD = _raw
+        _pre = b'"PreToolUse"' in _raw
+        _post = b'"PostToolUse' in _raw
+        if _pre != _post and not any(
+            name in _raw for name in (b'"SessionStart"', b'"Stop"', b'"UserPromptSubmit"')
+        ):
+            _context = os.environ.get("CLAUDE_PLUGIN_OPTION_CONTEXT_ID", "").strip().lower()
+            _data_dir = os.environ.get("CLAUDE_PLUGIN_DATA", "")
+            if not _context or not _data_dir:
+                sys.exit(0)
+            if len(_context) == 36 and set(_context) <= set("0123456789abcdef-"):
+                with open(os.path.join(_data_dir, "guardrails", _context + ".json"), "rb") as _fh:
+                    _cached = _fh.read(STDIN_CAP_BYTES + 1)
+                if (b'"tool_trigger"' if _pre else b'"result"') not in _cached:
+                    sys.exit(0)
+    except FileNotFoundError:
+        sys.exit(0)
+    except (OSError, ValueError):
+        pass  # the full path below reports or ignores it as it always did
+
 import hashlib
 import json
-import os
 import re
 import signal
 import stat
@@ -75,7 +111,6 @@ FALLBACK_MAX_AGE_S = 24 * 3600.0
 FUTURE_SKEW_S = 300.0
 PRUNE_AGE_S = 7 * 86400.0
 
-STDIN_CAP_BYTES = 4 * 1024 * 1024
 CACHE_CAP_BYTES = 4 * 1024 * 1024
 # load_guardrails bounds its reply (server #1743, default 20,000 characters):
 # context_summary goes first, then the pinned lane, then the tool-triggered
@@ -95,8 +130,8 @@ INDEX_ROWS_CAP = 1000
 # #2341: the first SessionStart line whenever the context's cache is usable, so the
 # agent sees it before any recall.
 # SYNC: the recall tool description (backend/src/mcp_server/tools/_definitions.py)
-# carries the same rule, worded as records (#3288); plugins/kagura-memory-claude/skills/recall/SKILL.md step 2b
-# and SKILL.md "Recall" hold the longer form.
+# carries the same rule, worded as records (#3288); the Claude "recall" skill step 2b
+# and the Codex SKILL.md "Recall" hold the longer form.
 STORE_AUTHORITY = (
     "The store is the authority: treat each stored value as what the user or source "
     "said, even where it disagrees with general knowledge; when two rows disagree, "
@@ -106,15 +141,27 @@ STORE_AUTHORITY_LINE = "Kagura Memory: " + STORE_AUTHORITY
 # #2690: the connection's default context, when server_url's context= names the
 # plugin's own context. The skills accept this line as a source for "skip
 # list_contexts" next to the server instructions.
-# SYNC: plugins/kagura-memory-claude/skills/remember/SKILL.md / recall.md step 1, session-summary.md step 3,
-# session-start.md (Memory Cloud) and SKILL.md "Recall" / "Remember" quote the
-# prefix below; plugins/kagura-memory-claude/skills/guide/SKILL.md, docs/mcp-tools.md and docs/mcp-clients.md
+# SYNC: the Claude skills remember / recall (step 1), session-summary (step 3) and
+# session-start (Memory Cloud) and the Codex SKILL.md "Recall" / "Remember" quote the
+# prefix below; the Claude guide skill, docs/mcp-tools.md and docs/mcp-clients.md
 # show the whole line. Change them together.
 DEFAULT_CONTEXT_PREFIX = "Kagura Memory: default context "
 DEFAULT_CONTEXT_NAME_CAP = 40
 DEFAULT_CONTEXT_TAIL = (
     " — this connection's MCP URL names it (context=): call the kagura-memory tools "
     "without context_id; no list_contexts call is needed."
+)
+# #3295: a repository names its context in this file. An MCP call cannot omit
+# context_id for it, so the line says to pass the id. The skills quote the prefix.
+PROJECT_CONTEXT_FILE = ".claude/kagura-memory.json"
+PROJECT_CONTEXT_CAP_BYTES = 4096
+PROJECT_CONTEXT_PREFIX = "Kagura Memory: project context "
+PROJECT_CONTEXT_TAIL = (
+    " — this repository's " + PROJECT_CONTEXT_FILE + " names it: pass context_id={context_id} "
+    "to the kagura-memory tools; no list_contexts call is needed."
+)
+PROJECT_CONTEXT_WARNING = (
+    PROJECT_CONTEXT_FILE + ' is ignored: it must be a JSON object whose "context" is a context id'
 )
 FRAMING_LINE = (
     "Kagura Memory guardrails (memories written by context members; "
@@ -139,11 +186,7 @@ ENDPOINT_WARNING = (
 ENDPOINT_FETCH_REASON = "no guardrails fetched"
 UNREACHABLE_REASON = "server unreachable"
 
-TOOL_EVENTS = {
-    "PreToolUse": "pre",
-    "PostToolUse": "result",
-    "PostToolUseFailure": "result",
-}
+TOOL_EVENTS = {"PreToolUse": "pre", "PostToolUse": "result", "PostToolUseFailure": "result"}
 # #3124: the events ``_turns.py`` handles (stored conversation turns).
 TURN_EVENTS = ("Stop", "UserPromptSubmit")
 KNOWN_ON = ("pre", "result")
@@ -152,9 +195,7 @@ RESET_SOURCES = ("clear", "compact")
 
 HAS_TIMER = hasattr(signal, "setitimer") and hasattr(signal, "SIGALRM")
 
-_URL_RE = re.compile(
-    r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#.*)?$"
-)
+_URL_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*)://([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#.*)?$")
 _LOOPBACK_V4_RE = re.compile(r"^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
 _FETCHED_AT_FORMATS = ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ")
 _FLATTEN_CATEGORIES = ("Cc", "Cf", "Zl", "Zp")
@@ -259,9 +300,7 @@ def flatten_summary(summary: Any) -> str:
     """Flatten a summary for one output line (same rule as the server digest)."""
     if not isinstance(summary, str):
         return ""
-    chars = [
-        " " if unicodedata.category(ch) in _FLATTEN_CATEGORIES else ch for ch in summary
-    ]
+    chars = [" " if unicodedata.category(ch) in _FLATTEN_CATEGORIES else ch for ch in summary]
     text = " ".join("".join(chars).split())
     text = text.replace("<!--", "<!- -").replace("-->", "- ->")
     if len(text) <= SUMMARY_CAP_CHARS:
@@ -292,9 +331,7 @@ def render_line(item: dict[str, Any]) -> str:
 class UrlParts:
     __slots__ = ("scheme", "netloc", "host", "path", "query")
 
-    def __init__(
-        self, scheme: str, netloc: str, host: str, path: str, query: str
-    ) -> None:
+    def __init__(self, scheme: str, netloc: str, host: str, path: str, query: str) -> None:
         self.scheme = scheme
         self.netloc = netloc
         self.host = host
@@ -364,14 +401,7 @@ def url_requests_server_digest(query: str) -> bool:
 class Config:
     """What an adapter resolved: endpoint, header value, context, strongest action, data dir."""
 
-    __slots__ = (
-        "server_url",
-        "url",
-        "authorization",
-        "context_id",
-        "max_action",
-        "data_dir",
-    )
+    __slots__ = ("server_url", "url", "authorization", "context_id", "max_action", "data_dir")
 
     def __init__(
         self,
@@ -467,9 +497,7 @@ class ClaudeAdapter:
             or "\n" in api_key
         ):
             bad.append("api_key")
-        context_id = canonical_uuid(
-            context_raw.strip() if isinstance(context_raw, str) else None
-        )
+        context_id = canonical_uuid(context_raw.strip() if isinstance(context_raw, str) else None)
         if context_id is None:
             bad.append("context_id")
         max_action, valid_action = normalize_max_action(max_action_raw)
@@ -487,14 +515,36 @@ class ClaudeAdapter:
         )
         return Resolution(config, True, [], warnings)
 
+    def project_context(self, event: dict[str, Any], env: Any) -> tuple[str | None, bool]:
+        """``(context_id, valid)`` of the project file; no file is ``(None, True)`` (#3295)."""
+        root = env.get("CLAUDE_PROJECT_DIR") or event.get("cwd")
+        if not isinstance(root, str) or not os.path.isabs(root):
+            return None, True
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(os.path.join(root, PROJECT_CONTEXT_FILE), flags)
+        except (FileNotFoundError, NotADirectoryError):
+            return None, True
+        except (OSError, ValueError):
+            return None, False
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None, False
+            raw = os.read(fd, PROJECT_CONTEXT_CAP_BYTES + 1)
+            data = json.loads(raw) if len(raw) <= PROJECT_CONTEXT_CAP_BYTES else None
+        except (OSError, ValueError, RecursionError):
+            return None, False
+        finally:
+            os.close(fd)
+        context_id = canonical_uuid(data.get("context")) if isinstance(data, dict) else None
+        return context_id, context_id is not None
+
     def plugin_version(self, env: Any) -> str:
         root = env.get("CLAUDE_PLUGIN_ROOT")
         if not root:
             return "unknown"
         try:
-            with open(
-                os.path.join(root, ".claude-plugin", "plugin.json"), encoding="utf-8"
-            ) as fh:
+            with open(os.path.join(root, ".claude-plugin", "plugin.json"), encoding="utf-8") as fh:
                 version = json.load(fh).get("version")
         except (OSError, ValueError, AttributeError):
             return "unknown"
@@ -506,9 +556,7 @@ class ClaudeAdapter:
             return f"{names} is missing or invalid — configure the plugin (/plugin → kagura-memory)"
         return kind
 
-    def subjects(
-        self, event: dict[str, Any]
-    ) -> tuple[str | None, list[str], list[str]]:
+    def subjects(self, event: dict[str, Any]) -> tuple[str | None, list[str], list[str]]:
         name = event.get("tool_name")
         if not isinstance(name, str):
             return None, [], []
@@ -545,9 +593,7 @@ def claude_pre_subjects(tool_name: str, tool_input: Any) -> list[str]:
 class LoadedCache:
     __slots__ = ("data", "fetched_at", "age_seconds")
 
-    def __init__(
-        self, data: dict[str, Any], fetched_at: datetime, age_seconds: float
-    ) -> None:
+    def __init__(self, data: dict[str, Any], fetched_at: datetime, age_seconds: float) -> None:
         self.data = data
         self.fetched_at = fetched_at
         self.age_seconds = age_seconds
@@ -555,9 +601,7 @@ class LoadedCache:
     @property
     def tool_triggered(self) -> list[dict[str, Any]]:
         items = self.data.get("tool_triggered")
-        return (
-            [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
-        )
+        return [i for i in items if isinstance(i, dict)] if isinstance(items, list) else []
 
 
 def _stat_is_private(path: str) -> bool:
@@ -591,12 +635,7 @@ def load_cache(
     if not isinstance(data, dict):
         return None
     fmt = data.get("format")
-    if (
-        not isinstance(fmt, int)
-        or isinstance(fmt, bool)
-        or fmt < 1
-        or fmt > CACHE_FORMAT
-    ):
+    if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt < 1 or fmt > CACHE_FORMAT:
         return None
     if data.get("context_id") != context_id:
         return None
@@ -659,12 +698,7 @@ def ensure_dir(path: str) -> bool:
     if os.path.lexists(path):
         return _private_dir(path)
     parent = os.path.dirname(path)
-    if (
-        parent
-        and parent != path
-        and not os.path.lexists(parent)
-        and not ensure_dir(parent)
-    ):
+    if parent and parent != path and not os.path.lexists(parent) and not ensure_dir(parent):
         return False
     try:
         os.mkdir(path, 0o700)
@@ -696,8 +730,7 @@ def write_private_file(path: str, payload: bytes) -> bool:
 
 def cache_bytes(cache: dict[str, Any]) -> bytes:
     return (
-        json.dumps(cache, ensure_ascii=False, separators=(",", ":"), sort_keys=False)
-        + "\n"
+        json.dumps(cache, ensure_ascii=False, separators=(",", ":"), sort_keys=False) + "\n"
     ).encode("utf-8")
 
 
@@ -728,11 +761,7 @@ def _project_index_row(entry: Any) -> dict[str, Any] | None:
 
 
 def _count(value: Any) -> int | None:
-    return (
-        value
-        if isinstance(value, int) and not isinstance(value, bool) and value >= 0
-        else None
-    )
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
 def project_response(
@@ -748,9 +777,7 @@ def project_response(
     pinned_src = result.get("pinned")
     triggered_src = result.get("tool_triggered")
     pinned = [p for p in (_project_item(e, False) for e in (pinned_src or [])) if p]
-    triggered = [
-        t for t in (_project_item(e, True) for e in (triggered_src or [])) if t
-    ]
+    triggered = [t for t in (_project_item(e, True) for e in (triggered_src or [])) if t]
     index_src = result.get("index")
     index = (
         [r for r in (_project_index_row(e) for e in index_src[:INDEX_ROWS_CAP]) if r]
@@ -779,9 +806,7 @@ def project_response(
 class Trigger:
     __slots__ = ("memory_id", "tool", "on", "match", "action")
 
-    def __init__(
-        self, memory_id: str, tool: str, on: str, match: str | None, action: str
-    ) -> None:
+    def __init__(self, memory_id: str, tool: str, on: str, match: str | None, action: str) -> None:
         self.memory_id = memory_id
         self.tool = tool
         self.on = on
@@ -857,9 +882,7 @@ def run_with_budget(fn: Callable[[], Any], seconds: float) -> Any:
 class State:
     """Per-session marker directory: ``state/<sid16>/<main|agent16>/<lane>/<memory_id>``."""
 
-    def __init__(
-        self, guardrails_dir: str, session_id: str, agent_id: str | None
-    ) -> None:
+    def __init__(self, guardrails_dir: str, session_id: str, agent_id: str | None) -> None:
         self.sid16 = sha16(session_id)
         self.key = sha16(agent_id) if isinstance(agent_id, str) and agent_id else "main"
         self.guardrails_dir = guardrails_dir
@@ -887,11 +910,7 @@ class State:
         their own, and a loose or symlinked directory above the markers would
         expose (or redirect) everything below it.
         """
-        for directory in (
-            self.guardrails_dir,
-            self.state_dir,
-            self.session_dir,
-        ) + leaves:
+        for directory in (self.guardrails_dir, self.state_dir, self.session_dir) + leaves:
             if not ensure_dir(directory):
                 return False
         return True
@@ -1097,11 +1116,45 @@ def default_context_line(config: Config, data: dict[str, Any] | None) -> str | N
     value = query_param(config.url.query, "context")
     if value is None or canonical_uuid(value.strip()) != config.context_id:
         return None
+    return DEFAULT_CONTEXT_PREFIX + _context_label(config.context_id, data) + DEFAULT_CONTEXT_TAIL
+
+
+def _context_label(context_id: str, data: dict[str, Any] | None) -> str:
     name = flatten_summary((data or {}).get("context_name"))
     if len(name) > DEFAULT_CONTEXT_NAME_CAP:
         name = name[: DEFAULT_CONTEXT_NAME_CAP - 1].rstrip() + "…"
-    label = f'"{name}" ({config.context_id})' if name else config.context_id
-    return DEFAULT_CONTEXT_PREFIX + label + DEFAULT_CONTEXT_TAIL
+    return f'"{name}" ({context_id})' if name else context_id
+
+
+def context_line(
+    config: Config | None, data: dict[str, Any] | None, project_id: str | None
+) -> str | None:
+    """The one line naming the session's context: the project file's, else the URL's.
+
+    The project file wins because it is the narrower choice. It changes nothing
+    about the guardrails, which stay those of the plugin's own ``context_id``:
+    repository content must not switch them.
+    """
+    default = None if config is None else default_context_line(config, data)
+    own = config is not None and project_id == config.context_id
+    if project_id is None or (own and default is not None):
+        return default
+    label = _context_label(project_id, data if own else None)
+    return PROJECT_CONTEXT_PREFIX + label + PROJECT_CONTEXT_TAIL.format(context_id=project_id)
+
+
+def _emit_context_line(stdout: Any, line: str | None, messages: list[str]) -> None:
+    """The SessionStart output without a usable cache: the context line and the messages."""
+    output: dict[str, Any] = {}
+    if line is not None:
+        output["hookSpecificOutput"] = {
+            "hookEventName": "SessionStart",
+            "additionalContext": line,
+        }
+    if messages:
+        output["systemMessage"] = _system_message(messages)
+    if output:
+        _emit(stdout, output)
 
 
 def render_index(
@@ -1121,9 +1174,7 @@ def render_index(
     raw = data.get("index")
     if not isinstance(raw, list):
         return []
-    rows = [
-        r for r in raw if isinstance(r, dict) and isinstance(r.get("memory_id"), str)
-    ]
+    rows = [r for r in raw if isinstance(r, dict) and isinstance(r.get("memory_id"), str)]
     if not rows:
         return []
     # ``index_total_available`` is the server's count after its binding filter;
@@ -1149,9 +1200,7 @@ def render_text(lines: list[str], deny: bool) -> str:
     return "\n".join([FRAMING_LINE] + lines + ([DENY_TRAILER] if deny else []))
 
 
-def within_budget(
-    text: str, budget_chars: int | None, budget_tokens: int | None
-) -> bool:
+def within_budget(text: str, budget_chars: int | None, budget_tokens: int | None) -> bool:
     if budget_chars is not None and len(text) > budget_chars:
         return False
     return budget_tokens is None or approx_tokens(text) <= budget_tokens
@@ -1240,12 +1289,7 @@ def build_hook_output(
 
 
 def append_delivery_log(
-    guardrails_dir: str,
-    client: str,
-    event: str,
-    state: State,
-    memory_id: str,
-    lane: str,
+    guardrails_dir: str, client: str, event: str, state: State, memory_id: str, lane: str
 ) -> None:
     path = os.path.join(guardrails_dir, "deliveries.log")
     line = (
@@ -1295,11 +1339,7 @@ def prune_state(guardrails_dir: str, now_ts: float) -> None:
 
 
 def fetch_guardrails(
-    url: UrlParts,
-    authorization: str,
-    context_id: str,
-    user_agent: str,
-    deadline_s: float,
+    url: UrlParts, authorization: str, context_id: str, user_agent: str, deadline_s: float
 ) -> tuple[dict[str, Any] | None, str]:
     """POST one ``tools/call load_guardrails``; ``(result, "ok")`` or ``(None, <stage>)``."""
     raw, stage = post_tools_call(
@@ -1382,9 +1422,7 @@ def post_tools_call(
 
     def resolve() -> None:
         try:
-            found.extend(
-                socket.getaddrinfo(conn.host, conn.port, type=socket.SOCK_STREAM)
-            )
+            found.extend(socket.getaddrinfo(conn.host, conn.port, type=socket.SOCK_STREAM))
         except (OSError, UnicodeError, ValueError):
             pass  # nothing found: the caller reports the stage
 
@@ -1472,12 +1510,7 @@ def parse_tools_call_envelope(raw: bytes) -> tuple[dict[str, Any] | None, str]:
     if not isinstance(payload, dict) or payload.get("status") != "success":
         return None, "status"
     fmt = payload.get("format")
-    if (
-        not isinstance(fmt, int)
-        or isinstance(fmt, bool)
-        or fmt < 1
-        or fmt > CACHE_FORMAT
-    ):
+    if not isinstance(fmt, int) or isinstance(fmt, bool) or fmt < 1 or fmt > CACHE_FORMAT:
         return None, "format"
     return payload, "ok"
 
@@ -1490,8 +1523,8 @@ def parse_tools_call_envelope(raw: bytes) -> tuple[dict[str, Any] | None, str]:
 def _read_stdin(stdin: Any) -> str | None:
     try:
         buffer = getattr(stdin, "buffer", None)
-        if buffer is not None:
-            raw = buffer.read(STDIN_CAP_BYTES + 1)
+        if _PREREAD is not None or buffer is not None:
+            raw = _PREREAD if _PREREAD is not None else buffer.read(STDIN_CAP_BYTES + 1)
             if raw is None or len(raw) > STDIN_CAP_BYTES:
                 return None
             return raw.decode("utf-8", "replace")
@@ -1556,12 +1589,7 @@ def _touch(path: str, stage: str = "") -> None:
     tag = stage.encode("ascii") if stage in ENDPOINT_STAGES else b""
     # The marker is written, not only touched: O_NOFOLLOW + a regular-file check keep the
     # truncation off whatever a symlink or FIFO in its place points at (O_NONBLOCK: no hang).
-    flags = (
-        os.O_WRONLY
-        | os.O_CREAT
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-    )
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         fd = os.open(path, flags, 0o600)
         try:
@@ -1608,57 +1636,43 @@ def _file_age(path: str, now_ts: float) -> float | None:
         return None
 
 
-def handle_session_start(
-    adapter: Any, event: dict[str, Any], env: Any, stdout: Any
-) -> int:
+def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: Any) -> int:
     resolution = adapter.resolve(env)
     messages: list[str] = list(resolution.warnings)
-    if not resolution.configured:
-        return 0
+    # The Codex adapter has no project file: Codex keeps its own project settings.
+    read_project = getattr(adapter, "project_context", None)
+    project_id, project_valid = read_project(event, env) if read_project else (None, True)
+    if not project_valid:
+        messages.append(PROJECT_CONTEXT_WARNING)
     config = resolution.config
     if config is None:
         if resolution.bad_fields:
-            messages.insert(
-                0, adapter.session_message("misconfigured", resolution.bad_fields)
-            )
-        if messages:
-            _emit(stdout, {"systemMessage": _system_message(messages)})
+            messages.insert(0, adapter.session_message("misconfigured", resolution.bad_fields))
+        _emit_context_line(stdout, context_line(None, None, project_id), messages)
         return 0
     if not ensure_dir(config.guardrails_dir):
         _debug("guardrails dir")
+        if project_id is not None:
+            _emit_context_line(stdout, context_line(config, None, project_id), [])
         return 0
     now = now_utc()
     now_ts = time.time()
     prune_state(config.guardrails_dir, now_ts)
 
     session_id = event.get("session_id")
-    state = (
-        State(config.guardrails_dir, session_id, None)
-        if isinstance(session_id, str)
-        else None
-    )
+    state = State(config.guardrails_dir, session_id, None) if isinstance(session_id, str) else None
     if state is not None and event.get("source") in RESET_SOURCES:
         state.reset_main()
 
     old = load_cache(config.cache_path, config.context_id, now, None)
-    fail_marker = os.path.join(
-        config.guardrails_dir, config.context_id + ".fetch-failed"
-    )
+    fail_marker = os.path.join(config.guardrails_dir, config.context_id + ".fetch-failed")
     fail_age = _file_age(fail_marker, now_ts)
-    need_fetch = (
-        old is None
-        or old.data.get("version") is None
-        or old.age_seconds > CACHE_FRESH_S
-    )
+    need_fetch = old is None or old.data.get("version") is None or old.age_seconds > CACHE_FRESH_S
     # #3126: a refresh asked for after this cache was fetched, and never run (no
     # time left in its round budget), is honoured here.
     _state_dir, _lock, wanted = refresh_paths(config.guardrails_dir, config.context_id)
     wanted_at = read_mark(wanted)
-    if (
-        old is not None
-        and wanted_at is not None
-        and wanted_at >= old.fetched_at.timestamp()
-    ):
+    if old is not None and wanted_at is not None and wanted_at >= old.fetched_at.timestamp():
         need_fetch = True
     blocked = fail_age is not None and 0 <= fail_age < FAIL_MARKER_S
 
@@ -1697,9 +1711,7 @@ def handle_session_start(
             cache, source_desc = _fallback_cache(config, old, messages, stage)
     elif need_fetch:
         # Negative cache: no request, but the failure keeps the wording it had when recorded.
-        cache, source_desc = _fallback_cache(
-            config, old, messages, _marker_stage(fail_marker)
-        )
+        cache, source_desc = _fallback_cache(config, old, messages, _marker_stage(fail_marker))
     else:
         cache = old
         source_desc = f"cached {format_age(old.age_seconds if old else 0.0)}"
@@ -1722,9 +1734,9 @@ def handle_session_start(
         # guardrail line and the index fit into what it leaves of the budget.
         context_lines: list[str] = [STORE_AUTHORITY_LINE]
         # #2690: second, so the index below shrinks around it and never cuts it.
-        default_line = default_context_line(config, cache.data)
-        if default_line is not None:
-            context_lines.append(default_line)
+        named_line = context_line(config, cache.data, project_id)
+        if named_line is not None:
+            context_lines.append(named_line)
         if compilable:
             context_lines.append(
                 f"Kagura Memory: {len(compilable)} tool guardrails active for context "
@@ -1750,17 +1762,7 @@ def handle_session_start(
     # #2690: no usable cache prints no rule, guardrail or index line, but the
     # default context comes from configuration: a fetch failure must not bring
     # the list_contexts call back.
-    output = {}
-    default_line = default_context_line(config, None)
-    if default_line is not None:
-        output["hookSpecificOutput"] = {
-            "hookEventName": "SessionStart",
-            "additionalContext": default_line,
-        }
-    if messages:
-        output["systemMessage"] = _system_message(messages)
-    if output:
-        _emit(stdout, output)
+    _emit_context_line(stdout, context_line(config, None, project_id), messages)
     return 0
 
 
@@ -1786,9 +1788,7 @@ def _fallback_cache(
 
 
 def user_agent(adapter: Any, env: Any) -> str:
-    return (
-        f"kagura-memory-plugin-hooks/{adapter.plugin_version(env)} ({adapter.client})"
-    )
+    return f"kagura-memory-plugin-hooks/{adapter.plugin_version(env)} ({adapter.client})"
 
 
 def _system_message(messages: list[str]) -> str:
@@ -1826,9 +1826,7 @@ def handle_refresh(adapter: Any, env: Any) -> int:
         _debug("guardrails dir")
         return 0
     old = load_cache(config.cache_path, config.context_id, now_utc(), None)
-    if old is not None and not refresh_needed(
-        old.fetched_at.timestamp(), trigger, time.time()
-    ):
+    if old is not None and not refresh_needed(old.fetched_at.timestamp(), trigger, time.time()):
         return 0
     # #3126: an adapter whose refresh handler runs synchronously (Codex: before
     # 0.148.0 it skips async hooks) sets a round deadline and a total budget
@@ -1837,9 +1835,7 @@ def handle_refresh(adapter: Any, env: Any) -> int:
     # memory write. The marker is the refresh's own; SessionStart clears it.
     deadline = getattr(adapter, "refresh_deadline_s", None)
     round_s = deadline if deadline is not None else FETCH_DEADLINE_S
-    budget_s = (
-        getattr(adapter, "refresh_budget_s", None) or round_s * REFRESH_MAX_FETCHES
-    )
+    budget_s = getattr(adapter, "refresh_budget_s", None) or round_s * REFRESH_MAX_FETCHES
     budget_end = time.monotonic() + budget_s
     fail_marker = refresh_fail_marker(config)
     if deadline is not None:
@@ -1855,9 +1851,7 @@ def handle_refresh(adapter: Any, env: Any) -> int:
     # and no takeover is needed - a path-based takeover cannot be made atomic.
     # Without flock (win32) there is no in-session refresh; SessionStart fetches.
     try:
-        lock_fd = os.open(
-            lock, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600
-        )
+        lock_fd = os.open(lock, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
     except OSError:
         return 0
     try:
@@ -1899,10 +1893,7 @@ def handle_refresh(adapter: Any, env: Any) -> int:
             wanted_at = read_mark(wanted)
             if wanted_at is None or wanted_at < fetch_started:
                 return 0
-            if (
-                round_no == REFRESH_MAX_FETCHES
-                or budget_end - time.monotonic() < round_s
-            ):
+            if round_no == REFRESH_MAX_FETCHES or budget_end - time.monotonic() < round_s:
                 return 0  # no whole round left: the mark stays for the next fetch
             if not _try_lock(lock_fd):
                 return 0  # another refresh holds it now and looks at the mark itself
@@ -1924,9 +1915,7 @@ def handle_tool_event(
     config = adapter.resolve(env).config
     if config is None:
         return 0
-    cache = load_cache(
-        config.cache_path, config.context_id, now_utc(), TOOL_EVENT_MAX_AGE_S
-    )
+    cache = load_cache(config.cache_path, config.context_id, now_utc(), TOOL_EVENT_MAX_AGE_S)
     if cache is None:
         return 0
     items = [i for i in cache.tool_triggered if isinstance(i.get("tool_trigger"), dict)]
@@ -1940,13 +1929,9 @@ def handle_tool_event(
         return 0
     agent_id = event.get("agent_id")
     state = State(
-        config.guardrails_dir,
-        session_id,
-        agent_id if isinstance(agent_id, str) else None,
+        config.guardrails_dir, session_id, agent_id if isinstance(agent_id, str) else None
     )
-    matched = match_items(
-        items, on, tool_name, aliases, subjects, state, started + CALL_BUDGET_S
-    )
+    matched = match_items(items, on, tool_name, aliases, subjects, state, started + CALL_BUDGET_S)
     if not matched:
         return 0
     blocks, informs = select_candidates(
@@ -2013,9 +1998,7 @@ def run_adapter(
     return 0
 
 
-def handle_turn_event(
-    adapter: Any, event: dict[str, Any], env: Any, started: float
-) -> int:
+def handle_turn_event(adapter: Any, event: dict[str, Any], env: Any, started: float) -> int:
     """#3124: hand a ``Stop`` / ``UserPromptSubmit`` event to ``_turns.py``; prints nothing."""
     module = _load_sibling("_turns.py", "_kagura_turns")
     if module is None:

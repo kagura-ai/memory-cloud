@@ -78,8 +78,8 @@ def _calls(text: str) -> list[tuple[str, frozenset[str]]]:
 
 def _step_4c() -> str:
     """Step 4c of the session summary: the same calls, for one session's memories."""
-    text = SESSION_SUMMARY.read_text(encoding="utf-8")
-    return text.split("### 4c. Keep touched memories current", 1)[1].split("\n### ", 1)[0]
+    text = SESSION_SUMMARY.with_name("after-save.md").read_text(encoding="utf-8")
+    return text.split("## 4c. Keep touched memories current", 1)[1]
 
 
 def _codex_step_5() -> str:
@@ -453,18 +453,18 @@ def test_codex_skill_maps_the_command_and_triggers_on_it() -> None:
 def test_session_start_points_to_the_skill() -> None:
     text = SESSION_START.read_text(encoding="utf-8")
     pointer = "/kagura-memory:maintain"
-    # Both places the large-pinned-set warning appears.
+    # The large-pinned-set warning is stated once, in the template (#3294).
     warnings = [
         line
         for line in text.splitlines()
         if "pinned set is large" in line and "review for stale" in line
     ]
-    assert len(warnings) == 2, warnings
+    assert len(warnings) == 1, warnings
     assert all(pointer in line for line in warnings), warnings
     # And the Upcoming section of the template, for a follow-up that is finished.
     upcoming = text.split("\n### ⏰ Upcoming\n", 1)[1].split("\n### ", 1)[0]
     assert pointer in upcoming and "Retire" in upcoming
-    assert text.count("recall_upcoming(") == 1, "the pointer is static text, not a tool call"
+    assert "recall_upcoming(" not in text, "the pointer is static text, not a tool call"
 
 
 def test_session_summary_and_codex_start_point_to_the_skill() -> None:
