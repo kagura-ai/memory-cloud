@@ -1,0 +1,4 @@
+# For the Python under plugins/ without a nearer config: the Claude plugin's copies,
+# which must be formatted like their source in kagura-memory/ to stay byte-identical.
+extend = "../backend/pyproject.toml"
+target-version = "py39"

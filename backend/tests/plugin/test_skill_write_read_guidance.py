@@ -26,10 +26,10 @@ from mcp_server.tools import get_tool_definitions
 from tests.plugin.conftest import REPO_ROOT
 from utils.time_trigger import normalize_trigger
 
-RECALL = "claude-skills/recall.md"
-REMEMBER = "claude-skills/remember.md"
-SESSION_SUMMARY = "claude-skills/session-summary.md"
-SESSION_START = "claude-skills/session-start.md"
+RECALL = "plugins/kagura-memory-claude/skills/recall/SKILL.md"
+REMEMBER = "plugins/kagura-memory-claude/skills/remember/SKILL.md"
+SESSION_SUMMARY = "plugins/kagura-memory-claude/skills/session-summary/SKILL.md"
+SESSION_START = "plugins/kagura-memory-claude/skills/session-start/SKILL.md"
 CODEX = "plugins/kagura-memory/skills/kagura-memory/SKILL.md"
 DEFAULT_CONTEXT = "Default context: <name>; omit context_id"
 
@@ -57,9 +57,14 @@ def test_default_context_skips_list_contexts_before_the_listing(relative, hook_m
     assert DEFAULT_CONTEXT in step
     # #2690: the SessionStart hook line is a source too (its prefix, quoted).
     assert f'"{hook_module.DEFAULT_CONTEXT_PREFIX.strip()}"' in step
-    assert "skip this step" in step and "without `context_id`" in step
+    assert "skip `list_contexts()`" in step and "without `context_id`" in step
+    # #3295: a repository names its context; the id is then passed in every call.
+    assert f'"{hook_module.PROJECT_CONTEXT_PREFIX.strip()}"' in step
+    assert f'"{hook_module.PROJECT_CONTEXT_PREFIX.strip()}" wins over both' in step
     # The skip comes first; list_contexts() is the "Otherwise" path.
-    assert step.index(DEFAULT_CONTEXT) < step.index("Otherwise:") < step.index("list_contexts()")
+    assert (
+        step.index(DEFAULT_CONTEXT) < step.index("Otherwise:") < step.index("``` list_contexts()")
+    )
 
 
 def test_session_start_skip_quotes_the_hook_prefix(hook_module):
@@ -134,6 +139,7 @@ TOOL_LOADS = {
         "update_memory",
         "create_edge",
         "forget",
+        "load_pinned",
         "reference",
     ),
 }

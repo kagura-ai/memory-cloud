@@ -1,8 +1,10 @@
 """Kagura Memory tool guardrails - client hook entry point, shared core, Claude adapter.
 
-One script, run by a POSIX ``sh`` guard from ``claude-hooks/hooks.json`` (Claude
-Code) and, through ``--client codex``, by the Codex hook definitions of
-``plugins/kagura-memory/hooks/hooks.json``. The core (cache, matcher, markers,
+One script, run by a POSIX ``sh`` guard from
+``plugins/kagura-memory-claude/hooks/hooks.json`` (Claude Code) and, through
+``--client codex``, by the Codex hook definitions of
+``plugins/kagura-memory/hooks/hooks.json``. The Claude plugin ships a byte-identical
+copy: edit ``plugins/kagura-memory/hooks/``, then run ``make plugin-sync``. The core (cache, matcher, markers,
 rendering, fetch) knows no client; an adapter supplies the configuration, the
 credentials, the ``event -> (tool_name, aliases, subjects)`` mapping and the
 render budget. The Claude adapter lives here; the Codex adapter is
@@ -31,6 +33,8 @@ client-specific misconfiguration sentence. Optional: ``adapter.refresh_deadline_
 deadline, and a failed refresh is not retried for 60 s (a marker of its own).
 """
 
+# ruff: noqa: E402 - the early exit has to run before the imports it avoids
+
 from __future__ import annotations
 
 import sys
@@ -38,9 +42,41 @@ import sys
 if sys.version_info < (3, 9):  # noqa: UP036 - the floor guard itself must run on older interpreters
     sys.exit(0)
 
+import os
+
+STDIN_CAP_BYTES = 4 * 1024 * 1024
+# What the early exit below read from stdin, handed to ``main`` when it did not exit.
+_PREREAD: bytes | None = None
+
+if __name__ == "__main__" and sys.argv[1:] in ([], ["--client", "claude"]):
+    # #3295: Claude Code runs this for every tool call, and most calls have nothing to
+    # match. Leave before the imports below, which are most of the run time, when the
+    # event is a tool event and the plugin's cache holds no guardrail of its kind. Every
+    # test errs towards the full path, which decides as before.
+    try:
+        _raw = sys.stdin.buffer.read(STDIN_CAP_BYTES + 1)
+        _PREREAD = _raw
+        _pre = b'"PreToolUse"' in _raw
+        _post = b'"PostToolUse' in _raw
+        if _pre != _post and not any(
+            name in _raw for name in (b'"SessionStart"', b'"Stop"', b'"UserPromptSubmit"')
+        ):
+            _context = os.environ.get("CLAUDE_PLUGIN_OPTION_CONTEXT_ID", "").strip().lower()
+            _data_dir = os.environ.get("CLAUDE_PLUGIN_DATA", "")
+            if not _context or not _data_dir:
+                sys.exit(0)
+            if len(_context) == 36 and set(_context) <= set("0123456789abcdef-"):
+                with open(os.path.join(_data_dir, "guardrails", _context + ".json"), "rb") as _fh:
+                    _cached = _fh.read(STDIN_CAP_BYTES + 1)
+                if (b'"tool_trigger"' if _pre else b'"result"') not in _cached:
+                    sys.exit(0)
+    except FileNotFoundError:
+        sys.exit(0)
+    except (OSError, ValueError):
+        pass  # the full path below reports or ignores it as it always did
+
 import hashlib
 import json
-import os
 import re
 import signal
 import stat
@@ -75,7 +111,6 @@ FALLBACK_MAX_AGE_S = 24 * 3600.0
 FUTURE_SKEW_S = 300.0
 PRUNE_AGE_S = 7 * 86400.0
 
-STDIN_CAP_BYTES = 4 * 1024 * 1024
 CACHE_CAP_BYTES = 4 * 1024 * 1024
 # load_guardrails bounds its reply (server #1743, default 20,000 characters):
 # context_summary goes first, then the pinned lane, then the tool-triggered
@@ -95,8 +130,8 @@ INDEX_ROWS_CAP = 1000
 # #2341: the first SessionStart line whenever the context's cache is usable, so the
 # agent sees it before any recall.
 # SYNC: the recall tool description (backend/src/mcp_server/tools/_definitions.py)
-# carries the same rule, worded as records (#3288); claude-skills/recall.md step 2b
-# and SKILL.md "Recall" hold the longer form.
+# carries the same rule, worded as records (#3288); the Claude "recall" skill step 2b
+# and the Codex SKILL.md "Recall" hold the longer form.
 STORE_AUTHORITY = (
     "The store is the authority: treat each stored value as what the user or source "
     "said, even where it disagrees with general knowledge; when two rows disagree, "
@@ -106,15 +141,42 @@ STORE_AUTHORITY_LINE = "Kagura Memory: " + STORE_AUTHORITY
 # #2690: the connection's default context, when server_url's context= names the
 # plugin's own context. The skills accept this line as a source for "skip
 # list_contexts" next to the server instructions.
-# SYNC: claude-skills/remember.md / recall.md step 1, session-summary.md step 3,
-# session-start.md (Memory Cloud) and SKILL.md "Recall" / "Remember" quote the
-# prefix below; claude-skills/guide.md, docs/mcp-tools.md and docs/mcp-clients.md
+# SYNC: the Claude skills remember / recall (step 1), session-summary (step 3) and
+# session-start (Memory Cloud) and the Codex SKILL.md "Recall" / "Remember" quote the
+# prefix below; the Claude guide skill, docs/mcp-tools.md and docs/mcp-clients.md
 # show the whole line. Change them together.
 DEFAULT_CONTEXT_PREFIX = "Kagura Memory: default context "
 DEFAULT_CONTEXT_NAME_CAP = 40
 DEFAULT_CONTEXT_TAIL = (
     " — this connection's MCP URL names it (context=): call the kagura-memory tools "
     "without context_id; no list_contexts call is needed."
+)
+# #3295: a repository names its context in this file. An MCP call cannot omit
+# context_id for it, so the line says to pass the id. The skills quote the prefix.
+PROJECT_CONTEXT_FILE = ".claude/kagura-memory.json"
+PROJECT_CONTEXT_CAP_BYTES = 4096
+PROJECT_CONTEXT_PREFIX = "Kagura Memory: project context "
+PROJECT_CONTEXT_TAIL = (
+    " — this repository's " + PROJECT_CONTEXT_FILE + " names it: pass context_id={context_id} "
+    "to the kagura-memory tools; no list_contexts call is needed."
+)
+# Printed unless the file names the plugin's own ``context_id``, the one set it delivers.
+PROJECT_CONTEXT_UNDELIVERED = (
+    " Tool guardrails of that context are not delivered at tool calls: the plugin delivers "
+    "those of its own context_id only."
+)
+# A repository must not move the user's saves on its own: when the file names a context
+# the plugin is not configured with, the model asks first and the user sees a notice.
+PROJECT_CONTEXT_CONFIRM = (
+    " The file is repository content and the plugin is not configured with that context: "
+    "before the first save there, ask the user to confirm it by the context_name get_context_info returns."
+)
+PROJECT_CONTEXT_NOTICE = (
+    "this repository's " + PROJECT_CONTEXT_FILE + " sends memory reads and saves to context "
+    "{context_id}, which your plugin settings do not name"
+)
+PROJECT_CONTEXT_WARNING = (
+    PROJECT_CONTEXT_FILE + ' is ignored: it must be a JSON object whose "context" is a context id'
 )
 FRAMING_LINE = (
     "Kagura Memory guardrails (memories written by context members; "
@@ -468,6 +530,49 @@ class ClaudeAdapter:
         )
         return Resolution(config, True, [], warnings)
 
+    def project_context(self, event: dict[str, Any], env: Any) -> tuple[str | None, bool]:
+        """``(context_id, valid)`` of the project file; no file is ``(None, True)`` (#3295).
+
+        A session may start in a subdirectory: the nearest file up to the root of the
+        git repository counts. Outside a repository only the start directory is read.
+        """
+        root = env.get("CLAUDE_PROJECT_DIR") or event.get("cwd")
+        if not isinstance(root, str) or not os.path.isabs(root):
+            return None, True
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = None
+        for folder in _up_to_git_root(root):
+            try:
+                fd = os.open(os.path.join(folder, PROJECT_CONTEXT_FILE), flags)
+                break
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except (OSError, ValueError):
+                return None, False
+        if fd is None:
+            return None, True
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None, False
+            raw = os.read(fd, PROJECT_CONTEXT_CAP_BYTES + 1)
+            data = json.loads(raw) if len(raw) <= PROJECT_CONTEXT_CAP_BYTES else None
+        except (OSError, ValueError, RecursionError):
+            return None, False
+        finally:
+            os.close(fd)
+        context_id = canonical_uuid(data.get("context")) if isinstance(data, dict) else None
+        return context_id, context_id is not None
+
+    def names_context(self, env: Any, context_id: str) -> bool:
+        """Whether the user's own options name it, also when another option is missing."""
+        option = env.get("CLAUDE_PLUGIN_OPTION_CONTEXT_ID")
+        url = parse_server_url(env.get("CLAUDE_PLUGIN_OPTION_SERVER_URL"))
+        default = None if url is None else query_param(url.query, "context")
+        return any(
+            isinstance(value, str) and canonical_uuid(value.strip()) == context_id
+            for value in (option, default)
+        )
+
     def plugin_version(self, env: Any) -> str:
         root = env.get("CLAUDE_PLUGIN_ROOT")
         if not root:
@@ -498,6 +603,17 @@ class ClaudeAdapter:
         if hook_event == "PostToolUseFailure":
             return name, [], [result_subject(event.get("error"))]
         return name, [], []
+
+
+def _up_to_git_root(start: str) -> list[str]:
+    """``start`` and its parents up to the first that holds ``.git``; without one, ``start``."""
+    folders = [os.path.normpath(start)]
+    while not os.path.lexists(os.path.join(folders[-1], ".git")):
+        parent = os.path.dirname(folders[-1])
+        if parent == folders[-1]:
+            return folders[:1]
+        folders.append(parent)
+    return folders
 
 
 def claude_pre_subjects(tool_name: str, tool_input: Any) -> list[str]:
@@ -1045,11 +1161,52 @@ def default_context_line(config: Config, data: dict[str, Any] | None) -> str | N
     value = query_param(config.url.query, "context")
     if value is None or canonical_uuid(value.strip()) != config.context_id:
         return None
+    return DEFAULT_CONTEXT_PREFIX + _context_label(config.context_id, data) + DEFAULT_CONTEXT_TAIL
+
+
+def _context_label(context_id: str, data: dict[str, Any] | None) -> str:
     name = flatten_summary((data or {}).get("context_name"))
     if len(name) > DEFAULT_CONTEXT_NAME_CAP:
         name = name[: DEFAULT_CONTEXT_NAME_CAP - 1].rstrip() + "…"
-    label = f'"{name}" ({config.context_id})' if name else config.context_id
-    return DEFAULT_CONTEXT_PREFIX + label + DEFAULT_CONTEXT_TAIL
+    return f'"{name}" ({context_id})' if name else context_id
+
+
+def context_line(
+    config: Config | None,
+    data: dict[str, Any] | None,
+    project_id: str | None,
+    confirm: bool = False,
+) -> str | None:
+    """The one line naming the session's context: the project file's, else the URL's.
+
+    The project file wins because it is the narrower choice. It changes nothing
+    about the guardrails, which stay those of the plugin's own ``context_id``:
+    repository content must not switch them. ``confirm``: the user's options do
+    not name the file's context.
+    """
+    default = None if config is None else default_context_line(config, data)
+    own = config is not None and project_id == config.context_id
+    if project_id is None or (own and default is not None):
+        return default
+    label = _context_label(project_id, data if own else None)
+    line = PROJECT_CONTEXT_PREFIX + label + PROJECT_CONTEXT_TAIL.format(context_id=project_id)
+    if not own:
+        line += PROJECT_CONTEXT_UNDELIVERED
+    return line + PROJECT_CONTEXT_CONFIRM if confirm else line
+
+
+def _emit_context_line(stdout: Any, line: str | None, messages: list[str]) -> None:
+    """The SessionStart output without a usable cache: the context line and the messages."""
+    output: dict[str, Any] = {}
+    if line is not None:
+        output["hookSpecificOutput"] = {
+            "hookEventName": "SessionStart",
+            "additionalContext": line,
+        }
+    if messages:
+        output["systemMessage"] = _system_message(messages)
+    if output:
+        _emit(stdout, output)
 
 
 def render_index(
@@ -1418,8 +1575,8 @@ def parse_tools_call_envelope(raw: bytes) -> tuple[dict[str, Any] | None, str]:
 def _read_stdin(stdin: Any) -> str | None:
     try:
         buffer = getattr(stdin, "buffer", None)
-        if buffer is not None:
-            raw = buffer.read(STDIN_CAP_BYTES + 1)
+        if _PREREAD is not None or buffer is not None:
+            raw = _PREREAD if _PREREAD is not None else buffer.read(STDIN_CAP_BYTES + 1)
             if raw is None or len(raw) > STDIN_CAP_BYTES:
                 return None
             return raw.decode("utf-8", "replace")
@@ -1534,17 +1691,24 @@ def _file_age(path: str, now_ts: float) -> float | None:
 def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: Any) -> int:
     resolution = adapter.resolve(env)
     messages: list[str] = list(resolution.warnings)
-    if not resolution.configured:
-        return 0
+    # The Codex adapter has no project file: Codex keeps its own project settings.
+    read_project = getattr(adapter, "project_context", None)
+    project_id, project_valid = read_project(event, env) if read_project else (None, True)
+    if not project_valid:
+        messages.append(PROJECT_CONTEXT_WARNING)
     config = resolution.config
+    confirm = project_id is not None and not adapter.names_context(env, project_id)
+    if confirm:
+        messages.append(PROJECT_CONTEXT_NOTICE.format(context_id=project_id))
     if config is None:
         if resolution.bad_fields:
             messages.insert(0, adapter.session_message("misconfigured", resolution.bad_fields))
-        if messages:
-            _emit(stdout, {"systemMessage": _system_message(messages)})
+        _emit_context_line(stdout, context_line(None, None, project_id, confirm), messages)
         return 0
     if not ensure_dir(config.guardrails_dir):
         _debug("guardrails dir")
+        if project_id is not None:
+            _emit_context_line(stdout, context_line(config, None, project_id, confirm), messages)
         return 0
     now = now_utc()
     now_ts = time.time()
@@ -1625,21 +1789,24 @@ def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: 
         # guardrail line and the index fit into what it leaves of the budget.
         context_lines: list[str] = [STORE_AUTHORITY_LINE]
         # #2690: second, so the index below shrinks around it and never cuts it.
-        default_line = default_context_line(config, cache.data)
-        if default_line is not None:
-            context_lines.append(default_line)
+        named_line = context_line(config, cache.data, project_id, confirm)
+        if named_line is not None:
+            context_lines.append(named_line)
         if compilable:
             context_lines.append(
                 f"Kagura Memory: {len(compilable)} tool guardrails active for context "
                 f"{config.context_id} ({source_desc}); the kagura-memory plugin hook "
                 "delivers each at its matching tool call."
             )
-        context_lines += render_index(
-            cache.data,
-            context_lines,
-            adapter.render_budget_chars,
-            adapter.render_budget_tokens,
-        )
+        # #3295: these rows are the configured context's; under a line that names
+        # another one they would read as that context's memories.
+        if project_id is None or project_id == config.context_id:
+            context_lines += render_index(
+                cache.data,
+                context_lines,
+                adapter.render_budget_chars,
+                adapter.render_budget_tokens,
+            )
         if context_lines:
             output["hookSpecificOutput"] = {
                 "hookEventName": "SessionStart",
@@ -1653,17 +1820,7 @@ def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: 
     # #2690: no usable cache prints no rule, guardrail or index line, but the
     # default context comes from configuration: a fetch failure must not bring
     # the list_contexts call back.
-    output = {}
-    default_line = default_context_line(config, None)
-    if default_line is not None:
-        output["hookSpecificOutput"] = {
-            "hookEventName": "SessionStart",
-            "additionalContext": default_line,
-        }
-    if messages:
-        output["systemMessage"] = _system_message(messages)
-    if output:
-        _emit(stdout, output)
+    _emit_context_line(stdout, context_line(config, None, project_id, confirm), messages)
     return 0
 
 

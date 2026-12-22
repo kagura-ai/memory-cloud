@@ -78,7 +78,7 @@ CODEX_SNIPPET_DOCS = [
 ]
 
 # Every Markdown tree a Codex snippet could be published from.
-MARKDOWN_TREES = ["docs", "plugins", "claude-skills"]
+MARKDOWN_TREES = ["docs", "plugins"]
 MARKDOWN_FILES = ["README.md"]
 
 # A fenced ```toml block, possibly indented inside a list item.

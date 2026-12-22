@@ -316,6 +316,14 @@ lock-check:
 install:
 	cd $(BACKEND_DIR) && uv sync --locked --extra dev --extra llm_providers --extra lite
 
+# The Claude Code plugin installs its own directory only, so it carries a copy of
+# the Python it shares with the Codex plugin. Edit plugins/kagura-memory/, then
+# run this; tests/plugin/test_plugin_root.py fails while the copies differ.
+.PHONY: plugin-sync
+plugin-sync:
+	cp plugins/kagura-memory/hooks/kagura_guardrails.py plugins/kagura-memory/hooks/_turns.py plugins/kagura-memory-claude/hooks/
+	cp plugins/kagura-memory/scripts/kagura_digest.py plugins/kagura-memory-claude/scripts/
+
 .PHONY: lint
 lint: lint-models-no-column lock-check
 	@echo "Running linter..."

@@ -127,7 +127,7 @@ class TestDocs:
     def test_both_skills_follow_it(self):
         sentence = "when a recall reply carries `hint`, follow it for every-item questions"
         for relative in (
-            "claude-skills/recall.md",
+            "plugins/kagura-memory-claude/skills/recall/SKILL.md",
             "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
         ):
             text = " ".join((REPO_ROOT / relative).read_text(encoding="utf-8").split())

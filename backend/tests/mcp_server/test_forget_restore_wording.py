@@ -34,9 +34,14 @@ def _google_param(name: str, param: str) -> str:
 
 
 def _maintain() -> str:
-    return (Path(__file__).resolve().parents[3] / "claude-skills" / "maintain.md").read_text(
-        encoding="utf-8"
-    )
+    return (
+        Path(__file__).resolve().parents[3]
+        / "plugins"
+        / "kagura-memory-claude"
+        / "skills"
+        / "maintain"
+        / "SKILL.md"
+    ).read_text(encoding="utf-8")
 
 
 def test_no_forget_text_promises_an_unexplained_recovery():

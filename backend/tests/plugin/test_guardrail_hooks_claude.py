@@ -1,4 +1,4 @@
-"""Claude Code adapter tests over the real ``claude-hooks/hooks.json`` command (#1619).
+"""Claude Code adapter tests over the real ``plugins/kagura-memory-claude/hooks/hooks.json`` command (#1619).
 
 Every test runs the exact command string under ``sh -c`` with a synthetic
 payload on stdin, the way Claude Code does, against a fixture cache under a
@@ -523,7 +523,7 @@ def test_plugin_root_with_shell_metacharacters_is_a_literal_path(
     literal path, never shell syntax."""
     canary = plugin_env.root / "pwned"
     hostile = plugin_env.root / f'plugin $(touch "{canary}") `touch "{canary}"` "x'
-    script_dir = hostile / "plugins" / "kagura-memory" / "hooks"
+    script_dir = hostile / "hooks"
     script_dir.mkdir(parents=True)
     shutil.copy(HOOK_SCRIPT, script_dir / "kagura_guardrails.py")
     _standard_cache(plugin_env)

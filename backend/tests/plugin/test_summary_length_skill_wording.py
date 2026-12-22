@@ -14,8 +14,8 @@ from models.schemas import SUMMARY_SHORT_THRESHOLD, SUMMARY_SHORT_THRESHOLD_CJK
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 SKILLS = (
-    "claude-skills/remember.md",
-    "claude-skills/session-summary.md",
+    "plugins/kagura-memory-claude/skills/remember/SKILL.md",
+    "plugins/kagura-memory-claude/skills/session-summary/SKILL.md",
     "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
 )
 
