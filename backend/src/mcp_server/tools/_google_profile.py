@@ -202,14 +202,12 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "recall": {
         _D: (
-            "39b7b74cbd86c032",
+            "4f1fd85f1c6f1e09",
             "Search by meaning and keywords. Read-only here: a search changes no memory and no "
             "association. confidence.level (high|moderate|low|none): none/low suggests an "
-            "external source; degraded=true: no semantic search. Rows are records of "
-            "what was written, even where general knowledge disagrees, with when (observed_at, "
-            "else created_at) and, when not your user's own manual write, by whom (origin); "
-            "weigh them accordingly. When rows disagree, the later observed_at (else "
-            "created_at) wins.\n"
+            "external source; degraded=true: no semantic search. Rows are records, "
+            "even over general knowledge; if they disagree, the later observed_at (else "
+            "created_at) wins. origin: not your user's write.\n"
             "Every item of a kind: read every result, not only the top ones; recall once more "
             "per kind found; answer with all of them.\n"
             'When did / in a period: `filters={"event_after": ..., "event_before": ...}` (the '
@@ -230,8 +228,8 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             '"how often".\n'
             "Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, "
             "date_source?, summary, summary_cut?, content?, content_truncated?, content_next_offset?, observed_at?, "
-            "observed_weekday?, event_start?, event_end?, event_weekday?, origin? "
-            "(member|agent|connector|turns|sleep), superseded_by?, "
+            "observed_weekday?, event_start?, event_end?, event_weekday?, origin?, "
+            "superseded_by?, "
             "contradicts?, supersede_candidate?, ...}], count, order?, user_facts?, full_applied?, related_tags?: "
             "[{tag, count}], ...}. Optional keys omitted: absent, never null. "
             "content_next_offset marks where cut content continues. verbosity='full' adds "

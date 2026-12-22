@@ -23,6 +23,7 @@ from models.memory import (
     CONNECTOR_WRITE_SOURCE,
     REVISION_KIND_UPDATED,
     REVISION_WRITER_API,
+    REVISION_WRITER_ROLLBACK,
     REVISION_WRITER_SLEEP,
     SOURCE_TYPE_CONNECTOR,
     TURN_SOURCE,
@@ -358,6 +359,48 @@ async def test_a_write_with_a_connectors_key(db_session, quiet_write):  # noqa: 
     finally:
         set_credential_connector(False)
     assert await load_origins(db_session, [row], user_id=owner) == {row: "connector"}
+
+    mine = await _remember(db_session, owner, ws, ctx, "The owner's line", "Text.", "note")
+    set_credential_connector(True)
+    try:
+        await _edit(db_session, owner, ws, ctx, mine, content="Replaced by the connector.")
+    finally:
+        set_credential_connector(False)
+    assert await load_origins(db_session, [mine], user_id=owner) == {mine: "connector"}
+    await _edit(db_session, owner, ws, ctx, mine, content="Written by hand again.")
+    assert await load_origins(db_session, [mine], user_id=owner) == {}
+
+
+@pytest.mark.parametrize("original", ["agent", "member", None])
+async def test_a_rollback_shows_the_writer_of_the_text_it_put_back(
+    db_session,
+    quiet_write,  # noqa: F811
+    original,
+):
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    member = await _member(db_session, ws, ctx)
+    author = member if original == "member" else owner
+    row = await _remember(db_session, author, ws, ctx, "The first text", "A.", "note")
+    if original == "agent":
+        await _set(db_session, row, agent_id=uuid4())
+    await _edit(db_session, owner, ws, ctx, row, content="Second.")
+    # What a session rollback of version 2 records.
+    db_session.add(
+        MemoryRevision(
+            memory_id=row,
+            context_id=ctx.id,
+            version=3,
+            kind=REVISION_KIND_UPDATED,
+            prior={"content": "Second.", "restored_from": 2},
+            writer=REVISION_WRITER_ROLLBACK,
+            actor_user_id=owner,
+            at=utcnow(),
+        )
+    )
+    await _set(db_session, row, version=3, content="A.")
+
+    expected = {row: original} if original else {}
+    assert await load_origins(db_session, [row], user_id=owner) == expected
 
 
 async def test_a_linked_accounts_row_is_the_callers_own(db_session, quiet_write):  # noqa: F811

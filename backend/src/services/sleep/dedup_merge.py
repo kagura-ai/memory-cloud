@@ -55,7 +55,6 @@ from models.memory import (
     resource_owned_predicate,
     tool_triggered_predicate,
 )
-from models.sleep import SLEEP_ACTION_MERGE
 from repositories.neural_edge import NeuralEdgeRepository
 from services.deferred_point_deletes import PointDelete, queue_point_deletes
 from services.embedding_service import EmbeddingService
@@ -658,7 +657,7 @@ class DedupMergePhase(EmbeddingSpendTracker):
             await reporter.add_action(
                 report_id=report_id,
                 phase="dedup_merge",
-                action_type=SLEEP_ACTION_MERGE,
+                action_type="merge",
                 memory_id=winner_id,
                 target_id=loser_id,
                 details={

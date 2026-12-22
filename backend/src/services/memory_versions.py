@@ -25,6 +25,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.util import AliasedClass
 
+from auth.credential_delegation import credential_is_connector
 from models.memory import (
     REVISION_KIND_UPDATED,
     REVISION_WRITER_API,
@@ -299,6 +300,9 @@ PRIOR_SLEEP_REPORT_KEY = "sleep_report_id"
 # revision is the person's, and it is still a lane retype
 # (:func:`lane_retype_revision`). Not a versioned field either.
 PRIOR_LANE_REVERT_KEY = "lane_revert"
+# #3288: the edit came with a connector's shared write key (``memory_origin``).
+# Not a versioned field either.
+PRIOR_CONNECTOR_KEY = "connector"
 
 
 def lane_retype_revision(revision: Any = MemoryRevision) -> ColumnElement[bool]:
@@ -422,6 +426,8 @@ def record_edit(
         return False
     # a None value names nothing: never a ``null`` key in ``prior``
     extra = {key: value for key, value in (extra or {}).items() if value is not None}
+    if writer == REVISION_WRITER_API and credential_is_connector():
+        extra[PRIOR_CONNECTOR_KEY] = True
     if extra:
         prior = {**prior, **extra}
     memory.version = memory.version + 1

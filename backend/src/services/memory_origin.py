@@ -11,7 +11,7 @@ client sends (``details``, tags, ``source_type``, ``client``) decides it:
 
 - ``connector``: ``source_type='connector'``, ``source='resource_ingest'`` (the
   resource indexer), or ``source='connector_write'`` (stored with a connector's
-  shared write key);
+  shared write key), or the text was last edited with such a key;
 - ``turns``: a stored conversation turn (``source='conversation_turn'``);
 - ``agent``: the text was last written through an agent credential;
 - ``member``: the text was last written by another user;
@@ -23,7 +23,7 @@ wrote the text says more than what maintenance did to the row afterwards, so
 ``sleep`` appears only on a row that would otherwise carry nothing.
 
 Who wrote the text is the newest revision that created it or changed one of its
-text fields. A retag, an importance change, a forget and restore, or a transfer
+text fields; after a session rollback, the writer of the text it put back. A retag, an importance change, a forget and restore, or a transfer
 of the row to another account changes neither the text nor its writer. A row the
 log says nothing about (older than the log, or a context merge's copy) is read
 from ``Memory.user_id`` and ``Memory.agent_id``.
@@ -52,12 +52,15 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import array
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from models.memory import (
     CONNECTOR_WRITE_SOURCE,
     REVISION_KIND_CREATED,
     REVISION_KIND_UPDATED,
+    REVISION_WRITER_API,
     REVISION_WRITER_ERASURE,
+    REVISION_WRITER_ROLLBACK,
     REVISION_WRITER_SLEEP,
     SOURCE_TYPE_CONNECTOR,
     TURN_SOURCE,
@@ -66,6 +69,7 @@ from models.memory import (
 )
 from models.sleep import SLEEP_ACTION_MERGE, SleepAction
 from services.identity_link_service import linked_user_ids
+from services.memory_versions import PRIOR_CONNECTOR_KEY, PRIOR_RESTORED_FROM_KEY
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -79,26 +83,62 @@ ORIGIN_SLEEP: Final = "sleep"
 _TEXT_FIELDS: Final = ("summary", "context_summary", "content")
 
 
-def _text_writer(version: int | None) -> Any:
-    """The newest revision that wrote the row's text, up to ``version``."""
-    stmt = select(MemoryRevision.actor_user_id, MemoryRevision.agent_id).where(
-        MemoryRevision.memory_id == Memory.id,
-        MemoryRevision.writer.not_in((REVISION_WRITER_SLEEP, REVISION_WRITER_ERASURE)),
+def _wrote_text(revision: Any) -> ColumnElement[bool]:
+    """Whether a revision of the row created it or changed one of its text fields."""
+    return and_(
+        revision.memory_id == Memory.id,
         or_(
-            MemoryRevision.kind == REVISION_KIND_CREATED,
+            revision.kind == REVISION_KIND_CREATED,
             and_(
-                MemoryRevision.kind == REVISION_KIND_UPDATED,
-                MemoryRevision.prior.has_any(array(_TEXT_FIELDS)),
+                revision.kind == REVISION_KIND_UPDATED,
+                revision.prior.has_any(array(_TEXT_FIELDS)),
             ),
         ),
     )
+
+
+def _text_writer(version: int | None) -> tuple[Any, Any]:
+    """The newest revision that wrote the row's text, up to ``version``.
+
+    A session rollback puts back a text somebody else may have written, so its
+    own revision only says how far back to look: below ``restored_from``.
+
+    Returns:
+        Two laterals to join in this order; the second is the writer.
+    """
+    newest = aliased(MemoryRevision)
+    last = select(
+        case(
+            (
+                newest.writer == REVISION_WRITER_ROLLBACK,
+                func.coalesce(newest.prior[PRIOR_RESTORED_FROM_KEY].as_integer(), newest.version),
+            ),
+            else_=newest.version + 1,
+        ).label("before")
+    ).where(
+        _wrote_text(newest), newest.writer.not_in((REVISION_WRITER_SLEEP, REVISION_WRITER_ERASURE))
+    )
     if version is not None:
-        stmt = stmt.where(MemoryRevision.version <= version)
-    return (
-        stmt.order_by(MemoryRevision.version.desc(), MemoryRevision.id.desc())
+        last = last.where(newest.version <= version)
+    text = last.order_by(newest.version.desc(), newest.id.desc()).limit(1).lateral("text")
+
+    revision = aliased(MemoryRevision)
+    writer = (
+        select(
+            revision.actor_user_id,
+            revision.agent_id,
+            revision.prior.has_key(PRIOR_CONNECTOR_KEY).label("connector"),
+        )
+        .where(
+            _wrote_text(revision),
+            revision.writer == REVISION_WRITER_API,
+            revision.version < text.c.before,
+        )
+        .order_by(revision.version.desc(), revision.id.desc())
         .limit(1)
         .lateral("text_writer")
     )
+    return text, writer
 
 
 def _retyped_by_sleep() -> ColumnElement[bool]:
@@ -140,9 +180,10 @@ def _origin(row: Any, own: Collection[str]) -> str | None:
     """The origin of one selected row, or ``None`` for the caller's own write."""
     from services.resource_indexer import INDEXER_SOURCE
 
-    if row.source_type == SOURCE_TYPE_CONNECTOR or row.source in (
-        INDEXER_SOURCE,
-        CONNECTOR_WRITE_SOURCE,
+    if (
+        row.connector
+        or row.source_type == SOURCE_TYPE_CONNECTOR
+        or row.source in (INDEXER_SOURCE, CONNECTOR_WRITE_SOURCE)
     ):
         return ORIGIN_CONNECTOR
     if row.source == TURN_SOURCE:
@@ -179,7 +220,7 @@ async def load_origins(
     ids = set(memory_ids)
     if not ids:
         return {}
-    writer = _text_writer(version)
+    text, writer = _text_writer(version)
     logged = writer.c.actor_user_id.is_not(None)
     by_sleep = false() if version is not None else or_(_retyped_by_sleep(), _merged_by_sleep())
     try:
@@ -190,10 +231,13 @@ async def load_origins(
                         Memory.id,
                         func.coalesce(writer.c.actor_user_id, Memory.user_id).label("user_id"),
                         case((logged, writer.c.agent_id), else_=Memory.agent_id).label("agent_id"),
+                        writer.c.connector,
                         Memory.source,
                         Memory.source_type,
                         by_sleep.label("by_sleep"),
                     )
+                    .select_from(Memory)
+                    .outerjoin(text, true())
                     .outerjoin(writer, true())
                     .where(Memory.id.in_(ids))
                 )
