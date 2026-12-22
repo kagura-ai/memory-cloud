@@ -97,7 +97,9 @@ def test_names_that_are_one_name(other: str) -> None:
     assert registration_client_name_key(other) == registration_client_name_key("Example App")
 
 
-@pytest.mark.parametrize("name", ["Example App", "\u4f8b App", "Caf\u00e9 (beta) #2"])
+@pytest.mark.parametrize(
+    "name", ["Example App", "\u4f8b App", "\u4f8b", "Caf\u00e9 (beta) #2", "7"]
+)
 def test_accepted_names(name: str) -> None:
     assert registration_client_name_problem(name) is None
 
@@ -111,6 +113,11 @@ def test_accepted_names(name: str) -> None:
         "a\u202eb",
         "a\u00a0b",
         "\ufdfa" * 10,  # 18 characters each once normalised
+        "",
+        "--- !",
+        "\u2800",
+        "\u3164",
+        "\uffa0 \u115f",
     ],
 )
 def test_refused_names(name: str) -> None:

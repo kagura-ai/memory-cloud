@@ -117,7 +117,8 @@ ClientName = Annotated[
     AfterValidator(_valid_name),
     Field(
         description=(
-            f"1 to {MAX_CLIENT_NAME_LENGTH} printable characters after trimming, spaces allowed. "
+            f"1 to {MAX_CLIENT_NAME_LENGTH} printable characters after trimming, at least one of them a "
+            "letter or digit, spaces allowed. "
             "Unique among the entries without regard to case, full-width or half-width form or "
             "repeated spaces. Not the name of a built-in client or a reserved provider value."
         )

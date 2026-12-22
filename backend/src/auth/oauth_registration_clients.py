@@ -13,8 +13,8 @@ the lookup registration makes. The rules:
 - a redirect URI is an exact ``https`` URI on a DNS host. It is compared whole
   and as written, so a port, a query and a trailing ``/`` are allowed and are
   part of the comparison; nothing in it is ever a pattern;
-- a name is 1 to 100 printable characters, trimmed, and unique under
-  :func:`registration_client_name_key`.
+- a name is 1 to 100 printable characters, trimmed, with at least one visible
+  letter or digit, and unique under :func:`registration_client_name_key`.
 """
 
 from __future__ import annotations
@@ -64,6 +64,9 @@ _DNS_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 # then an optional port (its range is checked by the shared validator).
 _AUTHORITY_RE = re.compile(rf"(?:{_DNS_LABEL}\.)+(?=[A-Za-z]){_DNS_LABEL}(?::[0-9]{{1,5}})?")
 _MAX_HOST_LENGTH = 253
+# The Hangul fillers: letters by category that render as nothing. NFKC maps
+# U+3164 and U+FFA0 to U+1160, so these two cover all four.
+_BLANK_LETTERS = frozenset("\u115f\u1160")
 # What may follow ``https://``: RFC 3986 characters without ``#``, ``[``, ``]``
 # and ``*``, or a percent-encoding.
 _URI_REST_RE = re.compile(r"(?:[A-Za-z0-9._~:/?@!$&'()+,;=-]|%[0-9A-Fa-f]{2})+")
@@ -103,8 +106,8 @@ def registration_client_name_problem(name: str) -> str | None:
     if not name.isprintable():
         return "a character that is not printable"
     key = registration_client_name_key(name)
-    if not key:
-        return "no visible character"
+    if not any(c.isalnum() and c not in _BLANK_LETTERS for c in key):
+        return "no visible letter or digit"
     if len(key) > MAX_CLIENT_NAME_LENGTH:
         return f"longer than {MAX_CLIENT_NAME_LENGTH} characters once normalised"
     return None

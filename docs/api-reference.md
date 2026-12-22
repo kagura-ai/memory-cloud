@@ -3130,7 +3130,7 @@ An entry: `{"id", "name", "redirect_uris", "enabled", "created_by", "updated_by"
 
 The rules of a field (`422 VAL-001`, with `loc`, `msg` and `type` per field in `details.errors`):
 
-- **`name`**: 1-100 characters after trimming, printable (spaces allowed; no control, zero-width or formatting character, and no space but U+0020). Two names are the same when they differ only in case, full-width or half-width form, or repeated spaces.
+- **`name`**: 1-100 characters after trimming, at least one of them a visible letter or digit, printable (spaces allowed; no control, zero-width or formatting character, and no space but U+0020). Two names are the same when they differ only in case, full-width or half-width form, or repeated spaces.
 - **`redirect_uris`**: 1-10 URIs, none twice.
 - **Each URI**: an absolute `https://` URI (lower-case scheme) of at most 512 ASCII characters whose host is a DNS name of two labels or more. A port, a path, a query and a trailing `/` are allowed and are part of the comparison. Not allowed: user information (`user@`), a fragment (`#`), `*`, a backslash, whitespace or a control character, an IP address, a trailing dot on the host, or a character RFC 3986 requires to be percent-encoded.
 - **`enabled`**: `true` or `false`.
