@@ -70,7 +70,7 @@ from starlette.requests import ClientDisconnect
 
 from auth.consent_csrf import consent_csrf_token, consent_csrf_valid
 from auth.dependencies import SessionUser, require_admin
-from auth.deployment_clients import deployment_check
+from auth.deployment_clients import DEPLOYMENT_PROVIDER, deployment_check
 from auth.google_connected_apps import (
     GOOGLE_CONNECTED_APPS_PROVIDER,
     is_google_connected_apps_redirect_uri,
@@ -88,6 +88,11 @@ from auth.oauth2_server import (
     repeated_parameter,
     share_lock_owner,
     validate_authorization_parameters,
+)
+from auth.oauth_registration_clients import (
+    OPERATOR_REGISTERED_PROVIDER,
+    enabled_registration_redirect_uris,
+    registration_client_name_key,
 )
 from auth.oauth_scope import client_registered_scope, granted_scope, registration_scope
 from auth.oauth_token_storage import token_lookup_values, token_matches
@@ -867,7 +872,9 @@ _LOOPBACK_CLIENT_LABELS: tuple[str, ...] = (
     "OpenClaw",
 )
 
-# Every provider value DCR may store in ``oauth_clients.provider``: the
+# Every built-in provider value DCR may store in ``oauth_clients.provider`` (a
+# client an operator added is stored as ``OPERATOR_REGISTERED_PROVIDER``, which
+# is not a built-in and never comes from ``detect_dcr_provider``, #3298): the
 # hostname providers plus the loopback-only ones (``_LOOPBACK_PROVIDER_KEYWORDS``
 # is a superset of ``_PROVIDER_HOSTNAMES``), then the exact-redirect ones. The
 # exact-redirect providers are NOT loopback keywords: a loopback registration
@@ -1012,6 +1019,115 @@ def detect_dcr_provider(redirect_uri: str, client_name: str) -> str:
     return "custom"
 
 
+@dataclass(frozen=True)
+class BuiltinRegistrationClient:
+    """A client registration accepts without an operator's entry (#3298).
+
+    Attributes:
+        name: The provider value.
+        redirect_uris: Its exact callbacks, compared whole and as written.
+        rule: How else it is matched, one or more short sentences, or None.
+    """
+
+    name: str
+    redirect_uris: tuple[str, ...]
+    rule: str | None
+
+
+def builtin_registration_clients() -> list[BuiltinRegistrationClient]:
+    """The built-in clients, derived from the constants registration matches against.
+
+    Read at call time, so the Google connected apps URIs are those configured now.
+    """
+    clients: list[BuiltinRegistrationClient] = []
+    for provider in _DCR_ALLOWED_PROVIDERS:
+        uris = [
+            *_PROVIDER_EXACT_URIS.get(provider, ()),
+            *(uri for uri, owner in _NATIVE_SCHEME_EXACT_URIS.items() if owner == provider),
+        ]
+        rules: list[str] = []
+        if hostnames := _PROVIDER_HOSTNAMES.get(provider):
+            rules.append(f"Any redirect URI on {', '.join(hostnames)} or a subdomain of one.")
+        if provider in _LOOPBACK_PROVIDER_KEYWORDS:
+            rules.append(
+                "An http redirect URI on localhost, 127.0.0.1 or [::1] when client_name "
+                f"contains '{provider}'."
+            )
+        if exact := _PROVIDER_EXACT_REDIRECTS.get(provider):
+            hosts, prefix = exact
+            rules.append(
+                f"An https redirect URI on {', '.join(hosts)} whose path is {prefix} "
+                "followed by one segment."
+            )
+        if provider == GOOGLE_CONNECTED_APPS_PROVIDER:
+            uris.extend(get_settings().google_connected_apps_redirect_uri_list)
+            rules.append("The redirect URIs set in GOOGLE_CONNECTED_APPS_REDIRECT_URIS.")
+        clients.append(BuiltinRegistrationClient(provider, tuple(uris), " ".join(rules) or None))
+    return clients
+
+
+def is_builtin_redirect_uri(redirect_uri: str) -> bool:
+    """Whether registration accepts ``redirect_uri`` for a built-in client.
+
+    For the https URIs an operator's entry may hold ``client_name`` plays no
+    part in the match, so none is given.
+    """
+    return (
+        redirect_uri in _NATIVE_SCHEME_EXACT_URIS
+        or detect_dcr_provider(redirect_uri, "") in _DCR_ALLOWED_PROVIDERS
+    )
+
+
+def _compact_name(name: str) -> str:
+    """``name``'s key without punctuation and spaces (``google_connected_apps``
+    and "Google Connected Apps" are one name)."""
+    return re.sub(r"[\W_]+", "", registration_client_name_key(name))
+
+
+# The provider values and display names an operator's entry cannot take.
+_RESERVED_CLIENT_NAMES: frozenset[str] = frozenset(
+    _compact_name(name)
+    for name in (
+        *_DCR_ALLOWED_PROVIDERS,
+        *_LOOPBACK_CLIENT_LABELS,
+        "custom",
+        DEPLOYMENT_PROVIDER,
+        OPERATOR_REGISTERED_PROVIDER,
+    )
+)
+
+
+def is_reserved_client_name(name: str) -> bool:
+    """Whether ``name`` is a built-in client's name or a reserved provider value."""
+    return _compact_name(name) in _RESERVED_CLIENT_NAMES
+
+
+async def _operator_listed_uris(candidates: list[str]) -> set[str]:
+    """The ``candidates`` an enabled operator entry lists (#3298).
+
+    Read from the database at each registration: a change applies to the next
+    one in every process, with no restart.
+    """
+    if not candidates:
+        return set()
+
+    def _sync() -> set[str]:
+        db_session = get_sync_session()
+        try:
+            return enabled_registration_redirect_uris(db_session, candidates)
+        except Exception as e:
+            db_session.rollback()
+            logger.error("dcr_registration_clients_read_failed", error_type=type(e).__name__)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="Failed to register client",
+            ) from e
+        finally:
+            db_session.close()
+
+    return await _run_sync(_sync)
+
+
 def _dcr_rate_limit_exempt(client_ip: str) -> bool:
     """Whether ``client_ip`` is in ``OAUTH_DCR_RATE_LIMIT_EXEMPT_CIDRS`` (#1741).
 
@@ -1064,6 +1180,9 @@ async def dynamic_client_registration(
       cursor also by its exact native callback
       ``cursor://anysphere.cursor-mcp/oauth/callback``, compared as written,
       the only non-http(s) URI DCR accepts (issue #3207).
+      A redirect URI none of these matches is accepted when an enabled entry
+      an operator added lists it, compared whole and as written; the entries
+      are read at each request (issue #3298).
       Every entry of ``redirect_uris`` is checked on its own (#1686); entries that fail are
       left out of the registration and only the rest are stored and echoed
       (RFC 7591 §3.2.1). Refused with ``invalid_client_metadata`` only when
@@ -1131,14 +1250,18 @@ async def dynamic_client_registration(
     # passes. The client's provider is the first *passing* entry's, except
     # that google_connected_apps (#2773) is only ever the provider of a list
     # made of its configured URIs alone (see below).
-    accepted: list[tuple[str, str]] = []
-    refused: list[str] = []
+    #
+    # A URI no built-in client uses is then looked up among the enabled entries
+    # an operator added (#3298): the whole string as sent, one query for all of
+    # them. The built-in answer is never changed by an entry.
+    judged: list[tuple[str, str | None]] = []
+    not_builtin: list[str] = []
     for uri in data.redirect_uris:
         # #3207: an exact native-scheme callback, the raw string as sent (no
         # parsing, normalisation or case folding).
         native_provider = _NATIVE_SCHEME_EXACT_URIS.get(uri)
         if native_provider is not None:
-            accepted.append((uri, native_provider))
+            judged.append((uri, native_provider))
             continue
         # DCR replaces refused metadata entries (#2238); manual management
         # keeps its strict Pydantic validator. A malformed URL can raise.
@@ -1147,13 +1270,25 @@ async def dynamic_client_registration(
         except ValueError:
             valid_pattern = False
         if not valid_pattern:
-            refused.append(uri)
+            judged.append((uri, None))
             continue
         provider = detect_dcr_provider(uri, data.client_name)
         if provider in _DCR_ALLOWED_PROVIDERS:
-            accepted.append((uri, provider))
+            judged.append((uri, provider))
         else:
+            judged.append((uri, None))
+            not_builtin.append(uri)
+
+    operator_listed = await _operator_listed_uris(not_builtin)
+    accepted: list[tuple[str, str]] = []
+    refused: list[str] = []
+    for uri, provider in judged:
+        if provider is None and uri in operator_listed:
+            provider = OPERATOR_REGISTERED_PROVIDER
+        if provider is None:
             refused.append(uri)
+        else:
+            accepted.append((uri, provider))
 
     # A google_connected_apps client keeps its refresh token on refresh
     # (#2773), so it must have no callback but the configured ones: next to
@@ -1195,7 +1330,8 @@ async def dynamic_client_registration(
                 f"Grok must use exactly {_PROVIDER_EXACT_URIS['grok'][0]}. "
                 f"Cursor's native callback must be exactly {_CURSOR_NATIVE_URI}. "
                 "Google connected apps must use only the redirect URIs this "
-                "server is configured with."
+                "server is configured with. "
+                "An operator of this server can allow other clients."
             ),
         )
 
