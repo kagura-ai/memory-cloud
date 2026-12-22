@@ -1,6 +1,6 @@
-# After the save: pins, tool guardrails, touched memories
+# Pins, tool guardrails, touched memories
 
-Read by `session-summary` steps 4a-4c, only for the part that applies.
+Read by `session-summary` steps 4a-4c, only for the part that applies: 4a and 4b before the step 4 save, 4c after it.
 
 ## 4a. Pinning standing guardrails (`delivery_mode="always"`) — sparingly
 
@@ -16,11 +16,11 @@ Pin only when the knowledge must be seen *every* session, not merely recalled wh
   ```
   Then `remember(..., delivery_mode="always")` (or `update_memory(... delivery_mode="always")`) the new one.
 
-To pin at save time: `remember(..., delivery_mode="always")`.
+To pin, put `delivery_mode="always"` on the item's own save in step 4 (a `remember_batch` item takes it too). Already saved: `update_memory(memory_id=..., context_id=..., delivery_mode="always")`.
 
 ## 4b. Tool guardrails (`details.tool_trigger`)
 
-A pin is read every session; a **tool guardrail** is delivered at the one tool call it is about — by a client hook or the server digest — so it costs nothing until that call happens. When a troubleshooting lesson from this session names a specific command, file or MCP tool, save it with `details.tool_trigger` instead of (or as well as) recording it as a plain memory:
+A pin is read every session; a **tool guardrail** is delivered at the one tool call it is about — by a client hook or the server digest — so it costs nothing until that call happens. When a troubleshooting lesson from this session names a specific command, file or MCP tool, put `details.tool_trigger` on the item's own save in step 4 (a `remember_batch` item takes it too). One memory, not a plain copy and a guardrail copy; already saved without it: `update_memory(memory_id=..., context_id=..., details_patch={"tool_trigger": {...}})`.
 
 ```
 remember(..., type="troubleshooting",

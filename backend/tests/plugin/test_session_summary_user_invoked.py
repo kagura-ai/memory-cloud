@@ -53,8 +53,8 @@ def test_session_summary_keeps_touched_memories_current_on_the_users_pick():
     text = SESSION_SUMMARY.read_text(encoding="utf-8")
     rules = text.split("### 4c. Keep touched memories current", 1)[1].split("\n### ", 1)[0]
     # #3294: the calls are in the file the step names; its rules stay in the skill.
-    assert "`${CLAUDE_SKILL_DIR}/after-save.md`" in rules
-    calls = SESSION_SUMMARY.with_name("after-save.md").read_text(encoding="utf-8")
+    assert "`${CLAUDE_SKILL_DIR}/pins-and-links.md`" in rules
+    calls = SESSION_SUMMARY.with_name("pins-and-links.md").read_text(encoding="utf-8")
     step = calls.split("## 4c. Keep touched memories current", 1)[1]
     assert "The rules in step 4c of the skill apply to every change here" in step
     assert text.index("### 4. Save each item") < text.index("### 4c. Keep touched")

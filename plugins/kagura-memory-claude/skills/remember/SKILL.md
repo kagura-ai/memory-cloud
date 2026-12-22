@@ -14,7 +14,9 @@ Save the following to memory: $ARGUMENTS
 
 ### 1. Resolve the target context
 
-**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the plugin hook's session-start line begins "Kagura Memory: default context" — skip `list_contexts()` and the rest of this step, and call the tools without `context_id`. When the hook's line begins "Kagura Memory: project context" instead, skip them too and pass the id it names as `context_id` in every call. The reply's `context_id` / `context_name` confirm the context; switch only when the user asks for another one.
+A conversation about the user's own life goes to the context the user names or a private one (`is_private`), not a shared project context, whatever context is named below.
+
+**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the plugin hook's session-start line begins "Kagura Memory: default context" — skip `list_contexts()` and the choice below, and call the tools without `context_id`. **A hook line that begins "Kagura Memory: project context" wins over both**: skip them too, pass the id it names as `context_id` in every call, and when the line asks for it, have the user confirm that context before the first save there. The reply's `context_id` / `context_name` say which context it was; switch only when the user asks for another one.
 
 Otherwise:
 
@@ -23,8 +25,6 @@ list_contexts()
 ```
 
 `list_contexts()` returns a name→id directory, most recently used first (`has_more`: pass `next_cursor` as `cursor`). Narrow it with `name_contains="..."` when you know the name; reuse an id already resolved in this session. Pick the context whose name best matches the current project. When names alone don't settle it, call `get_context_info(context_id=...)` for the candidate only; if still unclear, ask the user.
-
-A conversation about the user's own life goes to the context the user names or a private one (`is_private`), not a shared project context.
 
 ### 2. Parse the input
 

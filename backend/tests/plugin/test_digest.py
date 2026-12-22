@@ -359,7 +359,7 @@ def test_digest_is_user_invoked_and_reads_transcripts_only_through_the_script():
     assert "never launched from a hook, cron or `claude -p`" in text
     assert "never with Read, cat or grep" in text
     assert "Never read credentials, settings, tokens or `.kagura.json`" in text
-    assert text.count('"${CLAUDE_PLUGIN_ROOT}/scripts/kagura_digest.py"') == 3
+    assert text.count('"${CLAUDE_SKILL_DIR}/../../scripts/kagura_digest.py"') == 3
     assert (REPO_ROOT / "plugins/kagura-memory-claude/scripts/kagura_digest.py").is_file()
     assert '"${CLAUDE_PLUGIN_DATA}/digest-state.json"' in text
     # Modes are session-summary's, the running session is left out, and saved

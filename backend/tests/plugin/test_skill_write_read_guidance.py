@@ -60,6 +60,7 @@ def test_default_context_skips_list_contexts_before_the_listing(relative, hook_m
     assert "skip `list_contexts()`" in step and "without `context_id`" in step
     # #3295: a repository names its context; the id is then passed in every call.
     assert f'"{hook_module.PROJECT_CONTEXT_PREFIX.strip()}"' in step
+    assert f'"{hook_module.PROJECT_CONTEXT_PREFIX.strip()}" wins over both' in step
     # The skip comes first; list_contexts() is the "Otherwise" path.
     assert (
         step.index(DEFAULT_CONTEXT) < step.index("Otherwise:") < step.index("``` list_contexts()")

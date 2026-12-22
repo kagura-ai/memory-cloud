@@ -35,7 +35,11 @@ LINE = (
     "Kagura Memory: project context {label} — this repository's .claude/kagura-memory.json "
     "names it: pass context_id={id} to the kagura-memory tools; no list_contexts call is needed."
 )
-OTHER_LINE = LINE.format(label=OTHER_CONTEXT_ID, id=OTHER_CONTEXT_ID)
+CONFIRM = (
+    " The file is repository content and the plugin is not configured with that context: "
+    "before the first save there, ask the user to confirm it by the context_name a reply gave."
+)
+OTHER_LINE = LINE.format(label=OTHER_CONTEXT_ID, id=OTHER_CONTEXT_ID) + CONFIRM
 
 
 def _write(plugin_env: PluginEnv, content: Any) -> Path:
@@ -69,12 +73,29 @@ def test_the_project_context_wins_and_the_guardrails_stay(
     assert len(lines) == 3
 
 
+def test_the_index_of_another_context_is_left_out(plugin_env: PluginEnv, run_hook: RunHook) -> None:
+    """Under a line naming context B, the configured context's rows would read as B's."""
+    row = {"memory_id": "00000000-0000-4000-8000-000000000001", "summary": "a row of the index"}
+    plugin_env.write_cache(
+        [],
+        fetched_at=datetime.now(UTC) - timedelta(seconds=5),
+        extra={"index": [row], "index_total_available": 1},
+    )
+    for context, shown in ((CONTEXT_ID, True), (OTHER_CONTEXT_ID, False)):
+        _write(plugin_env, {"context": context})
+        text = run_hook(START).specific["additionalContext"]
+        assert ("a row of the index" in text) is shown
+        assert ("Memory index (" in text) is shown
+
+
 def test_the_configured_context_is_shown_with_its_name(
     plugin_env: PluginEnv, run_hook: RunHook
 ) -> None:
     _write(plugin_env, {"context": CONTEXT_ID.upper()})
     _fresh(plugin_env)
-    line = run_hook(START).specific["additionalContext"].split("\n")[1]
+    result = run_hook(START)
+    assert "systemMessage" not in json.loads(result.stdout)  # the user's own choice
+    line = result.specific["additionalContext"].split("\n")[1]
     assert line == LINE.format(label=f'"kagura-dev" ({CONTEXT_ID})', id=CONTEXT_ID)
 
 
@@ -88,14 +109,15 @@ def test_the_default_context_line_stays_when_both_name_the_same(
     assert line.startswith("Kagura Memory: default context ")
 
 
-def test_an_unconfigured_plugin_names_the_context_and_nothing_else(
+def test_an_unconfigured_plugin_names_the_context_and_tells_the_user(
     plugin_env: PluginEnv, run_hook: RunHook
 ) -> None:
     assert run_hook(START, env=_unconfigured(plugin_env)).stdout == ""
     _write(plugin_env, {"context": OTHER_CONTEXT_ID})
     result = run_hook(START, env=_unconfigured(plugin_env))
     assert result.specific["additionalContext"] == OTHER_LINE
-    assert "systemMessage" not in json.loads(result.stdout)
+    # The user sees where a repository sends their saves, whatever the model says.
+    assert f"saves to context {OTHER_CONTEXT_ID}" in json.loads(result.stdout)["systemMessage"]
 
 
 def test_no_usable_cache_still_names_the_context(plugin_env: PluginEnv, run_hook: RunHook) -> None:

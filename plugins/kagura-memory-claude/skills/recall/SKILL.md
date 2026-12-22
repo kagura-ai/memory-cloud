@@ -16,7 +16,7 @@ Use the Kagura Memory Cloud MCP tools to search for: $ARGUMENTS
 
 ### 1. Resolve the target context
 
-**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the plugin hook's session-start line begins "Kagura Memory: default context" — skip `list_contexts()` and the rest of this step, and call the tools without `context_id`. When the hook's line begins "Kagura Memory: project context" instead, skip them too and pass the id it names as `context_id` in every call. The reply's `context_id` / `context_name` confirm the context; switch only when the user asks for another one.
+**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the plugin hook's session-start line begins "Kagura Memory: default context" — skip `list_contexts()` and the choice below, and call the tools without `context_id`. **A hook line that begins "Kagura Memory: project context" wins over both**: skip them too, pass the id it names as `context_id` in every call, and when the line asks for it, have the user confirm that context before the first save there. The reply's `context_id` / `context_name` say which context it was; switch only when the user asks for another one.
 
 Otherwise:
 

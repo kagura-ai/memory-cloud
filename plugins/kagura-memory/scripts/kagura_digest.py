@@ -284,7 +284,7 @@ def mark(
             try:
                 mtime = os.path.getmtime(os.path.join(folder, f"{session_id}.jsonl"))
             except OSError:
-                pass
+                pass  # no transcript there: the time of the digest stands in for it
         state["sessions"][session_id] = {"digested_at": _iso(now), "mtime": mtime}
     state["version"] = STATE_VERSION
     save_state(state_path, state)

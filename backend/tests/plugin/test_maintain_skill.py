@@ -78,7 +78,7 @@ def _calls(text: str) -> list[tuple[str, frozenset[str]]]:
 
 def _step_4c() -> str:
     """Step 4c of the session summary: the same calls, for one session's memories."""
-    text = SESSION_SUMMARY.with_name("after-save.md").read_text(encoding="utf-8")
+    text = SESSION_SUMMARY.with_name("pins-and-links.md").read_text(encoding="utf-8")
     return text.split("## 4c. Keep touched memories current", 1)[1]
 
 

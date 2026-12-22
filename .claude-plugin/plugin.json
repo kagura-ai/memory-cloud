@@ -1,0 +1,122 @@
+{
+  "name": "kagura-memory",
+  "description": "Kagura Memory Cloud plugin — restore session context, recall & save durable project knowledge, setup help, an MCP smoke test, and tool-guardrail hooks. The Kagura MCP server it works with can also delete and overwrite memories, contexts and files, publish a context or connect a chat platform, and change agent and secret access; the README lists which tools do what.",
+  "author": {
+    "name": "Kagura AI, Inc.",
+    "url": "https://github.com/kagura-ai"
+  },
+  "homepage": "https://github.com/kagura-ai/memory-cloud",
+  "repository": "https://github.com/kagura-ai/memory-cloud",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "mcp",
+    "ai-memory",
+    "session-management",
+    "knowledge-base"
+  ],
+  "userConfig": {
+    "server_url": {
+      "type": "string",
+      "title": "Kagura Memory MCP URL",
+      "description": "The MCP endpoint from .mcp.json — the whole URL, ending in /mcp or /mcp/w/<workspace-id>, never the site root. Example: https://<host>/mcp (or https://<host>/mcp/w/<workspace-id>). The hooks POST load_guardrails to exactly this URL, so a site root answers http 404/405 and no guardrail is ever delivered. Add ?guardrails=off to the .mcp.json URL itself (&guardrails=off when the URL already has a query, such as ?profile=core) so the server does not also send a guardrail digest. A kagura-mcp entry (kagura setup claude --profile) has no URL there: add --guardrails off to its args instead (kagura-mcp 0.39.0+). Adding context=<context-id> to the .mcp.json URL query (?context= or &context=) makes that context the default, so tools need no context_id and the session skips list_contexts. Keep that context= in server_url as well: the SessionStart hook then tells the model the default context, so no list_contexts call is made."
+    },
+    "api_key": {
+      "type": "string",
+      "title": "Kagura API key",
+      "sensitive": true,
+      "description": "A user API key (kagura_...). Agent-bound keys can read guardrails but not author them."
+    },
+    "context_id": {
+      "type": "string",
+      "title": "Guardrail context id",
+      "description": "A UUID from list_contexts (the context's id, not its name), naming the context whose guardrails apply. One context for all projects in v1. /kagura-memory:setup picks it for you."
+    },
+    "max_action": {
+      "type": "string",
+      "title": "Strongest hook action",
+      "default": "block",
+      "options": [
+        "block",
+        "inform"
+      ],
+      "description": "block: a block guardrail denies the matching call once, with the memory as the reason. inform: never deny, only add context."
+    }
+  },
+  "skills": "./plugins/kagura-memory-claude/skills/",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 5,
+            "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"${CLAUDE_PROJECT_DIR:-/nonexistent}\"/*|\"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory-claude/hooks/kagura_guardrails.py\" --client claude"
+          },
+          {
+            "type": "command",
+            "async": true,
+            "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"${CLAUDE_PROJECT_DIR:-/nonexistent}\"/*|\"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory-claude/hooks/kagura_guardrails.py\" --client claude --turns"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 2,
+            "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"${CLAUDE_PROJECT_DIR:-/nonexistent}\"/*|\"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory-claude/hooks/kagura_guardrails.py\" --client claude"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 2,
+            "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"${CLAUDE_PROJECT_DIR:-/nonexistent}\"/*|\"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory-claude/hooks/kagura_guardrails.py\" --client claude"
+          }
+        ]
+      },
+      {
+        "matcher": "^mcp__.*__(remember|update_memory|forget)$",
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"${CLAUDE_PROJECT_DIR:-/nonexistent}\"/*|\"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory-claude/hooks/kagura_guardrails.py\" --client claude --refresh"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "timeout": 2,
+            "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"${CLAUDE_PROJECT_DIR:-/nonexistent}\"/*|\"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory-claude/hooks/kagura_guardrails.py\" --client claude"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "async": true,
+            "command": "p=$(command -v python3) || exit 0; case \"$p\" in /*) ;; *) exit 0;; esac; case \"$p\" in \"${CLAUDE_PROJECT_DIR:-/nonexistent}\"/*|\"$PWD\"/*) exit 0;; esac; exec \"$p\" -I -S \"$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory-claude/hooks/kagura_guardrails.py\" --client claude"
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -160,6 +160,16 @@ PROJECT_CONTEXT_TAIL = (
     " — this repository's " + PROJECT_CONTEXT_FILE + " names it: pass context_id={context_id} "
     "to the kagura-memory tools; no list_contexts call is needed."
 )
+# A repository must not move the user's saves on its own: when the file names a context
+# the plugin is not configured with, the model asks first and the user sees a notice.
+PROJECT_CONTEXT_CONFIRM = (
+    " The file is repository content and the plugin is not configured with that context: "
+    "before the first save there, ask the user to confirm it by the context_name a reply gave."
+)
+PROJECT_CONTEXT_NOTICE = (
+    "this repository's " + PROJECT_CONTEXT_FILE + " sends memory reads and saves to context "
+    "{context_id}, which your plugin settings do not name"
+)
 PROJECT_CONTEXT_WARNING = (
     PROJECT_CONTEXT_FILE + ' is ignored: it must be a JSON object whose "context" is a context id'
 )
@@ -1140,7 +1150,8 @@ def context_line(
     if project_id is None or (own and default is not None):
         return default
     label = _context_label(project_id, data if own else None)
-    return PROJECT_CONTEXT_PREFIX + label + PROJECT_CONTEXT_TAIL.format(context_id=project_id)
+    line = PROJECT_CONTEXT_PREFIX + label + PROJECT_CONTEXT_TAIL.format(context_id=project_id)
+    return line if own else line + PROJECT_CONTEXT_CONFIRM
 
 
 def _emit_context_line(stdout: Any, line: str | None, messages: list[str]) -> None:
@@ -1645,6 +1656,8 @@ def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: 
     if not project_valid:
         messages.append(PROJECT_CONTEXT_WARNING)
     config = resolution.config
+    if project_id is not None and (config is None or project_id != config.context_id):
+        messages.append(PROJECT_CONTEXT_NOTICE.format(context_id=project_id))
     if config is None:
         if resolution.bad_fields:
             messages.insert(0, adapter.session_message("misconfigured", resolution.bad_fields))
@@ -1653,7 +1666,7 @@ def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: 
     if not ensure_dir(config.guardrails_dir):
         _debug("guardrails dir")
         if project_id is not None:
-            _emit_context_line(stdout, context_line(config, None, project_id), [])
+            _emit_context_line(stdout, context_line(config, None, project_id), messages)
         return 0
     now = now_utc()
     now_ts = time.time()
@@ -1743,12 +1756,15 @@ def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: 
                 f"{config.context_id} ({source_desc}); the kagura-memory plugin hook "
                 "delivers each at its matching tool call."
             )
-        context_lines += render_index(
-            cache.data,
-            context_lines,
-            adapter.render_budget_chars,
-            adapter.render_budget_tokens,
-        )
+        # #3295: these rows are the configured context's; under a line that names
+        # another one they would read as that context's memories.
+        if project_id is None or project_id == config.context_id:
+            context_lines += render_index(
+                cache.data,
+                context_lines,
+                adapter.render_budget_chars,
+                adapter.render_budget_tokens,
+            )
         if context_lines:
             output["hookSpecificOutput"] = {
                 "hookEventName": "SessionStart",
