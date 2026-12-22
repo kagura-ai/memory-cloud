@@ -73,6 +73,7 @@ def test_the_inventory_is_the_expected_one() -> None:
         "erasure_requests.deleted_data_summary",
         "llm_call_log.call_metadata",
         "measurements.details",
+        "memories.carried_text_origin",
         "memories.context",
         "memories.details",
         "memories.supersede_candidate",

@@ -1465,6 +1465,10 @@ class ContextService:
         from services.memory_versions import text_edit_times_of
 
         text_written = await text_edit_times_of(self.db, source_memories)
+        # #3288: likewise who wrote it, which the copy has no log to tell.
+        from services.memory_origin import carried_text_origins
+
+        text_origins = await carried_text_origins(self.db, source_memories)
         # #3245: a row Sleep's lane picker typed ``fact`` (a pick, or a yes
         # relayed by a client) is copied with the type it had before, as the
         # ``user_fact`` mark is not carried: a server judgement about the
@@ -1591,6 +1595,8 @@ class ContextService:
                 # with, or when a session rollback naming no reverted block
                 # left it unknown which edit's text it holds.
                 carried_text_edited_at=written.last if written is not None else None,
+                # #3288: who wrote the text; ``{}`` when it is all the author's.
+                carried_text_origin=text_origins.get(mem.id),
             )
             self.db.add(new_mem)
             rows_by_new_id[str(new_id)] = new_mem

@@ -655,6 +655,9 @@ async def transfer_context_creator(
 
         await turn_off_for_handover(db, context)
         # Tombstoned rows move too, so a restore keeps the context consistent.
+        from services.memory_origin import keep_writer_on_transfer
+
+        await keep_writer_on_transfer(db, from_user_id, Memory.context_id == context.id)
         await db.execute(
             update(Memory)
             .where(Memory.context_id == context.id, Memory.user_id == from_user_id)
@@ -752,6 +755,11 @@ async def transfer_context_creator(
         for context_id in repair_scope if result.repair_turns else ():
             await _delete_turns(db, context_id, author=from_user_id)
         if result.repair_moved:
+            from services.memory_origin import keep_writer_on_transfer
+
+            await keep_writer_on_transfer(
+                db, from_user_id, Memory.context_id.in_(repair_scope), not_turn_row_predicate()
+            )
             await db.execute(
                 update(Memory)
                 .where(

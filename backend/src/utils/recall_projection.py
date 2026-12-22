@@ -185,7 +185,11 @@ def _add_observed_at(item: dict[str, Any], r: Any) -> None:
 
 
 def _add_recall_annotations(item: dict[str, Any], r: Any) -> None:
-    """Copy the fact-succession annotations onto ``item`` when present."""
+    """Copy the origin and the fact-succession annotations onto ``item`` when present."""
+    # #3288: absent on the caller's own manual write.
+    origin = getattr(r, "origin", None)
+    if origin:
+        item["origin"] = origin
     # #1208: superseded_by is set under include_superseded=true and, #3020, on
     # the older memory of a link Sleep applied, which default recall keeps;
     # contradicts lists opposing memories (never hidden, both sides annotated).

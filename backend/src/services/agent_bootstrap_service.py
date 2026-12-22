@@ -26,6 +26,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.capacity_lock import CapacityPolicy
+from services.memory_origin import attach_origins
 from services.recall_selection import RecallSelectionConfig
 from utils.datetime import to_utc_iso, utcnow
 from utils.logger import get_logger
@@ -692,6 +693,8 @@ class AgentBootstrapService:
         # "full": these rows are behaviour-establishing and read once at session
         # start, with no follow-up reference() per hit; max_chars already
         # drops context_summary, then rows, when the envelope runs over.
+        # #3288: a row someone or something else wrote says so.
+        await attach_origins(self.db, result.results, user_id=principal.user_id)
         results_data = [_bootstrap_recall_row(r) for r in result.results]
         # query_hash never leaks the raw query — correlation only. Keyed by
         # AUDIT_HMAC_KEY like memory_access_events.query_hash, so a rotation of

@@ -6138,6 +6138,41 @@ A deployment restored while it ran v0.188.0 or earlier and never repaired (v0.18
    changing anything, while a revision with writer `sleep` exists; otherwise it drops the table and
    restores the previous writer CHECK.
 
+### Who wrote a memory: `origin` (#3288)
+
+Migration `f93_3288_sleep_merge_winner_idx` (after `f92_3264_announcement_prompt`) must run
+before the new code starts, and does four things:
+
+- it adds `memories.carried_text_origin`, nullable and without a default: no rewrite, an instant
+  `ACCESS EXCLUSIVE` lock on `memories` under the migration lock timeout. The new code reads the
+  column; a context merge writes it on the copies it makes.
+- it adds `memory_revisions.text_fields` in the same way (each revision names the text fields it
+  changed) and fills it in for the existing revisions: 500 rows per committed statement, in id
+  order, under the migration lock timeout. Writes go on. The time grows with the size of the log,
+  as each row's stored values are read once; running an interrupted upgrade again continues where
+  it stopped.
+- it marks the copies of earlier context merges in `carried_text_origin` (writer `unknown`), 500
+  rows per committed statement. Only memories made since the revision log began and missing from it
+  are touched, so usually few.
+- it builds `idx_sleep_actions_merge_winner`, a partial index on `sleep_actions (memory_id)` for
+  merge rows. `recall` and `reference` read it to tell whether Sleep merged a duplicate into a
+  memory they return. It is built `CONCURRENTLY`: writes go on, and the build waits for older
+  transactions. An interrupted build is finished by running the upgrade again.
+
+The previous release ignores all of it, so an application-only rollback is safe. The downgrade drops
+them; run it only after the new code has stopped.
+
+No writer is backfilled. A memory a connector stored or edited with its shared write key before the
+upgrade is recorded as the key owner's and shows no `origin` to that person.
+
+Copies a context merge made before the upgrade did not keep the writer, and rows rebuilt by an
+admin's context recovery never had one: they show `origin: unknown` until their text is rewritten.
+Copies of memories older than the revision log count as their author's, as those memories do.
+
+`transfer_context_creator` moves a memory to another account and leaves its log as it is, so the
+receiving account sees `origin: member` on the texts the other account wrote. When both accounts
+belong to one person, link them in the account settings: linked accounts count as one.
+
 ## Audit trail retention — Issue #3166
 
 Retention of `audit_logs` and `workspace_operation_history`, a hold on their

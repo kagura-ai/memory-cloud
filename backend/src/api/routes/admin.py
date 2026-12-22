@@ -44,6 +44,7 @@ from models.schemas import (
 )
 from services.audit_log_catalog import USER_DELETED_ACTION
 from services.email_service import get_email_service
+from services.memory_origin import ADMIN_RECOVERY_SOURCE
 from services.system_admin_service import SystemAdminService
 from services.workspace_locks import owner_lock_key
 from services.workspace_ownership_service import WorkspaceOwnershipService
@@ -2750,7 +2751,7 @@ async def recover_context(
                 tags=payload.get("tags", []),
                 embedding_status="success" if point_matches else "pending",
                 client="admin-recovery",
-                source="admin_recovery",
+                source=ADMIN_RECOVERY_SOURCE,
             )
             for field, value in (erasure_overrides.get(mem_id) or {}).items():
                 setattr(new_memory, field, value)
