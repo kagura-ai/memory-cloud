@@ -50,6 +50,14 @@ export function I18nProvider({ children, initialLocale }: I18nProviderProps) {
     setIsHydrated(true);
   }, []);
 
+  // #3280: <html lang> follows the locale on screen. Not before hydration: the
+  // root layout's inline script already set the stored one.
+  useEffect(() => {
+    if (isHydrated) {
+      document.documentElement.lang = locale;
+    }
+  }, [isHydrated, locale]);
+
   const setLocale = useCallback((newLocale: Locale) => {
     setStoredLocale(newLocale);
     setLocaleState(newLocale);
