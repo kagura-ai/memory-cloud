@@ -34,7 +34,7 @@ remember(..., type="troubleshooting",
 - Test the pattern against the command that actually failed; the server accepts a safe regex subset and names the rejected construct.
 - `details` is replaced wholesale on update — resend `tool_trigger` with any later `update_memory(details=...)`, or use `details_patch`, which merges. Authoring needs the context editor role and a user API key. Keep a context at 20 or fewer guardrails.
 
-Full contract: `docs/mcp-tools.md#tool-guardrails`.
+Full contract: `docs/mcp-tools.md#tool-guardrails` in the memory-cloud repository.
 
 ## 4c. Keep touched memories current
 
