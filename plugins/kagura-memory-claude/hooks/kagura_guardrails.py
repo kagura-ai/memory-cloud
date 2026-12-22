@@ -160,6 +160,11 @@ PROJECT_CONTEXT_TAIL = (
     " — this repository's " + PROJECT_CONTEXT_FILE + " names it: pass context_id={context_id} "
     "to the kagura-memory tools; no list_contexts call is needed."
 )
+# Printed unless the file names the plugin's own ``context_id``, the one set it delivers.
+PROJECT_CONTEXT_UNDELIVERED = (
+    " Tool guardrails of that context are not delivered at tool calls: the plugin delivers "
+    "those of its own context_id only."
+)
 # A repository must not move the user's saves on its own: when the file names a context
 # the plugin is not configured with, the model asks first and the user sees a notice.
 PROJECT_CONTEXT_CONFIRM = (
@@ -548,6 +553,16 @@ class ClaudeAdapter:
             os.close(fd)
         context_id = canonical_uuid(data.get("context")) if isinstance(data, dict) else None
         return context_id, context_id is not None
+
+    def names_context(self, env: Any, context_id: str) -> bool:
+        """Whether the user's own options name it, also when another option is missing."""
+        option = env.get("CLAUDE_PLUGIN_OPTION_CONTEXT_ID")
+        url = parse_server_url(env.get("CLAUDE_PLUGIN_OPTION_SERVER_URL"))
+        default = None if url is None else query_param(url.query, "context")
+        return any(
+            isinstance(value, str) and canonical_uuid(value.strip()) == context_id
+            for value in (option, default)
+        )
 
     def plugin_version(self, env: Any) -> str:
         root = env.get("CLAUDE_PLUGIN_ROOT")
@@ -1137,13 +1152,17 @@ def _context_label(context_id: str, data: dict[str, Any] | None) -> str:
 
 
 def context_line(
-    config: Config | None, data: dict[str, Any] | None, project_id: str | None
+    config: Config | None,
+    data: dict[str, Any] | None,
+    project_id: str | None,
+    confirm: bool = False,
 ) -> str | None:
     """The one line naming the session's context: the project file's, else the URL's.
 
     The project file wins because it is the narrower choice. It changes nothing
     about the guardrails, which stay those of the plugin's own ``context_id``:
-    repository content must not switch them.
+    repository content must not switch them. ``confirm``: the user's options do
+    not name the file's context.
     """
     default = None if config is None else default_context_line(config, data)
     own = config is not None and project_id == config.context_id
@@ -1151,7 +1170,9 @@ def context_line(
         return default
     label = _context_label(project_id, data if own else None)
     line = PROJECT_CONTEXT_PREFIX + label + PROJECT_CONTEXT_TAIL.format(context_id=project_id)
-    return line if own else line + PROJECT_CONTEXT_CONFIRM
+    if not own:
+        line += PROJECT_CONTEXT_UNDELIVERED
+    return line + PROJECT_CONTEXT_CONFIRM if confirm else line
 
 
 def _emit_context_line(stdout: Any, line: str | None, messages: list[str]) -> None:
@@ -1656,17 +1677,18 @@ def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: 
     if not project_valid:
         messages.append(PROJECT_CONTEXT_WARNING)
     config = resolution.config
-    if project_id is not None and (config is None or project_id != config.context_id):
+    confirm = project_id is not None and not adapter.names_context(env, project_id)
+    if confirm:
         messages.append(PROJECT_CONTEXT_NOTICE.format(context_id=project_id))
     if config is None:
         if resolution.bad_fields:
             messages.insert(0, adapter.session_message("misconfigured", resolution.bad_fields))
-        _emit_context_line(stdout, context_line(None, None, project_id), messages)
+        _emit_context_line(stdout, context_line(None, None, project_id, confirm), messages)
         return 0
     if not ensure_dir(config.guardrails_dir):
         _debug("guardrails dir")
         if project_id is not None:
-            _emit_context_line(stdout, context_line(config, None, project_id), messages)
+            _emit_context_line(stdout, context_line(config, None, project_id, confirm), messages)
         return 0
     now = now_utc()
     now_ts = time.time()
@@ -1747,7 +1769,7 @@ def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: 
         # guardrail line and the index fit into what it leaves of the budget.
         context_lines: list[str] = [STORE_AUTHORITY_LINE]
         # #2690: second, so the index below shrinks around it and never cuts it.
-        named_line = context_line(config, cache.data, project_id)
+        named_line = context_line(config, cache.data, project_id, confirm)
         if named_line is not None:
             context_lines.append(named_line)
         if compilable:
@@ -1778,7 +1800,7 @@ def handle_session_start(adapter: Any, event: dict[str, Any], env: Any, stdout: 
     # #2690: no usable cache prints no rule, guardrail or index line, but the
     # default context comes from configuration: a fetch failure must not bring
     # the list_contexts call back.
-    _emit_context_line(stdout, context_line(config, None, project_id), messages)
+    _emit_context_line(stdout, context_line(config, None, project_id, confirm), messages)
     return 0
 
 

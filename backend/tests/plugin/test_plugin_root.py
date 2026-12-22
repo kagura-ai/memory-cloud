@@ -143,6 +143,12 @@ def test_session_summary_loads_every_tool_its_steps_call() -> None:
     assert {"load_pinned", "create_edge", "remember_batch"} <= called <= loaded
 
 
+def test_the_skills_that_store_a_guardrail_say_when_the_hook_does_not_deliver_it() -> None:
+    summary = CLAUDE_PLUGIN_ROOT / "skills" / "session-summary" / "pins-and-links.md"
+    for text in (_skill("remember"), summary.read_text(encoding="utf-8")):
+        assert "says that context's tool guardrails are not delivered, tell the user" in text
+
+
 @pytest.mark.parametrize("start", SHARED_PARAGRAPHS)
 def test_shared_paragraphs_are_byte_identical(start: str) -> None:
     """#3295: edit a paragraph in every skill that carries it."""

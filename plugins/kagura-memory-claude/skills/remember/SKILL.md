@@ -101,7 +101,7 @@ remember(
 )
 ```
 
-**Tool guardrails** — when a troubleshooting memory is about one specific tool call, mark it with `details.tool_trigger` so a client hook or the server digest can deliver it at the matching call. The guide topic `guardrails` (returned by `guide(["remember"])`) has the fields and who may author one; full contract: `docs/mcp-tools.md#tool-guardrails`.
+**Tool guardrails** — when a troubleshooting memory is about one specific tool call, mark it with `details.tool_trigger` so a client hook or the server digest can deliver it at the matching call. The guide topic `guardrails` (returned by `guide(["remember"])`) has the fields and who may author one; full contract: `docs/mcp-tools.md#tool-guardrails`. When the hook's project-context line says that context's tool guardrails are not delivered, tell the user that one saved there is not delivered at the tool call, only shown at session start.
 
 ```
 remember(

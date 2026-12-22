@@ -35,11 +35,15 @@ LINE = (
     "Kagura Memory: project context {label} — this repository's .claude/kagura-memory.json "
     "names it: pass context_id={id} to the kagura-memory tools; no list_contexts call is needed."
 )
+UNDELIVERED = (
+    " Tool guardrails of that context are not delivered at tool calls: the plugin delivers "
+    "those of its own context_id only."
+)
 CONFIRM = (
     " The file is repository content and the plugin is not configured with that context: "
     "before the first save there, ask the user to confirm it by the context_name get_context_info returns."
 )
-OTHER_LINE = LINE.format(label=OTHER_CONTEXT_ID, id=OTHER_CONTEXT_ID) + CONFIRM
+OTHER_LINE = LINE.format(label=OTHER_CONTEXT_ID, id=OTHER_CONTEXT_ID) + UNDELIVERED + CONFIRM
 
 
 def _write(plugin_env: PluginEnv, content: Any) -> Path:
@@ -71,6 +75,23 @@ def test_the_project_context_wins_and_the_guardrails_stay(
     assert lines[:2] == [STORE_AUTHORITY_LINE, OTHER_LINE]
     assert lines[2].startswith(f"Kagura Memory: 1 tool guardrails active for context {CONTEXT_ID}")
     assert len(lines) == 3
+
+
+def test_a_context_the_users_options_name_needs_no_confirmation(
+    plugin_env: PluginEnv, run_hook: RunHook
+) -> None:
+    """Also while another option is missing, and when only the URL names it."""
+    _write(plugin_env, {"context": OTHER_CONTEXT_ID})
+    _fresh(plugin_env)
+    only_id = _unconfigured(plugin_env) | {
+        "CLAUDE_PLUGIN_OPTION_CONTEXT_ID": OTHER_CONTEXT_ID.upper()
+    }
+    url = f"{URL}?context={OTHER_CONTEXT_ID}"
+    by_url = {**plugin_env.env, "CLAUDE_PLUGIN_OPTION_SERVER_URL": url}
+    for env in (only_id, by_url):
+        result = run_hook(START, env=env)
+        assert OTHER_LINE.removesuffix(CONFIRM) in result.specific["additionalContext"].split("\n")
+        assert "do not name" not in result.stdout
 
 
 def test_the_index_of_another_context_is_left_out(plugin_env: PluginEnv, run_hook: RunHook) -> None:
