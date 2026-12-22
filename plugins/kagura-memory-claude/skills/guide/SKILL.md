@@ -189,7 +189,7 @@ If you have the `memory-cloud` repo cloned locally, first add it as a local mark
 /plugin install kagura-memory@kagura-memory-cloud
 ```
 
-This installs the plugin from `.claude-plugin/plugin.json` and `claude-skills/` in the repo.
+This installs `plugins/kagura-memory-claude/` from the repo and nothing else.
 
 **After either install:**
 - Plugin skills are available immediately after restart

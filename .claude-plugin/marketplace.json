@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "kagura-memory",
-      "source": "./",
+      "source": "./plugins/kagura-memory-claude",
       "description": "Persistent AI project memory — restore session context, recall & save knowledge, setup, and an MCP smoke test",
       "category": "productivity",
       "homepage": "https://github.com/kagura-ai/memory-cloud"

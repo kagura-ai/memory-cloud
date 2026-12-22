@@ -12,7 +12,9 @@ from __future__ import annotations
 
 from tests.plugin.conftest import REPO_ROOT
 
-SESSION_SUMMARY = REPO_ROOT / "claude-skills" / "session-summary.md"
+SESSION_SUMMARY = (
+    REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "session-summary" / "SKILL.md"
+)
 CODEX_SKILL = REPO_ROOT / "plugins" / "kagura-memory" / "skills" / "kagura-memory" / "SKILL.md"
 
 
@@ -118,7 +120,7 @@ def test_codex_session_summary_is_user_directed():
     assert "save what the user chooses to keep" in section
 
 
-REMEMBER = REPO_ROOT / "claude-skills" / "remember.md"
+REMEMBER = REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "remember" / "SKILL.md"
 
 
 def test_session_summary_takes_a_save_mode_defaulting_to_auto():

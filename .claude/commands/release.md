@@ -70,7 +70,7 @@ The canonical runtime version is `APP_VERSION` in `backend/src/config/constants.
 - `backend/src/__init__.py` — `__version__ = "X.Y.Z"` (compat alias; must stay in sync with `APP_VERSION`)
 - `frontend/package.json` — `"version": "X.Y.Z"`
 - `frontend/package-lock.json` — run `cd frontend && npm install` to sync lock file (both the root `version` and `packages[""].version`)
-- `.claude-plugin/plugin.json` — `"version": "X.Y.Z"` (kagura-memory Claude Code plugin manifest; kept in lockstep so marketplace consumers see the same version as the backend)
+- `plugins/kagura-memory-claude/.claude-plugin/plugin.json` — `"version": "X.Y.Z"` (kagura-memory Claude Code plugin manifest; kept in lockstep so marketplace consumers see the same version as the backend)
 - `plugins/kagura-memory/.codex-plugin/plugin.json` — `"version": "X.Y.Z"` (kagura-memory Codex plugin manifest; kept in lockstep with the Claude plugin manifest)
 - `server.json` — `"version": "X.Y.Z"` (Official MCP Registry metadata, #1679; the tag push publishes it to the registry, see step 10)
 - `backend/uv.lock` — run `cd backend && uv lock` after the `pyproject.toml` bump. The tracked lock records the project's own version (#1706), so without this the `lint` job's `uv lock --check` fails the release PR. Only the `kagura-memory-cloud` version line should change; anything more means the lock was stale on `main`.
@@ -113,7 +113,7 @@ Fix any drift before committing — a missed file fails CI on the PR anyway.
 ### 8. Commit, push the branch, open the PR
 
 ```bash
-git add backend/pyproject.toml backend/uv.lock backend/src/config/constants.py backend/src/__init__.py frontend/package.json frontend/package-lock.json .claude-plugin/plugin.json plugins/kagura-memory/.codex-plugin/plugin.json server.json CHANGELOG.md
+git add backend/pyproject.toml backend/uv.lock backend/src/config/constants.py backend/src/__init__.py frontend/package.json frontend/package-lock.json plugins/kagura-memory-claude/.claude-plugin/plugin.json plugins/kagura-memory/.codex-plugin/plugin.json server.json CHANGELOG.md
 git commit -m "chore(release): vX.Y.Z"
 git push -u origin release/vX.Y.Z
 git ls-remote --heads origin release/vX.Y.Z   # confirm the push landed
@@ -127,7 +127,7 @@ PR body shape (same as every release PR):
 
 Release vX.Y.Z (milestone vX.Y.Z).
 
-- Bumps the nine version files to X.Y.Z (`backend/pyproject.toml`, `backend/uv.lock`, `backend/src/config/constants.py`, `backend/src/__init__.py`, `frontend/package.json`, `frontend/package-lock.json`, `.claude-plugin/plugin.json`, `plugins/kagura-memory/.codex-plugin/plugin.json`, `server.json`).
+- Bumps the nine version files to X.Y.Z (`backend/pyproject.toml`, `backend/uv.lock`, `backend/src/config/constants.py`, `backend/src/__init__.py`, `frontend/package.json`, `frontend/package-lock.json`, `plugins/kagura-memory-claude/.claude-plugin/plugin.json`, `plugins/kagura-memory/.codex-plugin/plugin.json`, `server.json`).
 - Adds the vX.Y.Z entry to `CHANGELOG.md` (dated in UTC).
 
 Included since vPREV:

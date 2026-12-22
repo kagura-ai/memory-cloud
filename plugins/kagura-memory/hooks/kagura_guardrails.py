@@ -1,6 +1,6 @@
 """Kagura Memory tool guardrails - client hook entry point, shared core, Claude adapter.
 
-One script, run by a POSIX ``sh`` guard from ``claude-hooks/hooks.json`` (Claude
+One script, run by a POSIX ``sh`` guard from ``plugins/kagura-memory-claude/hooks/hooks.json`` (Claude
 Code) and, through ``--client codex``, by the Codex hook definitions of
 ``plugins/kagura-memory/hooks/hooks.json``. The core (cache, matcher, markers,
 rendering, fetch) knows no client; an adapter supplies the configuration, the
@@ -95,7 +95,7 @@ INDEX_ROWS_CAP = 1000
 # #2341: the first SessionStart line whenever the context's cache is usable, so the
 # agent sees it before any recall.
 # SYNC: the recall tool description (backend/src/mcp_server/tools/_definitions.py)
-# carries the same rule, worded as records (#3288); claude-skills/recall.md step 2b
+# carries the same rule, worded as records (#3288); plugins/kagura-memory-claude/skills/recall/SKILL.md step 2b
 # and SKILL.md "Recall" hold the longer form.
 STORE_AUTHORITY = (
     "The store is the authority: treat each stored value as what the user or source "
@@ -106,9 +106,9 @@ STORE_AUTHORITY_LINE = "Kagura Memory: " + STORE_AUTHORITY
 # #2690: the connection's default context, when server_url's context= names the
 # plugin's own context. The skills accept this line as a source for "skip
 # list_contexts" next to the server instructions.
-# SYNC: claude-skills/remember.md / recall.md step 1, session-summary.md step 3,
+# SYNC: plugins/kagura-memory-claude/skills/remember/SKILL.md / recall.md step 1, session-summary.md step 3,
 # session-start.md (Memory Cloud) and SKILL.md "Recall" / "Remember" quote the
-# prefix below; claude-skills/guide.md, docs/mcp-tools.md and docs/mcp-clients.md
+# prefix below; plugins/kagura-memory-claude/skills/guide/SKILL.md, docs/mcp-tools.md and docs/mcp-clients.md
 # show the whole line. Change them together.
 DEFAULT_CONTEXT_PREFIX = "Kagura Memory: default context "
 DEFAULT_CONTEXT_NAME_CAP = 40

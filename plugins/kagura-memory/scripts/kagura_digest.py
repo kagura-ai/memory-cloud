@@ -1,6 +1,6 @@
 """Kagura Memory digest - turn past Claude Code transcripts into compact text.
 
-Run by ``/kagura-memory:digest`` (``claude-skills/digest.md``) with ``python3 -I -S``,
+Run by ``/kagura-memory:digest`` (``plugins/kagura-memory-claude/skills/digest/SKILL.md``) with ``python3 -I -S``,
 standard library only. The model never reads a raw transcript: this script lists
 the project's sessions, reduces one transcript to the user's and the assistant's
 words (no tool calls, tool output or thinking), redacts secret shapes and caps

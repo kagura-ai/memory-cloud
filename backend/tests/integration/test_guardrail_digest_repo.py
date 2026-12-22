@@ -383,7 +383,7 @@ async def test_get_context_info_block_lists_a_memory_that_is_both_pinned_and_too
 @pytest.mark.parametrize(
     "relative",
     [
-        "claude-skills/session-start.md",
+        "plugins/kagura-memory-claude/skills/session-start/SKILL.md",
         "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
     ],
 )

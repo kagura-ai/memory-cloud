@@ -303,7 +303,7 @@ When the run is over — after the user ran any line from B2 that reads the dire
 
 ### B1. Detect the effective MCP entry
 
-<!-- SYNC: claude-skills/login.md (step 1) runs two read-only blocks of this section verbatim: the redacted claude mcp get and the kagura auth list projection. backend/tests/plugin/test_login_skill.py pins them equal; change both together. -->
+<!-- SYNC: plugins/kagura-memory-claude/skills/login/SKILL.md (step 1) runs two read-only blocks of this section verbatim: the redacted claude mcp get and the kagura auth list projection. backend/tests/plugin/test_login_skill.py pins them equal; change both together. -->
 
 ```bash
 claude mcp list
@@ -631,7 +631,7 @@ in the Claude Code keychain, skip this and rely on A4: report
 `hook fetch not verified — no API key in this shell`.
 
 The plugin root is the directory holding `.claude-plugin/plugin.json` and
-`plugins/kagura-memory/hooks/` — the **installed** plugin's `installPath`, never a copy the current
+`hooks/kagura_guardrails.py` — the **installed** plugin's `installPath`, never a copy the current
 project ships: this command runs that script with the API key in its environment. Use a checkout
 only when the user says they are developing this plugin and names it. For an installed plugin:
 
@@ -655,7 +655,7 @@ printf '%s' '{"hook_event_name":"SessionStart","source":"startup","session_id":"
   CLAUDE_PLUGIN_OPTION_SERVER_URL="$(cat "<values dir>/server_url")" \
   CLAUDE_PLUGIN_OPTION_CONTEXT_ID="$(cat "<values dir>/context_id")" \
   CLAUDE_PLUGIN_OPTION_API_KEY="$KAGURA_SETUP_API_KEY" \
-  python3 -I -S "<plugin root>/plugins/kagura-memory/hooks/kagura_guardrails.py" --client claude
+  python3 -I -S "<plugin root>/hooks/kagura_guardrails.py" --client claude
 ```
 
 One JSON line, or nothing. Read it:
@@ -683,7 +683,7 @@ printf '%s' '{"hook_event_name":"PreToolUse","session_id":"kagura-setup-check","
   CLAUDE_PLUGIN_OPTION_SERVER_URL="$(cat "<values dir>/server_url")" \
   CLAUDE_PLUGIN_OPTION_CONTEXT_ID="$(cat "<values dir>/context_id")" \
   CLAUDE_PLUGIN_OPTION_API_KEY="$KAGURA_SETUP_API_KEY" \
-  python3 -I -S "<plugin root>/plugins/kagura-memory/hooks/kagura_guardrails.py" --client claude
+  python3 -I -S "<plugin root>/hooks/kagura_guardrails.py" --client claude
 ```
 
 Empty output means no guardrail matched that call — not a failure.

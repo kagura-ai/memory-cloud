@@ -1,7 +1,7 @@
 """Manifest and static pins for the Claude Code guardrail hooks (#1619).
 
-Pins ``claude-hooks/hooks.json``, the ``hooks`` / ``userConfig`` fields of
-``.claude-plugin/plugin.json``, the shape of the hook script (AST), the
+Pins ``plugins/kagura-memory-claude/hooks/hooks.json``, the ``hooks`` / ``userConfig`` fields of
+``plugins/kagura-memory-claude/.claude-plugin/plugin.json``, the shape of the hook script (AST), the
 environment-variable allowlist, the forbidden output tokens and the lint
 configuration that reaches the script from outside ``backend/``.
 """
@@ -22,6 +22,7 @@ from tests.plugin.conftest import (
     CLAUDE_HOOKS_JSON,
     CLAUDE_PATH_VARIABLES,
     CLAUDE_PLUGIN_JSON,
+    CLAUDE_PLUGIN_ROOT,
     HOOK_SCRIPT,
     REPO_ROOT,
     hook_commands,
@@ -38,10 +39,10 @@ from tests.plugin.conftest import (
 GUARD_COMMAND = (
     'p=$(command -v python3) || exit 0; case "$p" in /*) ;; *) exit 0;; esac; '
     'case "$p" in "${CLAUDE_PROJECT_DIR:-/nonexistent}"/*|"$PWD"/*) exit 0;; esac; '
-    'exec "$p" -I -S "$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory/hooks/kagura_guardrails.py" '
+    'exec "$p" -I -S "$CLAUDE_PLUGIN_ROOT/hooks/kagura_guardrails.py" '
     "--client claude"
 )
-SCRIPT_ARG = '"$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory/hooks/kagura_guardrails.py"'
+SCRIPT_ARG = '"$CLAUDE_PLUGIN_ROOT/hooks/kagura_guardrails.py"'
 PATH_PLACEHOLDERS = ["${" + key + "}" for key in CLAUDE_PATH_VARIABLES]
 REFRESH_MATCHER = "^mcp__.*__(remember|update_memory|forget)$"
 # Claude Code hooks reference, "Matcher patterns" table: `"*"`, `""`, or omitted is
@@ -75,14 +76,14 @@ FORBIDDEN_TOKENS = [
 
 # Docs and skills this PR touches; a hosted host name must not appear in them.
 DOCS_TOUCHED = [
-    "claude-skills/guide.md",
-    "claude-skills/session-start.md",
-    "claude-skills/remember.md",
-    "claude-skills/session-summary.md",
-    "claude-skills/digest.md",
-    "claude-skills/maintain.md",
-    "claude-skills/setup.md",
-    "claude-skills/login.md",
+    "plugins/kagura-memory-claude/skills/guide/SKILL.md",
+    "plugins/kagura-memory-claude/skills/session-start/SKILL.md",
+    "plugins/kagura-memory-claude/skills/remember/SKILL.md",
+    "plugins/kagura-memory-claude/skills/session-summary/SKILL.md",
+    "plugins/kagura-memory-claude/skills/digest/SKILL.md",
+    "plugins/kagura-memory-claude/skills/maintain/SKILL.md",
+    "plugins/kagura-memory-claude/skills/setup/SKILL.md",
+    "plugins/kagura-memory-claude/skills/login/SKILL.md",
     "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
     "docs/mcp-clients.md",
     "docs/mcp-tools.md",
@@ -110,13 +111,11 @@ def _source() -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_plugin_hooks_path_resolves_inside_plugin_root() -> None:
-    manifest = _plugin_json()
-    hooks = manifest["hooks"]
-    assert hooks == "./claude-hooks/hooks.json"
-    resolved = (REPO_ROOT / hooks).resolve()
-    assert resolved.is_file()
-    assert REPO_ROOT.resolve() in resolved.parents
+def test_plugin_uses_the_default_component_directories() -> None:
+    """``hooks/hooks.json`` and ``skills/`` load by default; a key would only repeat them."""
+    assert not {"commands", "skills", "hooks"} & set(_plugin_json())
+    assert CLAUDE_HOOKS_JSON == CLAUDE_PLUGIN_ROOT / "hooks" / "hooks.json"
+    assert CLAUDE_HOOKS_JSON.is_file()
 
 
 def test_plugin_description_mentions_hooks() -> None:
@@ -164,7 +163,7 @@ def test_user_config_descriptions_carry_the_traps() -> None:
 
 
 # ---------------------------------------------------------------------------
-# claude-hooks/hooks.json
+# plugins/kagura-memory-claude/hooks/hooks.json
 # ---------------------------------------------------------------------------
 
 
@@ -439,7 +438,7 @@ def test_hook_script_exists_and_is_not_executable_dependent() -> None:
 # /kagura-memory:setup (#1649)
 # ---------------------------------------------------------------------------
 
-SETUP_SKILL = REPO_ROOT / "claude-skills" / "setup.md"
+SETUP_SKILL = REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "setup" / "SKILL.md"
 
 
 def _setup_skill() -> str:
@@ -447,7 +446,6 @@ def _setup_skill() -> str:
 
 
 def test_setup_skill_ships_as_a_plugin_command() -> None:
-    assert _plugin_json()["commands"] == ["./claude-skills/"]
     assert SETUP_SKILL.is_file()
     text = _setup_skill()
     assert text.startswith("---\ndescription: "), "front matter must match the sibling skills"
@@ -1054,7 +1052,9 @@ def test_setup_skill_check_mode_skips_context_checks_without_a_context() -> None
 
 
 def test_setup_skill_is_listed_where_the_other_skills_are() -> None:
-    guide = (REPO_ROOT / "claude-skills" / "guide.md").read_text(encoding="utf-8")
+    guide = (
+        REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "guide" / "SKILL.md"
+    ).read_text(encoding="utf-8")
     assert "| `setup` |" in guide, "guide.md's skill table must list setup"
     clients = (REPO_ROOT / "docs" / "mcp-clients.md").read_text(encoding="utf-8")
     assert "| `/kagura-memory:setup` |" in clients

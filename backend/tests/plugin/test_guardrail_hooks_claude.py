@@ -1,4 +1,4 @@
-"""Claude Code adapter tests over the real ``claude-hooks/hooks.json`` command (#1619).
+"""Claude Code adapter tests over the real ``plugins/kagura-memory-claude/hooks/hooks.json`` command (#1619).
 
 Every test runs the exact command string under ``sh -c`` with a synthetic
 payload on stdin, the way Claude Code does, against a fixture cache under a

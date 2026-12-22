@@ -65,7 +65,7 @@ Comment `/review` on the PR to run AI review + quality checks via GitHub Actions
   - `/gh-issue-driven:start` · `:ship` · `:review` · `:status` · `:tag` · `:goal` — Issue → branch → gate1 → implement → gate2 → PR → review → release
   - `/kagura-code-reviewer` — Ollama-powered diff review grounded in Kagura Memory (replaces the old `/self-review` + `/simplify` step)
   - `/kagura-engineer:*`, `/kagura-planner:plan`, `/claude-c-suite:*`, `/claude-phd-panel:*`
-- `.claude-plugin/` + `claude-skills/` — Kagura Memory Cloud plugin (marketplace-compatible)
+- `plugins/kagura-memory-claude/` — Kagura Memory Cloud plugin for Claude Code (manifest, `skills/<name>/SKILL.md`, hooks); `.claude-plugin/marketplace.json` lists it. `plugins/kagura-memory/` is the Codex plugin. Edit the shared Python there, then `make plugin-sync` copies it
   - Commands: `/kagura-memory:session-start`, `/kagura-memory:session-summary`, `/kagura-memory:digest`, `/kagura-memory:maintain`, `/kagura-memory:recall`, `/kagura-memory:remember`, `/kagura-memory:guide`, `/kagura-memory:setup`, `/kagura-memory:login`, `/kagura-memory:smoke-test`
 - `.claude/agents/` — Specialized agents (`code-reviewer`, `test-runner`)
 - `docs/` — Detailed documentation (concepts, architecture, API reference)

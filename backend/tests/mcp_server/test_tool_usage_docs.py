@@ -22,10 +22,10 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 # Every agent-facing file that spells out the accept / reject calls.
 SUPERSEDE_WORKFLOW_DOCS = [
     "docs/mcp-tools.md",
-    "claude-skills/guide.md",
-    "claude-skills/recall.md",
-    "claude-skills/maintain.md",
-    "claude-skills/session-summary.md",
+    "plugins/kagura-memory-claude/skills/guide/SKILL.md",
+    "plugins/kagura-memory-claude/skills/recall/SKILL.md",
+    "plugins/kagura-memory-claude/skills/maintain/SKILL.md",
+    "plugins/kagura-memory-claude/skills/session-summary/SKILL.md",
     "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
 ]
 

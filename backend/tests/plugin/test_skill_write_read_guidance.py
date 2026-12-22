@@ -26,10 +26,10 @@ from mcp_server.tools import get_tool_definitions
 from tests.plugin.conftest import REPO_ROOT
 from utils.time_trigger import normalize_trigger
 
-RECALL = "claude-skills/recall.md"
-REMEMBER = "claude-skills/remember.md"
-SESSION_SUMMARY = "claude-skills/session-summary.md"
-SESSION_START = "claude-skills/session-start.md"
+RECALL = "plugins/kagura-memory-claude/skills/recall/SKILL.md"
+REMEMBER = "plugins/kagura-memory-claude/skills/remember/SKILL.md"
+SESSION_SUMMARY = "plugins/kagura-memory-claude/skills/session-summary/SKILL.md"
+SESSION_START = "plugins/kagura-memory-claude/skills/session-start/SKILL.md"
 CODEX = "plugins/kagura-memory/skills/kagura-memory/SKILL.md"
 DEFAULT_CONTEXT = "Default context: <name>; omit context_id"
 

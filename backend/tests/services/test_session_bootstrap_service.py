@@ -780,7 +780,7 @@ async def test_index_session_start_on_a_live_sized_context_at_5000(db_session):
     3 / 3 / 16 (a cut changes page leaves the second pass no room). Before it,
     with guardrails capped after upcoming, 3,000 gave 3 / 2 / 0 and 4,000 to
     6,000 the same as now. The skill asks for 5,000
-    (claude-skills/session-start.md, pinned by
+    (plugins/kagura-memory-claude/skills/session-start/SKILL.md, pinned by
     tests/plugin/test_session_start_bootstrap_index.py): upcoming whole, at
     least INDEX_GUARDRAIL_ROWS guardrail rows, and a changes page of three
     rows or more that says it was cut."""

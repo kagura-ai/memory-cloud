@@ -105,8 +105,8 @@ _VERSION_SOURCES: list[tuple[str, Callable[[], str]]] = [
         lambda: _json_field("frontend/package-lock.json", "packages", "", "version"),
     ),
     (
-        ".claude-plugin/plugin.json .version",
-        lambda: _json_field(".claude-plugin/plugin.json", "version"),
+        "plugins/kagura-memory-claude/.claude-plugin/plugin.json .version",
+        lambda: _json_field("plugins/kagura-memory-claude/.claude-plugin/plugin.json", "version"),
     ),
     (
         "plugins/kagura-memory/.codex-plugin/plugin.json .version",

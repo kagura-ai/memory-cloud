@@ -16,8 +16,6 @@
     "session-management",
     "knowledge-base"
   ],
-  "commands": ["./claude-skills/"],
-  "hooks": "./claude-hooks/hooks.json",
   "userConfig": {
     "server_url": {
       "type": "string",
