@@ -171,6 +171,20 @@ def test_an_invalid_file_is_ignored_with_a_notice_that_quotes_none_of_it(
     assert OTHER_CONTEXT_ID not in result.stdout and "kagura-dev" not in result.stdout
 
 
+def test_a_session_in_a_subdirectory_reads_the_file_up_to_the_git_root(
+    plugin_env: PluginEnv, run_hook: RunHook
+) -> None:
+    _write(plugin_env, {"context": OTHER_CONTEXT_ID})
+    inner = plugin_env.project_dir / "backend" / "src"
+    inner.mkdir(parents=True)
+    env = {**_unconfigured(plugin_env), "CLAUDE_PROJECT_DIR": str(inner)}
+    assert run_hook(START, env=env).stdout == ""  # no repository: the start directory only
+    (plugin_env.project_dir / ".git").write_text("gitdir: elsewhere\n")  # a worktree's file
+    assert run_hook(START, env=env).specific["additionalContext"] == OTHER_LINE
+    (inner.parent / ".git").mkdir()  # a repository inside does not take the outer one's file
+    assert run_hook(START, env=env).stdout == ""
+
+
 def test_a_symlink_and_a_fifo_are_not_read(plugin_env: PluginEnv, run_hook: RunHook) -> None:
     path = _write(plugin_env, {"context": OTHER_CONTEXT_ID})
     target = path.rename(plugin_env.root / "elsewhere.json")

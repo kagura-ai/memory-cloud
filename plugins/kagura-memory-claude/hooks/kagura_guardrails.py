@@ -531,17 +531,26 @@ class ClaudeAdapter:
         return Resolution(config, True, [], warnings)
 
     def project_context(self, event: dict[str, Any], env: Any) -> tuple[str | None, bool]:
-        """``(context_id, valid)`` of the project file; no file is ``(None, True)`` (#3295)."""
+        """``(context_id, valid)`` of the project file; no file is ``(None, True)`` (#3295).
+
+        A session may start in a subdirectory: the nearest file up to the root of the
+        git repository counts. Outside a repository only the start directory is read.
+        """
         root = env.get("CLAUDE_PROJECT_DIR") or event.get("cwd")
         if not isinstance(root, str) or not os.path.isabs(root):
             return None, True
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-        try:
-            fd = os.open(os.path.join(root, PROJECT_CONTEXT_FILE), flags)
-        except (FileNotFoundError, NotADirectoryError):
+        fd = None
+        for folder in _up_to_git_root(root):
+            try:
+                fd = os.open(os.path.join(folder, PROJECT_CONTEXT_FILE), flags)
+                break
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            except (OSError, ValueError):
+                return None, False
+        if fd is None:
             return None, True
-        except (OSError, ValueError):
-            return None, False
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
                 return None, False
@@ -594,6 +603,17 @@ class ClaudeAdapter:
         if hook_event == "PostToolUseFailure":
             return name, [], [result_subject(event.get("error"))]
         return name, [], []
+
+
+def _up_to_git_root(start: str) -> list[str]:
+    """``start`` and its parents up to the first that holds ``.git``; without one, ``start``."""
+    folders = [os.path.normpath(start)]
+    while not os.path.lexists(os.path.join(folders[-1], ".git")):
+        parent = os.path.dirname(folders[-1])
+        if parent == folders[-1]:
+            return folders[:1]
+        folders.append(parent)
+    return folders
 
 
 def claude_pre_subjects(tool_name: str, tool_input: Any) -> list[str]:
