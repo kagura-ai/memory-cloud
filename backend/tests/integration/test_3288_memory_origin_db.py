@@ -32,7 +32,12 @@ from models.memory import (
 )
 from models.schemas import RememberRequest, UpdateMemoryRequest
 from models.sleep import SLEEP_ACTION_MERGE, SleepAction, SleepReport
-from services.memory_origin import clear_member_marks, load_origins, marked_as
+from services.memory_origin import (
+    clear_member_marks,
+    keep_writer_on_transfer,
+    load_origins,
+    marked_as,
+)
 from services.memory_service import MemoryService
 from services.resource_indexer import INDEXER_SOURCE
 from tests.integration.test_3014_user_facts_lane_db import (  # noqa: F401
@@ -578,10 +583,12 @@ async def test_a_context_merge_carries_the_writer(db_session, quiet_write):  # n
             copies["by hand"]: "member",
             copies["both"]: "member",
         }
-        marks = await db_session.scalars(
-            select(Memory.carried_text_origin).where(Memory.context_id == target.id)
+        assert not any(
+            member in json.dumps(mark)
+            for mark in await db_session.scalars(
+                select(Memory.carried_text_origin).where(Memory.context_id == target.id)
+            )
         )
-        assert not any(member in (mark or "") for mark in marks)
 
     # Account erasure leaves nothing that can be matched to the member.
     marked = select(Memory.id).where(marked_as(Memory, member))
@@ -601,6 +608,35 @@ async def test_a_context_merge_carries_the_writer(db_session, quiet_write):  # n
         db_session, owner, ws, targets[1], copy, summary="Now written by hand", content="B."
     )
     assert await load_origins(db_session, [copy], user_id=owner) == {}
+    # Only the content came from the connector and the member: replacing it is enough.
+    for copy in (copies["connector"], copies["both"]):
+        await _edit(db_session, owner, ws, targets[1], copy, content="By hand.")
+        assert await load_origins(db_session, [copy], user_id=owner) == {}
+
+
+async def test_a_transfer_keeps_the_writer_of_a_text_without_a_log(db_session, quiet_write):  # noqa: F811
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    member = await _member(db_session, ws, ctx)
+    logged = await _remember(db_session, owner, ws, ctx, "A text with a log", "A.", "note")
+    bare = await _remember(db_session, owner, ws, ctx, "A text with no log", "B.", "note")
+    by_agent = await _remember(db_session, owner, ws, ctx, "Carries an agent", "C.", "note")
+    await db_session.execute(
+        delete(MemoryRevision).where(MemoryRevision.memory_id.in_([bare, by_agent]))
+    )
+    await _set(db_session, by_agent, carried_text_origin={"content": "agent"})
+
+    await keep_writer_on_transfer(db_session, owner, Memory.context_id == ctx.id)
+    await _set(db_session, bare, user_id=member)
+    await _set(db_session, by_agent, user_id=member)
+    await _set(db_session, logged, user_id=member)
+
+    rows = [logged, bare, by_agent]
+    assert await load_origins(db_session, rows, user_id=member) == {
+        logged: "member",
+        bare: "member",
+        by_agent: "agent",
+    }
+    assert await load_origins(db_session, rows, user_id=owner) == {by_agent: "agent"}
 
 
 async def _set_row_agent(db, memory_id: UUID) -> None:

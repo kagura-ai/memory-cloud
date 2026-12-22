@@ -1,10 +1,14 @@
 """#3288: two columns that tell who wrote a text, and an index on Sleep's merges.
 
-``carried_text_origin``: a nullable column without a default (no rewrite); a
-context merge writes it on the copies it makes. ``memory_revisions.text_fields``:
-likewise nullable; every new revision names the text fields it changed. Each
-ALTER takes ACCESS EXCLUSIVE on its table for an instant; both commit before the
-index build.
+``memories.carried_text_origin`` (a context merge writes it on the copies it
+makes) and ``memory_revisions.text_fields`` (the text fields a revision changed):
+nullable, no default, no rewrite. Each ALTER takes ACCESS EXCLUSIVE on its table
+for an instant; both commit before the rest.
+
+``text_fields`` is then filled in for the existing ``updated`` revisions, in id
+order, BATCH_SIZE per committed statement. Each batch reads the stored values of
+its rows once, so the readers never have to. Rows written meanwhile by the
+previous release stay NULL; the code reads their stored values instead.
 
 ``idx_sleep_actions_merge_winner``: a partial btree on ``(memory_id)`` for
 ``action_type = 'merge'``. ``recall`` and ``reference`` ask whether Sleep merged
@@ -28,9 +32,15 @@ Revises: f92_3264_announcement_prompt
 """
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql
 
 from alembic import op
-from db.migration_helpers import check_downgrade_floors, index_is_invalid
+from db.migration_helpers import (
+    check_downgrade_floors,
+    index_is_invalid,
+    migration_lock_timeout,
+    session_lock_timeout,
+)
 
 # revision identifiers, used by Alembic.
 revision: str = "f93_3288_sleep_merge_winner_idx"
@@ -47,11 +57,38 @@ _INDEX_DDL = (
 _DROP_DDL = "DROP INDEX CONCURRENTLY IF EXISTS idx_sleep_actions_merge_winner"
 
 
+BATCH_SIZE = 500
+_NEXT_BATCH = (
+    "SELECT max(id) FROM (SELECT id FROM memory_revisions WHERE id > :after"
+    " ORDER BY id LIMIT :size) AS batch"
+)
+_FILL = """
+UPDATE memory_revisions SET text_fields = ARRAY(
+    SELECT f FROM unnest(ARRAY['summary', 'context_summary', 'content']) AS f
+    WHERE jsonb_exists(prior, f) OR jsonb_exists(prior -> 'erased', f)
+)
+WHERE id > :after AND id <= :last AND kind = 'updated' AND text_fields IS NULL
+"""
+
+
+def _fill_text_fields() -> None:
+    """Fill ``text_fields`` of the existing revisions, one commit per batch."""
+    with op.get_context().autocommit_block():
+        with session_lock_timeout(migration_lock_timeout()):
+            conn = op.get_bind()
+            after = 0
+            while last := conn.execute(
+                sa.text(_NEXT_BATCH), {"after": after, "size": BATCH_SIZE}
+            ).scalar():
+                conn.execute(sa.text(_FILL), {"after": after, "last": last})
+                after = last
+
+
 def upgrade() -> None:
-    """Add the columns, then build the index without a write lock on the log."""
+    """Add and fill the columns, then build the index without a write lock on the log."""
     op.add_column(
         "memories",
-        sa.Column("carried_text_origin", sa.String(64), nullable=True),
+        sa.Column("carried_text_origin", postgresql.JSONB(), nullable=True),
         if_not_exists=True,
     )
     op.add_column(
@@ -59,6 +96,7 @@ def upgrade() -> None:
         sa.Column("text_fields", sa.ARRAY(sa.String(16)), nullable=True),
         if_not_exists=True,
     )
+    _fill_text_fields()
     # CONCURRENTLY cannot run inside a transaction → the autocommit block.
     invalid = index_is_invalid(_INDEX_NAME)
     with op.get_context().autocommit_block():

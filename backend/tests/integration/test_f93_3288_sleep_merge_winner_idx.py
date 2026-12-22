@@ -131,3 +131,42 @@ class TestF93SleepMergeWinnerIndex:
                 assert _index(conn) is not None and _columns(conn) == 2
         finally:
             _upgrade("head")
+
+    def test_existing_revisions_get_their_text_fields(self) -> None:
+        """More rows than one batch; an erased field counts, other kinds stay."""
+        priors = {
+            1: ("updated", '{"content": "x", "tags": []}', ["content"]),
+            2: ("updated", '{"summary": "x", "erased": ["content"]}', ["summary", "content"]),
+            3: ("updated", '{"tags": ["a"]}', []),
+            4: ("created", "{}", None),
+        }
+        insert = text(
+            "INSERT INTO memory_revisions"
+            " (memory_id, context_id, version, kind, prior, writer, actor_user_id)"
+            " SELECT gen_random_uuid(), gen_random_uuid(), :n, :kind, CAST(:prior AS jsonb),"
+            " 'api', 'f93-test' FROM generate_series(1, :copies)"
+        )
+        copies = _MODULE.BATCH_SIZE // 2
+        _reset_alembic_state()
+        try:
+            _upgrade(PRIOR_REV)
+            engine = _sync_engine()
+            with engine.begin() as conn:
+                # The rows' memories do not matter here: no FK check.
+                conn.execute(text("SET LOCAL session_replication_role = replica"))
+                for n, (kind, prior, _) in priors.items():
+                    conn.execute(insert, {"n": n, "kind": kind, "prior": prior, "copies": copies})
+            _upgrade(F93_REV)
+            with engine.begin() as conn:
+                found = conn.execute(
+                    text(
+                        "SELECT version, text_fields, count(*) FROM memory_revisions"
+                        " WHERE actor_user_id = 'f93-test' GROUP BY 1, 2 ORDER BY 1"
+                    )
+                ).all()
+                conn.execute(text("DELETE FROM memory_revisions WHERE actor_user_id = 'f93-test'"))
+            assert [tuple(row) for row in found] == [
+                (n, fields, copies) for n, (_, _, fields) in priors.items()
+            ]
+        finally:
+            _upgrade("head")

@@ -59,9 +59,11 @@ from sqlalchemy import (
     or_,
     select,
     true,
+    type_coerce,
     update,
     values,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -213,21 +215,27 @@ async def _text_writers(
     ``rows`` carry ``id``, ``user_id``, ``carried_text_origin`` and the text
     fields (or ``has_<field>`` flags); an empty field has no writer. ``written``
     names the fields that hold text at ``version``. A field the log does not
-    know was written by the row's author, or by whom the merge carried.
+    know is ``_unlogged_writer``'s.
     """
     logged = await _logged_writers(db, [row.id for row in rows], version)
     writers: dict[UUID, set[_Writer]] = {}
     for row in rows:
-        carried = row.carried_text_origin
-        if carried is None:
-            unlogged = _Writer(row.user_id)
-        elif carried in (ORIGIN_AGENT, ORIGIN_CONNECTOR):
-            unlogged = _Writer(agent=carried == ORIGIN_AGENT, connector=carried == ORIGIN_CONNECTOR)
-        else:
-            unlogged = _Writer(mark=carried)
         fields = written if written is not None else [f for f in ORIGIN_TEXT_FIELDS if _has(row, f)]
-        writers[row.id] = {logged.get((row.id, field), unlogged) for field in fields}
+        writers[row.id] = {
+            logged.get((row.id, field)) or _unlogged_writer(row, field) for field in fields
+        }
     return writers
+
+
+def _unlogged_writer(row: Any, field: str) -> _Writer:
+    """Who wrote a field the log does not know: whom ``carried_text_origin``
+    names, else the row's author."""
+    carried = (row.carried_text_origin or {}).get(field)
+    if carried is None:
+        return _Writer(row.user_id)
+    if carried in (ORIGIN_AGENT, ORIGIN_CONNECTOR):
+        return _Writer(agent=carried == ORIGIN_AGENT, connector=carried == ORIGIN_CONNECTOR)
+    return _Writer(mark=carried)
 
 
 def _has(row: Any, field: str) -> bool:
@@ -261,15 +269,14 @@ def _digest(salt: str, user_id: str) -> str:
 
 def _is_marked(mark: str, own: Collection[str]) -> bool:
     """Whether one of the accounts ``own`` is the writer ``_member_mark`` names.
-    A bare ``member`` (several writers, or an erased one) is nobody's."""
+    A bare ``member`` (an erased writer) is nobody's."""
     _, _, rest = mark.partition(":")
     salt, _, digest = rest.partition(":")
     return bool(digest) and any(_digest(salt, user_id) == digest for user_id in own)
 
 
-def marked_as(memory: Any, user_id: str) -> ColumnElement[bool]:
-    """``_is_marked`` in SQL. A sequential scan: account erasure only."""
-    mark = memory.carried_text_origin
+def _field_marked_as(memory: Any, field: str, user_id: str) -> ColumnElement[bool]:
+    mark = memory.carried_text_origin[field].astext
     salt = func.split_part(mark, ":", 2)
     digest = func.encode(func.sha256(func.convert_to(salt + ":" + user_id, "UTF8")), "hex")
     return and_(
@@ -277,46 +284,85 @@ def marked_as(memory: Any, user_id: str) -> ColumnElement[bool]:
     )
 
 
+def marked_as(memory: Any, user_id: str) -> ColumnElement[bool]:
+    """``_is_marked`` in SQL, for any text field. A sequential scan: account
+    erasure only."""
+    return or_(*(_field_marked_as(memory, field, user_id) for field in ORIGIN_TEXT_FIELDS))
+
+
 async def clear_member_marks(db: AsyncSession, user_id: str) -> None:
     """Account erasure: no mark can be matched to ``user_id`` any more. The
-    copies still say another member wrote the text. The caller holds the rows'
-    locks (``lock_subject_memories``)."""
+    rows still say another member wrote the text. The caller holds their locks
+    (``lock_subject_memories``)."""
+    for field in ORIGIN_TEXT_FIELDS:
+        await db.execute(
+            update(Memory)
+            .where(_field_marked_as(Memory, field, user_id))
+            .values(
+                carried_text_origin=Memory.carried_text_origin.op("||")(
+                    type_coerce({field: ORIGIN_MEMBER}, JSONB)
+                )
+            )
+            .execution_options(synchronize_session=False)
+        )
+
+
+async def keep_writer_on_transfer(
+    db: AsyncSession, from_user_id: str, *where: ColumnElement[bool]
+) -> None:
+    """Before ``memories.user_id`` moves to another account: mark ``from_user_id``
+    as the writer of the texts only that column attributes to them, which are
+    those of a row whose log holds no creation. The caller commits."""
+    mark = _member_mark(from_user_id)
     await db.execute(
         update(Memory)
-        .where(marked_as(Memory, user_id))
-        .values(carried_text_origin=ORIGIN_MEMBER)
+        .where(
+            Memory.user_id == from_user_id,
+            *where,
+            ~exists().where(
+                MemoryRevision.memory_id == Memory.id, MemoryRevision.kind == REVISION_KIND_CREATED
+            ),
+        )
+        .values(
+            carried_text_origin=type_coerce(dict.fromkeys(ORIGIN_TEXT_FIELDS, mark), JSONB).op(
+                "||"
+            )(func.coalesce(Memory.carried_text_origin, type_coerce({}, JSONB)))
+        )
         .execution_options(synchronize_session=False)
     )
 
 
-async def carried_text_origins(db: AsyncSession, memories: Iterable[Any]) -> dict[UUID, str]:
+async def carried_text_origins(
+    db: AsyncSession, memories: Iterable[Any]
+) -> dict[UUID, dict[str, str]]:
     """What a context merge writes to each copy's ``carried_text_origin``.
 
-    The copy has no revision log, so what the source's log says about its text's
-    writers travels as a kind: ``connector``, ``agent``, or ``member`` when
-    somebody other than the row's author wrote a part. ``member`` carries a mark
-    (``_member_mark``) when that person wrote all of it, so that it is still
-    theirs in the copy; several writers are ``member`` for everyone. Absent: the
-    author's own.
+    The copy has no revision log, so what the source's log says about the writer
+    of each text field travels as a kind: ``connector``, ``agent``, or a
+    ``_member_mark`` when somebody other than the row's author wrote it. The
+    author's own fields are absent, and so is a row that is all theirs.
     """
     memories = list(memories)
     linked: dict[str, Collection[str]] = {}
-    origins: dict[UUID, str] = {}
+    origins: dict[UUID, dict[str, str]] = {}
     for start in range(0, len(memories), TEXT_EDIT_READ_CHUNK):
         chunk = memories[start : start + TEXT_EDIT_READ_CHUNK]
-        writers = await _text_writers(db, chunk)
+        logged = await _logged_writers(db, [mem.id for mem in chunk])
         for mem in chunk:
-            wrote = writers[mem.id]
-            if wrote == {_Writer(mem.user_id)}:
-                continue
-            if mem.user_id not in linked:
-                linked[mem.user_id] = await linked_user_ids(db, mem.user_id)
-            kind = _kind(wrote, linked[mem.user_id])
-            if kind == ORIGIN_MEMBER and len(wrote) == 1:
-                (writer,) = wrote
-                kind = writer.mark or _member_mark(str(writer.user_id))
-            if kind is not None:
-                origins[mem.id] = kind
+            carried: dict[str, str] = {}
+            for field in ORIGIN_TEXT_FIELDS:
+                writer = logged.get((mem.id, field)) or _unlogged_writer(mem, field)
+                if writer == _Writer(mem.user_id):
+                    continue
+                if mem.user_id not in linked:
+                    linked[mem.user_id] = await linked_user_ids(db, mem.user_id)
+                kind = _kind([writer], linked[mem.user_id])
+                if kind == ORIGIN_MEMBER:
+                    kind = writer.mark or _member_mark(str(writer.user_id))
+                if kind is not None:
+                    carried[field] = kind
+            if carried:
+                origins[mem.id] = carried
     return origins
 
 

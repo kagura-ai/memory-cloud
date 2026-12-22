@@ -55,7 +55,7 @@ async def test_scrub_surviving_memories_pseudonymizes_and_nulls_details() -> Non
     statements = [c.args[0] for c in db.execute.await_args_list]
     # the ORM cannot evaluate the subquery; it must not fetch every id back
     assert all(s.get_execution_options()["synchronize_session"] is False for s in statements)
-    scrub, memories_deleted_by, contexts_deleted_by, marks = (
+    scrub, memories_deleted_by, contexts_deleted_by, *marks = (
         s.compile(dialect=postgresql.dialect()) for s in statements
     )
     # 1) Survivors: user_id pseudonymized + details NULLed in one UPDATE,
@@ -99,8 +99,8 @@ async def test_scrub_surviving_memories_pseudonymizes_and_nulls_details() -> Non
         )
         assert compiled.params == {"deleted_by": None, "deleted_by_1": "google-oauth2|erased"}
     # 3) #3288: the digest of the sub on copies of a text the subject wrote.
-    assert str(marks).startswith("UPDATE memories SET carried_text_origin=")
-    assert marks.params["carried_text_origin"] == "member"
+    assert len(marks) == 3  # one per text field
+    assert all(str(m).startswith("UPDATE memories SET carried_text_origin=") for m in marks)
 
 
 @pytest.mark.asyncio
@@ -232,7 +232,7 @@ async def test_lock_subject_memories_with_deleted_by_is_one_ordered_statement() 
     sql = " ".join(str(with_deleted_by).split())
     # #3288: and the copies whose text the subject is marked as the writer of
     # (``marked_as``; matched on a database in test_3288_memory_origin_db.py).
-    sql, marks = re.subn(r"memories_3\.carried_text_origin LIKE .*(?=\) ORDER BY)", "<mark>", sql)
+    sql, marks = re.subn(r"\(?\(?memories_3\.carried_text_origin .*(?=\) ORDER BY)", "<mark>", sql)
     assert marks == 1
     assert sql == (
         "SELECT memories_1.id FROM memories AS memories_1 WHERE memories_1.id IN ("

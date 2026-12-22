@@ -41,7 +41,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.elements import ColumnElement
 
 from db.base import Base
-from models.json_types import NullableJSON
+from models.json_types import NullableJSON, NullableJSONB
 
 # Generated expression of ``Memory.observed_at`` (#2330). Copied byte for byte
 # into migration f16_2330_observed_at; tests/utils/test_observed_at.py pins
@@ -403,13 +403,13 @@ class Memory(Base):
     # whose text was never edited, and on copies made before the column
     # existed. Written once, by ``merge_contexts``. No index.
     carried_text_edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    # #3288: on a context-merge copy, who wrote the text it was copied with
-    # when that is not (only) the row's author: ``agent``, ``connector`` or ``member``,
-    # the last with a salted digest of a sole writer (never a user id; account
-    # erasure clears it). The copy has no revision log to read it from
-    # (``services.memory_origin``). NULL on every other row. Written once, by
-    # ``merge_contexts``. No index.
-    carried_text_origin: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # #3288: per text field (``summary``, ``context_summary``, ``content``) that
+    # somebody other than ``user_id`` wrote and the row's own log does not hold:
+    # ``agent``, ``connector``, or ``member`` with a salted digest of the writer
+    # (never a user id; account erasure clears it). Written by ``merge_contexts``
+    # on the copy, which has no log, and by an account transfer
+    # (``services.memory_origin``). NULL on every other row. No index.
+    carried_text_origin: Mapped[dict[str, str] | None] = mapped_column(NullableJSONB, nullable=True)
     accessed_by_clients: Mapped[list[str] | None] = mapped_column(ARRAY(String), nullable=True)
     # ``access_count`` counts *surfacing*: every recall top-k return + explore
     # spreading-activation hit + reference(). It is the signal Sleep
