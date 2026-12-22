@@ -158,7 +158,8 @@ it would put another memory's summary in the trusted lane; nor `observed_weekday
 which follows `observed_at` on `recall` rows — REST `/agents/{id}/bootstrap` serves these
 rows too, and the REST responses stay as they were. `folded` (#2123: ids and a count of
 the judge-verified older versions folded under the row, no other memory's text) is carried
-like in `recall`; keyless `get_state` →
+like in `recall`, and so is `origin` (#3288: who wrote the row, when it is not the
+principal's own manual write; one word, no user named); keyless `get_state` →
 `{states, count, has_more, next_cursor}`), so clients reuse one parser per primitive whether they call it directly
 or via bootstrap. Bootstrap-only fields (`status`, `query_hash`, `k`, `trust_filter`, `from`,
 `until`, `selection_probabilities`, `selection_policy`) are additive metadata alongside the

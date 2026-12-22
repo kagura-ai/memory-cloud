@@ -383,12 +383,14 @@ async def test_get_context_info_block_lists_a_memory_that_is_both_pinned_and_too
 @pytest.mark.parametrize(
     "relative",
     [
-        "claude-skills/session-start.md",
+        "plugins/kagura-memory-claude/skills/session-start/SKILL.md",
         "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
     ],
 )
 def test_skill_text_dedupes_guardrails_against_load_pinned_by_memory_id(relative):
-    text_ = (REPO_ROOT / relative).read_text(encoding="utf-8")
+    # #3294: session-start keeps the older-server branch in a file beside it.
+    files = sorted((REPO_ROOT / relative).parent.glob("*.md"))
+    text_ = "\n".join(path.read_text(encoding="utf-8") for path in files)
     assert "skipping any `memory_id` already shown" in text_
     assert "guardrails.items" in text_
     assert "if it is `null` the read failed" in text_

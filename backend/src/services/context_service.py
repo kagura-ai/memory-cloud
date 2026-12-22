@@ -133,8 +133,10 @@ async def aggregate_context_tags(
 
     The query behind ``ContextService.aggregate_tags``, without its access
     check: the caller has already resolved the context. ``resource_id``
-    narrows the rows to one resource's ingested memories (the public MCP
-    endpoint's scope); ``None`` keeps every row of the context.
+    narrows the rows to the ones the resource indexer wrote for that resource
+    (the SQL part of the public MCP endpoint's rule,
+    ``mcp_server.public.scope.public_rows``); ``None`` keeps every row of the
+    context.
 
     Args:
         db: Session.
@@ -148,7 +150,9 @@ async def aggregate_context_tags(
         q: Case-insensitive substring filter on ``summary``.
         with_tags: Multi-tag AND drill-down; those tags are excluded from the
             result. At most 50 tags of at most 200 characters.
-        resource_id: Only memories whose ``resource_id`` equals this slug.
+        resource_id: Only memories whose ``resource_id`` equals this slug
+            and that pass ``models.memory.resource_owned_predicate`` (the
+            full key, a point other than their own id).
 
     Returns:
         ``[{"tag", "count", "last_used_at"}]`` in ``sort`` order.
@@ -210,7 +214,14 @@ async def aggregate_context_tags(
               AND context_id = CAST(:context_id AS uuid)
               AND (
                   CAST(:resource_id AS varchar) IS NULL
-                  OR resource_id = CAST(:resource_id AS varchar)
+                  OR (
+                      resource_id = CAST(:resource_id AS varchar)
+                      -- resource_owned_predicate(): an indexer row
+                      AND resource_doc_id IS NOT NULL
+                      AND resource_version IS NOT NULL
+                      AND summary_embedding_id IS NOT NULL
+                      AND summary_embedding_id <> id
+                  )
               )
               AND deleted_at IS NULL
               AND tags IS NOT NULL
@@ -1454,6 +1465,10 @@ class ContextService:
         from services.memory_versions import text_edit_times_of
 
         text_written = await text_edit_times_of(self.db, source_memories)
+        # #3288: likewise who wrote it, which the copy has no log to tell.
+        from services.memory_origin import carried_text_origins
+
+        text_origins = await carried_text_origins(self.db, source_memories)
         # #3245: a row Sleep's lane picker typed ``fact`` (a pick, or a yes
         # relayed by a client) is copied with the type it had before, as the
         # ``user_fact`` mark is not carried: a server judgement about the
@@ -1580,6 +1595,8 @@ class ContextService:
                 # with, or when a session rollback naming no reverted block
                 # left it unknown which edit's text it holds.
                 carried_text_edited_at=written.last if written is not None else None,
+                # #3288: who wrote the text; ``{}`` when it is all the author's.
+                carried_text_origin=text_origins.get(mem.id),
             )
             self.db.add(new_mem)
             rows_by_new_id[str(new_id)] = new_mem

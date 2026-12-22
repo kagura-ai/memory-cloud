@@ -457,9 +457,10 @@ openapi_tags = [
     {
         "name": "announcement-emails",
         "description": (
-            "Announcement-email consent (Issue #2761): the signed-in user's opt-in "
-            "toggle (session only) and the public unsubscribe link from announcement "
-            "emails, which answers the same for every token."
+            "Announcement-email consent (Issues #2761, #3264): the signed-in user's "
+            "opt-in toggle and the answer to the one-time prompt (session only), and "
+            "the public unsubscribe link from announcement emails, which answers the "
+            "same for every token."
         ),
     },
     {

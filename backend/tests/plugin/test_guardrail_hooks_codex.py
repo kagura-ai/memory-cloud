@@ -32,6 +32,7 @@ import pytest
 from tests.plugin.conftest import (
     CANARY_KEY,
     CLAUDE_HOOKS_JSON,
+    CLAUDE_PLUGIN_ROOT,
     CONTEXT_ID,
     HOOK_SCRIPT,
     REPO_ROOT,
@@ -987,14 +988,14 @@ def test_oversized_invalid_and_unknown_stdin(codex_env: CodexEnv, run_codex: Run
 def test_legacy_marketplace_path_runs_the_claude_command_silently(
     codex_env: CodexEnv,
 ) -> None:
-    """Codex loading the repo root through ``.claude-plugin/plugin.json`` runs the Claude
+    """Codex loading the Claude plugin through ``.claude-plugin/marketplace.json`` runs its
     command with ``${CLAUDE_PLUGIN_ROOT}`` substituted; without ``CLAUDE_PLUGIN_OPTION_*``
     the script exits 0 with nothing to say, on Codex-shaped stdin too."""
     _standard_cache(codex_env)
     data = json.loads(CLAUDE_HOOKS_JSON.read_text(encoding="utf-8"))
     command = data["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
-    command = command.replace("${CLAUDE_PLUGIN_ROOT}", str(REPO_ROOT))
-    env = {**codex_env.env, "CLAUDE_PLUGIN_ROOT": str(REPO_ROOT)}
+    command = command.replace("${CLAUDE_PLUGIN_ROOT}", str(CLAUDE_PLUGIN_ROOT))
+    env = {**codex_env.env, "CLAUDE_PLUGIN_ROOT": str(CLAUDE_PLUGIN_ROOT)}
     proc = subprocess.run(
         ["sh", "-c", command],
         input=json.dumps(fixture("pre_tool_use_bash")).encode(),
@@ -1303,7 +1304,7 @@ def test_entry_script_loads_this_adapter_by_path(hook_module: ModuleType) -> Non
     "relpath",
     [
         "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
-        "claude-skills/guide.md",
+        "plugins/kagura-memory-claude/skills/guide/SKILL.md",
         "docs/getting-started.md",
         "docs/troubleshooting.md",
     ],
@@ -1341,7 +1342,9 @@ def test_skill_section_sits_between_session_summary_and_smoke_test_and_stays_sho
 
 
 def test_guide_section_5_points_codex_users_at_the_skill() -> None:
-    text = (REPO_ROOT / "claude-skills/guide.md").read_text(encoding="utf-8")
+    text = (REPO_ROOT / "plugins/kagura-memory-claude/skills/guide/SKILL.md").read_text(
+        encoding="utf-8"
+    )
     start = text.index("### 5. Tool guardrails (plugin hooks)")
     section = text[start : text.index("### 6.", start)]
     assert "Codex" in section and '"Tool guardrails (hooks)"' in section

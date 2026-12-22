@@ -10,6 +10,7 @@
  * Issue #1665: blocking terms re-acceptance step
  * Issue #2919: Workspace management stays reachable without a usable
  * workspace, and an owner who must choose is sent there once per session
+ * Issue #3264: the one-time announcement-email question, in the full layout
  */
 
 import { Fragment, Suspense, useEffect, useRef, useState } from "react";
@@ -28,6 +29,7 @@ import { WorkspaceSelectionScreen } from "@/components/workspaces/WorkspaceSelec
 import { TermsReacceptanceDialog } from "@/components/auth/TermsReacceptanceDialog";
 import { CapacityLockBanner } from "@/components/common/CapacityLockBanner";
 import { WorkspaceSuspensionNotice } from "@/components/plan/WorkspaceSuspensionNotice";
+import { AnnouncementEmailsPrompt } from "@/components/account/AnnouncementEmailsPrompt";
 import {
   WORKSPACE_MANAGEMENT_PATH,
   takeSelectionPrompt,
@@ -320,6 +322,10 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
               )}
 
               <WorkspaceBanners />
+              {/* #3264: only in the full layout, behind the workspace guard:
+                  never over the terms step, the workspace creation form or
+                  the workspace selection screen. */}
+              <AnnouncementEmailsPrompt />
 
               {/* Page Content */}
               {/* #3138: main is the positioned scroll root (absolute descendants

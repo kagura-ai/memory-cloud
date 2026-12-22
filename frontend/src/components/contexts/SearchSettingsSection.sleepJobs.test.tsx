@@ -18,6 +18,7 @@ import {
   waitFor,
   cleanup,
   fireEvent,
+  act,
 } from "@testing-library/react";
 import type { PlanTierFeature } from "@/lib/api/workspaces";
 
@@ -680,5 +681,790 @@ describe("Sleep jobs deployment switch read from /system/info", () => {
     expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
     expect(stateOf("sleep_lane_questions")).toBe("state.sleep_off");
     expect(stateOf("sleep_topic_bundles")).toBe("state.sleep_off");
+  });
+});
+
+// #3245: the read a Sleep mode or privacy change starts (a reread) can answer
+// after a later read or write of the config. Its answer is taken whole as the
+// stored config (switches, state and weights of one row), keeping the staged
+// edits, unless since it started the page moved to another context (even one
+// it came back to), a newer reread started, or a save, a switch, a Discard or
+// a load started: then it is dropped, so a row read before a save cannot put
+// the pre-save values back into the form (the next save would send them).
+describe("a config read that answers late", () => {
+  const access = {
+    sleepMode: "skip",
+    isPrivate: true,
+    isPublic: false,
+  } as const;
+
+  const CHUNKS = {
+    ...JOBS,
+    content_chunks_enabled: false,
+    content_chunks_can_change: true,
+    content_chunks_supported: true,
+    embedding_provider: "openai",
+    content_chunks_backfill_pending: 0,
+    content_chunks_effective: false,
+    content_chunks_limit: null,
+    content_chunks_in_use: 0,
+    content_chunks_disabled_reason: null,
+  };
+
+  const PICKER_ASLEEP = {
+    ...JOBS,
+    sleep_lane_picker: true,
+    sleep_jobs_state: {
+      sleep_lane_picker: "sleep_off",
+      sleep_lane_questions: "off",
+      sleep_topic_bundles: "off",
+    },
+  };
+
+  const PICKER_RUNS = {
+    ...JOBS,
+    sleep_lane_picker: true,
+    sleep_jobs_state: {
+      sleep_lane_picker: "on",
+      sleep_lane_questions: "off",
+      sleep_topic_bundles: "off",
+    },
+  };
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+
+  function inputValue(label: string): string {
+    return (screen.getByLabelText(label) as HTMLInputElement).value;
+  }
+
+  async function renderJobs(config: Record<string, unknown>) {
+    mockGetConfig.mockResolvedValue(config);
+    const view = render(
+      <SearchSettingsSection contextId="ctx-1" {...access} />,
+    );
+    await waitFor(() => expect(card()).toBeTruthy());
+    return view;
+  }
+
+  /** Saves a new Sleep mode; the reread it starts answers on `resolve`. */
+  function changeSleepMode(
+    view: ReturnType<typeof render>,
+    sleepMode: "full" | "edges_only" = "full",
+  ) {
+    const late = deferred<Record<string, unknown>>();
+    const reads = mockGetConfig.mock.calls.length;
+    mockGetConfig.mockImplementationOnce(() => late.promise);
+    view.rerender(
+      <SearchSettingsSection
+        contextId="ctx-1"
+        {...access}
+        sleepMode={sleepMode}
+      />,
+    );
+    expect(mockGetConfig).toHaveBeenCalledTimes(reads + 1);
+    return late;
+  }
+
+  async function answer(
+    late: ReturnType<typeof changeSleepMode>,
+    config: Record<string, unknown>,
+  ) {
+    await act(async () => {
+      late.resolve(config);
+      await late.promise;
+    });
+  }
+
+  async function saveAgain(): Promise<Record<string, unknown>> {
+    const calls = mockUpdateConfig.mock.calls.length;
+    fireEvent.click(await screen.findByRole("button", { name: "saveChanges" }));
+    await waitFor(() =>
+      expect(mockUpdateConfig).toHaveBeenCalledTimes(calls + 1),
+    );
+    return mockUpdateConfig.mock.calls[calls][1] as Record<string, unknown>;
+  }
+
+  // ── started before a save, a switch or a Discard: dropped ──
+
+  it("after a save, keeps the saved values and the next save sends them", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+
+    fireEvent.change(screen.getByLabelText("semanticWeightLabel"), {
+      target: { value: "0.8" },
+    });
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    const SAVED = {
+      ...JOBS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+      updated_at: "2026-01-02T00:00:00Z",
+    };
+    mockUpdateConfig.mockResolvedValue(SAVED);
+    mockGetConfig.mockResolvedValue(SAVED);
+    expect(await save()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+    });
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(saveBar()).toBeNull());
+
+    // The reread the Sleep mode started answers now, with the old row.
+    await answer(late, JOBS);
+    expect(inputValue("fetchFactorLabel")).toBe("5");
+    expect(inputValue("semanticWeightLabel")).toBe("0.8");
+    expect(saveBar()).toBeNull();
+
+    fireEvent.click(picker());
+    expect(await saveAgain()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+      sleep_lane_picker: true,
+    });
+  });
+
+  it("after a save of a switch, keeps the saved switch and its state", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+
+    fireEvent.click(picker());
+    const SAVED = {
+      ...JOBS,
+      sleep_lane_picker: true,
+      updated_at: "2026-01-02T00:00:00Z",
+      sleep_jobs_state: {
+        sleep_lane_picker: "on",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    };
+    mockUpdateConfig.mockResolvedValue(SAVED);
+    mockGetConfig.mockResolvedValue(SAVED);
+    expect(await save()).toEqual({
+      ...STORED_FIELDS,
+      sleep_lane_picker: true,
+    });
+    await waitFor(() => expect(stateOf("sleep_lane_picker")).toBe("state.on"));
+
+    await answer(late, JOBS);
+    expect(picker().getAttribute("aria-checked")).toBe("true");
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    expect(saveBar()).toBeNull();
+  });
+
+  it("after a switch saved at once, keeps the saved state and the next save sends it", async () => {
+    const view = await renderJobs(CHUNKS);
+    const late = changeSleepMode(view);
+
+    // The switch reads the stored values first: changed elsewhere since.
+    const NOW = { ...CHUNKS, semantic_weight: 0.8, bm25_weight: 0.2 };
+    const TOGGLED = {
+      ...NOW,
+      content_chunks_enabled: true,
+      content_chunks_effective: true,
+    };
+    mockGetConfig.mockResolvedValueOnce(NOW);
+    mockGetConfig.mockResolvedValue(TOGGLED);
+    mockUpdateConfig.mockResolvedValue(TOGGLED);
+    const chunkSwitch = () =>
+      screen.getByRole("switch", { name: "contentChunks.toggleLabel" });
+    fireEvent.click(chunkSwitch());
+    fireEvent.click(screen.getByText("contentChunks.confirmEnable"));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByText("contentChunks.activeBadge")).toBeTruthy(),
+    );
+
+    await answer(late, CHUNKS);
+    expect(chunkSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("contentChunks.activeBadge")).toBeTruthy();
+    expect(inputValue("semanticWeightLabel")).toBe("0.8");
+
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    expect(await saveAgain()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+    });
+  });
+
+  it("started while a switch save is in flight, is dropped once the save answers", async () => {
+    const view = await renderJobs(CHUNKS);
+
+    // The switch reads the stored values, then its write is in flight.
+    const put = deferred<Record<string, unknown>>();
+    mockGetConfig.mockResolvedValueOnce(CHUNKS);
+    mockUpdateConfig.mockImplementationOnce(() => put.promise);
+    const chunkSwitch = () =>
+      screen.getByRole("switch", { name: "contentChunks.toggleLabel" });
+    fireEvent.click(chunkSwitch());
+    fireEvent.click(screen.getByText("contentChunks.confirmEnable"));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+
+    // The reread starts now and reads the row from before the write.
+    const late = changeSleepMode(view);
+    const TOGGLED = {
+      ...CHUNKS,
+      content_chunks_enabled: true,
+      content_chunks_effective: true,
+    };
+    mockGetConfig.mockResolvedValue(TOGGLED);
+    await answer(put, TOGGLED);
+    await waitFor(() =>
+      expect(screen.getByText("contentChunks.activeBadge")).toBeTruthy(),
+    );
+
+    await answer(late, CHUNKS);
+    expect(chunkSwitch().getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByText("contentChunks.activeBadge")).toBeTruthy();
+  });
+
+  it("after a Discard, keeps the values it read and the next save sends them", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    // Changed elsewhere since the page loaded.
+    const NOW = { ...JOBS, semantic_weight: 0.8, bm25_weight: 0.2 };
+    mockGetConfig.mockResolvedValue(NOW);
+    fireEvent.click(screen.getByRole("button", { name: "discardChanges" }));
+    await waitFor(() => expect(saveBar()).toBeNull());
+    await waitFor(() => expect(inputValue("semanticWeightLabel")).toBe("0.8"));
+
+    await answer(late, JOBS);
+    expect(inputValue("semanticWeightLabel")).toBe("0.8");
+    expect(inputValue("fetchFactorLabel")).toBe("3");
+    expect(saveBar()).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "4" },
+    });
+    expect(await save()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 4,
+    });
+  });
+
+  // ── nothing in between: the whole row is taken ──
+
+  // Saved elsewhere (another tab, a client): newer weights, a switch and the
+  // state computed for it.
+  const ELSEWHERE = {
+    ...PICKER_RUNS,
+    semantic_weight: 0.8,
+    bm25_weight: 0.2,
+    fetch_factor: 7,
+    sleep_topic_bundles: "timeline",
+    sleep_jobs_state: {
+      sleep_lane_picker: "sleep_off",
+      sleep_lane_questions: "off",
+      sleep_topic_bundles: "sleep_off",
+    },
+  };
+
+  it("takes the whole row and keeps the staged edits", async () => {
+    const view = await renderJobs(PICKER_RUNS);
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    const late = changeSleepMode(view);
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+
+    await answer(late, ELSEWHERE);
+    expect(inputValue("semanticWeightLabel")).toBe("0.8");
+    expect(bundlesSelect().value).toBe("timeline");
+    expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
+    expect(stateOf("sleep_topic_bundles")).toBe("state.sleep_off");
+    expect(inputValue("fetchFactorLabel")).toBe("5");
+    expect(saveBar()).not.toBeNull();
+
+    expect(await save()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      fetch_factor: 5,
+    });
+  });
+
+  it("keeps a staged switch staged", async () => {
+    const view = await renderJobs(JOBS);
+    const late = changeSleepMode(view);
+    fireEvent.click(picker());
+    expect(saveBar()).not.toBeNull();
+
+    await answer(late, {
+      ...JOBS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      sleep_jobs_state: {
+        sleep_lane_picker: "off",
+        sleep_lane_questions: "sleep_off",
+        sleep_topic_bundles: "sleep_off",
+      },
+    });
+    expect(inputValue("semanticWeightLabel")).toBe("0.8");
+    expect(picker().getAttribute("aria-checked")).toBe("true");
+    expect(saveBar()).not.toBeNull();
+    expect(await save()).toEqual({
+      ...STORED_FIELDS,
+      semantic_weight: 0.8,
+      bm25_weight: 0.2,
+      sleep_lane_picker: true,
+    });
+  });
+
+  // A switch stored elsewhere since: the row's switch and the state computed
+  // for it are taken together.
+  it.each([
+    [
+      "sleep_lane_picker",
+      false,
+      () => expect(picker().getAttribute("aria-checked")).toBe("false"),
+    ],
+    [
+      "sleep_lane_questions",
+      true,
+      () =>
+        expect(
+          screen
+            .getByRole("switch", { name: "questions.label" })
+            .getAttribute("aria-checked"),
+        ).toBe("true"),
+    ],
+    [
+      "sleep_topic_bundles",
+      "timeline",
+      () => expect(bundlesSelect().value).toBe("timeline"),
+    ],
+    [
+      "user_facts_lane",
+      false,
+      () => expect(laneSwitch().getAttribute("aria-checked")).toBe("false"),
+    ],
+  ])(
+    "a reread whose row stores another %s is taken whole",
+    async (field, value, shown) => {
+      const view = await renderJobs(PICKER_RUNS);
+      const late = changeSleepMode(view);
+
+      await answer(late, {
+        ...PICKER_RUNS,
+        semantic_weight: 0.8,
+        bm25_weight: 0.2,
+        [field]: value,
+        sleep_jobs_state: {
+          sleep_lane_picker: "sleep_off",
+          sleep_lane_questions: "sleep_off",
+          sleep_topic_bundles: "sleep_off",
+        },
+      });
+      shown();
+      expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
+      expect(stateOf("sleep_lane_questions")).toBe("state.sleep_off");
+      expect(stateOf("sleep_topic_bundles")).toBe("state.sleep_off");
+      expect(inputValue("semanticWeightLabel")).toBe("0.8");
+      expect(saveBar()).toBeNull();
+    },
+  );
+
+  // ── another context, a newer reread: dropped ──
+
+  it("ignores an answer that arrives after the page moved to another context", async () => {
+    const view = await renderJobs(PICKER_ASLEEP);
+    const late = changeSleepMode(view);
+
+    const OTHER = {
+      ...PICKER_ASLEEP,
+      context_id: "ctx-2",
+      fetch_factor: 4,
+      sleep_jobs_state: {
+        sleep_lane_picker: "not_private",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    };
+    mockGetConfig.mockResolvedValue(OTHER);
+    view.rerender(
+      <SearchSettingsSection contextId="ctx-2" {...access} sleepMode="full" />,
+    );
+    await waitFor(() => expect(inputValue("fetchFactorLabel")).toBe("4"));
+    expect(stateOf("sleep_lane_picker")).toBe("state.not_private");
+
+    // The first context's reread answers now.
+    await answer(late, {
+      ...PICKER_ASLEEP,
+      fetch_factor: 9,
+      sleep_jobs_state: {
+        sleep_lane_picker: "on",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    });
+    expect(inputValue("fetchFactorLabel")).toBe("4");
+    expect(stateOf("sleep_lane_picker")).toBe("state.not_private");
+  });
+
+  it("ignores an answer from an earlier visit after the page came back to its context", async () => {
+    const view = await renderJobs(PICKER_ASLEEP);
+    const late = changeSleepMode(view);
+
+    mockGetConfig.mockResolvedValue({
+      ...PICKER_ASLEEP,
+      context_id: "ctx-2",
+      fetch_factor: 4,
+    });
+    view.rerender(
+      <SearchSettingsSection contextId="ctx-2" {...access} sleepMode="full" />,
+    );
+    await waitFor(() => expect(inputValue("fetchFactorLabel")).toBe("4"));
+
+    // Back to the first context: its load answers first.
+    mockGetConfig.mockResolvedValue({ ...PICKER_ASLEEP, fetch_factor: 6 });
+    view.rerender(
+      <SearchSettingsSection contextId="ctx-1" {...access} sleepMode="full" />,
+    );
+    await waitFor(() => expect(inputValue("fetchFactorLabel")).toBe("6"));
+    expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
+    expect(mockGetConfig).toHaveBeenCalledTimes(4);
+
+    // The reread started on the first visit answers now.
+    await answer(late, {
+      ...PICKER_ASLEEP,
+      fetch_factor: 9,
+      sleep_jobs_state: {
+        sleep_lane_picker: "on",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    });
+    expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
+    expect(inputValue("fetchFactorLabel")).toBe("6");
+  });
+
+  it("ignores an older reread answering after a newer one started", async () => {
+    const view = await renderJobs(PICKER_ASLEEP);
+    const first = changeSleepMode(view, "full");
+    const second = changeSleepMode(view, "edges_only");
+
+    // The older reread answers first, before the newer one has.
+    await answer(first, {
+      ...PICKER_ASLEEP,
+      fetch_factor: 9,
+      sleep_jobs_state: {
+        sleep_lane_picker: "on",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    });
+    expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off");
+    expect(inputValue("fetchFactorLabel")).toBe("3");
+
+    await answer(second, {
+      ...PICKER_ASLEEP,
+      fetch_factor: 6,
+      sleep_jobs_state: {
+        sleep_lane_picker: "not_private",
+        sleep_lane_questions: "off",
+        sleep_topic_bundles: "off",
+      },
+    });
+    expect(stateOf("sleep_lane_picker")).toBe("state.not_private");
+    expect(inputValue("fetchFactorLabel")).toBe("6");
+  });
+
+  it("ignores an older reread answering after a newer one answered", async () => {
+    const view = await renderJobs(PICKER_ASLEEP);
+    const first = changeSleepMode(view, "full");
+    const second = changeSleepMode(view, "edges_only");
+
+    await answer(second, PICKER_RUNS);
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+
+    await answer(first, { ...PICKER_ASLEEP, fetch_factor: 9 });
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    expect(inputValue("fetchFactorLabel")).toBe("3");
+  });
+
+  // ── a dropped reread is owed: read again once nothing else is in flight ──
+
+  const ASLEEP_STATE = {
+    sleep_lane_picker: "sleep_off",
+    sleep_lane_questions: "sleep_off",
+    sleep_topic_bundles: "sleep_off",
+  };
+
+  function deferredFailure() {
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<never>((_, r) => {
+      reject = r;
+    });
+    return { promise, reject };
+  }
+
+  it("reads again after a refused save that dropped the reread", async () => {
+    const view = await renderJobs(PICKER_RUNS);
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    const late = changeSleepMode(view);
+    const put = deferredFailure();
+    mockUpdateConfig.mockImplementationOnce(() => put.promise);
+    fireEvent.click(await screen.findByRole("button", { name: "saveChanges" }));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+
+    // The reread answers while the save is in flight: dropped, nothing read.
+    const NOW = { ...PICKER_RUNS, sleep_jobs_state: ASLEEP_STATE };
+    mockGetConfig.mockResolvedValue(NOW);
+    await answer(late, NOW);
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+    expect(mockGetConfig).toHaveBeenCalledTimes(2);
+
+    // The save is refused (403): it read nothing, so the reread is retried.
+    await act(async () => {
+      put.reject(new Error("forbidden"));
+      await put.promise.catch(() => undefined);
+    });
+    await waitFor(() =>
+      expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off"),
+    );
+    expect(mockGetConfig).toHaveBeenCalledTimes(3);
+    expect(inputValue("fetchFactorLabel")).toBe("5");
+  });
+
+  it("reads again after a switch save whose answer predates the Sleep mode", async () => {
+    const view = await renderJobs(CHUNKS);
+    const put = deferred<Record<string, unknown>>();
+    mockGetConfig.mockResolvedValueOnce(CHUNKS);
+    mockUpdateConfig.mockImplementationOnce(() => put.promise);
+    const chunkSwitch = () =>
+      screen.getByRole("switch", { name: "contentChunks.toggleLabel" });
+    fireEvent.click(chunkSwitch());
+    fireEvent.click(screen.getByText("contentChunks.confirmEnable"));
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+
+    const late = changeSleepMode(view);
+    const TOGGLED = {
+      ...CHUNKS,
+      content_chunks_enabled: true,
+      content_chunks_effective: true,
+    };
+    // The write answers with the state from before the Sleep mode change.
+    await answer(put, TOGGLED);
+    const NOW = { ...TOGGLED, sleep_jobs_state: ASLEEP_STATE };
+    mockGetConfig.mockResolvedValue(NOW);
+    await answer(late, NOW);
+
+    await waitFor(() =>
+      expect(stateOf("sleep_topic_bundles")).toBe("state.sleep_off"),
+    );
+    expect(mockGetConfig).toHaveBeenCalledTimes(4);
+    expect(chunkSwitch().getAttribute("aria-checked")).toBe("true");
+  });
+
+  it("reads again after a Discard whose read failed", async () => {
+    const view = await renderJobs(PICKER_RUNS);
+    const late = changeSleepMode(view);
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    mockGetConfig.mockRejectedValueOnce(new Error("offline"));
+    fireEvent.click(screen.getByRole("button", { name: "discardChanges" }));
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(3));
+
+    const NOW = { ...PICKER_RUNS, sleep_jobs_state: ASLEEP_STATE };
+    mockGetConfig.mockResolvedValue(NOW);
+    await answer(late, NOW);
+    await waitFor(() =>
+      expect(stateOf("sleep_lane_picker")).toBe("state.sleep_off"),
+    );
+    expect(mockGetConfig).toHaveBeenCalledTimes(4);
+  });
+
+  it("retries an owed reread once, and a failing reread does not retry itself", async () => {
+    const view = await renderJobs(PICKER_RUNS);
+    const late = changeSleepMode(view);
+    mockGetConfig.mockRejectedValue(new Error("offline"));
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "discardChanges" }));
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(3));
+
+    await answer(late, { ...PICKER_RUNS, sleep_jobs_state: ASLEEP_STATE });
+    await waitFor(() => expect(mockGetConfig).toHaveBeenCalledTimes(4));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(mockGetConfig).toHaveBeenCalledTimes(4);
+    expect(stateOf("sleep_lane_picker")).toBe("state.on");
+
+    // A reread that fails on its own is not retried either.
+    view.rerender(
+      <SearchSettingsSection
+        contextId="ctx-1"
+        {...access}
+        sleepMode="edges_only"
+      />,
+    );
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(mockGetConfig).toHaveBeenCalledTimes(5);
+  });
+});
+
+// #3245: the lane caps and the Sleep job switches take the context owner or
+// a workspace owner/admin. The server says whether the caller may change
+// them (`lane_settings_can_change`); an editor sees them disabled with one
+// hint line, and the rest of the form saves without them.
+describe("lane settings the caller may not change", () => {
+  const RUNNING = {
+    ...JOBS,
+    user_facts_lane_rows: 5,
+    user_facts_lane_chars: 4000,
+    sleep_lane_picker: true,
+    sleep_lane_questions: true,
+    sleep_topic_bundles: "timeline",
+    sleep_jobs_state: {
+      sleep_lane_picker: "on",
+      sleep_lane_questions: "on",
+      sleep_topic_bundles: "on",
+    },
+  };
+
+  function capInput(id: string): HTMLInputElement {
+    return document.getElementById(id) as HTMLInputElement;
+  }
+
+  function laneControls() {
+    return [
+      capInput("user_facts_lane_rows").disabled,
+      capInput("user_facts_lane_chars").disabled,
+      picker().hasAttribute("disabled"),
+      screen
+        .getByRole("switch", { name: "questions.label" })
+        .hasAttribute("disabled"),
+      bundlesSelect().disabled,
+    ];
+  }
+
+  it("shows the caps and the job controls disabled, with one hint each", async () => {
+    await renderWith({ ...RUNNING, lane_settings_can_change: false });
+    expect(laneControls()).toEqual([true, true, true, true, true]);
+    expect(screen.getAllByText("userFactsLane.capsOwnerOnly")).toHaveLength(1);
+    expect(screen.getAllByText("ownerOnly")).toHaveLength(1);
+    // The lane switch and the other search settings stay the editor's.
+    expect(laneSwitch().hasAttribute("disabled")).toBe(false);
+    expect(
+      (screen.getByLabelText("fetchFactorLabel") as HTMLInputElement).disabled,
+    ).toBe(false);
+  });
+
+  it.each([[true], [undefined]])(
+    "keeps them enabled, with no hint, when the server says %s",
+    async (flag) => {
+      const config: Record<string, unknown> = { ...RUNNING };
+      if (flag !== undefined) config.lane_settings_can_change = flag;
+      await renderWith(config);
+      expect(laneControls()).toEqual([false, false, false, false, false]);
+      expect(screen.queryByText("userFactsLane.capsOwnerOnly")).toBeNull();
+      expect(screen.queryByText("ownerOnly")).toBeNull();
+    },
+  );
+
+  it("saves the editor's other changes without the lane settings", async () => {
+    await renderWith({ ...RUNNING, lane_settings_can_change: false });
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    const body = await save();
+    expect(body).toEqual({ ...STORED_FIELDS, fetch_factor: 5 });
+  });
+
+  it("never sends a lane setting staged before the server said no", async () => {
+    // Staged while allowed; a reread (the caller was demoted meanwhile) says no.
+    mockGetConfig.mockResolvedValueOnce({
+      ...RUNNING,
+      lane_settings_can_change: true,
+    });
+    mockGetConfig.mockResolvedValue({
+      ...RUNNING,
+      lane_settings_can_change: false,
+    });
+    const page = render(
+      <SearchSettingsSection contextId="ctx-1" sleepMode="full" />,
+    );
+    await waitFor(() => expect(card()).toBeTruthy());
+    fireEvent.click(picker());
+    fireEvent.change(capInput("user_facts_lane_rows"), {
+      target: { value: "7" },
+    });
+    page.rerender(
+      <SearchSettingsSection contextId="ctx-1" sleepMode="edges_only" />,
+    );
+    await waitFor(() => expect(laneControls()[0]).toBe(true));
+    fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+      target: { value: "5" },
+    });
+    const body = await save();
+    expect(body).toEqual({ ...STORED_FIELDS, fetch_factor: 5 });
+  });
+
+  it("keeps Revert all and the answers: an editor may use them", async () => {
+    vi.mocked(listLaneQuestions).mockResolvedValue({
+      questions: [
+        {
+          memory_id: "m-1",
+          question: "Is this about you?",
+          about: "Likes tea",
+          asked_at: null,
+          expires_at: null,
+        },
+      ],
+      count: 1,
+    });
+    await renderWith({ ...RUNNING, lane_settings_can_change: false });
+    expect(
+      await screen.findByRole("button", { name: "revert.button" }),
+    ).toBeTruthy();
+    expect(
+      await screen.findByRole("button", {
+        name: "ask.yesFor(about=Likes tea)",
+      }),
+    ).toBeTruthy();
+  });
+});
+
+// #3245: a viewer reads no search config (the GET needs the editor role,
+// as Revert all and the answers do), so neither is offered to a viewer.
+describe("a caller the search config refuses", () => {
+  it("is offered no Sleep job card, no Revert all and no answers", async () => {
+    mockGetConfig.mockRejectedValue(new Error("403"));
+    render(<SearchSettingsSection contextId="ctx-1" />);
+    await waitFor(() => expect(screen.getByText("403")).toBeTruthy());
+    expect(card()).toBeNull();
+    expect(screen.queryByRole("button", { name: "revert.button" })).toBeNull();
+    expect(listLaneDecisions).not.toHaveBeenCalled();
+    expect(listLaneQuestions).not.toHaveBeenCalled();
   });
 });

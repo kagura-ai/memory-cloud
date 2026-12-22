@@ -2284,7 +2284,8 @@
         "step2": "Enter the MCP URL as the server URL and choose OAuth for authentication.",
         "step3": "Sign in and approve access when prompted.",
         "listed": {
-          "step1": "Open the listing and install the app.",
+          "button": "Add from the ChatGPT directory",
+          "step1": "Sign in to ChatGPT if asked, and add the app.",
           "step2": "Sign in to this service and allow access when asked.",
           "step3": "In a chat, ask ChatGPT to use it, for example to save or recall a memory."
         }
@@ -2879,7 +2880,8 @@
       "charsHelp": "500 to 20,000 characters of memory text. Leave empty for no limit.",
       "charsPlaceholder": "No limit",
       "charsInvalid": "Enter a whole number from 500 to 20,000, or leave it empty.",
-      "capsInvalid": "Cannot save: the lane rows must be 1 to 20 and the characters 500 to 20,000."
+      "capsInvalid": "Cannot save: the lane rows must be 1 to 20 and the characters 500 to 20,000.",
+      "capsOwnerOnly": "Only the context owner or a workspace owner/admin can change these limits."
     },
     "fusion": {
       "label": "Fusion",
@@ -3915,7 +3917,7 @@
       "source": {
         "manual": "Manual",
         "github_sponsors": "GitHub Sponsors",
-        "beta_invite": "Beta invite"
+        "beta_invite": "Invite"
       },
       "state": {
         "active": "Active",
@@ -4557,7 +4559,7 @@
     "makePrivate": "Make Private",
     "makeSharedFirst": "Make this context Shared first to enable Public access.",
     "publicContext": "Public Context",
-    "publicContextDesc": "External systems can search via Public REST API",
+    "publicContextDesc": "External systems can search the published resource's documents via the Public REST API",
     "unpublish": "Unpublish",
     "unpublishPending": "Unpublish pending — click Save Changes to apply.",
     "unpublishRevokesTokens": "Saving also removes the resource ID and revokes every token of it; a later publish needs new tokens.",
@@ -4773,13 +4775,13 @@
     "menuEntryWithCount": "Invite a friend ({used}/{quota})",
     "card": {
       "title": "Invite a friend",
-      "body": "Share a one-time link to the closed beta.",
+      "body": "Share a one-time link to sign up.",
       "remaining": "{remaining, plural, one {# invite left} other {# invites left}}",
       "dismiss": "Dismiss the invite card"
     },
     "dialog": {
       "title": "Invite a friend",
-      "description": "Create a one-time link that lets one new person sign up for the closed beta.",
+      "description": "Create a one-time link that lets one new person sign up.",
       "usage": "Active {active} · Used {redeemed} · Limit {quota}",
       "usageUnlimited": "Active {active} · Used {redeemed} · No limit",
       "labelField": {
@@ -4837,7 +4839,7 @@
       "backToLogin": "Back to Login",
       "termsRequired": "The terms have been updated. Please tick the box to agree to the current Terms of Service and Privacy Policy, then continue again.",
       "valid": {
-        "title": "You've been invited to the Kagura Memory Cloud closed beta",
+        "title": "You've been invited to Kagura Memory Cloud",
         "message": "Sign up with one of the options below to accept the invite.",
         "expires": "This invite expires on {date}.",
         "continueWithGoogle": "Continue with Google",
@@ -5319,6 +5321,17 @@
   },
   "announcementEmails": {
     "optIn": "Send me occasional emails about new features and announcements (optional). You can change this any time in account settings.",
+    "prompt": {
+      "question": "Get announcement emails?",
+      "yes": "Yes, send them",
+      "no": "No, thanks",
+      "closeNote": "If you close this without choosing, no answer is recorded and this question is not shown again.",
+      "savedNo": "You will not receive announcement emails.",
+      "failed": "Your answer could not be saved. Please try again.",
+      "stale": "The wording of this question has changed. Reload the page to see the current wording.",
+      "notOffered": "Announcement emails are not sent at the moment, so no answer was recorded.",
+      "reload": "Reload"
+    },
     "unsubscribe": {
       "title": "Unsubscribe from announcement emails",
       "message": "Stop receiving occasional emails about new features and announcements. Emails about your account are not affected.",
@@ -6324,6 +6337,7 @@
     "title": "Sleep jobs",
     "description": "Optional jobs Sleep runs for this context. All are off by default, and they may change or be removed in a later release.",
     "experimentalBadge": "Experimental",
+    "ownerOnly": "Only the context owner or a workspace owner/admin can turn these jobs on or off.",
     "unsavedBadge": "Unsaved",
     "unsaved": {
       "picker": "Sleep selects lane memories",

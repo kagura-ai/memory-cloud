@@ -1,6 +1,6 @@
 """Guard tests for #1625: every version string a release bumps equals ``APP_VERSION``.
 
-``/release`` (``.claude/commands/release.md``) bumps nine files and prepends a
+``/release`` (``.claude/commands/release.md``) bumps ten files and prepends a
 ``CHANGELOG.md`` entry in one commit. Two guards already cover part of that set:
 
 * ``tests/test_codex_plugin_manifest.py`` — Codex plugin manifest ==
@@ -107,6 +107,10 @@ _VERSION_SOURCES: list[tuple[str, Callable[[], str]]] = [
     (
         ".claude-plugin/plugin.json .version",
         lambda: _json_field(".claude-plugin/plugin.json", "version"),
+    ),
+    (
+        "plugins/kagura-memory-claude/.claude-plugin/plugin.json .version",
+        lambda: _json_field("plugins/kagura-memory-claude/.claude-plugin/plugin.json", "version"),
     ),
     (
         "plugins/kagura-memory/.codex-plugin/plugin.json .version",

@@ -10,6 +10,7 @@ tests/integration/test_3245_lane_caps_db.py.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from pathlib import Path
@@ -28,9 +29,14 @@ from models.schemas import (
 )
 from tests.api.test_context_fusion_setting import _get, _row
 from tests.api.test_search_config_user_fact_mark_setting import _BASE, _perms, _put, _stored
+from tests.api.test_sleep_job_switch_settings import (
+    _NOT_OWN,
+    _no_agent,  # noqa: F401 — autouse fixture: every test starts on the person's own credential
+)
 from utils.exceptions import AuthorizationError
 
 REPO = Path(__file__).resolve().parents[3]
+_MODULE = "api.routes.context_search_config"
 _CAPS = ("user_facts_lane_rows", "user_facts_lane_chars")
 
 # ------------------------------------------------------------------ model
@@ -333,6 +339,89 @@ async def test_rest_get_reports_the_stored_caps():
     assert plain["user_facts_lane_rows"] is None and plain["user_facts_lane_chars"] is None
 
 
+# ------------------------------------------- lane_settings_can_change (#3245)
+
+
+def test_the_response_field_defaults_to_false():
+    field = ContextSearchConfigResponse.model_fields["lane_settings_can_change"]
+    assert field.default is False
+    assert "lane_settings_owner_only" in (field.description or "")
+
+
+async def _responses_as(*, owner: bool, lane_check=None):
+    """GET, PUT (no lane field) and reset, answered for an owner or an editor."""
+    from api.routes.context_search_config import (
+        get_context_search_config,
+        reset_context_search_config,
+        update_context_search_config,
+    )
+    from services.content_chunk_policy import ContentChunksStatus
+
+    perms = _perms(owner=owner)
+    repo = MagicMock()
+    repo.create_or_get = AsyncMock(return_value=_row())
+    repo.get_by_context = AsyncMock(return_value=_row())
+    repo.update = AsyncMock(return_value=_row())
+    repo.reset_to_default = AsyncMock(return_value=_row())
+    repo.content_chunk_backfill_pending = AsyncMock(return_value=0)
+    chunks = ContentChunksStatus(stored=False, supported=True, gated=False, in_use=0)
+    patches = [
+        patch(f"{_MODULE}.PermissionService", return_value=perms),
+        patch(f"{_MODULE}.ContextSearchConfigRepository", return_value=repo),
+        patch(f"{_MODULE}.chunk_points_supported", return_value=True),
+        patch(f"{_MODULE}.content_chunks_status", AsyncMock(return_value=chunks)),
+    ]
+    if lane_check is not None:
+        patches.append(patch(f"{_MODULE}.check_lane_settings_change", lane_check))
+    user = {"user_id": "u-1"}
+    with contextlib.ExitStack() as stack:
+        for p in patches:
+            stack.enter_context(p)
+        get = await get_context_search_config(uuid4(), user, db=AsyncMock())
+        put = await update_context_search_config(
+            uuid4(), ContextSearchConfigUpdate(**_BASE), user, db=AsyncMock()
+        )
+        reset = await reset_context_search_config(uuid4(), user, db=AsyncMock())
+    return (get, put, reset), perms
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("owner", [True, False])
+async def test_get_put_and_reset_say_whether_the_caller_may_change_the_lane_settings(owner):
+    responses, _ = await _responses_as(owner=owner)
+    assert [r.lane_settings_can_change for r in responses] == [owner] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_the_flag_is_the_puts_own_check(allowed):
+    """Computed by ``check_lane_settings_change``, the check the PUT's gate
+    raises from, so the two cannot disagree."""
+    check = AsyncMock(
+        side_effect=None if allowed else AuthorizationError("no", reason="lane_settings_owner_only")
+    )
+    # The owner rule of the other checks says yes: only the lane check decides.
+    (get, _, _), _ = await _responses_as(owner=True, lane_check=check)
+    assert get.lane_settings_can_change is allowed
+    assert check.await_count == 3
+    assert check.await_args.args[1] == "u-1"
+    # The complete rule: the job switches' own-credential check included.
+    assert check.await_args.kwargs == {"job_switch": True}
+
+
+@pytest.mark.asyncio
+async def test_the_flag_and_the_put_agree_for_an_editor():
+    (get, _, _), _ = await _responses_as(owner=False)
+    assert get.lane_settings_can_change is False
+    with pytest.raises(AuthorizationError) as exc:
+        await _put(
+            ContextSearchConfigUpdate(**_BASE, user_facts_lane_rows=5),
+            stored=_stored_caps(),
+            owner=False,
+        )
+    assert exc.value.reason == "lane_settings_owner_only"
+
+
 @pytest.mark.asyncio
 async def test_reset_to_default_leaves_the_caps_out():
     from repositories.config_repository import ContextSearchConfigRepository
@@ -542,3 +631,54 @@ def test_the_japanese_lane_description_names_the_cap():
 
     assert "最大 2 件" not in lane_description(catalogue)
     assert "up to two" not in lane_description(en)
+
+
+# The PUT refuses a job switch change without the person's own credential
+# (own_credential_required) before the owner rule, so an owner on such a
+# credential reads false: the one flag is the stricter rule of the five
+# fields (the caps alone would pass the owner rule).
+
+
+def _agent_bound(_monkeypatch) -> None:
+    from auth.agent_scope import AgentScope, set_agent_scope
+
+    set_agent_scope(AgentScope(agent_id=uuid4(), enforcement_mode="enforce"))
+
+
+_NOT_OWN_CREDENTIALS = {**_NOT_OWN, "agent": _agent_bound}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN_CREDENTIALS))
+async def test_an_owner_on_a_credential_not_their_own_reads_false(monkeypatch, credential):
+    _NOT_OWN_CREDENTIALS[credential](monkeypatch)
+    responses, _ = await _responses_as(owner=True)
+    assert [r.lane_settings_can_change for r in responses] == [False] * 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("credential", sorted(_NOT_OWN_CREDENTIALS))
+async def test_the_flag_and_the_put_agree_for_an_owner_on_such_a_credential(
+    monkeypatch, credential
+):
+    _NOT_OWN_CREDENTIALS[credential](monkeypatch)
+    with pytest.raises(AuthorizationError) as exc:
+        await _put(
+            ContextSearchConfigUpdate(**_BASE, sleep_lane_picker=True),
+            stored=_stored_caps(),
+            owner=True,
+        )
+    assert exc.value.reason == "own_credential_required"
+    # A cap alone keeps the owner rule; the flag is the stricter of the two.
+    _, repo, _ = await _put(
+        ContextSearchConfigUpdate(**_BASE, user_facts_lane_rows=5),
+        stored=_stored_caps(),
+        owner=True,
+    )
+    assert repo.update.await_args.args[1].user_facts_lane_rows == 5
+
+
+@pytest.mark.asyncio
+async def test_an_owner_in_a_session_reads_true():
+    responses, _ = await _responses_as(owner=True)
+    assert [r.lane_settings_can_change for r in responses] == [True] * 3

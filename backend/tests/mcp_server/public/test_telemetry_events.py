@@ -33,6 +33,7 @@ from models.memory import Memory
 from models.public_mcp_usage import PMU_OUTCOMES
 from services.public_mcp_usage_events import UsageEventInput, doc_key
 from services.public_mcp_usage_writer import PublicMcpUsageWriter
+from services.resource_indexer import resource_point_id
 
 KEY = "k" * 40
 
@@ -338,6 +339,11 @@ def _memory(doc_id: str | None, summary: str = "s") -> Memory:
     )
     m.resource_doc_id = doc_id
     m.observed_at = None
+    if doc_id is not None:
+        # A document row as the resource indexer writes it (``scope.is_published_document``).
+        m.resource_id = "catalog"
+        m.resource_version = 1
+        m.summary_embedding_id = resource_point_id("catalog", doc_id, 1)
     return m
 
 
@@ -357,12 +363,18 @@ async def test_real_handlers_expose_the_returned_rows_doc_ids(fake_db, monkeypat
     assert reference.doc_ids == ("d2",)
 
     seed = SimpleNamespace(
-        id=uuid4(), resource_doc_id="seed-doc", summary="seed", feed_content=None
+        id=uuid4(),
+        resource_doc_id="seed-doc",
+        summary="seed",
+        feed_content=None,
+        resource_id="catalog",
+        resource_version=1,
+        summary_embedding_id=resource_point_id("catalog", "seed-doc", 1),
     )
     fake_db.queue.append([seed])
 
     async def neighbours(db, ep, frontier, exclude, limit):
-        return [tools._Neighbour(uuid4(), "rel-doc", "r", "co_activation")]
+        return [tools._Neighbour(uuid4(), "rel-doc", "r", "co_activation")], False, []
 
     monkeypatch.setattr(tools, "_neighbours", neighbours)
     explore = await tools.public_explore(endpoint, {"memory_id": str(seed.id)})

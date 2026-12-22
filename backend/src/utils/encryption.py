@@ -28,6 +28,7 @@ Example:
 """
 
 import base64
+import binascii
 import hashlib
 import logging
 from collections.abc import Iterable
@@ -40,6 +41,7 @@ logger = logging.getLogger(__name__)
 
 
 _DECRYPT_ERROR = "Invalid encrypted value or wrong encryption key"
+_FERNET_KEY_BYTES = 32
 
 
 def derive_fernet_key(secret: str) -> str:
@@ -52,14 +54,18 @@ def derive_fernet_key(secret: str) -> str:
     or blank, so it can be listed in ``API_KEY_SECRET_PREVIOUS`` where a
     secret with either cannot be listed verbatim. It is as secret as the key.
     """
+    # Decided here and not by Fernet(secret): which spellings Fernet accepts
+    # differs between cryptography releases, and another answer is another key,
+    # which opens none of the stored values. This decoder drops characters
+    # outside the alphabet, reads "+" and "/" as "-" and "_", and refuses
+    # missing padding.
     try:
-        Fernet(secret.encode())
-    except Exception:
-        key_hash = hashlib.sha256(secret.encode()).digest()
-        return base64.urlsafe_b64encode(key_hash).decode()
-    # Fernet decodes leniently (characters outside the alphabet are dropped):
-    # re-encode the 32 bytes it uses.
-    return base64.urlsafe_b64encode(base64.urlsafe_b64decode(secret.encode())).decode()
+        key = base64.urlsafe_b64decode(secret.encode())
+    except binascii.Error:
+        key = b""
+    if len(key) != _FERNET_KEY_BYTES:
+        key = hashlib.sha256(secret.encode()).digest()
+    return base64.urlsafe_b64encode(key).decode()
 
 
 def _fernet(secret: str) -> Fernet:

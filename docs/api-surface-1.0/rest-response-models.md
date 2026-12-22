@@ -22,6 +22,7 @@
 > Changed by #3162 (`REQUIRE_MFA_FOR_PASSWORD`): `LinkableIdentityItem` (`me_account.py`) gains `second_step_required: bool` (default false; true for a linkable account the setting holds at the set-up page). `/auth/me` gains `user.mfa_enrolment_required`, `user.mfa_enforced` and `user.mfa_password_removal_allowed`, and `/system/info` gains `features.require_mfa_for_password` (plain dicts, outside this enumeration's scope; all false while the setting is off). With the password-only pending step, `mfa_methods` can also be `["passkey"]` (an account in scope whose only second step is a passkey). The refusals (`AUTH-311`, `AUTH-313`) are in `error-responses.md`.
 > Changed by #3162 (`PASSWORD_LOGIN_ENABLED`): `AuthConfigResponse.password_login_enabled` (`GET /api/v1/auth/config`) reports the setting instead of a constant `true`; `/system/info` gains `features.password_login` (a plain dict, outside this enumeration's scope; `true` by default). No model gains or loses a field. The refusal (`AUTH-312`) is in `error-responses.md`.
 > Changed by #3243 (Turnstile): `AuthConfigResponse` (`GET /api/v1/auth/config`) gains `turnstile_site_key: str | None` (null while Turnstile is off: `TURNSTILE_ENABLED=false`, or `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` unset, the default). The request models `PasswordLoginRequest`, `PasswordResetRequestBody` (`password.py`) and `EmailSignupRequestBody` (`email_signup.py`) gain the optional `turnstile_token` (documented as `str | None`; any JSON value is accepted and never a 422), ignored while Turnstile is off. No response body changes. The refusal (`AUTH-314`) is in `error-responses.md`.
+> Changed by #3261: `PublicSearchRequest` gains the optional `filters` (`{field: str | [str, ...]}`, at most 4 fields, 1–16 values of 1–256 characters each), matching resource rows by fields the context's schema makes filterable; absent, `null` or `{}` is an unfiltered search. The response models are unchanged.
 
 Notes:
 
@@ -1294,14 +1295,27 @@ Notes:
 - `limit: int` — optional (default `10`)
 - `use_rerank: bool` — optional (default `False`)
 - `search_mode: str` — optional (default `'hybrid'`)
+- `filters: dict[str, str | list[str]] | None` — optional (default `None`, #3261)
 
 ### PublicSearchResult (BaseModel, L52)
 > Single search result with schema-aware formatting.
 - `memory_id: str` — required
 - `content: str` — required
 - `score: float` — required
-- `metadata: dict` — required ⚠ untyped dict on an anonymous-capable public endpoint — leak surface depends entirely on upstream classification filtering; unfreezable shape as-is
+- `metadata: PublicSearchResultMetadata` — required
 - `highlighted: dict | None` — optional
+
+### PublicSearchResultMetadata (BaseModel)
+> The public fields of one published document (closed: no other keys).
+- `doc_id: str | None` — optional
+- `resource_id: str | None` — optional
+- `version: int | None` — optional
+- `updated_at: str | None` — optional
+- `type: str | None` — optional
+- `tags: list[str]` — optional (default `[]`)
+- `facets: dict` — optional (default `{}`): public fields only, under the resource's latest schema
+- `sortable: dict` — optional (default `{}`): public fields only, under the resource's latest schema
+- `metadata: dict` — optional (default `{}`): public fields only, under the resource's latest schema
 
 ### PublicSearchResponse (BaseModel, L62)
 > Public search response.
@@ -2010,5 +2024,5 @@ Issue #622 allows at most 2 follow-up sub-issues; candidates below are grouped i
 |---|---|---|
 | `APIKeyResponse.id`, `ShareKeyResponse.id`, `ExternalKeyResponse.id`, `ResourceTokenResponse.id`, `WorkspaceConnectorCreateResponse.token_id` (were `int`) | ✅ DONE (#1008) | #991 first froze them into the 1.0 contract; #1008 replaced them before the freeze with prefixed opaque public ids (`akey_`, `skey_`, `rtok_`; 22 base62 characters) stored in a unique `public_id` column (migration `e91_1008_public_ids`, backfilled). `ExternalKeyResponse.id` was dropped (addressed by `key_name`). Path ids on `/config/api-keys/{key_id}`, `/config/share-keys/{key_id}/revoke`, `/resource-tokens/{token_id}`, `/workspaces/{workspace_id}/invitations/{invitation_id}` and `/workspaces/{workspace_id}/members/{user_id}/credentials/api-keys/{key_id}` are the public ids; an integer is a 422 (hard cut). The integer PK stays internal for joins. |
 | `OAuth2ClientResponse.id` (oauth.py), `UserProfileResponse.id`, `UserWithAdminFlag.id`, `SystemAdminListResponse.initial_admin_id` (models/schemas.py), `UserStats.user["id"]` (admin.py) (were `int`) | ✅ DONE (#1813, #1882) | Dropped: OAuth clients are addressed by `client_id`, users by `user_id` (added to `UserProfileResponse`, which had no string id), and the initial admin is the entry with `is_initial_admin`. No route takes these integer ids. |
-| Untyped `dict` fields on freezable responses: `PublicSearchResult.metadata`, `GraphStats.top_connections`/`recent_edges`, `GraphDataResponse.stats`, `UserStats.memories`/`api_usage` (`user` typed in #1882), `WorkspacePlanInfo.usage`/`quotas` (workspace_plan.py), `AvailablePlanInfo.quotas`, `TelemetryResponse.memory_stats`/`neural_memory`, `SleepReportDetail.*_result` | P2 | Type them with explicit models, or mark them explicitly non-frozen in the 1.0 contract |
+| Untyped `dict` fields on freezable responses: `GraphStats.top_connections`/`recent_edges`, `GraphDataResponse.stats`, `UserStats.memories`/`api_usage` (`user` typed in #1882), `WorkspacePlanInfo.usage`/`quotas` (workspace_plan.py), `AvailablePlanInfo.quotas`, `TelemetryResponse.memory_stats`/`neural_memory`, `SleepReportDetail.*_result` | P2 | Type them with explicit models, or mark them explicitly non-frozen in the 1.0 contract |
 | Duplicate class names across route files | ✅ DONE (#991) | Renamed the `admin_plans.py` / `workspaces.py` copies → `AdminWorkspacePlanInfo`, `AdminUpdatePlanRequest`, `WorkspaceContextStatsResponse`; `workspace_plan.py` / `contexts.py` keep the canonical names. Also removed the dead `APIKeyCreate`/`APIKeyResponse`/`APIKeyCreateResponse` duplicates from `models/schemas.py` (zero callers; live versions are in `api_keys.py`). OpenAPI now emits distinct component names per endpoint; field JSON unchanged. |

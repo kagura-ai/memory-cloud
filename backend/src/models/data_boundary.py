@@ -353,4 +353,7 @@ EXPORT_SURFACE_SCHEMA_NAMES: frozenset[str] = frozenset(
 # surfaces must not copy this exception without the same justification.
 EXPORT_SURFACE_FIELD_EXCEPTIONS: dict[str, frozenset[str]] = {
     "LinkedMemoryRef": frozenset({"weight"}),
+    # #3288: another ``origin`` than the edge column: who wrote the memory.
+    # Server-side only (``exclude=True``), so no serialized response has it.
+    "MemoryResponse": frozenset({"origin"}),
 }

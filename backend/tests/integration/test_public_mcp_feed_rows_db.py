@@ -34,10 +34,13 @@ from mcp_server.public.publication import load_serving_endpoint
 from models.memory import Memory, NeuralMemoryEdge
 from models.public_mcp import PublicMcpEndpoint
 from models.public_mcp_usage import PublicMcpDocKey
+from models.resource import ResourceSchema
+from models.sync_feed_schemas import SCHEMA_V2
 from services import observability_documents
 from services.observability_documents import resolve_doc_keys, resolve_public_documents
 from services.observability_scope import ScopedResource
 from services.public_mcp_usage_events import doc_key
+from services.resource_indexer import resource_point_id
 from tests.observability_helpers import World, world_rows
 from utils.datetime import utcnow
 
@@ -163,6 +166,9 @@ def switches(monkeypatch):
 
 
 def _row(w: World, name: str, content: str, source: str, version: int, **kw: Any) -> Memory:
+    """A document row as the resource indexer writes it (its point is the resource point)."""
+    doc_id = kw.pop("doc_id", f"doc-{name}")
+    doc_version = kw.pop("doc_version", 1)
     return Memory(
         id=uuid4(),
         workspace_id=w.ws,
@@ -176,7 +182,8 @@ def _row(w: World, name: str, content: str, source: str, version: int, **kw: Any
         importance=0.5,
         embedding_status="success",
         tags=[],
-        details={"resource_id": w.slugs["a1"], "doc_id": kw.pop("doc_id", f"doc-{name}")},
+        details={"resource_id": w.slugs["a1"], "doc_id": doc_id, "version": doc_version},
+        summary_embedding_id=resource_point_id(w.slugs["a1"], doc_id, doc_version),
         source=source,
         version=version,
         source_uri=kw.pop("source_uri", None),
@@ -190,6 +197,15 @@ async def published(world: World) -> dict[str, Any]:
     ids: dict[str, UUID] = {}
     now = utcnow()
     async with w.factory() as s:
+        # The feed installation's stored schema: every record field public.
+        s.add(
+            ResourceSchema(
+                resource_pk=w.resource_pk["a1"],
+                resource_id=w.slugs["a1"],
+                schema_version=1,
+                field_definitions=SCHEMA_V2.stored_definitions(),
+            )
+        )
         rows = {name: _row(w, name, *spec[:3]) for name, spec in ROWS.items()}
         # One document with two rows: the newer one is what recall shows.
         rows["twin_old"] = _row(
@@ -208,6 +224,7 @@ async def published(world: World) -> dict[str, Any]:
             FEED_RECORD_SOURCE,
             1,
             doc_id="doc-twin",
+            doc_version=2,
             updated_at=now,
         )
         rows["gone"] = _row(w, "gone", _json(_product("g")), FEED_RECORD_SOURCE, 1, deleted_at=now)
@@ -325,6 +342,38 @@ async def test_reference_and_explore_on_real_rows(published, monkeypatch) -> Non
     ]
 
 
+async def test_reference_content_follows_the_latest_schema(published, monkeypatch) -> None:
+    """``reference`` pages only the fields the resource's latest schema classifies as public."""
+    w: World = published["world"]
+    ids: dict[str, UUID] = published["ids"]
+    narrowed = [
+        {**definition, "classification": "internal"}
+        if definition["name"] == "answer"
+        else definition
+        for definition in SCHEMA_V2.stored_definitions()
+    ]
+    async with w.factory() as s:
+        s.add(
+            ResourceSchema(
+                resource_pk=w.resource_pk["a1"],
+                resource_id=w.slugs["a1"],
+                schema_version=2,
+                field_definitions=narrowed,
+            )
+        )
+        await s.commit()
+        endpoint = await load_serving_endpoint(s, published["public_id"])
+    assert endpoint is not None
+    async with _sessions(w, monkeypatch):
+        ref = await tools.public_reference(endpoint, {"memory_id": str(ids["faq"])})
+        plain = await tools.public_reference(endpoint, {"memory_id": str(ids["plain"])})
+    memory = json.loads(ref.content[0].text)["memory"]
+    assert json.loads(memory["content"]) == {k: v for k, v in FAQ.items() if k != "answer"}
+    assert FAQ["answer"] not in ref.content[0].text
+    # A row whose content is not a JSON document has no public content.
+    assert json.loads(plain.content[0].text)["memory"]["content"] == ""
+
+
 async def test_a_review_is_marked_on_reference_and_explore_with_or_without_a_label(
     published, monkeypatch
 ) -> None:
@@ -414,8 +463,9 @@ async def test_resolver_follows_recall_and_reads_one_row_per_document(
     assert docs[keys["doc-review_untitled"]] == {"title": LABEL, "source_url": None}
     assert docs[keys["doc-gone"]] is None
     assert docs[unknown] is None
-    # The memory statement returned one row per document (doc-twin has two rows).
-    assert counts == [5]
+    # One memory statement, over the requested documents' rows (doc-twin has
+    # two; its newest row that passes the rule answers).
+    assert counts == [6]
 
 
 async def test_core_resolver_equals_the_wrapper(published) -> None:

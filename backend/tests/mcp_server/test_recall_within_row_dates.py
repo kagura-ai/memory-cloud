@@ -104,7 +104,7 @@ class TestTheRuleIsWrittenDown:
         "relative",
         [
             "docs/mcp-tools.md",
-            "claude-skills/recall.md",
+            "plugins/kagura-memory-claude/skills/recall/SKILL.md",
             "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
         ],
     )
@@ -115,7 +115,10 @@ class TestTheRuleIsWrittenDown:
 
     @pytest.mark.parametrize(
         "relative",
-        ["claude-skills/recall.md", "plugins/kagura-memory/skills/kagura-memory/SKILL.md"],
+        [
+            "plugins/kagura-memory-claude/skills/recall/SKILL.md",
+            "plugins/kagura-memory/skills/kagura-memory/SKILL.md",
+        ],
     )
     def test_the_skills_keep_the_order_and_add_that_the_summary_loses(self, relative):
         text = _flat(relative)

@@ -1,4 +1,5 @@
-"""Announcement-email consent: the settings toggle and the unsubscribe link (Issue #2761).
+"""Announcement-email consent: the settings toggle, the one-time prompt and the
+unsubscribe link (Issues #2761, #3264).
 
 Two routers in one module:
 
@@ -14,6 +15,15 @@ and the session cookie is ``SameSite=Lax``.
   answer writes nothing. Requests that turn it on are limited per user
   (429); a request that turns it off is neither counted nor refused, so
   withdrawing consent always works.
+- ``POST /prompt`` — how the one-time prompt was closed (#3264): ``yes`` /
+  ``no`` record an answer with source ``prompt``; ``dismissed`` records none.
+  Every outcome marks the prompt as seen for the account (the web UI learns
+  whether to show it from ``announcement_prompt_version`` on ``/auth/me``).
+  ``yes`` has the PUT's rules (feature on, current wording, the same per-user
+  limit), refused with 409 ``ANNOUNCE-001`` (not offered) or ``ANNOUNCE-002``
+  (stale wording); ``no`` and ``dismissed`` are never refused or counted. Not offered
+  to API keys or OAuth bearer tokens, so neither agents nor MCP clients can
+  answer it.
 
 ``public_router`` (``/announcement-emails``) — no authentication: the token is
 the only authority, and a session cookie that rides along is ignored. Every
@@ -59,12 +69,19 @@ from db.base import get_db
 from db.redis import increment_counter
 from models.api_base import TZAwareBaseModel
 from services.announcement_consent_service import (
+    PromptAnswer,
     apply_unsubscribe,
     current_announcement_consent,
     current_consent_wording_version,
     record_announcement_consent,
+    record_prompt_outcome,
 )
-from utils.exceptions import RateLimitError, RedisError
+from utils.exceptions import (
+    AnnouncementEmailsNotOfferedError,
+    AnnouncementEmailsWordingStaleError,
+    RateLimitError,
+    RedisError,
+)
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -103,7 +120,7 @@ class AnnouncementEmailsResponse(TZAwareBaseModel):
         announcement_emails: The current answer (false when never answered).
         answered: Whether the user ever answered.
         source: Where the current answer came from (``signup``, ``settings``,
-            ``unsubscribe_link``), null when never answered.
+            ``unsubscribe_link``, ``prompt``), null when never answered.
         recorded_at: When the current answer was recorded.
         wording_version: The consent copy version to send back when turning it
             on; null while the deployment does not offer the emails.
@@ -128,6 +145,39 @@ class AnnouncementEmailsUpdateRequest(BaseModel):
 
     announcement_emails: StrictBool
     wording_version: str | None = Field(None, max_length=64)
+
+
+class AnnouncementPromptRequest(BaseModel):
+    """How the one-time prompt was closed (#3264).
+
+    Attributes:
+        answer: ``yes`` / ``no`` (an explicit choice) or ``dismissed`` (closed
+            without choosing; no answer is recorded).
+        wording_version: The version the prompt showed (from ``/auth/me``
+            ``announcement_prompt_version``). Required for ``yes``.
+    """
+
+    answer: PromptAnswer
+    wording_version: str | None = Field(None, max_length=64)
+
+
+class AnnouncementPromptResponse(TZAwareBaseModel):
+    """The user's answer after the prompt was closed.
+
+    Attributes:
+        recorded: Whether a consent row was written (false for ``dismissed``
+            and for a late answer that changes nothing).
+        announcement_emails: The current answer (false when never answered).
+        answered: Whether the user ever answered.
+        source: Where the current answer came from, null when never answered.
+        recorded_at: When the current answer was recorded.
+    """
+
+    recorded: bool
+    announcement_emails: bool
+    answered: bool
+    source: str | None = None
+    recorded_at: datetime | None = None
 
 
 class UnsubscribeRequest(BaseModel):
@@ -255,6 +305,71 @@ async def update_announcement_emails(
         recorded_at=state.recorded_at,
         wording_version=version,
         recorded=result.recorded,
+    )
+
+
+@me_router.post("/prompt", response_model=AnnouncementPromptResponse)
+async def close_announcement_prompt(
+    payload: AnnouncementPromptRequest,
+    user: SessionUser,
+    db: AsyncSession = Depends(get_db),
+) -> AnnouncementPromptResponse:
+    """Record how the one-time announcement-email prompt was closed (#3264).
+
+    ``yes`` and ``no`` append an answer with source ``prompt`` while the account
+    has none. After an answer given elsewhere, a ``no`` still withdraws a
+    "yes"; any other late answer records nothing and the response reports the
+    current one. A ``no`` names the wording version when the request carries
+    the current one. ``dismissed`` records no answer. Every outcome marks the
+    prompt as seen, so it is not shown again on any device.
+
+    Raises:
+        AnnouncementEmailsNotOfferedError: 409 ``ANNOUNCE-001``, ``yes`` while
+            the deployment does not offer the emails.
+        AnnouncementEmailsWordingStaleError: 409 ``ANNOUNCE-002``, ``yes`` with
+            a wording version other than the current one.
+        RateLimitError(429): ``yes`` past the per-user limit shared with the
+            settings toggle. ``no`` and ``dismissed`` are never counted or
+            refused.
+        NotFoundException(404): The account is gone.
+    """
+    user_id = user["user_id"]
+    answer = payload.answer
+    version = current_consent_wording_version()
+    stored_version: str | None = None
+    if answer == "yes":
+        if version is None:
+            raise AnnouncementEmailsNotOfferedError()
+        if payload.wording_version != version:
+            raise AnnouncementEmailsWordingStaleError()
+        if await _over_limit(
+            f"announce_pref_user:{user_id}", _PREF_CHANGES_PER_USER, _PREF_WINDOW_SECONDS
+        ):
+            raise RateLimitError(
+                "Too many changes to this setting. Please try again later.",
+                retry_after=_PREF_WINDOW_SECONDS,
+            )
+        stored_version = version
+    elif answer == "no" and version is not None and payload.wording_version == version:
+        stored_version = version
+
+    result = await record_prompt_outcome(
+        db, user_id=user_id, answer=answer, wording_version=stored_version
+    )
+    await db.commit()
+    logger.info(
+        "announcement_emails_prompt_closed",
+        user_id=user_id,
+        outcome=answer,
+        recorded=result.recorded,
+    )
+    state = result.state
+    return AnnouncementPromptResponse(
+        recorded=result.recorded,
+        announcement_emails=bool(state and state.value),
+        answered=state is not None,
+        source=state.source if state else None,
+        recorded_at=state.recorded_at if state else None,
     )
 
 

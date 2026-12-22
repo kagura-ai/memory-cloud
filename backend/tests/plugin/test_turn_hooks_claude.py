@@ -1,6 +1,6 @@
 """Stored conversation turns from the Claude Code ``Stop`` hook (#3124).
 
-The hook runs the real ``claude-hooks/hooks.json`` command under ``sh -c`` with
+The hook runs the real ``plugins/kagura-memory-claude/hooks/hooks.json`` command under ``sh -c`` with
 the ``fixtures/claude/turns/stop.json`` payload, its ``transcript_path``
 pointing at a copy of ``fixtures/claude/turns/transcript.jsonl``. A loopback
 stub answers ``get_context_info`` (the ``store_turns`` block) and
@@ -517,7 +517,11 @@ def test_summary_is_a_short_handle_within_the_limits(
 
 
 def test_stop_handler_is_async_and_runs_the_guarded_script() -> None:
-    data = json.loads((REPO_ROOT / "claude-hooks" / "hooks.json").read_text(encoding="utf-8"))
+    data = json.loads(
+        (REPO_ROOT / "plugins" / "kagura-memory-claude" / "hooks" / "hooks.json").read_text(
+            encoding="utf-8"
+        )
+    )
     groups = data["hooks"]["Stop"]
     assert len(groups) == 1 and "matcher" not in groups[0]
     (handler,) = groups[0]["hooks"]

@@ -192,6 +192,8 @@ declared (user-authored) links only, and the user set the initial weight at
 can carry a Hebbian-strengthened component; this is accepted for declared
 links. New surfaces must not copy this exception without the same
 justification (registered in `EXPORT_SURFACE_FIELD_EXCEPTIONS`).
+`MemoryResponse.origin` (#3288) is registered there too: it says who wrote the
+memory, not where an edge came from, and it is never serialized.
 
 ## Feature-review checklist
 

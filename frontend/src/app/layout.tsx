@@ -5,6 +5,7 @@ import { MfaEnrolmentBoundary } from "@/components/auth/MfaEnrolmentBoundary";
 import { Toaster } from "sonner";
 import { Toaster as ShadcnToaster } from "@/components/ui/toaster";
 import { I18nProvider } from "@/i18n";
+import { defaultLocale, htmlLangScript } from "@/i18n/config";
 
 export const metadata: Metadata = {
   metadataBase: new URL(
@@ -79,8 +80,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang={defaultLocale} suppressHydrationWarning>
       <head>
+        <script dangerouslySetInnerHTML={{ __html: htmlLangScript }} />
         <script
           dangerouslySetInnerHTML={{
             __html: `

@@ -760,6 +760,15 @@ class MemberCredentialsService:
         if owner_id is None:
             owner_id = await self._get_workspace_owner(workspace_id)
 
+        moves = and_(
+            or_(Memory.context_id.is_(None), _moves_to_owner(Memory.context_id, workspace_id)),
+            not_turn_row_predicate(),
+        )
+        # #3288: the texts only ``user_id`` attributes to the member stay theirs.
+        from services.memory_origin import keep_writer_on_transfer
+
+        await keep_writer_on_transfer(self.db, user_id, Memory.workspace_id == workspace_id, moves)
+
         # Transfer memories using common pattern
         memories_transferred = await self._transfer_ownership(
             model_class=Memory,
@@ -768,10 +777,7 @@ class MemberCredentialsService:
             owner_id=owner_id,
             filter_field="user_id",
             entity_name="memories",
-            only=and_(
-                or_(Memory.context_id.is_(None), _moves_to_owner(Memory.context_id, workspace_id)),
-                not_turn_row_predicate(),
-            ),
+            only=moves,
         )
 
         # Clear deleted_by references (orphaned audit trail)

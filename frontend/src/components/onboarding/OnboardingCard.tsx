@@ -35,6 +35,9 @@
  *    included; "do this later" moves on, and the same steps stay on the
  *    Integrations connection card. #3256: the screen shows no `?context=`
  *    URL, only the deployment's plain MCP URL where a client's steps need it.
+ *  - #3264: while the guide is open or still deciding whether to open, it
+ *    holds the one-time announcement-email question closed, so the two modal
+ *    dialogs never stack; the question opens after the guide closes.
  */
 
 import Link from "next/link";
@@ -43,6 +46,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { advancePractice, claimPractice, endPracticeProgress, leaveConnectProgress, onboardingScope, practiceContextName, readIntro, readProgress, updateProgress, writeIntro, type IntroStage } from "./progress";
 import { ChatStep, MCP_CONNECTION_HREF, PreferencesStep } from "./IntroSteps";
 import { KaguraLogo } from "@/components/icons/KaguraLogo";
+import { useHoldAnnouncementPrompt } from "@/components/account/announcementPromptHold";
 import { ApiError } from "@/lib/api/base";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -83,6 +87,8 @@ interface PracticeOptions {
 export function OnboardingCard({ replay = false, onClose, onCreated }: PracticeOptions) {
   const { user } = useAuth();
   const { currentWorkspace, loading } = useWorkspace();
+  // #3264: undecided until the workspace is known.
+  useHoldAnnouncementPrompt(!!user?.id && (loading || !currentWorkspace));
   // Only owners can create a private practice context. Others use the read-only guide.
   if (!user?.id || loading || !currentWorkspace || currentWorkspace.current_user_role !== "owner") return null;
   const scope = onboardingScope(user.id, currentWorkspace.id);
@@ -107,6 +113,8 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
   const [loadFailed, setLoadFailed] = useState(false);
   const [probing, setProbing] = useState(false);
   const [loadAttempt, setLoadAttempt] = useState(0);
+  // #3264: no announcement-email question over (or before) this guide.
+  useHoldAnnouncementPrompt(!ready || visible);
 
   const [step, setStep] = useState<Step>("context");
   const [contextId, setContextId] = useState<string | null>(null);

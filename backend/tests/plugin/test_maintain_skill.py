@@ -17,9 +17,13 @@ import pytest
 from mcp_server.tools import get_tool_definitions
 from tests.plugin.conftest import REPO_ROOT
 
-MAINTAIN = REPO_ROOT / "claude-skills" / "maintain.md"
-SESSION_START = REPO_ROOT / "claude-skills" / "session-start.md"
-SESSION_SUMMARY = REPO_ROOT / "claude-skills" / "session-summary.md"
+MAINTAIN = REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "maintain" / "SKILL.md"
+SESSION_START = (
+    REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "session-start" / "SKILL.md"
+)
+SESSION_SUMMARY = (
+    REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "session-summary" / "SKILL.md"
+)
 CODEX_SKILL = REPO_ROOT / "plugins" / "kagura-memory" / "skills" / "kagura-memory" / "SKILL.md"
 
 MAX_BYTES = 8 * 1024
@@ -74,8 +78,8 @@ def _calls(text: str) -> list[tuple[str, frozenset[str]]]:
 
 def _step_4c() -> str:
     """Step 4c of the session summary: the same calls, for one session's memories."""
-    text = SESSION_SUMMARY.read_text(encoding="utf-8")
-    return text.split("### 4c. Keep touched memories current", 1)[1].split("\n### ", 1)[0]
+    text = SESSION_SUMMARY.with_name("pins-and-links.md").read_text(encoding="utf-8")
+    return text.split("## 4c. Keep touched memories current", 1)[1]
 
 
 def _codex_step_5() -> str:
@@ -90,7 +94,9 @@ def _codex_backlog() -> str:
 
 
 def _guide_backlog() -> str:
-    text = (REPO_ROOT / "claude-skills" / "guide.md").read_text(encoding="utf-8")
+    text = (
+        REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "guide" / "SKILL.md"
+    ).read_text(encoding="utf-8")
     return text.split("**Lightweight backlog", 1)[1].split("\n### ", 1)[0]
 
 
@@ -154,7 +160,9 @@ def test_argument_grammar_is_spelled_out() -> None:
     grammar = "`[context=<name or id>] [topic=<words>] [dry-run]`"
     assert grammar in _maintain()
     assert "asked about, not guessed" in _maintain()
-    assert grammar in (REPO_ROOT / "claude-skills" / "guide.md").read_text(encoding="utf-8")
+    assert grammar in (
+        REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "guide" / "SKILL.md"
+    ).read_text(encoding="utf-8")
     assert "ask about a word that could be either" in _flat(_codex_section())
 
 
@@ -413,10 +421,10 @@ def test_codex_section_sits_after_session_summary_with_its_sync_comment() -> Non
     assert start < text.index("\n## Tool guardrails (hooks)\n")
     sync = text[: start + 1].rstrip().splitlines()[-1]
     assert sync.startswith("<!-- SYNC:")
-    assert "claude-skills/maintain.md" in sync
+    assert "plugins/kagura-memory-claude/skills/maintain/SKILL.md" in sync
     # The same comment ties the Session Summary step to its Claude counterpart.
     assert 'step 5 of "Session Summary"' in sync
-    assert 'claude-skills/session-summary.md "4c"' in sync
+    assert 'plugins/kagura-memory-claude/skills/session-summary/SKILL.md "4c"' in sync
     assert "### 4c. " in SESSION_SUMMARY.read_text(encoding="utf-8")
     assert len(_codex_section()) <= CODEX_SECTION_MAX_CHARS, len(_codex_section())
 
@@ -445,18 +453,18 @@ def test_codex_skill_maps_the_command_and_triggers_on_it() -> None:
 def test_session_start_points_to_the_skill() -> None:
     text = SESSION_START.read_text(encoding="utf-8")
     pointer = "/kagura-memory:maintain"
-    # Both places the large-pinned-set warning appears.
+    # The large-pinned-set warning is stated once, in the template (#3294).
     warnings = [
         line
         for line in text.splitlines()
         if "pinned set is large" in line and "review for stale" in line
     ]
-    assert len(warnings) == 2, warnings
+    assert len(warnings) == 1, warnings
     assert all(pointer in line for line in warnings), warnings
     # And the Upcoming section of the template, for a follow-up that is finished.
     upcoming = text.split("\n### ⏰ Upcoming\n", 1)[1].split("\n### ", 1)[0]
     assert pointer in upcoming and "Retire" in upcoming
-    assert text.count("recall_upcoming(") == 1, "the pointer is static text, not a tool call"
+    assert "recall_upcoming(" not in text, "the pointer is static text, not a tool call"
 
 
 def test_session_summary_and_codex_start_point_to_the_skill() -> None:
@@ -506,8 +514,14 @@ def test_the_codex_maintain_section_points_to_the_backlog_section() -> None:
     start = text.index("\n## Lightweight backlog\n")
     assert text.index("\n## Maintain\n") < start < text.index("\n## Tool guardrails (hooks)\n")
     sync = text[: start + 1].rstrip().splitlines()[-1]
-    assert sync.startswith("<!-- SYNC:") and "claude-skills/maintain.md" in sync
-    assert "claude-skills/session-summary.md" in sync and "claude-skills/guide.md" in sync
+    assert (
+        sync.startswith("<!-- SYNC:")
+        and "plugins/kagura-memory-claude/skills/maintain/SKILL.md" in sync
+    )
+    assert (
+        "plugins/kagura-memory-claude/skills/session-summary/SKILL.md" in sync
+        and "plugins/kagura-memory-claude/skills/guide/SKILL.md" in sync
+    )
 
 
 def test_the_guide_describes_the_backlog() -> None:

@@ -1523,6 +1523,48 @@
         ],
         "type": "object"
       },
+      "AnnouncementPromptRequest": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "yes",
+              "no",
+              "dismissed"
+            ],
+            "type": "string"
+          },
+          "wording_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "type": "object"
+      },
+      "AnnouncementPromptResponse": {
+        "properties": {
+          "announcement_emails": {},
+          "answered": {},
+          "recorded": {},
+          "recorded_at": {},
+          "source": {}
+        },
+        "required": [
+          "announcement_emails",
+          "answered",
+          "recorded"
+        ],
+        "type": "object"
+      },
       "AuditActorView": {
         "properties": {
           "client_id": {},
@@ -3271,6 +3313,7 @@
           "fetch_factor": {},
           "fusion": {},
           "fusion_effective": {},
+          "lane_settings_can_change": {},
           "reinforce_enabled": {},
           "reinforce_max_boost": {},
           "reinforce_require_host_arbitration": {},
@@ -11356,6 +11399,40 @@
               }
             ]
           },
+          "filters": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "maxLength": 256,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "maxLength": 256,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "maxItems": 16,
+                      "minItems": 1,
+                      "type": "array"
+                    }
+                  ]
+                },
+                "maxProperties": 4,
+                "propertyNames": {
+                  "maxLength": 100,
+                  "minLength": 1
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "limit": {
             "default": 10,
             "maximum": 100.0,
@@ -11495,8 +11572,7 @@
             "type": "string"
           },
           "metadata": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PublicSearchResultMetadata"
           },
           "score": {
             "type": "number"
@@ -11508,6 +11584,80 @@
           "metadata",
           "score"
         ],
+        "type": "object"
+      },
+      "PublicSearchResultMetadata": {
+        "additionalProperties": false,
+        "properties": {
+          "doc_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "facets": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "metadata": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "resource_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sortable": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
         "type": "object"
       },
       "PublicSearchStats": {
@@ -32174,6 +32324,61 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AnnouncementEmailsUpdateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "announcement-emails"
+        ]
+      }
+    },
+    "/api/v1/me/announcement-emails/prompt": {
+      "post": {
+        "operationId": "close_announcement_prompt_api_v1_me_announcement_emails_prompt_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnnouncementPromptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnnouncementPromptResponse"
                 }
               }
             }

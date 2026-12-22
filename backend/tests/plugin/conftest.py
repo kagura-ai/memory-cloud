@@ -1,7 +1,7 @@
 """Shared fixtures for the kagura-memory plugin hook tests (#1619).
 
 The hook under test is ``plugins/kagura-memory/hooks/kagura_guardrails.py``,
-declared by ``claude-hooks/hooks.json``. Two ways to exercise it:
+declared by ``plugins/kagura-memory-claude/hooks/hooks.json``. Two ways to exercise it:
 
 * ``hook_module`` imports the script by path and calls its functions and
   ``main(argv, stdin, stdout, env)`` in-process (table-driven core tests);
@@ -35,8 +35,9 @@ import pytest
 # backend/tests/plugin/conftest.py -> plugin -> tests -> backend -> repo root
 REPO_ROOT = Path(__file__).resolve().parents[3]
 HOOK_SCRIPT = REPO_ROOT / "plugins" / "kagura-memory" / "hooks" / "kagura_guardrails.py"
-CLAUDE_HOOKS_JSON = REPO_ROOT / "claude-hooks" / "hooks.json"
-CLAUDE_PLUGIN_JSON = REPO_ROOT / ".claude-plugin" / "plugin.json"
+CLAUDE_HOOKS_JSON = REPO_ROOT / "plugins" / "kagura-memory-claude" / "hooks" / "hooks.json"
+CLAUDE_PLUGIN_ROOT = REPO_ROOT / "plugins" / "kagura-memory-claude"
+CLAUDE_PLUGIN_JSON = CLAUDE_PLUGIN_ROOT / ".claude-plugin" / "plugin.json"
 
 CONTEXT_ID = "550e8400-e29b-41d4-a716-446655440000"
 OTHER_CONTEXT_ID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
@@ -173,7 +174,7 @@ def plugin_env(tmp_path: Path) -> PluginEnv:
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
         "HOME": str(home),
         "LANG": "C.UTF-8",
-        "CLAUDE_PLUGIN_ROOT": str(REPO_ROOT),
+        "CLAUDE_PLUGIN_ROOT": str(CLAUDE_PLUGIN_ROOT),
         "CLAUDE_PLUGIN_DATA": str(data_dir),
         "CLAUDE_PROJECT_DIR": str(project_dir),
         "CLAUDE_PLUGIN_OPTION_SERVER_URL": "http://127.0.0.1:9/mcp/w/00000000-0000-0000-0000-000000000000",
@@ -211,7 +212,7 @@ def bash_pre(command: str, **kw: Any) -> dict[str, Any]:
 
 
 def hook_commands() -> dict[str, list[dict[str, Any]]]:
-    """``{event: [handler, ...]}`` for every command handler in ``claude-hooks/hooks.json``."""
+    """``{event: [handler, ...]}`` for every command handler in ``plugins/kagura-memory-claude/hooks/hooks.json``."""
     data = json.loads(CLAUDE_HOOKS_JSON.read_text(encoding="utf-8"))
     out: dict[str, list[dict[str, Any]]] = {}
     for event, groups in data["hooks"].items():

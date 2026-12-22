@@ -38,7 +38,7 @@ from config.constants import APP_VERSION
 # backend/tests/test_codex_plugin_manifest.py -> tests -> backend -> repo root
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MARKETPLACE = _REPO_ROOT / ".agents" / "plugins" / "marketplace.json"
-_CLAUDE_PLUGIN = _REPO_ROOT / ".claude-plugin" / "plugin.json"
+_CLAUDE_PLUGIN = _REPO_ROOT / "plugins" / "kagura-memory-claude" / ".claude-plugin" / "plugin.json"
 
 
 def _load(path: Path) -> dict:
@@ -121,12 +121,10 @@ def test_codex_manifest_referenced_paths_exist() -> None:
 
 
 def test_claude_plugin_hooks_path_resolves_and_names_the_shared_script() -> None:
-    """The Claude manifest's ``hooks`` file exists inside its plugin root (the repo root)
-    and every hook command runs the script shared with the Codex plugin (#1619)."""
-    hooks_rel = _load(_CLAUDE_PLUGIN)["hooks"]
-    hooks_file = (_REPO_ROOT / hooks_rel).resolve()
-    assert hooks_file.is_file(), f"Claude hooks path does not resolve: {hooks_rel}"
-    assert _REPO_ROOT.resolve() in hooks_file.parents
+    """Every Claude hook command runs the plugin's own copy of the script shared with
+    the Codex plugin (#1619, #3293)."""
+    claude_root = _CLAUDE_PLUGIN.parents[1]
+    hooks_file = claude_root / "hooks" / "hooks.json"
     commands = [
         hook["command"]
         for groups in _load(hooks_file)["hooks"].values()
@@ -138,11 +136,11 @@ def test_claude_plugin_hooks_path_resolves_and_names_the_shared_script() -> None
     # into a shell-form hook command when it loads the plugin, so a path with ``$(``,
     # backticks or ``"`` would become shell syntax; ``$CLAUDE_PLUGIN_ROOT`` is left for
     # sh to expand from the exported variable inside double quotes.
-    script = '"$CLAUDE_PLUGIN_ROOT/plugins/kagura-memory/hooks/kagura_guardrails.py"'
+    script = '"$CLAUDE_PLUGIN_ROOT/hooks/kagura_guardrails.py"'
     for command in commands:
         assert script in command, command
         assert "${CLAUDE_PLUGIN_ROOT}" not in command, command
-    assert (_plugin_root() / "hooks" / "kagura_guardrails.py").is_file()
+    assert (claude_root / "hooks" / "kagura_guardrails.py").is_file()
 
 
 # ---------------------------------------------------------------------------
@@ -298,7 +296,7 @@ def test_refresh_matcher_is_a_regex_for_codex_and_compiles() -> None:
 @pytest.mark.parametrize(
     "hooks_file",
     [
-        _REPO_ROOT / "claude-hooks" / "hooks.json",
+        _REPO_ROOT / "plugins" / "kagura-memory-claude" / "hooks" / "hooks.json",
         _REPO_ROOT / "plugins" / "kagura-memory" / "hooks" / "hooks.json",
     ],
     ids=["claude", "codex"],

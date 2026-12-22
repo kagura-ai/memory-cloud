@@ -1,6 +1,6 @@
 """Kagura Memory digest - turn past Claude Code transcripts into compact text.
 
-Run by ``/kagura-memory:digest`` (``claude-skills/digest.md``) with ``python3 -I -S``,
+Run by ``/kagura-memory:digest`` (``plugins/kagura-memory-claude/skills/digest/SKILL.md``) with ``python3 -I -S``,
 standard library only. The model never reads a raw transcript: this script lists
 the project's sessions, reduces one transcript to the user's and the assistant's
 words (no tool calls, tool output or thinking), redacts secret shapes and caps
@@ -284,7 +284,7 @@ def mark(
             try:
                 mtime = os.path.getmtime(os.path.join(folder, f"{session_id}.jsonl"))
             except OSError:
-                pass
+                pass  # no transcript there: the time of the digest stands in for it
         state["sessions"][session_id] = {"digested_at": _iso(now), "mtime": mtime}
     state["version"] = STATE_VERSION
     save_state(state_path, state)

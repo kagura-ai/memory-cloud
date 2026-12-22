@@ -18,7 +18,7 @@ Codex CLI runs the same flow from the "Login" section of
 
 ## Rules
 
-The "Rules" of `/kagura-memory:setup` (`claude-skills/setup.md`) apply unchanged. The ones this
+The "Rules" of `/kagura-memory:setup` (`plugins/kagura-memory-claude/skills/setup/SKILL.md`) apply unchanged. The ones this
 skill meets:
 
 - **The skill never handles a credential.** Never print, ask for or store a token, an API key, a

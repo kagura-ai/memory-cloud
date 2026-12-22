@@ -41,7 +41,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql.elements import ColumnElement
 
 from db.base import Base
-from models.json_types import NullableJSON
+from models.json_types import NullableJSON, NullableJSONB
 
 # Generated expression of ``Memory.observed_at`` (#2330). Copied byte for byte
 # into migration f16_2330_observed_at; tests/utils/test_observed_at.py pins
@@ -96,6 +96,10 @@ MEMORY_TYPE_TIME = "time"
 # turn class by ``source`` alone, which only the server sets (MemoryService._prepare_remember).
 MEMORY_TYPE_CONVERSATION = "conversation"
 TURN_SOURCE = "conversation_turn"
+
+# #3288: ``Memory.source`` of a memory stored through the remember path with a
+# connector's shared write key. Stamped by the server only.
+CONNECTOR_WRITE_SOURCE = "connector_write"
 # Predicate of idx_memories_turns_live; copied byte for byte into the migration.
 TURN_ROWS_LIVE_SQL = "deleted_at IS NULL AND source = 'conversation_turn'"
 
@@ -399,6 +403,14 @@ class Memory(Base):
     # whose text was never edited, and on copies made before the column
     # existed. Written once, by ``merge_contexts``. No index.
     carried_text_edited_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # #3288: per text field (``summary``, ``context_summary``, ``content``) that
+    # somebody other than ``user_id`` wrote and the row's own log does not hold:
+    # ``agent``, ``connector``, ``unknown``, or ``member`` with a salted digest of the writer
+    # (never a user id; account erasure clears it). Written by ``merge_contexts``
+    # on the copy, which has no log, and by an account transfer
+    # (``services.memory_origin``). ``{}``: the merge found it all ``user_id``'s.
+    # NULL on every other row. No index.
+    carried_text_origin: Mapped[dict[str, str] | None] = mapped_column(NullableJSONB, nullable=True)
     accessed_by_clients: Mapped[list[str] | None] = mapped_column(ARRAY(String), nullable=True)
     # ``access_count`` counts *surfacing*: every recall top-k return + explore
     # spreading-activation hit + reference(). It is the signal Sleep
@@ -930,6 +942,10 @@ class MemoryRevision(Base):
     # continues where it left off. No FK: the rollback row and this one share
     # the context's lifetime.
     undone_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # #3288: which of summary / context_summary / content the event changed, so
+    # finding a field's last writer need not load ``prior``, which holds the
+    # overwritten text. NULL on rows older than the column: read ``prior``.
+    text_fields: Mapped[list[str] | None] = mapped_column(ARRAY(String(16)), nullable=True)
 
     __table_args__ = (
         # Derived like valid_delivery_mode: byte-identical to the f03 literal.

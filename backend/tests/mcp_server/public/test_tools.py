@@ -21,6 +21,8 @@ from mcp_server.public import tools
 from mcp_server.public.publication import ServingEndpoint
 from mcp_server.public.tools import PublicArgumentError
 from models.memory import Memory
+from models.sync_feed_schemas import SCHEMA_V2
+from services.resource_indexer import resource_point_id
 
 ENDPOINT = ServingEndpoint(
     id=uuid4(),
@@ -38,6 +40,8 @@ ENDPOINT = ServingEndpoint(
 
 
 def _memory(**over: Any) -> Memory:
+    """A document row as the resource indexer writes it: its point is the resource point."""
+    doc_id = over.pop("doc_id", "sku-1")
     m = Memory(
         id=over.pop("id", uuid4()),
         workspace_id=ENDPOINT.workspace_id,
@@ -50,17 +54,50 @@ def _memory(**over: Any) -> Memory:
         scope="persistent",
         client="resource-indexer",
         tags=over.pop("tags", ["shoes"]),
-        details={"resource_id": "catalog", "doc_id": "sku-1", "secret": "internal"},
+        details={"resource_id": "catalog", "doc_id": doc_id, "version": 1, "secret": "internal"},
+        summary_embedding_id=resource_point_id("catalog", doc_id, 1),
         source_uri=over.pop("source_uri", "https://example.test/p/1"),
         created_at=datetime(2026, 11, 1, 12, 0, 0),
         updated_at=over.pop("updated_at", datetime(2026, 11, 2, 12, 0, 0)),
     )
-    m.resource_doc_id = over.pop("doc_id", "sku-1")
+    # The generated columns, as the database computes them from ``details``.
+    m.resource_id = "catalog"
+    m.resource_doc_id = doc_id
+    m.resource_version = 1
     m.observed_at = over.pop("observed_at", None)
     m.event_start = over.pop("event_start", None)
     m.event_end = over.pop("event_end", None)
     assert not over, over
     return m
+
+
+def _slug_note() -> Memory:
+    """A note ``remember(external_id="catalog")`` writes: named by the slug, its point its own id."""
+    m = _memory(summary="slug-named note", doc_id="note-1")
+    m.details = {"resource_id": "catalog", "note": "hand-written"}
+    m.resource_doc_id = None
+    m.resource_version = None
+    m.summary_embedding_id = m.id
+    return m
+
+
+def _edited_row() -> Memory:
+    """An indexer row whose ``details`` key was edited: it names the old key's point."""
+    m = _memory(summary="edited key row", doc_id="sku-5")
+    m.details = {**m.details, "doc_id": "sku-5-edited"}
+    m.resource_doc_id = "sku-5-edited"
+    return m
+
+
+def _row(**fields: Any) -> SimpleNamespace:
+    """An explore row (seed or neighbour) of an indexer-written document."""
+    doc_id = fields["resource_doc_id"]
+    return SimpleNamespace(
+        **fields,
+        resource_id="catalog",
+        resource_version=1,
+        summary_embedding_id=resource_point_id("catalog", doc_id, 1),
+    )
 
 
 class _Result:
@@ -113,6 +150,11 @@ def _assert_predicate(stmt) -> None:
         "memories.context_id = ",
         "memories.resource_id = ",
         "memories.deleted_at IS NULL",
+        # A row the resource indexer wrote: the full key, a point not its own id.
+        "memories.resource_doc_id IS NOT NULL",
+        "memories.resource_version IS NOT NULL",
+        "memories.summary_embedding_id IS NOT NULL",
+        "memories.summary_embedding_id != memories.id",
     ):
         assert fragment in sql, (fragment, sql)
 
@@ -180,7 +222,8 @@ async def test_recall_projects_only_rows_the_predicate_returns(session, search) 
     assert kwargs["context_id"] == str(ENDPOINT.context_id)
     assert kwargs["use_rerank"] is False
     assert kwargs["k"] == 10  # twice k: a row hit twice is served once (#2953)
-    assert kwargs["filters"] is None
+    # Only the published resource's points compete for the fetched slots.
+    assert kwargs["filters"] == {"_resource_scope": ENDPOINT.resource_id}
 
 
 async def test_recall_resolves_resource_point_ids_to_their_rows(session, search) -> None:
@@ -203,10 +246,35 @@ async def test_recall_resolves_resource_point_ids_to_their_rows(session, search)
     _assert_predicate(session.statements[0])
 
 
+async def test_recall_serves_no_row_through_a_previous_point(session, search) -> None:
+    """A row re-pointed to version 2: its version-1 point names no row.
+
+    The previous point's payload still carries the row's id; the hit is
+    resolved by its point id only (``scope.documents_by_point``, the rule the
+    REST public search uses too), so the row ranks at its current point.
+    """
+    from services.resource_indexer import resource_point_id
+
+    row, other = _memory(), _memory(doc_id="sku-2")
+    row.resource_version = 2
+    row.summary_embedding_id = resource_point_id("catalog", "sku-1", 2)
+    previous = resource_point_id("catalog", "sku-1", 1)
+    search.return_value = [
+        {"id": str(previous), "score": 0.95, "payload": {"memory_id": str(row.id)}},
+        {"id": str(other.summary_embedding_id), "score": 0.9, "payload": {}},
+        {"id": str(row.summary_embedding_id), "score": 0.5, "payload": {}},
+    ]
+    session.queue.append([row, other])
+    body = _body(await tools.public_recall(ENDPOINT, {"query": "shoes"}))
+    assert [(r["memory_id"], r["score"]) for r in body["results"]] == [
+        (str(other.id), 0.9),
+        (str(row.id), 0.5),
+    ]
+
+
 async def test_recall_fills_k_when_a_row_is_hit_twice(session, search) -> None:
     """#2953: a row hit by its point and its id is served once; the margin fills k."""
     rows = [_memory(doc_id=f"sku-{i}") for i in range(3)]
-    rows[0].summary_embedding_id = uuid4()
     search.return_value = [
         {"id": str(rows[0].summary_embedding_id), "score": 0.9},
         {"id": str(rows[0].id), "score": 0.8},
@@ -273,7 +341,11 @@ async def test_recall_tags_filter_all_and_rechecked(session, search) -> None:
     search.return_value = [{"id": str(m.id), "score": 0.5}]
     session.queue.append([m])
     await tools.public_recall(ENDPOINT, {"query": "q", "tags": ["shoes", "red"], "k": 3})
-    assert search.await_args.kwargs["filters"] == {"tags": ["shoes", "red"], "tags_match": "all"}
+    assert search.await_args.kwargs["filters"] == {
+        "_resource_scope": ENDPOINT.resource_id,
+        "tags": ["shoes", "red"],
+        "tags_match": "all",
+    }
     assert search.await_args.kwargs["k"] == 6  # 2 * k (#2953)
     assert "memories.tags @> " in _sql(session.statements[0])
 
@@ -342,10 +414,30 @@ async def test_recall_caps(args, session, search) -> None:
 # reference
 # ----------------------------------------------------------------------------
 
+# The published resource's latest field definitions (``body`` and ``name``
+# public, the others not; ``public`` is the default classification).
+DEFINITIONS = [
+    {"name": "body", "type": "text", "index_hint": "fulltext"},
+    {"name": "name", "type": "text", "classification": "public"},
+    {"name": "cost_price", "type": "number", "classification": "confidential"},
+    {"name": "email", "type": "text", "classification": "pii"},
+    {"name": "note", "type": "text", "classification": "internal"},
+]
+
+
+def _doc(**fields: Any) -> str:
+    return json.dumps(fields, ensure_ascii=False)
+
+
+def _queue_reference(session, memory: Memory, definitions=DEFINITIONS) -> None:
+    """One reference read: the row, then the resource's latest field definitions."""
+    session.queue.append([memory])
+    session.queue.append([definitions] if definitions is not None else [])
+
 
 async def test_reference_projection_is_exact(session) -> None:
-    m = _memory(content="hello world")
-    session.queue.append([m])
+    m = _memory(content=_doc(body="hello world"))
+    _queue_reference(session, m)
     result = await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)})
     body = _body(result)
     assert set(body) == {"status", "memory"}
@@ -364,7 +456,7 @@ async def test_reference_projection_is_exact(session) -> None:
         "content_truncated",
         "content_next_offset",
     }
-    assert body["memory"]["content"] == "hello world"
+    assert json.loads(body["memory"]["content"]) == {"body": "hello world"}
     assert body["memory"]["content_truncated"] is False
     assert "internal" not in result.content[0].text  # details never leave
     _assert_predicate(session.statements[0])
@@ -373,15 +465,15 @@ async def test_reference_projection_is_exact(session) -> None:
 
 
 async def test_reference_pages_content_and_continues(session) -> None:
-    text = "".join(chr(ord("a") + i % 26) for i in range(30_000))
+    text = _doc(body="".join(chr(ord("a") + i % 26) for i in range(30_000)))
     m = _memory(content=text)
-    session.queue.append([m])
+    _queue_reference(session, m)
     first = _body(await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)}))["memory"]
     assert first["content_truncated"] is True
     nxt = first["content_next_offset"]
     assert 0 < nxt < len(text)
     assert first["content"] == text[:nxt]
-    session.queue.append([m])
+    _queue_reference(session, m)
     second = await tools.public_reference(
         ENDPOINT, {"memory_id": str(m.id), "content_offset": nxt, "max_chars": 40_000}
     )
@@ -389,19 +481,94 @@ async def test_reference_pages_content_and_continues(session) -> None:
     assert page["content"] == text[nxt:]
     assert page["content_truncated"] is False
     assert second.continuation is True
-    # Every page re-reads through the predicate.
-    assert len(session.statements) == 2
-    for stmt in session.statements:
+    # Every page re-reads the row through the predicate, then the schema.
+    assert len(session.statements) == 4
+    for stmt in session.statements[::2]:
         _assert_predicate(stmt)
 
 
+async def test_reference_content_holds_only_the_public_fields(session) -> None:
+    m = _memory(
+        content=_doc(
+            name="Trail shoe",
+            cost_price=41.5,
+            email="buyer@example.test",
+            note="Supplier ACME",
+            undeclared="Not in the schema",
+            body="A light shoe.",
+        )
+    )
+    _queue_reference(session, m)
+    result = await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)})
+    memory = _body(result)["memory"]
+    assert json.loads(memory["content"]) == {"name": "Trail shoe", "body": "A light shoe."}
+    assert memory["content_total_chars"] == len(memory["content"])
+    text = result.content[0].text
+    for withheld in ("cost_price", "41.5", "buyer@example.test", "ACME", "undeclared"):
+        assert withheld not in text, withheld
+
+
+async def test_reference_reads_the_latest_schema_of_the_published_resource(session) -> None:
+    m = _memory(content=_doc(name="Trail shoe"))
+    _queue_reference(session, m)
+    await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)})
+    sql = _sql(session.statements[1])
+    assert "resource_schemas.field_definitions" in sql
+    assert "resource_schemas.resource_pk = " in sql
+    assert "ORDER BY resource_schemas.schema_version DESC" in sql
+    params = session.statements[1].compile().params
+    assert ENDPOINT.resource_pk in params.values()
+
+
+async def test_reference_offset_counts_in_the_public_content(session) -> None:
+    m = _memory(content=_doc(cost_price=1234567, name="ab"))
+    public = _doc(name="ab")
+    _queue_reference(session, m)
+    result = await tools.public_reference(
+        ENDPOINT, {"memory_id": str(m.id), "content_offset": len(public) - 3}
+    )
+    assert _body(result)["memory"]["content"] == public[-3:]
+    _queue_reference(session, m)
+    past = await tools.public_reference(
+        ENDPOINT, {"memory_id": str(m.id), "content_offset": len(public) + 1}
+    )
+    assert _body(past)["content_total_chars"] == len(public)
+
+
+@pytest.mark.parametrize(
+    ("content", "definitions"),
+    [
+        ("A plain text, not a document.", DEFINITIONS),
+        ('["a", "list"]', DEFINITIONS),
+        ("{not json", DEFINITIONS),
+        (None, DEFINITIONS),
+        (_doc(name="Trail shoe"), None),  # the resource has no schema
+        (_doc(name="Trail shoe"), []),
+    ],
+)
+async def test_reference_without_a_projectable_document_returns_no_content(
+    content, definitions, session
+) -> None:
+    m = _memory(content=content)
+    _queue_reference(session, m, definitions)
+    result = await tools.public_reference(ENDPOINT, {"memory_id": str(m.id)})
+    memory = _body(result)["memory"]
+    assert memory["content"] == ""
+    assert memory["content_total_chars"] == 0
+    assert memory["summary"] == "A product"
+    assert result.result_count == 1
+
+
 async def test_reference_offset_past_the_end(session) -> None:
-    m = _memory(content="short")
-    session.queue.append([m])
-    result = await tools.public_reference(ENDPOINT, {"memory_id": str(m.id), "content_offset": 6})
+    m = _memory(content=_doc(body="short"))
+    _queue_reference(session, m)
+    total = len(_doc(body="short"))
+    result = await tools.public_reference(
+        ENDPOINT, {"memory_id": str(m.id), "content_offset": total + 1}
+    )
     body = _body(result)
     assert body["error"] == "invalid_argument"
-    assert body["content_total_chars"] == 5
+    assert body["content_total_chars"] == total
     assert result.outcome == "invalid_request"
 
 
@@ -417,6 +584,8 @@ async def test_reference_miss_is_one_message(session) -> None:
         "help": "Use a memory_id returned by recall or explore on this endpoint.",
     }
     assert getattr(result.content, "is_error", False) is True
+    # A miss reads no schema.
+    assert len(session.statements) == 1
 
 
 @pytest.mark.parametrize(
@@ -448,14 +617,14 @@ def _n(summary: str, edge_type: str = "co_activation") -> tools._Neighbour:
 async def test_explore_projection_and_hops(session, monkeypatch) -> None:
     seed_id = uuid4()
     session.queue.append(
-        [SimpleNamespace(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
     )
     a, b, c = _n("a"), _n("b", "semantic_similarity"), _n("c")
     calls: list[tuple[list[UUID], list[UUID], int]] = []
 
     async def neighbours(db, endpoint, frontier, exclude, limit):
         calls.append((list(frontier), list(exclude), limit))
-        return [a, b] if len(calls) == 1 else [c]
+        return ([a, b], False, []) if len(calls) == 1 else ([c], False, [])
 
     monkeypatch.setattr(tools, "_neighbours", neighbours)
     result = await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "depth": 2})
@@ -482,14 +651,96 @@ async def test_explore_projection_and_hops(session, monkeypatch) -> None:
 async def test_explore_depth_one_does_not_walk_further(session, monkeypatch) -> None:
     seed_id = uuid4()
     session.queue.append(
-        [SimpleNamespace(id=seed_id, resource_doc_id=None, summary="seed", feed_content=None)]
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
     )
-    hop = AsyncMock(return_value=[_n(str(i)) for i in range(4)])
+    hop = AsyncMock(return_value=([_n(str(i)) for i in range(3)], True, []))
     monkeypatch.setattr(tools, "_neighbours", hop)
     body = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "limit": 3}))
     assert hop.await_count == 1
     assert body["exploration"]["returned"] == 3
     assert body["exploration"]["truncated"] is True
+
+
+async def test_explore_marks_a_short_page_truncated_when_more_may_match(
+    session, monkeypatch
+) -> None:
+    """The neighbour read stopped at its bound: a short page still says more may exist."""
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    hop = AsyncMock(return_value=([_n("only")], True, []))
+    monkeypatch.setattr(tools, "_neighbours", hop)
+    body = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "limit": 3}))
+    assert body["exploration"]["returned"] == 1
+    assert body["exploration"]["truncated"] is True
+
+
+async def test_explore_does_not_walk_hop_two_from_a_short_truncated_hop_one(
+    session, monkeypatch
+) -> None:
+    """Hop 1 stopped at the read bound: hop 2 is not walked, the reply says more may exist.
+
+    The bounded reads may not have reached every direct neighbour, so a walk
+    from the served hop-1 rows could list one of them as hop 2, ahead of
+    stronger hop-1 rows the reads never got to.
+    """
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    g1 = _n("g1")
+    calls: list[int] = []
+
+    async def neighbours(db, endpoint, frontier, exclude, limit):
+        calls.append(limit)
+        return ([g1], True, []) if len(calls) == 1 else ([_n("hop2")], False, [])
+
+    monkeypatch.setattr(tools, "_neighbours", neighbours)
+    body = _body(
+        await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "depth": 2, "limit": 3})
+    )
+    assert calls == [3]
+    related = body["exploration"]["related"]
+    assert [(r["summary"], r["hop"]) for r in related] == [("g1", 1)]
+    assert body["exploration"]["truncated"] is True
+
+
+async def test_explore_hop_two_skips_the_rows_hop_one_dropped(session, monkeypatch) -> None:
+    """Rows hop 1 read and dropped are not read again by hop 2."""
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    a = _n("a")
+    dropped = [uuid4(), uuid4()]
+    calls: list[tuple[list[UUID], list[UUID], int]] = []
+
+    async def neighbours(db, endpoint, frontier, exclude, limit):
+        calls.append((list(frontier), list(exclude), limit))
+        return ([a], False, dropped) if len(calls) == 1 else ([_n("b")], False, [])
+
+    monkeypatch.setattr(tools, "_neighbours", neighbours)
+    body = _body(
+        await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "depth": 2, "limit": 3})
+    )
+    assert calls[1] == ([a.memory_id], [seed_id, a.memory_id, *dropped], 2)
+    assert [(r["summary"], r["hop"]) for r in body["exploration"]["related"]] == [
+        ("a", 1),
+        ("b", 2),
+    ]
+
+
+async def test_explore_without_more_matches_is_not_truncated(session, monkeypatch) -> None:
+    seed_id = uuid4()
+    session.queue.append(
+        [_row(id=seed_id, resource_doc_id="doc-seed", summary="seed", feed_content=None)]
+    )
+    hop = AsyncMock(return_value=([_n("only")], False, []))
+    monkeypatch.setattr(tools, "_neighbours", hop)
+    body = _body(await tools.public_explore(ENDPOINT, {"memory_id": str(seed_id), "limit": 3}))
+    assert body["exploration"]["returned"] == 1
+    assert "truncated" not in body["exploration"]
 
 
 async def test_explore_unknown_seed(session, monkeypatch) -> None:
@@ -625,6 +876,8 @@ async def test_get_context_info_omits_empty_text() -> None:
 # ----------------------------------------------------------------------------
 
 FEED_LABEL = "[catalog] sync:0f3a v1"
+# A feed installation's stored field definitions: every record field public.
+FEED_DEFINITIONS = SCHEMA_V2.stored_definitions()
 PRODUCT_RECORD = {
     "record_type": "product",
     "external_id": "sku-9",
@@ -733,7 +986,7 @@ async def test_recall_feed_label_is_cut_and_fits_from_the_projection(session, se
 
 async def test_reference_head_carries_the_record_and_content_is_stored(session) -> None:
     row = _feed_row(PRODUCT_RECORD)
-    session.queue.append([row])
+    _queue_reference(session, row, FEED_DEFINITIONS)
     memory = _body(await tools.public_reference(ENDPOINT, {"memory_id": str(row.id)}))["memory"]
     assert (memory["summary"], memory["type"], memory["source_url"]) == (
         "Trail shoe",
@@ -749,7 +1002,7 @@ async def test_explore_seed_and_neighbours_carry_the_label(session, monkeypatch)
     seed_id = uuid4()
     session.queue.append(
         [
-            SimpleNamespace(
+            _row(
                 id=seed_id,
                 resource_doc_id="faq-1",
                 summary=FEED_LABEL,
@@ -758,21 +1011,21 @@ async def test_explore_seed_and_neighbours_carry_the_label(session, monkeypatch)
         ]
     )
     rows = [
-        SimpleNamespace(
+        _row(
             id=uuid4(),
             resource_doc_id="sku-9",
             summary=FEED_LABEL,
             edge_type="co_activation",
             feed_content=json.dumps(PRODUCT_RECORD),
         ),
-        SimpleNamespace(
+        _row(
             id=uuid4(),
             resource_doc_id="doc-plain",
             summary="plain summary",
             edge_type="co_activation",
             feed_content="not a record",
         ),
-        SimpleNamespace(
+        _row(
             id=uuid4(),
             resource_doc_id="doc-null",
             summary="edited summary",
@@ -837,7 +1090,7 @@ async def test_recall_and_reference_mark_a_review_with_or_without_a_label(sessio
         "https://example.com/source",
     )
     assert set(second) == set(first) == RECALL_ITEM_KEYS
-    session.queue.append([untitled])
+    _queue_reference(session, untitled, FEED_DEFINITIONS)
     memory = _body(await tools.public_reference(ENDPOINT, {"memory_id": str(untitled.id)}))[
         "memory"
     ]
@@ -849,7 +1102,7 @@ async def test_explore_marks_a_review_seed_and_review_neighbours_only(session) -
     seed_id = uuid4()
     session.queue.append(
         [
-            SimpleNamespace(
+            _row(
                 id=seed_id,
                 resource_doc_id="r-1",
                 summary=FEED_LABEL,
@@ -858,7 +1111,7 @@ async def test_explore_marks_a_review_seed_and_review_neighbours_only(session) -
         ]
     )
     rows = [
-        SimpleNamespace(
+        _row(
             id=uuid4(),
             resource_doc_id=doc_id,
             summary=FEED_LABEL,
@@ -937,6 +1190,232 @@ async def test_neighbour_query_reads_the_gated_feed_content() -> None:
         "edge_type",
         "type",
     ]
+
+
+# ----------------------------------------------------------------------------
+# One rule for "a published document": the row the resource indexer wrote, whose
+# point is the resource point (``owns_resource_point``)
+# ----------------------------------------------------------------------------
+
+
+def test_public_rows_is_the_indexer_row_rule() -> None:
+    from mcp_server.public.scope import public_rows
+
+    sql = _sql(public_rows(ENDPOINT))
+    for fragment in (
+        "memories.resource_id = ",
+        "memories.resource_doc_id IS NOT NULL",
+        "memories.resource_version IS NOT NULL",
+        "memories.summary_embedding_id != memories.id",
+    ):
+        assert fragment in sql, (fragment, sql)
+
+
+@pytest.mark.parametrize(
+    ("make", "served"),
+    [(_memory, True), (_slug_note, False), (_edited_row, False)],
+    ids=["indexer-row", "slug-note", "edited-key"],
+)
+def test_is_published_document(make, served: bool) -> None:
+    from mcp_server.public.scope import is_published_document
+
+    assert is_published_document(make()) is served
+
+
+async def test_recall_serves_only_rows_whose_point_is_the_resource_point(session, search) -> None:
+    """A row the read returns is served only when its point is its document's point."""
+    keep, note, edited = _memory(), _slug_note(), _edited_row()
+    search.return_value = [
+        {"id": str(note.id), "score": 0.99},
+        {"id": str(edited.summary_embedding_id), "score": 0.98},
+        {"id": str(keep.summary_embedding_id), "score": 0.5},
+    ]
+    session.queue.append([note, edited, keep])
+    result = await tools.public_recall(ENDPOINT, {"query": "q"})
+    body = _body(result)
+    assert [r["memory_id"] for r in body["results"]] == [str(keep.id)]
+    assert "slug-named note" not in result.content[0].text
+    assert "edited key row" not in result.content[0].text
+
+
+@pytest.mark.parametrize("make", [_slug_note, _edited_row], ids=["slug-note", "edited-key"])
+async def test_reference_does_not_serve_a_row_outside_the_rule(session, make) -> None:
+    row = make()
+    _queue_reference(session, row)
+    result = await tools.public_reference(ENDPOINT, {"memory_id": str(row.id)})
+    assert _body(result)["error"] == "memory_not_found"
+    assert len(session.statements) == 1  # no schema read for a miss
+
+
+async def test_explore_does_not_start_from_a_row_outside_the_rule(session, monkeypatch) -> None:
+    hop = AsyncMock()
+    monkeypatch.setattr(tools, "_neighbours", hop)
+    seed = _row(id=uuid4(), resource_doc_id="sku-5", summary="seed", feed_content=None)
+    seed.resource_doc_id = "sku-5-edited"
+    session.queue.append([seed])
+    result = await tools.public_explore(ENDPOINT, {"memory_id": str(seed.id)})
+    assert _body(result)["error"] == "memory_not_found"
+    hop.assert_not_awaited()
+
+
+async def test_neighbours_skip_rows_outside_the_rule_and_still_fill_the_page() -> None:
+    """A dropped neighbour is excluded and the read repeated, so the page still tells more."""
+    good = [
+        _row(id=uuid4(), resource_doc_id=f"sku-{i}", summary=f"n{i}", edge_type="related_to")
+        for i in range(3)
+    ]
+    edited = _row(id=uuid4(), resource_doc_id="sku-9", summary="edited", edge_type="related_to")
+    edited.resource_doc_id = "sku-9-edited"
+    for row in (*good, edited):
+        row.feed_content = None
+    reads = [[good[0], edited], [good[0], good[1]]]
+    captured: list[Any] = []
+
+    class _Db:
+        async def execute(self, stmt):
+            captured.append(stmt)
+            return _Result(reads.pop(0))
+
+    seed = UUID(int=1)
+    found, more, skipped = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 1)
+    assert [n.memory_id for n in found] == [good[0].id]
+    assert skipped == [edited.id]
+    assert more is True
+    assert len(captured) == 2
+    # The repeated read leaves the dropped row out.
+    params = captured[1].compile().params
+    assert any(isinstance(v, (list, tuple)) and edited.id in v for v in params.values())
+    for stmt in captured:
+        _assert_predicate(stmt)
+
+
+async def test_neighbours_read_once_when_the_last_page_drops_a_row() -> None:
+    """Fewer rows than ``limit + 1``: nothing more matched, no second read."""
+    good = _row(id=uuid4(), resource_doc_id="sku-1", summary="n1", edge_type="related_to")
+    edited = _row(id=uuid4(), resource_doc_id="sku-9", summary="e", edge_type="related_to")
+    edited.resource_doc_id = "sku-9-edited"
+    good.feed_content = edited.feed_content = None
+    captured: list[Any] = []
+
+    class _Db:
+        async def execute(self, stmt):
+            captured.append(stmt)
+            return _Result([good, edited])
+
+    seed = UUID(int=1)
+    found, more, _ = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 5)
+    assert [n.memory_id for n in found] == [good.id]
+    assert more is False
+    assert len(captured) == 1
+
+
+def _dropped_rows(count: int) -> list[SimpleNamespace]:
+    """Rows ``public_rows`` lets through but ``is_published_document`` drops (an edited key)."""
+    rows = []
+    for _ in range(count):
+        row = _row(id=uuid4(), resource_doc_id="sku-x", summary="e", edge_type="related_to")
+        row.resource_doc_id = "sku-x-edited"
+        row.feed_content = None
+        rows.append(row)
+    return rows
+
+
+class _RankedDb:
+    """A neighbour read over a fixed ranking: skips the excluded ids, honours the window."""
+
+    def __init__(self, ranking: list[SimpleNamespace]) -> None:
+        self.ranking = ranking
+        self.statements: list[Any] = []
+
+    async def execute(self, stmt):
+        self.statements.append(stmt)
+        excluded = {
+            item
+            for value in stmt.compile().params.values()
+            if isinstance(value, (list, tuple))
+            for item in value
+        }
+        rows = [row for row in self.ranking if row.id not in excluded]
+        return _Result(rows[: stmt._limit])
+
+
+def _served_rows(count: int) -> list[SimpleNamespace]:
+    rows = [
+        _row(id=uuid4(), resource_doc_id=f"sku-{i}", summary=f"n{i}", edge_type="related_to")
+        for i in range(count)
+    ]
+    for row in rows:
+        row.feed_content = None
+    return rows
+
+
+async def test_neighbours_reach_a_public_row_below_many_dropped_rows() -> None:
+    """``limit=1``, 20 dropped rows ranked above 5 public ones: the strongest public one, 2 reads."""
+    dropped, good = _dropped_rows(20), _served_rows(5)
+    db = _RankedDb([*dropped, *good])
+    seed = UUID(int=1)
+    found, more, skipped = await tools._neighbours(db, ENDPOINT, [seed], [seed], 1)
+    assert [n.memory_id for n in found] == [good[0].id]
+    assert more is True  # four more public neighbours
+    assert len(db.statements) == 2
+    assert [stmt._limit for stmt in db.statements] == [2, 2 + tools._NEIGHBOUR_DROP_BUDGET]
+    assert set(skipped) == {row.id for row in dropped}
+    for stmt in db.statements:
+        _assert_predicate(stmt)
+
+
+async def test_neighbours_below_many_dropped_rows_end_without_more() -> None:
+    """The second read reaches the end of the ranking: the page is all there is."""
+    dropped, good = _dropped_rows(20), _served_rows(1)
+    db = _RankedDb([*dropped, *good])
+    seed = UUID(int=1)
+    found, more, _ = await tools._neighbours(db, ENDPOINT, [seed], [seed], 1)
+    assert [n.memory_id for n in found] == [good[0].id]
+    assert more is False
+    assert len(db.statements) == 2
+
+
+async def test_neighbours_bound_their_reads_past_the_drop_budget() -> None:
+    """More dropped rows than the budget: two reads, a short page, and more may match.
+
+    Without a bound each full window of dropped rows would be skipped and the
+    read repeated, one round trip per window.
+    """
+    budget = tools._NEIGHBOUR_DROP_BUDGET
+    dropped, good = _dropped_rows(budget + 10), _served_rows(3)
+    db = _RankedDb([*dropped, *good])
+    seed = UUID(int=1)
+    found, more, _ = await tools._neighbours(db, ENDPOINT, [seed], [seed], 3)
+    assert found == []
+    assert more is True
+    assert len(db.statements) == 2
+    assert [stmt._limit for stmt in db.statements] == [4, 4 + budget]
+    for stmt in db.statements:
+        _assert_predicate(stmt)
+
+
+async def test_neighbours_fill_the_page_past_a_few_dropped_rows() -> None:
+    """A dropped row or two in the first window: the next, larger read fills the page."""
+    good = [
+        _row(id=uuid4(), resource_doc_id=f"sku-{i}", summary=f"n{i}", edge_type="related_to")
+        for i in range(4)
+    ]
+    for row in good:
+        row.feed_content = None
+    dropped = _dropped_rows(3)
+    reads = [[good[0], *dropped], good]
+    captured: list[Any] = []
+
+    class _Db:
+        async def execute(self, stmt):
+            captured.append(stmt)
+            return _Result(reads.pop(0))
+
+    seed = UUID(int=1)
+    found, more, _ = await tools._neighbours(_Db(), ENDPOINT, [seed], [seed], 3)
+    assert [n.memory_id for n in found] == [g.id for g in good[:3]]
+    assert more is True
+    assert len(captured) == 2
 
 
 # ----------------------------------------------------------------------------

@@ -234,6 +234,7 @@ function Both() {
         canManage={action.canManage}
         busy={action.busy}
         onUse={action.requestUse}
+        canOpenUsage
       />
       {action.dialog}
       {daily.resets && (

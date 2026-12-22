@@ -28,6 +28,7 @@ from db.qdrant import (
     KAGURA_MEMORIES_BM25_VECTOR_NAME,
     KAGURA_MEMORIES_COLLECTION,
     KAGURA_MEMORIES_VECTOR_NAME,
+    LATE_PAYLOAD_INDEXES,
     QDRANT_TOKEN_PAYLOAD_FIELDS,
     _admin_scroll_context_points,
     _build_date_filter_conditions,
@@ -701,6 +702,14 @@ class TestEnsureCollection:
         await ensure_kagura_memories_collection(512)
         mock_client.create_collection.assert_awaited_once()
         assert mock_client.create_payload_index.await_count >= 10
+        # #3261: a new collection is created with every late index too.
+        created = {
+            c.kwargs["field_name"]: c.kwargs["field_schema"]
+            for c in mock_client.create_payload_index.await_args_list
+        }
+        assert created["metadata.record_type"] == "keyword"
+        assert created["resource_id"] == "keyword"
+        assert {field for field, _schema in LATE_PAYLOAD_INDEXES} <= set(created)
 
     async def test_existing_with_sparse_and_tags_returns_early(self, mock_client):
         """An up-to-date collection (tags + location indexes) creates nothing new."""
@@ -720,6 +729,8 @@ class TestEnsureCollection:
                 "event_end": object(),
                 "chunk_of": object(),
                 "user_fact": object(),
+                "metadata.record_type": object(),
+                "resource_id": object(),
                 "scope": object(),
             },
         )
@@ -741,7 +752,9 @@ class TestEnsureCollection:
         # Every late index (LATE_PAYLOAD_INDEXES, #2729) fires: tags (keyword),
         # location (geo, #1332), the datetime range filters created_at /
         # updated_at (#78), observed_at (#2330) and the event days (#2724),
-        # chunk_of (keyword, #2015) and user_fact (bool, #3068).
+        # chunk_of (keyword, #2015), user_fact (bool, #3068) and the resource
+        # row's record kind metadata.record_type (keyword, #3261) and the
+        # public reads' resource scope resource_id (keyword).
         created = {
             c.kwargs["field_name"]: c.kwargs["field_schema"]
             for c in mock_client.create_payload_index.await_args_list
@@ -756,6 +769,8 @@ class TestEnsureCollection:
             "event_end": "datetime",
             "chunk_of": "keyword",
             "user_fact": "bool",
+            "metadata.record_type": "keyword",
+            "resource_id": "keyword",
         }
         mock_client.create_collection.assert_not_awaited()
 

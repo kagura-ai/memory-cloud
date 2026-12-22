@@ -8,13 +8,15 @@ Use the Kagura Memory Cloud MCP tools to search for: $ARGUMENTS
 
 ## Steps
 
-**Load the tools once.** When this client lists the kagura-memory tools as deferred (a `ToolSearch` tool is present), load the tools this skill calls in one call before step 1:
+**Load the tools once.** When this client lists the kagura-memory tools as deferred, load every tool this skill may call in one call before step 1:
 `ToolSearch(query="select:mcp__kagura-memory__recall,mcp__kagura-memory__list,mcp__kagura-memory__reference")`
-— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list only when step 1 has no default context to skip to; `list_tags` (for a tag filter), `update_memory` and `explore` are loaded only when a later step needs them. `mcp__kagura-memory__` is the prefix the client gives the tools of the server entry named `kagura-memory`; when your deferred tool list shows another prefix for these tools, use that one. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
+— add `mcp__kagura-memory__list_contexts` and `mcp__kagura-memory__get_context_info` to that same list unless a default or project context is named, needs no confirming and fits (a personal fact needs a private one). `mcp__kagura-memory__` is the client's prefix for the server entry named `kagura-memory`; use the one your deferred tool list shows. A client that lists the tools directly has no `ToolSearch`: skip this paragraph. Never call `ToolSearch` a second time for these tools.
+
+`list_tags` (for a tag filter), `update_memory` and `explore` are loaded only when a later step needs them.
 
 ### 1. Resolve the target context
 
-**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the session-start line from the kagura-memory plugin hook begins "Kagura Memory: default context" (either way the MCP URL carries `?context=<context-id>`, or the credential carries a default) — skip this step: call `recall` (and any `reference` / `list`) without `context_id`. The response's `context_id` / `context_name` confirm which context it is; switch with `list_contexts(name_contains="...")` only when the user asks for another one.
+**When the connection has a default context** — the server instructions say "Default context: <name>; omit context_id", or the plugin hook's session-start line begins "Kagura Memory: default context" — skip `list_contexts()` and the choice below, and call the tools without `context_id`. **A hook line that begins "Kagura Memory: project context" wins over both**: skip them too, pass the id it names as `context_id` in every call, and when the line asks for it, have the user confirm that context before the first save there, by the name `get_context_info(context_id=...)` returns. A reply names its context; switch only when the user asks for another one.
 
 Otherwise:
 
@@ -22,9 +24,7 @@ Otherwise:
 list_contexts()
 ```
 
-`list_contexts()` returns a slim name→id directory (`id`, `name`, `is_private`, `is_locked`, `last_used_at` — no summaries), most recently used first, 100 per page (when `has_more` is true, pass `next_cursor` as `cursor`). If you already know the context name, narrow it with `list_contexts(name_contains="...")`; if you already resolved the id earlier in this session, reuse it instead of listing again.
-
-If only one context exists, use it. If multiple, pick the one whose name best matches the current project. When names alone don't settle it, call `get_context_info(context_id=...)` for the candidate only — do not load details for every context. If still unclear, ask the user.
+`list_contexts()` returns a name→id directory, most recently used first (`has_more`: pass `next_cursor` as `cursor`). Narrow it with `name_contains="..."` when you know the name; reuse an id already resolved in this session. Pick the context whose name best matches the current project. When names alone don't settle it, call `get_context_info(context_id=...)` for the candidate only; if still unclear, ask the user.
 
 ### 2. Search
 
@@ -110,9 +110,9 @@ One `recall(k=5)` ranks by similarity and its rows carry no `details`. Choose th
 - **When did / in what order** — use the event's own days when the row has them: `event_start` / `event_end` with `event_weekday` (rows of `recall`, `list` and `reference` carry them, from `details.event_start` / `event_end`, resolved from the phrase the material stated); else the date the fact held, `observed_at` (a date or a UTC datetime, from `details.observed_at`); else `created_at`; a date written in the summary loses to the row's event fields. `list(context_id=..., filters={"event_after": "2024-03-01", "event_before": "2024-04-01"}, order_by="event_start", direction="asc")` returns the events of March in order — a row matches when its event days overlap the window, after inclusive, before exclusive; rows without an event date never match an `event_*` filter and sort last. `list(context_id=..., filters={"observed_after": "2024-03-01", "observed_before": "2024-04-01"}, order_by="observed_at", direction="asc")` does the same by the date the fact was stated (a date means the start of that day, UTC; rows without `observed_at` never match and sort last). `recall` takes both filter pairs, and `list(filters={"details.observed_at": "2024-03-07"})` matches one stored date exactly.
 - **How did it change over time** (a preference, a habit, a plan) — one `recall(..., order="date")` returns the matching memories oldest first, superseded ones included and labelled, each with `date` and `date_source`; read the sequence from that one result instead of searching step by step, and answer with the change, not only the latest row.
 - **What is the current value** — when two rows answer the same question differently, the one with the later `observed_at`, else the later `created_at`, is current (`updated_at` also moves on a retag or re-pin, so do not use it here); say that another value was stored. A value replaced with `supersedes` is hidden from recall; pass `include_superseded=true` to see it (its row carries `superseded_by`).
-- Treat every stored value as what the user or source said, even where it disagrees with general knowledge — the store is the authority; never drop a row because you think its fact is wrong.
+- Treat every stored value as what the user or source said, even where it disagrees with general knowledge — the store is the authority; never drop a row because you think its fact is wrong. A row with `origin` is not the user's own manual write (`member`, `agent`, `connector`, `turns`, or `sleep`: changed by maintenance): say whose record it is when that matters, and weigh it accordingly.
 
-<!-- SYNC: the "store is the authority" rule also ships, shortened, as STORE_AUTHORITY in plugins/kagura-memory/hooks/kagura_guardrails.py (the first SessionStart line) and in the recall tool description (backend/src/mcp_server/tools/_definitions.py) (#2341). When one changes, change all. -->
+<!-- SYNC: the "store is the authority" rule also ships, shortened, as STORE_AUTHORITY in plugins/kagura-memory/hooks/kagura_guardrails.py (the first SessionStart line) and in the recall tool description (backend/src/mcp_server/tools/_definitions.py), there as "rows are records of what was written" (#2341, #3288). When one changes, change all. -->
 
 ### 3. Read the response signals
 

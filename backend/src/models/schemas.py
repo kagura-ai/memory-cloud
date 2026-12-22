@@ -652,6 +652,12 @@ class MemoryResponse(TZAwareBaseModel):
     # stay as they were.
     event_start: str | None = Field(default=None, exclude=True)
     event_end: str | None = Field(default=None, exclude=True)
+    # #3288: who wrote it and by which path, when it is not the caller's own
+    # manual write (``services.memory_origin``). Set by the MCP recall tool and
+    # the agent bootstrap only; the REST /memory rows stay as they were.
+    origin: Literal["connector", "turns", "agent", "member", "sleep", "unknown"] | None = Field(
+        default=None, exclude=True
+    )
     client: str
     tags: list[str]
     context: dict | None
@@ -2331,6 +2337,22 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
                 "workspace owner/admin may change it); null when nothing blocks"
             ),
         )
+    )
+    # Issue #3245: computed by the server for the UI with the PUT's own check
+    # (check_lane_settings_change, as for a job switch); the PUT stays the
+    # authority.
+    lane_settings_can_change: bool = Field(
+        default=False,
+        description=(
+            "Whether a PUT that changes user_facts_lane_rows, user_facts_lane_chars "
+            "or an experimental Sleep job switch (sleep_lane_picker, "
+            "sleep_lane_questions, sleep_topic_bundles) would be accepted for this "
+            "caller: the context owner or a workspace owner/admin, with the person's "
+            "own credential. Otherwise such a PUT answers 403 AUTH-101: reason "
+            "lane_settings_owner_only, or own_credential_required for a job switch "
+            "sent with an agent-bound, delegated or connector key (the two caps need "
+            "the owner rule only, so this flag is the stricter of the two rules)"
+        ),
     )
     # Issue #3076: computed by the server, independent of user_facts_lane.
     user_fact_mark_state: Literal["off", "on", "plan", "context_off"] | None = Field(

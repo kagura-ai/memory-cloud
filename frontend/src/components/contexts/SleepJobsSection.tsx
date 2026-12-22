@@ -11,6 +11,10 @@
  *
  * Each control carries the Experimental badge, one helper line and a state
  * line from the server's `sleep_jobs_state` (see `sleep-jobs/jobState.ts`).
+ * The switches take the context owner or a workspace owner/admin: for
+ * anyone else (`locked`) they are disabled under one hint line. Revert all
+ * and the answers take the editor role, which reading the search config
+ * already took, so they stay.
  */
 
 import { useCallback, useState } from "react";
@@ -75,6 +79,11 @@ interface SleepJobsSectionProps {
   /** /system/info says the deployment does not run the jobs. */
   deploymentOff?: boolean;
   /**
+   * The server says the caller may not change the job switches
+   * (`lane_settings_can_change: false`): they are shown disabled.
+   */
+  locked?: boolean;
+  /**
    * Read the stored config again: an answer was refused for a change of the
    * context (`not_private`, `not_writable`) the state should show.
    */
@@ -135,6 +144,7 @@ export function SleepJobsSection({
   saving,
   onChange,
   deploymentOff = false,
+  locked = false,
   onStateStale,
 }: SleepJobsSectionProps) {
   const t = useTranslations("sleepJobs");
@@ -176,7 +186,7 @@ export function SleepJobsSection({
     const reason = blockingReason(field, states, laneOn);
     return {
       currentOn,
-      disabled: controlDisabled(reason, storedOn, currentOn, saving),
+      disabled: locked || controlDisabled(reason, storedOn, currentOn, saving),
       line: stateLine({ field, states, laneOn, storedOn, currentOn }),
     };
   };
@@ -219,6 +229,9 @@ export function SleepJobsSection({
           <ExperimentalBadge />
         </CardTitle>
         <CardDescription>{t("description")}</CardDescription>
+        {locked && (
+          <p className="text-sm text-muted-foreground">{t("ownerOnly")}</p>
+        )}
       </CardHeader>
       <CardContent className="space-y-6">
         {config.sleep_lane_picker !== undefined &&

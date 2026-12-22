@@ -55,7 +55,7 @@ async def test_scrub_surviving_memories_pseudonymizes_and_nulls_details() -> Non
     statements = [c.args[0] for c in db.execute.await_args_list]
     # the ORM cannot evaluate the subquery; it must not fetch every id back
     assert all(s.get_execution_options()["synchronize_session"] is False for s in statements)
-    scrub, memories_deleted_by, contexts_deleted_by = (
+    scrub, memories_deleted_by, contexts_deleted_by, *marks = (
         s.compile(dialect=postgresql.dialect()) for s in statements
     )
     # 1) Survivors: user_id pseudonymized + details NULLed in one UPDATE,
@@ -98,6 +98,9 @@ async def test_scrub_surviving_memories_pseudonymizes_and_nulls_details() -> Non
             f"{table}_1.deleted_by = %(deleted_by_1)s::VARCHAR"
         )
         assert compiled.params == {"deleted_by": None, "deleted_by_1": "google-oauth2|erased"}
+    # 3) #3288: the digest of the sub on copies of a text the subject wrote.
+    assert len(marks) == 3  # one per text field
+    assert all(str(m).startswith("UPDATE memories SET carried_text_origin=") for m in marks)
 
 
 @pytest.mark.asyncio
@@ -227,6 +230,10 @@ async def test_lock_subject_memories_with_deleted_by_is_one_ordered_statement() 
         c.args[0].compile(dialect=postgresql.dialect()) for c in db.execute.await_args_list
     )
     sql = " ".join(str(with_deleted_by).split())
+    # #3288: and the copies whose text the subject is marked as the writer of
+    # (``marked_as``; matched on a database in test_3288_memory_origin_db.py).
+    sql, marks = re.subn(r"\(?\(?memories_3\.carried_text_origin .*(?=\) ORDER BY)", "<mark>", sql)
+    assert marks == 1
     assert sql == (
         "SELECT memories_1.id FROM memories AS memories_1 WHERE memories_1.id IN ("
         "SELECT memories_2.id FROM memories AS memories_2 "
@@ -234,14 +241,11 @@ async def test_lock_subject_memories_with_deleted_by_is_one_ordered_statement() 
         "UNION SELECT memory_revisions_1.memory_id FROM memory_revisions AS memory_revisions_1 "
         "WHERE memory_revisions_1.actor_user_id = %(actor_user_id_1)s::VARCHAR "
         "UNION SELECT memories_3.id FROM memories AS memories_3 "
-        "WHERE memories_3.deleted_by = %(deleted_by_1)s::VARCHAR) "
+        "WHERE memories_3.deleted_by = %(deleted_by_1)s::VARCHAR OR <mark>) "
         "ORDER BY memories_1.id FOR UPDATE"
     )
-    assert with_deleted_by.params == {
-        "user_id_1": "raw",
-        "actor_user_id_1": "raw",
-        "deleted_by_1": "raw",
-    }
+    params = with_deleted_by.params
+    assert {params[k] for k in ("user_id_1", "actor_user_id_1", "deleted_by_1")} == {"raw"}
     assert "deleted_by" not in str(plain)
     assert plain.params == {"user_id_1": "raw", "actor_user_id_1": "raw"}
 

@@ -13,10 +13,17 @@
  * - none left: says so, with a link to the plan screen where there is one;
  * - at the total memory limit: the short explanation, no button.
  * Other roles see the quiet count without a button.
+ *
+ * The title is a link to the dashboard's Usage tab (#3284), stretched over
+ * the whole card; the "Use" button and the plan link sit above it and keep
+ * their own action. On the dashboard itself the tab is switched through the
+ * hash, which the page listens to, so nothing reloads. A viewer, who cannot
+ * open the dashboard, gets the title as plain text.
  */
 
-import { useId } from "react";
+import { useId, type MouseEvent } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useLocale, useTranslations } from "next-intl";
 import { RotateCcw } from "lucide-react";
 
@@ -29,6 +36,11 @@ import { InlineSpinner } from "@/components/common/LoadingState";
 import { Button } from "@/components/ui/button";
 import { cn, colors, typography } from "@/styles/design-tokens";
 
+/** The dashboard and its Usage tab, the card's target (#3284). */
+export const DASHBOARD_PATH = "/workspace/dashboard";
+export const USAGE_TAB_HASH = "dashboard-usage";
+export const USAGE_TAB_HREF = `${DASHBOARD_PATH}#${USAGE_TAB_HASH}`;
+
 export interface DailyLimitResetSidebarCardProps {
   /** `null` while unknown and whenever the workspace has no resets. */
   resets: DailyLimitResets | null;
@@ -37,6 +49,10 @@ export interface DailyLimitResetSidebarCardProps {
   canManage: boolean;
   busy: boolean;
   onUse: () => void;
+  /** The viewer can open the dashboard (workspace member or above). */
+  canOpenUsage: boolean;
+  /** Called when the card's link is followed (the sidebar closes on mobile). */
+  onNavigate?: () => void;
 }
 
 export function DailyLimitResetSidebarCard(
@@ -53,6 +69,8 @@ function ResetCard({
   canManage,
   busy,
   onUse,
+  canOpenUsage,
+  onNavigate,
 }: DailyLimitResetSidebarCardProps & { resets: DailyLimitResets }) {
   const t = useTranslations("usageStats.dailyLimitResets");
   const tSidebar = useTranslations("sidebar");
@@ -60,6 +78,32 @@ function ResetCard({
   const { user } = useAuth();
   const canUpgrade = useCanUpgrade();
   const titleId = useId();
+  const pathname = usePathname();
+
+  const openUsageTab = (event: MouseEvent<HTMLAnchorElement>) => {
+    // A modified or non-primary click opens a new tab or window: leave it to
+    // the browser and keep the sidebar as it is.
+    if (
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    onNavigate?.();
+    // Already on the dashboard: Next's same-page navigation does not fire
+    // `hashchange`, which is what the page selects its tab from. Change only
+    // the hash, exactly as the page's own tab switch does: a null state lets
+    // the router record the new address, the path and query (`?context=`)
+    // stay, and no history entry is added. Then tell the page.
+    if (pathname === DASHBOARD_PATH) {
+      event.preventDefault();
+      window.history.replaceState(null, "", "#" + USAGE_TAB_HASH);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }
+  };
 
   const noneLeft = resets.resets_left <= 0;
   const memoryLimit = !noneLeft && !resets.can_use && atMemoryLimit;
@@ -80,10 +124,10 @@ function ResetCard({
                 : "quiet"
         }
         className={cn(
-          "rounded-lg border p-3",
+          "relative rounded-lg border p-3 transition-colors",
           atLimit
             ? "border-brand-green-500 bg-brand-green-50 dark:border-brand-green-400 dark:bg-brand-green-900/20"
-            : colors.border.default,
+            : cn(colors.border.default, canOpenUsage && "hover:bg-muted/50"),
         )}
       >
         <h2
@@ -97,7 +141,17 @@ function ResetCard({
             className={cn("h-4 w-4 shrink-0", colors.text.accent)}
             aria-hidden="true"
           />
-          {t("title")}
+          {canOpenUsage ? (
+            <Link
+              href={USAGE_TAB_HREF}
+              onClick={openUsageTab}
+              className="rounded-sm after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            >
+              {t("title")}
+            </Link>
+          ) : (
+            t("title")
+          )}
         </h2>
         {noneLeft ? (
           <p className={cn("mt-1", typography.caption)}>
@@ -107,8 +161,9 @@ function ResetCard({
                 {" "}
                 <Link
                   href={PLAN_PAGE_PATH}
+                  onClick={onNavigate}
                   className={cn(
-                    "font-medium underline underline-offset-2",
+                    "relative z-10 font-medium underline underline-offset-2",
                     colors.text.accent,
                   )}
                 >
@@ -131,17 +186,20 @@ function ResetCard({
               <span className={typography.caption}>
                 {t("sidebarLeftShort", { left: resets.resets_left })}
               </span>
-              <Button
-                type="button"
-                size="sm"
-                className="h-7 px-3"
-                disabled={busy}
-                onClick={onUse}
-                aria-label={t("useButton")}
-              >
-                {busy && <InlineSpinner className="mr-2" />}
-                {t("sidebarUse")}
-              </Button>
+              {/* Above the card's link even while the button is disabled. */}
+              <span className="relative z-10">
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-7 px-3"
+                  disabled={busy}
+                  onClick={onUse}
+                  aria-label={t("useButton")}
+                >
+                  {busy && <InlineSpinner className="mr-2" />}
+                  {t("sidebarUse")}
+                </Button>
+              </span>
             </div>
           </>
         ) : (

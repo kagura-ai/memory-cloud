@@ -24,11 +24,11 @@ from mcp_server.tools._scopes import (
 )
 from tests.plugin.conftest import CLAUDE_PLUGIN_JSON, REPO_ROOT
 
-COMMANDS_DIR = REPO_ROOT / "claude-skills"
-LOGIN_SKILL = COMMANDS_DIR / "login.md"
-SETUP_SKILL = COMMANDS_DIR / "setup.md"
+SKILLS_DIR = REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills"
+LOGIN_SKILL = SKILLS_DIR / "login" / "SKILL.md"
+SETUP_SKILL = SKILLS_DIR / "setup" / "SKILL.md"
 CODEX_SKILL = REPO_ROOT / "plugins" / "kagura-memory" / "skills" / "kagura-memory" / "SKILL.md"
-GUIDE = COMMANDS_DIR / "guide.md"
+GUIDE = SKILLS_DIR / "guide" / "SKILL.md"
 CLIENT_DOCS = REPO_ROOT / "docs" / "mcp-clients.md"
 MCP_TOOLS_DOCS = REPO_ROOT / "docs" / "mcp-tools.md"
 README_JA = REPO_ROOT / "README.ja.md"
@@ -104,16 +104,14 @@ def _block_containing(text: str, needle: str) -> str:
 
 
 def test_login_ships_as_a_plugin_command() -> None:
-    """Commands are registered by directory: every ``claude-skills/*.md`` is one (#1704)."""
+    """Commands are registered by directory: every ``skills/<name>/SKILL.md`` is one (#1704)."""
     manifest = json.loads(_read(CLAUDE_PLUGIN_JSON))
-    assert manifest["commands"] == ["./claude-skills/"]
     marketplace = json.loads(_read(CLAUDE_MARKETPLACE))
     entry = next(p for p in marketplace["plugins"] if p["name"] == manifest["name"])
     plugin_root = (CLAUDE_MARKETPLACE.parent.parent / entry["source"]).resolve()
-    commands = (plugin_root / manifest["commands"][0]).resolve()
-    assert commands == COMMANDS_DIR.resolve()
-    assert (commands / "login.md").is_file()
-    assert f"/{manifest['name']}:{LOGIN_SKILL.stem}" == "/kagura-memory:login"
+    assert plugin_root / "skills" == SKILLS_DIR.resolve()
+    assert LOGIN_SKILL.is_file()
+    assert f"/{manifest['name']}:{LOGIN_SKILL.parent.name}" == "/kagura-memory:login"
     text = _login()
     assert text.startswith("---\ndescription: "), "front matter must match the sibling commands"
     front = text.split("---", 2)[1].strip()
@@ -126,7 +124,7 @@ def _listed(path: Path, pattern: str) -> set[str]:
 
 
 def test_every_command_is_listed_where_the_commands_are_listed() -> None:
-    commands = {path.stem for path in COMMANDS_DIR.glob("*.md")}
+    commands = {path.parent.name for path in SKILLS_DIR.glob("*/SKILL.md")}
     assert "login" in commands
     assert _listed(GUIDE, r"^\| `([a-z-]+)` \|") == commands
     assert _listed(CLIENT_DOCS, r"^\| `/kagura-memory:([a-z-]+)` \|") == commands
@@ -339,7 +337,7 @@ def test_login_skill_points_at_setup_for_everything_else() -> None:
     assert "B0 value check" in flat
     assert "(B3)" in flat and "A1" in flat
     b1 = setup.split("### B1.", 1)[1].split("### B2.")[0]
-    assert "<!-- SYNC:" in b1 and "claude-skills/login.md" in b1
+    assert "<!-- SYNC:" in b1 and "plugins/kagura-memory-claude/skills/login/SKILL.md" in b1
 
 
 # ---------------------------------------------------------------------------
@@ -413,7 +411,10 @@ def test_codex_login_section_names_its_commands_and_version() -> None:
     section = _codex_login()
     flat = _flat(section)
     sync = text[: text.index("\n## Login\n")].rstrip().splitlines()[-1]
-    assert sync.startswith("<!-- SYNC:") and "claude-skills/login.md" in sync
+    assert (
+        sync.startswith("<!-- SYNC:")
+        and "plugins/kagura-memory-claude/skills/login/SKILL.md" in sync
+    )
     assert CODEX_CLI_VERSION in flat
     assert "codex mcp list" in flat and "`Not logged in`" in flat
     assert "codex mcp login kagura-memory" in flat

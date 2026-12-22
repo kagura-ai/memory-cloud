@@ -8,7 +8,7 @@ Arguments: $ARGUMENTS — `[context=<name or id>] [topic=<words>] [dry-run]`. An
 
 ## When to use
 
-When the user asks, or `/kagura-memory:session-start` warns of a large pinned set or a finished follow-up. `/kagura-memory:session-summary` covers one session; this, one context.
+When the user asks, or `/kagura-memory:session-start` warns of a large pinned set or a finished follow-up.
 
 Sleep maintenance merges near-duplicates; nothing removes a memory for age or disuse. This skill is for what needs a person's judgment: a changed fact, a finished task, a stale pin, a closed memo.
 
@@ -26,7 +26,7 @@ Sleep maintenance merges near-duplicates; nothing removes a memory for age or di
 
 ### 1. Resolve the context
 
-Resolve a name (`context=`, else the project's) with `list_contexts(name_contains="<name>")`. Exactly one match is it; otherwise ask. An id given as `context=` is used as is.
+`context=` wins. Without it, take the id in the plugin hook's session-start line ("Kagura Memory: project context" or "Kagura Memory: default context"), else the project's name. An id is used as is; a name goes to `list_contexts(name_contains="<name>")`. Exactly one match is it; otherwise ask.
 
 ### 2. Collect candidates
 
@@ -38,7 +38,7 @@ Read the clock first (`date -u +%Y-%m-%dT%H:%M:%S`); never guess the date. The c
 recall_upcoming(context_id=..., until="<cutoff, naive UTC ISO>", k=100)
 ```
 
-Pass no `from`; `until` is the timestamp. It returns every window that started before the cutoff, oldest first, in progress too, so read 100 and keep only items whose `trigger.until` is earlier than the cutoff. The 24-hour margin keeps a follow-up due today in the user's timezone out (trigger bounds are naive UTC). Show the first 20 and how many more ended; if it returned 100, more may exist. Proposed action: delete (retire).
+Pass no `from`; `until` is the timestamp. It returns every window that started before the cutoff, oldest first, in progress too, so read 100 and keep only items whose `trigger.until` is earlier than the cutoff. The 24-hour margin covers the user's timezone. Show the first 20 and how many more ended; if it returned 100, more may exist. Proposed action: delete (retire).
 
 **Open follow-ups**
 

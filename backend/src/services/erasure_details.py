@@ -179,6 +179,7 @@ from services.details_provenance import (
     PriorStrip,
     plan_details_erasure,
 )
+from services.memory_origin import marked_as
 from services.memory_versions import (
     PRIOR_DETAILS_RESTORED_FROM_KEY,
     PRIOR_ERASED_DETAILS_KEYS_KEY,
@@ -2788,7 +2789,8 @@ async def lock_subject_memories(db: AsyncSession, subject: str, *, deleted_by: b
     again (``strip_subject_details`` does) costs one index-driven read.
 
     With ``deleted_by`` (the live erasure, #2263) the same ordered statement
-    also locks the memories whose ``deleted_by`` is ``subject`` — other
+    also locks the memories whose ``deleted_by`` is ``subject``, or whose
+    ``carried_text_origin`` marks the subject (#3288) — other
     members' tombstones the erasure clears later. Locking them in a second
     phase would let two erasures, each holding its own memories, wait on each
     other's. ``memories.deleted_by`` has no index: that arm is a sequential
@@ -2807,7 +2809,9 @@ async def lock_subject_memories(db: AsyncSession, subject: str, *, deleted_by: b
         forgotten_by = aliased(Memory)
         scope = union(
             *scope.selects,
-            select(forgotten_by.id).where(forgotten_by.deleted_by == subject),
+            select(forgotten_by.id).where(
+                or_(forgotten_by.deleted_by == subject, marked_as(forgotten_by, subject))
+            ),
         )
     memory = aliased(Memory)
     rows = await db.execute(

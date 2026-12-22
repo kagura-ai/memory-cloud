@@ -2284,7 +2284,8 @@
         "step2": "サーバーURLにMCP URLを貼り付け、認証方式にOAuthを選びます。",
         "step3": "案内に沿ってサインインし、アクセスを許可します。",
         "listed": {
-          "step1": "掲載ページを開き、アプリを追加します。",
+          "button": "ChatGPTのディレクトリから追加",
+          "step1": "求められたらChatGPTにサインインし、アプリを追加します。",
           "step2": "案内に沿ってこのサービスにサインインし、アクセスを許可します。",
           "step3": "チャットで、記憶の保存や検索にこのアプリを使うようChatGPTに頼みます。"
         }
@@ -2879,7 +2880,8 @@
       "charsHelp": "メモリ本文の文字数で 500〜20,000。空欄は上限なしです。",
       "charsPlaceholder": "上限なし",
       "charsInvalid": "500〜20,000 の整数を入力するか、空欄にしてください。",
-      "capsInvalid": "保存できません。レーンの件数は 1〜20、文字数は 500〜20,000 で指定してください。"
+      "capsInvalid": "保存できません。レーンの件数は 1〜20、文字数は 500〜20,000 で指定してください。",
+      "capsOwnerOnly": "この上限を変更できるのは、コンテキストのオーナーまたはワークスペースのオーナー/管理者のみです。"
     },
     "fusion": {
       "label": "融合方式",
@@ -3915,7 +3917,7 @@
       "source": {
         "manual": "手動",
         "github_sponsors": "GitHub Sponsors",
-        "beta_invite": "ベータ招待"
+        "beta_invite": "招待"
       },
       "state": {
         "active": "有効",
@@ -4557,7 +4559,7 @@
     "makePrivate": "プライベートにする",
     "makeSharedFirst": "パブリックアクセスを有効にするには、まずこのコンテキストを共有にしてください。",
     "publicContext": "パブリックコンテキスト",
-    "publicContextDesc": "外部システムがPublic REST APIで検索可能",
+    "publicContextDesc": "外部システムがPublic REST APIで公開リソースのドキュメントを検索可能",
     "unpublish": "非公開にする",
     "unpublishPending": "非公開は保留中 — 「変更を保存」をクリックして適用してください。",
     "unpublishRevokesTokens": "保存するとリソースIDも外れ、そのIDのトークンはすべて失効します。再び公開するときは新しいトークンが必要です。",
@@ -4773,13 +4775,13 @@
     "menuEntryWithCount": "友達を招待 ({used}/{quota})",
     "card": {
       "title": "友達を招待",
-      "body": "クローズドベータに参加できる一度限りのリンクを共有できます。",
+      "body": "一度だけ使える登録用のリンクを共有できます。",
       "remaining": "残り {remaining} 件",
       "dismiss": "招待カードを閉じる"
     },
     "dialog": {
       "title": "友達を招待",
-      "description": "新しい 1 人がクローズドベータにサインアップできる、一度限りのリンクを作成します。",
+      "description": "新しい 1 人が登録できる、一度だけ使えるリンクを作成します。",
       "usage": "有効 {active} · 使用済み {redeemed} · 上限 {quota}",
       "usageUnlimited": "有効 {active} · 使用済み {redeemed} · 上限なし",
       "labelField": {
@@ -4837,7 +4839,7 @@
       "backToLogin": "ログインに戻る",
       "termsRequired": "規約が更新されました。最新の利用規約とプライバシーポリシーに同意するチェックを入れてから、もう一度続けてください。",
       "valid": {
-        "title": "Kagura Memory Cloud クローズドベータに招待されました",
+        "title": "Kagura Memory Cloud に招待されました",
         "message": "以下のいずれかの方法でサインアップすると、招待を受けられます。",
         "expires": "この招待の有効期限は {date} です。",
         "continueWithGoogle": "Google で続ける",
@@ -5319,6 +5321,17 @@
   },
   "announcementEmails": {
     "optIn": "新機能やお知らせのメールを時々受け取る（任意）。アカウント設定でいつでも変更できます。",
+    "prompt": {
+      "question": "お知らせメールを受け取りますか？",
+      "yes": "受け取る",
+      "no": "受け取らない",
+      "closeNote": "選ばずに閉じた場合は回答は記録されず、この質問は再び表示されません。",
+      "savedNo": "お知らせメールは送信されません。",
+      "failed": "回答を保存できませんでした。もう一度お試しください。",
+      "stale": "この質問の文言が変更されました。ページを再読み込みして最新の文言を確認してください。",
+      "notOffered": "現在お知らせメールは配信していないため、回答は記録されませんでした。",
+      "reload": "再読み込み"
+    },
     "unsubscribe": {
       "title": "お知らせメールの配信停止",
       "message": "新機能やお知らせのメールの配信を停止します。アカウントに関するメールは引き続き送信されます。",
@@ -6324,6 +6337,7 @@
     "title": "Sleep のジョブ",
     "description": "このコンテキストで Sleep が実行する任意のジョブです。既定ではすべてオフで、今後のリリースで変更や削除されることがあります。",
     "experimentalBadge": "実験的",
+    "ownerOnly": "これらのジョブのオン・オフを変更できるのは、コンテキストのオーナーまたはワークスペースのオーナー/管理者のみです。",
     "unsavedBadge": "未保存",
     "unsaved": {
       "picker": "Sleep がレーンのメモリを選ぶ",

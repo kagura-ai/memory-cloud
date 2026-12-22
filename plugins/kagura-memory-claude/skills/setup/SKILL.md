@@ -303,7 +303,7 @@ When the run is over — after the user ran any line from B2 that reads the dire
 
 ### B1. Detect the effective MCP entry
 
-<!-- SYNC: claude-skills/login.md (step 1) runs two read-only blocks of this section verbatim: the redacted claude mcp get and the kagura auth list projection. backend/tests/plugin/test_login_skill.py pins them equal; change both together. -->
+<!-- SYNC: plugins/kagura-memory-claude/skills/login/SKILL.md (step 1) runs two read-only blocks of this section verbatim: the redacted claude mcp get and the kagura auth list projection. backend/tests/plugin/test_login_skill.py pins them equal; change both together. -->
 
 ```bash
 claude mcp list
@@ -452,7 +452,9 @@ Derive it from B1 — never invent it, never ask the user to:
   `https://<host>/mcp/w/<workspace-id>`.
 - Drop the query, except that `guardrails=off` may stay and `context=<context-id>` **must** stay
   when the MCP URL carries it and it is the A2 context: the SessionStart hook then names the
-  default context to the model, so no `list_contexts` call is made. A `guardrails=<context-id>`
+  default context to the model, so no `list_contexts` call is made. When the user works in
+  several contexts, a repository can name its own in `.claude/kagura-memory.json`
+  (`{"context": "<context-id>"}`); offer it, and write the file only when they agree. A `guardrails=<context-id>`
   left in `server_url` makes the hook print a warning at every session start.
 
 Write the derived endpoint to `<values dir>/server_url` and the context id to
@@ -631,7 +633,7 @@ in the Claude Code keychain, skip this and rely on A4: report
 `hook fetch not verified — no API key in this shell`.
 
 The plugin root is the directory holding `.claude-plugin/plugin.json` and
-`plugins/kagura-memory/hooks/` — the **installed** plugin's `installPath`, never a copy the current
+`hooks/kagura_guardrails.py` — the **installed** plugin's `installPath`, never a copy the current
 project ships: this command runs that script with the API key in its environment. Use a checkout
 only when the user says they are developing this plugin and names it. For an installed plugin:
 
@@ -640,6 +642,9 @@ python3 -c 'import json,os
 d=json.load(open(os.path.expanduser("~/.claude/plugins/installed_plugins.json")))
 [print(k, e["installPath"]) for k,v in (d.get("plugins") or {}).items() if "kagura-memory" in k for e in v]'
 ```
+
+If `<installPath>/hooks/` does not exist (an install from an older marketplace entry), the plugin root
+is `<installPath>/plugins/kagura-memory-claude`.
 
 (It only supplies the version in the User-Agent — a root that cannot be found is not fatal.) Then:
 
@@ -655,7 +660,7 @@ printf '%s' '{"hook_event_name":"SessionStart","source":"startup","session_id":"
   CLAUDE_PLUGIN_OPTION_SERVER_URL="$(cat "<values dir>/server_url")" \
   CLAUDE_PLUGIN_OPTION_CONTEXT_ID="$(cat "<values dir>/context_id")" \
   CLAUDE_PLUGIN_OPTION_API_KEY="$KAGURA_SETUP_API_KEY" \
-  python3 -I -S "<plugin root>/plugins/kagura-memory/hooks/kagura_guardrails.py" --client claude
+  python3 -I -S "<plugin root>/hooks/kagura_guardrails.py" --client claude
 ```
 
 One JSON line, or nothing. Read it:
@@ -683,7 +688,7 @@ printf '%s' '{"hook_event_name":"PreToolUse","session_id":"kagura-setup-check","
   CLAUDE_PLUGIN_OPTION_SERVER_URL="$(cat "<values dir>/server_url")" \
   CLAUDE_PLUGIN_OPTION_CONTEXT_ID="$(cat "<values dir>/context_id")" \
   CLAUDE_PLUGIN_OPTION_API_KEY="$KAGURA_SETUP_API_KEY" \
-  python3 -I -S "<plugin root>/plugins/kagura-memory/hooks/kagura_guardrails.py" --client claude
+  python3 -I -S "<plugin root>/hooks/kagura_guardrails.py" --client claude
 ```
 
 Empty output means no guardrail matched that call — not a failure.

@@ -274,6 +274,8 @@ Auth failure before dispatch (`transport.py:531-580`): HTTP 401, body `{"error":
 | `MCPNOTICE-006` | `McpNoticeWordingStaleError` — exceptions.py:743 | 409 | #2762: `PUT /me/mcp-notices` turning notices on with a `wording_version` other than the current one; reload the page. |
 | `MCPNOTICE-007` | `McpNoticeDailyLimitError` — exceptions.py:757 | 409 | #2762: 5 notices were already created in the last 24 hours (withdrawn ones count). `details.limit`. |
 | `RESET-001` | `DailyLimitResetRefusedError` — exceptions.py | 409 | #3260: a daily creation limit reset cannot be used now. `details.reason`: `not_offered`, `window_ended` (`details.expires_at`), `none_left` (`details.resets_left`), `not_at_limit` or `over_limit` (both with `details.used_today`, `details.limit`), `memory_limit_reached` (`details.memory_count`, `details.memory_limit`). |
+| `ANNOUNCE-001` | `AnnouncementEmailsNotOfferedError` — exceptions.py | 409 | #3264: `POST /me/announcement-emails/prompt` with `yes` while `ANNOUNCEMENT_EMAILS_ENABLED` is off. `no` and `dismissed` are never refused. |
+| `ANNOUNCE-002` | `AnnouncementEmailsWordingStaleError` — exceptions.py | 409 | #3264: `POST /me/announcement-emails/prompt` with `yes` and a `wording_version` other than the current one; reload the page. |
 
 ### B. Service/route-level codes (raised as `MemoryCloudException`/subclass with overridden code)
 

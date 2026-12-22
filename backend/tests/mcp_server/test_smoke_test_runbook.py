@@ -1,6 +1,6 @@
 """The smoke-test runbook stays in step with the tool registry (#1886).
 
-``claude-skills/smoke-test.md`` promises that every registered MCP tool is
+``plugins/kagura-memory-claude/skills/smoke-test/SKILL.md`` promises that every registered MCP tool is
 either exercised or listed with a reason. It is a live runbook, not a test
 suite, so nothing ran it when the registry grew from 64 to 70 tools and the
 default ``tools/list`` became the core profile. These tests read the runbook as
@@ -19,7 +19,7 @@ from mcp_server.tools._definitions import get_tool_definitions
 from mcp_server.tools._profiles import CORE_TOOLS, DEFAULT_PROFILE
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-RUNBOOK = REPO_ROOT / "claude-skills" / "smoke-test.md"
+RUNBOOK = REPO_ROOT / "plugins" / "kagura-memory-claude" / "skills" / "smoke-test" / "SKILL.md"
 REGISTRY = [tool["name"] for tool in get_tool_definitions()]
 
 CROSS_CHECK_HEADING = "### 8. Coverage cross-check"
