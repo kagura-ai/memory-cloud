@@ -18,7 +18,7 @@ deleted and redone).
 This command is the whole ceremony for this repo. `/gh-issue-driven:tag` is not run
 here end-to-end: it commits and pushes on `main`, bumps only the plugin manifests
 (and aborts on the `version` field that `.claude-plugin/marketplace.json` does not
-have), so it would leave the nine version files below out of lockstep. At most
+have), so it would leave the ten version files below out of lockstep. At most
 use it in `dry-run` to draft notes.
 
 ## Prerequisites
@@ -70,6 +70,7 @@ The canonical runtime version is `APP_VERSION` in `backend/src/config/constants.
 - `backend/src/__init__.py` — `__version__ = "X.Y.Z"` (compat alias; must stay in sync with `APP_VERSION`)
 - `frontend/package.json` — `"version": "X.Y.Z"`
 - `frontend/package-lock.json` — run `cd frontend && npm install` to sync lock file (both the root `version` and `packages[""].version`)
+- `.claude-plugin/plugin.json` — `"version": "X.Y.Z"` (the same plugin loaded from the repository root, for installs from an older marketplace entry; without a version every commit on `main` would be an update for them)
 - `plugins/kagura-memory-claude/.claude-plugin/plugin.json` — `"version": "X.Y.Z"` (kagura-memory Claude Code plugin manifest; kept in lockstep so marketplace consumers see the same version as the backend)
 - `plugins/kagura-memory/.codex-plugin/plugin.json` — `"version": "X.Y.Z"` (kagura-memory Codex plugin manifest; kept in lockstep with the Claude plugin manifest)
 - `server.json` — `"version": "X.Y.Z"` (Official MCP Registry metadata, #1679; the tag push publishes it to the registry, see step 10)
@@ -113,7 +114,7 @@ Fix any drift before committing — a missed file fails CI on the PR anyway.
 ### 8. Commit, push the branch, open the PR
 
 ```bash
-git add backend/pyproject.toml backend/uv.lock backend/src/config/constants.py backend/src/__init__.py frontend/package.json frontend/package-lock.json plugins/kagura-memory-claude/.claude-plugin/plugin.json plugins/kagura-memory/.codex-plugin/plugin.json server.json CHANGELOG.md
+git add backend/pyproject.toml backend/uv.lock backend/src/config/constants.py backend/src/__init__.py frontend/package.json frontend/package-lock.json .claude-plugin/plugin.json plugins/kagura-memory-claude/.claude-plugin/plugin.json plugins/kagura-memory/.codex-plugin/plugin.json server.json CHANGELOG.md
 git commit -m "chore(release): vX.Y.Z"
 git push -u origin release/vX.Y.Z
 git ls-remote --heads origin release/vX.Y.Z   # confirm the push landed
@@ -127,7 +128,7 @@ PR body shape (same as every release PR):
 
 Release vX.Y.Z (milestone vX.Y.Z).
 
-- Bumps the nine version files to X.Y.Z (`backend/pyproject.toml`, `backend/uv.lock`, `backend/src/config/constants.py`, `backend/src/__init__.py`, `frontend/package.json`, `frontend/package-lock.json`, `plugins/kagura-memory-claude/.claude-plugin/plugin.json`, `plugins/kagura-memory/.codex-plugin/plugin.json`, `server.json`).
+- Bumps the ten version files to X.Y.Z (`backend/pyproject.toml`, `backend/uv.lock`, `backend/src/config/constants.py`, `backend/src/__init__.py`, `frontend/package.json`, `frontend/package-lock.json`, `.claude-plugin/plugin.json`, `plugins/kagura-memory-claude/.claude-plugin/plugin.json`, `plugins/kagura-memory/.codex-plugin/plugin.json`, `server.json`).
 - Adds the vX.Y.Z entry to `CHANGELOG.md` (dated in UTC).
 
 Included since vPREV:

@@ -32,20 +32,19 @@ def test_the_marketplace_installs_the_plugin_directory_only() -> None:
 def test_the_repository_root_still_loads_as_the_plugin() -> None:
     """A marketplace entry from before #3293 installs the repository root, and
     ``plugin update`` does not refresh the marketplace, so without this manifest such
-    an install would update to a plugin with no skill and no hook. It has no version:
-    the commit stands in, and a release has nothing to bump here.
+    an install would update to a plugin with no skill and no hook. It carries the release
+    version: without one, every commit on ``main`` would be an update.
     """
     root = json.loads((REPO_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
     plugin = json.loads(
         (CLAUDE_PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")
     )
-    assert "version" not in root
     assert (REPO_ROOT / root.pop("skills")).resolve() == CLAUDE_PLUGIN_ROOT / "skills"
     hooks = json.loads((CLAUDE_PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))
     prefix = "$CLAUDE_PLUGIN_ROOT/" + CLAUDE_PLUGIN_ROOT.relative_to(REPO_ROOT).as_posix()
     moved = json.dumps(root.pop("hooks")).replace(prefix + "/hooks/", "$CLAUDE_PLUGIN_ROOT/hooks/")
     assert prefix not in moved and json.loads(moved) == hooks["hooks"]
-    assert root == {key: value for key, value in plugin.items() if key != "version"}
+    assert root == plugin and root["version"]
     # Loaded from the root, a skill that names the plugin root would miss its files.
     for path in SKILL_FILES:
         assert "${CLAUDE_PLUGIN_ROOT}/" not in path.read_text(encoding="utf-8"), path
