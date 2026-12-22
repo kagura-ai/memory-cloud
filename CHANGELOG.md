@@ -4,6 +4,21 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.216.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.216.0) — 2026-12-22
+
+An operator can add OAuth clients to the registration allowlist without a release.
+
+### Added
+- **Admin API for the client registration allowlist** ([#3298](https://github.com/kagura-ai/memory-cloud/issues/3298)). `GET` and `POST /api/v1/admin/oauth-registration-clients`, `PATCH` and `DELETE .../{id}`: an entry is a name and 1 to 10 exact `https` redirect URIs. A client that registers dynamically with a listed URI is accepted from the next request on, with no restart. The entries are not read for a registration that names a configured Google connected apps URI and no other built-in callback. The built-in clients are unchanged and are listed read-only. Every change is in the audit log with the entry's redirect URIs. There is no page in the web UI.
+
+### Changed
+- **Dependencies** ([#3271](https://github.com/kagura-ai/memory-cloud/pull/3271)). 17 backend packages, among them `cryptography` 51.0.1, `lancedb` 0.42.1, `bcrypt` 5.1.0 and `fastapi` 0.165.2, and with them the transitive `pyopenssl` 26.5.1.
+
+### Notes
+- Migration `f94_3298_oauth_reg_clients` (after `f93_3288_sleep_merge_winner_idx`) must run before the new code starts. It creates two empty tables and touches no existing one. Its downgrade drops both tables with every entry; clients already registered stay.
+- No new environment variables. With no entry, registration accepts what it accepted before.
+- Disabling or deleting an entry stops new registrations only: clients already registered, and their tokens, keep working. [Clients an operator adds](docs/deployment.md#clients-allowed-to-register-dynamically-issue-3298) says how to remove one.
+
 ## [v0.215.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.215.0) — 2026-12-22
 
 A smaller and faster Claude Code plugin, and a context per repository.
