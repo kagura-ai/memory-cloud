@@ -99,7 +99,10 @@ describe("McpConnectionCard — ChatGPT app link (#2760)", () => {
     const links = chatGptLink();
     expect(links).toHaveLength(1);
     expect(links[0]).toHaveAttribute("target", "_blank");
-    expect(links[0]).toHaveAccessibleName("label newTab");
+    // The same directory button as the Claude tab (#3286).
+    expect(links[0]).toHaveAccessibleName(
+      "clients.chatgpt.listed.button clients.newTab",
+    );
     expect(screen.getByRole("tabpanel")).toContainElement(links[0]);
   });
 

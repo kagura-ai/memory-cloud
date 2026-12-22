@@ -233,7 +233,9 @@ describe("ClientConnectionSteps — ChatGPT", () => {
       mockSystemInfo = { chatgpt_app_url: url };
       render(<ClientConnectionSteps showUrl />);
       const panel = open("ChatGPT");
-      expect(within(panel).queryByRole("link", { name: /^label/ })).toBeNull();
+      expect(
+        within(panel).queryByRole("link", { name: /listed\.button/ }),
+      ).toBeNull();
       expect(stepTexts(panel)).toEqual([
         "clients.chatgpt.step1",
         "clients.chatgpt.step2",
@@ -246,11 +248,14 @@ describe("ClientConnectionSteps — ChatGPT", () => {
   it("leads to the deployment's ChatGPT app with its steps only, no URL way (#3256)", () => {
     mockSystemInfo = { chatgpt_app_url: CHATGPT_LISTING };
     render(<ClientConnectionSteps showUrl />);
+    const name = "clients.chatgpt.listed.button clients.newTab";
     // Not on the other tabs.
-    expect(screen.queryByRole("link", { name: "label newTab" })).toBeNull();
+    expect(screen.queryByRole("link", { name })).toBeNull();
     const panel = open("ChatGPT");
-    const app = within(panel).getByRole("link", { name: "label newTab" });
+    const app = within(panel).getByRole("link", { name });
     expect(app).toHaveAttribute("href", CHATGPT_LISTING);
+    expect(app).toHaveAttribute("target", "_blank");
+    expect(app).toHaveAttribute("rel", "noopener noreferrer");
     expect(stepTexts(panel)).toEqual([
       "clients.chatgpt.listed.step1",
       "clients.chatgpt.listed.step2",
@@ -437,5 +442,24 @@ describe("ClientConnectionSteps and the full guide agree (#3247)", () => {
     expect(muse).toMatch(/do not enter one/i);
     expect(muse).toMatch(/OAuth/);
     expect(muse).toMatch(/recent memories/i);
+  });
+});
+
+describe("ClientConnectionSteps — directory entries look alike (#3286)", () => {
+  it("renders the Claude and ChatGPT listings as the same primary button", () => {
+    mockSystemInfo = {
+      claude_directory_url: CLAUDE_LISTING,
+      chatgpt_app_url: CHATGPT_LISTING,
+    };
+    render(<ClientConnectionSteps />);
+    const claude = within(activePanel()).getByRole("link", {
+      name: "clients.claude.listed.button clients.newTab",
+    });
+    const claudeClass = claude.className;
+    const chatgpt = within(open("ChatGPT")).getByRole("link", {
+      name: "clients.chatgpt.listed.button clients.newTab",
+    });
+    expect(chatgpt.className).toBe(claudeClass);
+    expect(within(activePanel()).queryByText("description")).toBeNull();
   });
 });

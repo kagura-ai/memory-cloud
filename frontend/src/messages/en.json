@@ -2284,7 +2284,8 @@
         "step2": "Enter the MCP URL as the server URL and choose OAuth for authentication.",
         "step3": "Sign in and approve access when prompted.",
         "listed": {
-          "step1": "Open the listing and install the app.",
+          "button": "Add from the ChatGPT directory",
+          "step1": "Sign in to ChatGPT if asked, and add the app.",
           "step2": "Sign in to this service and allow access when asked.",
           "step3": "In a chat, ask ChatGPT to use it, for example to save or recall a memory."
         }

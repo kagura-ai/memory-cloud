@@ -18,10 +18,7 @@
 import { ArrowUpRight } from "lucide-react";
 import { useId, useState } from "react";
 import { useTranslations } from "next-intl";
-import {
-  ChatGptAppLink,
-  chatGptAppHref,
-} from "@/components/common/ChatGptAppLink";
+import { chatGptAppHref } from "@/components/common/ChatGptAppLink";
 import { CopyIconButton } from "@/components/common/CopyIconButton";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -132,7 +129,7 @@ export function ClientConnectionSteps({
   const requestLabelId = useId();
 
   const claudeListing = httpsHref(info?.claude_directory_url);
-  const hasChatGptApp = chatGptAppHref(info?.chatgpt_app_url) !== null;
+  const chatGptListing = chatGptAppHref(info?.chatgpt_app_url);
   // The deployment's plain endpoint: never `?context=` or a workspace pin.
   const mcpUrl = url ?? mcpEndpoints(API_BASE_URL, null).mcpUrl;
   const museRequest = t("clients.muse.request", {
@@ -179,17 +176,25 @@ export function ClientConnectionSteps({
     </div>
   );
 
+  // #3286: the same primary button for every client's directory listing.
+  const directoryButton = (
+    href: string,
+    label: "clients.claude.listed.button" | "clients.chatgpt.listed.button",
+  ) => (
+    <Button asChild className="min-h-11 gap-1">
+      <a href={href} target="_blank" rel="noopener noreferrer">
+        {t(label)}
+        <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
+        <span className="sr-only">{t("clients.newTab")}</span>
+      </a>
+    </Button>
+  );
+
   const content = (client: ConnectionClient) => {
     if (client === "claude" && claudeListing) {
       return (
         <>
-          <Button asChild className="min-h-11 gap-1">
-            <a href={claudeListing} target="_blank" rel="noopener noreferrer">
-              {t("clients.claude.listed.button")}
-              <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
-              <span className="sr-only">{t("clients.newTab")}</span>
-            </a>
-          </Button>
+          {directoryButton(claudeListing, "clients.claude.listed.button")}
           {steps(STEPS.claudeListed)}
         </>
       );
@@ -202,10 +207,10 @@ export function ClientConnectionSteps({
         </>
       );
     }
-    if (client === "chatgpt" && hasChatGptApp) {
+    if (client === "chatgpt" && chatGptListing) {
       return (
         <>
-          <ChatGptAppLink />
+          {directoryButton(chatGptListing, "clients.chatgpt.listed.button")}
           {steps(STEPS.chatgptListed)}
         </>
       );

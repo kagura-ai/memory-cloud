@@ -116,7 +116,8 @@ describe("first click from Integrations", () => {
     currentLocale = locale;
     chatgptAppUrl = "https://example.com/chatgpt-app";
     render(<NextIntlClientProvider locale={locale} messages={messages}><IntegrationsPage /></NextIntlClientProvider>);
-    const name = `${messages.chatgptApp.label} ${messages.chatgptApp.newTab.trim()}`;
+    // The same directory button as the Claude tab (#3286).
+    const name = `${messages.mcpConnection.clients.chatgpt.listed.button} ${messages.mcpConnection.clients.newTab.trim()}`;
     // The card's footer no longer repeats it; the Claude tab is open first.
     expect(screen.queryByRole("link", { name })).toBeNull();
     fireEvent.mouseDown(screen.getByRole("tab", { name: "ChatGPT" }));
@@ -125,7 +126,7 @@ describe("first click from Integrations", () => {
     expect(link).toHaveAttribute("href", "https://example.com/chatgpt-app");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
-    expect(screen.getByText(messages.chatgptApp.description)).toBeInTheDocument();
+    expect(screen.queryByText(messages.chatgptApp.description)).toBeNull();
     expect(screen.getAllByRole("link")).toHaveLength(11);
   });
 });
