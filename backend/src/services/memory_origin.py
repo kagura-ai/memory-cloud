@@ -102,6 +102,8 @@ ORIGIN_SLEEP: Final = "sleep"
 ORIGIN_UNKNOWN: Final = "unknown"
 
 _MAX_VERSION: Final = 2**31 - 1  # ``memory_revisions.version`` is an int4
+# Each statement of the lookup, waiting for a lock included.
+LOOKUP_STATEMENT_TIMEOUT_MS: Final = 2000
 _FIRST_EDIT: Final = 2  # a creation is version 1
 
 
@@ -420,6 +422,10 @@ def _origin(row: Any, writers: Collection[_Writer], own: Collection[str]) -> str
     return kind or (ORIGIN_SLEEP if row.by_sleep else None)
 
 
+async def _set_statement_timeout(db: AsyncSession, value: str | None) -> None:
+    await db.execute(select(func.set_config("statement_timeout", value or "0", True)))
+
+
 async def load_origins(
     db: AsyncSession,
     memory_ids: Iterable[UUID],
@@ -437,7 +443,8 @@ async def load_origins(
 
     Fail-soft, in a savepoint: a read must not fail for an annotation, so an
     error is logged and every row says ``unknown``. No field would claim that
-    they are the caller's own.
+    they are the caller's own. Each statement is bounded by
+    ``LOOKUP_STATEMENT_TIMEOUT_MS``, so a slow or blocked one ends the same way.
 
     Args:
         db: The request's session.
@@ -456,6 +463,8 @@ async def load_origins(
     by_sleep = false() if version is not None else or_(_retyped_by_sleep(), _merged_by_sleep())
     try:
         async with db.begin_nested():
+            previous = await db.scalar(select(func.current_setting("statement_timeout")))
+            await _set_statement_timeout(db, str(LOOKUP_STATEMENT_TIMEOUT_MS))
             rows = (
                 await db.execute(
                     select(
@@ -479,6 +488,9 @@ async def load_origins(
             own: Collection[str] = {user_id}
             if any(_kind(wrote, own) == ORIGIN_MEMBER for wrote in writers.values()):
                 own = await linked_user_ids(db, user_id)
+            # The request goes on under its own timeout; on an error the
+            # savepoint's rollback restores it.
+            await _set_statement_timeout(db, previous)
     except Exception as exc:  # noqa: BLE001 — an annotation never fails a read
         logger.warning("memory_origin_failed", error_class=type(exc).__name__)
         return dict.fromkeys(ids, ORIGIN_UNKNOWN)

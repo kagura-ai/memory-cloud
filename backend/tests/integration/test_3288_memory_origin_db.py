@@ -10,13 +10,15 @@ Not executed in the local unit run — needs the DB container.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.auth import Context, User, WorkspaceMember, WorkspaceRole
 from models.memory import (
@@ -686,3 +688,29 @@ async def test_a_failed_read_leaves_the_reply_and_the_session_usable(db_session,
     assert [r["memory_id"] for r in reply["results"]] == [str(row)]
     assert reply["results"][0]["origin"] == "unknown"
     assert (await db_session.execute(select(Memory.id).where(Memory.id == row))).scalar_one() == row
+
+
+async def test_a_blocked_lookup_ends_and_restores_the_timeout(db_session, quiet_write):  # noqa: F811
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    row = await _remember(db_session, owner, ws, ctx, "The owner's note", "A.", "note")
+    await db_session.commit()
+    setting = text("SELECT current_setting('statement_timeout')")
+    await db_session.execute(text("SET LOCAL statement_timeout = '45s'"))
+
+    assert await load_origins(db_session, [row], user_id=owner) == {}
+    assert await db_session.scalar(setting) == "45s"
+
+    # Another connection holds the Sleep log, as VACUUM FULL does. The commit
+    # ends the read lock the first lookup took on it.
+    await db_session.commit()
+    await db_session.execute(text("SET LOCAL statement_timeout = '45s'"))
+    async with AsyncSession(db_session.bind) as other:
+        await other.execute(text("SET LOCAL lock_timeout = '5s'"))
+        await other.execute(text("LOCK TABLE sleep_actions IN ACCESS EXCLUSIVE MODE"))
+        with patch("services.memory_origin.LOOKUP_STATEMENT_TIMEOUT_MS", 200):
+            async with asyncio.timeout(20):
+                found = await load_origins(db_session, [row], user_id=owner)
+        await other.rollback()
+
+    assert found == {row: "unknown"}
+    assert await db_session.scalar(setting) == "45s"
