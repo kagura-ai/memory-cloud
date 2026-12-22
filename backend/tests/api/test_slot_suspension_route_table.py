@@ -62,6 +62,7 @@ ROUTER_DEFAULTS: dict[str, str] = {
     "admin_mcp_notices": SYSTEM_ADMIN,
     "admin_memory_health": SYSTEM_ADMIN,
     "admin_neural": SYSTEM_ADMIN,
+    "admin_oauth_registration_clients": SYSTEM_ADMIN,
     "admin_operations": SYSTEM_ADMIN,
     "admin_plans": SYSTEM_ADMIN,
     "admin_referrals": SYSTEM_ADMIN,

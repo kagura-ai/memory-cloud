@@ -680,6 +680,39 @@ async def clear_allowlist_inviter(db: AsyncSession, user_id: str) -> int:
     return result.rowcount or 0
 
 
+async def clear_registration_client_actor(db: AsyncSession, user_id: str) -> int:
+    """Clear ``user_id`` from the registration allowlist's actor columns (#3298).
+
+    ``oauth_registration_clients.created_by`` / ``updated_by`` name the admin
+    who wrote an entry. They have no foreign key, so the paths that remove a
+    ``users`` row call this in the same transaction, as
+    ``clear_allowlist_inviter``. The entries stay and keep admitting their
+    clients. The rows are locked in id order first, so two admins' removals
+    never wait on each other in a cycle. Returns the number of rows cleared.
+    """
+    from models.oauth_registration_client import OAuthRegistrationClient as Entry
+
+    rows = (
+        select(Entry.id)
+        .where(or_(Entry.created_by == user_id, Entry.updated_by == user_id))
+        .order_by(Entry.id)
+        .with_for_update()
+    )
+    result = cast(
+        CursorResult[Any],
+        await db.execute(
+            update(Entry)
+            .where(Entry.id.in_(rows))
+            .values(
+                created_by=func.nullif(Entry.created_by, user_id),
+                updated_by=func.nullif(Entry.updated_by, user_id),
+            )
+            .execution_options(synchronize_session=False)
+        ),
+    )
+    return result.rowcount or 0
+
+
 async def clear_invitees_nowait(db: AsyncSession, user_id: str) -> int:
     """Clear ``user_id`` from ``users.admitted_by_user_id`` without waiting
     (#2803). Returns the number of invitee rows cleared.
@@ -1021,6 +1054,7 @@ async def delete_user_rows(
     # in surviving workspaces must not keep the departed account's identifiers.
     await erase_operation_history(db, user_id, erasure_pseudonym(user_id))
     await clear_allowlist_inviter(db, user_id)
+    await clear_registration_client_actor(db, user_id)
     # #2918: the account's workspace-slot rows (no foreign key); in every
     # mode, and a no-op before the migration.
     from services.workspace_slots import delete_owner_slot_rows

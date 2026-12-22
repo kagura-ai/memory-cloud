@@ -626,6 +626,13 @@ openapi_tags = [
         ),
     },
     {
+        "name": "admin-oauth-registration-clients",
+        "description": (
+            "Admin: OAuth clients allowed to register dynamically beside the built-in "
+            "ones (Issue #3298)"
+        ),
+    },
+    {
         "name": "admin-operations",
         "description": (
             "Admin: scheduled job runs, work queue backlogs and platform LLM lane "
@@ -1014,6 +1021,7 @@ from api.routes import (  # noqa: E402
     admin_mcp_notices,  # Issue #2762: service notices over MCP (create/list/withdraw)
     admin_memory_health,  # Issue #2764: deprecated alias of memory_health
     admin_neural,  # Issue #406: Manual kNN calibration recalibrate trigger
+    admin_oauth_registration_clients,  # Issue #3298: dynamic registration allowlist
     admin_operations,  # Issue #2768: operations status (jobs, backlogs, LLM lanes)
     admin_plans,
     admin_referrals,  # Issue #1470: referral ledger + per-grant revoke
@@ -1227,6 +1235,9 @@ app.include_router(admin_operations.router, prefix="/api/v1")
 
 # Service notices over MCP: create / list / withdraw (Issue #2762)
 app.include_router(admin_mcp_notices.router, prefix="/api/v1")
+
+# Dynamic client registration allowlist: operator-managed entries (Issue #3298)
+app.include_router(admin_oauth_registration_clients.router, prefix="/api/v1")
 
 # Admin Neural calibrate trigger (Issue #406 Phase B - Manual kNN recalibration)
 app.include_router(admin_neural.router, prefix="/api/v1")

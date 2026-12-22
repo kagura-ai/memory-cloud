@@ -75,6 +75,23 @@ REFUSED = [
     ("GET", f"{ADMIN}/neural-config/{{value}}{NUL}", None),
     ("PUT", f"{ADMIN}/neural-config/{{value}}{NUL}", {"value": "1"}),
     ("PUT", f"{ADMIN}/neural-config/top_m_edges", {"value": "{value}\u0000"}),
+    # admin_oauth_registration_clients.py
+    (
+        "POST",
+        f"{ADMIN}/oauth-registration-clients",
+        {"name": "{value}\u0000", "redirect_uris": ["https://client.example.com/cb"]},
+    ),
+    (
+        "POST",
+        f"{ADMIN}/oauth-registration-clients",
+        {"name": "{value}", "redirect_uris": ["https://client.example.com/{value}\u0000"]},
+    ),
+    (
+        "PATCH",
+        f"{ADMIN}/oauth-registration-clients/{uuid4()}",
+        {"name": "{value}\u0000"},
+    ),
+    ("GET", f"{ADMIN}/oauth-registration-clients?offset={PAST_BIGINT}&_={{value}}", None),
     # bm25_drift.py
     ("GET", f"{ADMIN}/bm25-drift?offset={PAST_BIGINT}&_={{value}}", None),
     ("GET", f"{ADMIN}/bm25-drift?offset=-1&_={{value}}", None),

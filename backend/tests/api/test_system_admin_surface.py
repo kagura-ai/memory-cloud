@@ -36,10 +36,11 @@ from config.settings import get_settings
 from db.base import get_db
 from utils.exceptions import MemoryCloudException
 
-# Every (method, path) behind require_admin today (70). A new admin route must
+# Every (method, path) behind require_admin today (76). A new admin route must
 # be added here on purpose: it then follows SYSTEM_ADMIN_MODE automatically.
 ADMIN_SURFACE = frozenset(
     {
+        ("DELETE", "/api/v1/admin/oauth-registration-clients/{entry_id}"),
         ("DELETE", "/api/v1/admin/signup-gate/allowlist/{entry_id}"),
         ("DELETE", "/api/v1/admin/system-admins/{user_id}"),
         ("DELETE", "/api/v1/admin/users/{user_id}"),
@@ -60,6 +61,7 @@ ADMIN_SURFACE = frozenset(
         ("GET", "/api/v1/admin/neural-config"),
         ("GET", "/api/v1/admin/neural-config/{key}"),
         ("GET", "/api/v1/admin/neural/calibrations"),
+        ("GET", "/api/v1/admin/oauth-registration-clients"),
         ("GET", "/api/v1/admin/operations/status"),
         ("GET", "/api/v1/admin/plans/addon-cache-consistency"),
         ("GET", "/api/v1/admin/plans/audit"),
@@ -79,6 +81,7 @@ ADMIN_SURFACE = frozenset(
         ("GET", "/api/v1/admin/users/{user_id}/stats"),
         ("GET", "/api/v1/admin/worker-apps"),
         ("GET", "/api/v1/oauth/providers"),
+        ("PATCH", "/api/v1/admin/oauth-registration-clients/{entry_id}"),
         ("PATCH", "/api/v1/admin/users/{user_id}/workspace_slot_bonus"),
         ("PATCH", "/api/v1/admin/worker-apps/{platform}/{app_key}"),
         ("POST", "/api/v1/admin/bm25-drift/run"),
@@ -92,6 +95,7 @@ ADMIN_SURFACE = frozenset(
         ("POST", "/api/v1/admin/mcp-notices/{notice_id}/withdraw"),
         ("POST", "/api/v1/admin/neural-config/reset"),
         ("POST", "/api/v1/admin/neural/recalibrate"),
+        ("POST", "/api/v1/admin/oauth-registration-clients"),
         ("POST", "/api/v1/admin/referrals/{grant_id}/revoke"),
         ("POST", "/api/v1/admin/signup-gate/allowlist"),
         ("POST", "/api/v1/admin/sleep-reports/{report_id}/actions/{action_id}/undo-merge"),

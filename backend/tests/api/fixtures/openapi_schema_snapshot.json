@@ -2404,6 +2404,35 @@
         },
         "type": "object"
       },
+      "BuiltinRegistrationClientResponse": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "redirect_uris": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "redirect_uris",
+          "rule"
+        ],
+        "type": "object"
+      },
       "CapabilitiesV1": {
         "additionalProperties": false,
         "properties": {
@@ -9494,6 +9523,122 @@
           "client_id",
           "client_name"
         ],
+        "type": "object"
+      },
+      "OAuthRegistrationClientCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "default": true,
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "type": "string"
+          },
+          "redirect_uris": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[^\\x00]*$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "name",
+          "redirect_uris"
+        ],
+        "type": "object"
+      },
+      "OAuthRegistrationClientListResponse": {
+        "properties": {
+          "builtin": {
+            "items": {
+              "$ref": "#/components/schemas/BuiltinRegistrationClientResponse"
+            },
+            "type": "array"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/OAuthRegistrationClientResponse"
+            },
+            "type": "array"
+          },
+          "limit": {
+            "type": "integer"
+          },
+          "offset": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "builtin",
+          "items",
+          "limit",
+          "offset",
+          "total"
+        ],
+        "type": "object"
+      },
+      "OAuthRegistrationClientResponse": {
+        "properties": {
+          "created_at": {},
+          "created_by": {},
+          "enabled": {},
+          "id": {},
+          "name": {},
+          "redirect_uris": {},
+          "updated_at": {},
+          "updated_by": {}
+        },
+        "required": [
+          "created_at",
+          "created_by",
+          "enabled",
+          "id",
+          "name",
+          "redirect_uris",
+          "updated_at",
+          "updated_by"
+        ],
+        "type": "object"
+      },
+      "OAuthRegistrationClientUpdateRequest": {
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[^\\x00]*$",
+            "type": "string"
+          },
+          "redirect_uris": {
+            "items": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[^\\x00]*$",
+              "type": "string"
+            },
+            "maxItems": 10,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
         "type": "object"
       },
       "ObservationCredentialCreate": {
@@ -19489,6 +19634,9 @@
                       "oauth_provider_link_failed",
                       "oauth_provider_linked",
                       "oauth_provider_unlinked",
+                      "oauth_registration_client.created",
+                      "oauth_registration_client.deleted",
+                      "oauth_registration_client.updated",
                       "oauth_token_issued",
                       "oauth_user_email_synced",
                       "passkey_added",
@@ -21212,6 +21360,172 @@
         },
         "tags": [
           "admin-neural"
+        ]
+      }
+    },
+    "/api/v1/admin/oauth-registration-clients": {
+      "get": {
+        "operationId": "list_oauth_registration_clients_api_v1_admin_oauth_registration_clients_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthRegistrationClientListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "admin-oauth-registration-clients"
+        ]
+      },
+      "post": {
+        "operationId": "create_oauth_registration_client_api_v1_admin_oauth_registration_clients_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthRegistrationClientCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthRegistrationClientResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "admin-oauth-registration-clients"
+        ]
+      }
+    },
+    "/api/v1/admin/oauth-registration-clients/{entry_id}": {
+      "delete": {
+        "operationId": "delete_oauth_registration_client_api_v1_admin_oauth_registration_clients__entry_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "admin-oauth-registration-clients"
+        ]
+      },
+      "patch": {
+        "operationId": "update_oauth_registration_client_api_v1_admin_oauth_registration_clients__entry_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OAuthRegistrationClientUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OAuthRegistrationClientResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "admin-oauth-registration-clients"
         ]
       }
     },
@@ -49892,6 +50206,9 @@
     },
     {
       "name": "admin-neural"
+    },
+    {
+      "name": "admin-oauth-registration-clients"
     },
     {
       "name": "admin-operations"

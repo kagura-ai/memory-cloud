@@ -78,6 +78,7 @@ PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "admin_mcp_notices": NONE,
     "admin_memory_health": NONE,
     "admin_neural": NONE,
+    "admin_oauth_registration_clients": NONE,
     "admin_operations": NONE,
     "admin_plans": NONE,
     "admin_referrals": NONE,

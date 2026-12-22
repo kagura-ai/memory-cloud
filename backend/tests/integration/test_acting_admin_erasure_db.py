@@ -50,6 +50,13 @@ from api.routes.admin import (
     update_workspace_slot_bonus,
 )
 from api.routes.admin_mcp_notices import withdraw_mcp_notice
+from api.routes.admin_oauth_registration_clients import (
+    OAuthRegistrationClientCreateRequest,
+    OAuthRegistrationClientUpdateRequest,
+    create_oauth_registration_client,
+    delete_oauth_registration_client,
+    update_oauth_registration_client,
+)
 from api.routes.admin_plans import (
     AdminUpdateEligibleOnGrantRequest,
     AdminUpdatePlanRequest,
@@ -301,6 +308,20 @@ HELD_WRITES: dict[str, Write] = {
         uuid4(), ContextRestoreRequest(dry_run=False), w.admin, db
     ),
     "mcp_notice_withdraw": lambda db, w: withdraw_mcp_notice(uuid4(), _request(), w.admin, db),
+    "registration_client_create": lambda db, w: create_oauth_registration_client(
+        OAuthRegistrationClientCreateRequest(
+            name="Acting 3298", redirect_uris=["https://acting.example.com/cb"]
+        ),
+        _request(),
+        w.admin,
+        db,
+    ),
+    "registration_client_update": lambda db, w: update_oauth_registration_client(
+        uuid4(), OAuthRegistrationClientUpdateRequest(enabled=False), _request(), w.admin, db
+    ),
+    "registration_client_delete": lambda db, w: delete_oauth_registration_client(
+        uuid4(), _request(), w.admin, db
+    ),
     "referral_revoke": lambda db, w: revoke_referral_grant(
         uuid4(), RevokeRequest(reason="test"), w.admin, db
     ),

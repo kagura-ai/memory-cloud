@@ -220,6 +220,7 @@ from services.user_deletion_service import (
     _contextless_in,
     clear_allowlist_inviter,
     clear_invitees_nowait,
+    clear_registration_client_actor,
 )
 from services.workspace_locks import lock_workspace_for_update
 from utils.datetime import to_utc_iso, utcnow
@@ -2599,6 +2600,11 @@ class AccountErasureService:
         # subject's redeemed invite links) lose the subject's user id; the rows
         # stay. Cleared, as ``users.admitted_by_user_id`` is (``_clear_invitees``).
         counts["signup_allowlist_inviters_cleared"] = await clear_allowlist_inviter(
+            self.db, user_id
+        )
+        # #3298: the registration allowlist entries the subject wrote as an
+        # admin stay; the subject's id in their actor columns goes.
+        counts["oauth_registration_clients_cleared"] = await clear_registration_client_actor(
             self.db, user_id
         )
         counts["email_signup_requests"] = await self._count_and_delete(
