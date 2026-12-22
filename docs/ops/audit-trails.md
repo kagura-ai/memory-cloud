@@ -166,7 +166,8 @@ beside a subject's id there.
 
 From #3198 every admin write that records its actor (an `audit_logs` row,
 `plan_changes.changed_by`, `workspace_addons.created_by`,
-`worker_app_identities.created_by` / `updated_by`, a recovered context's
+`worker_app_identities.created_by` / `updated_by`,
+`oauth_registration_clients.created_by` / `updated_by`, a recovered context's
 `created_by` or memory's `user_id`) locks the acting
 admin's `users` row in the transaction that writes it. An account erasure
 holds its subject's row from its first step to its commit, and rewrites
@@ -181,7 +182,8 @@ transfers, the workspace slot bonus, the plan, `eligible_on_grant` and
 add-on changes, the referral revoke, the sign-up gate changes, the MCP
 notices, the Sleep run and undo of a named user's report, the context
 restore, the applied context recovery (`dry_run=false`), the worker app
-create, update and secret rotation, and the BM25 term reveal. The admin force-erase locks its initiator
+create, update and secret rotation, the registration client create, change
+and delete (#3298), and the BM25 term reveal. The admin force-erase locks its initiator
 when it files the request. The run writes its `account_erasure` row later, in
 a transaction that locks the initiator's row first (#3206) and is not refused:
 when the initiator's erasure committed since the filing, the row carries the

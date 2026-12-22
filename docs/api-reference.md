@@ -1896,7 +1896,7 @@ trailing slash included
 ([#2779](https://github.com/kagura-ai/memory-cloud/issues/2779)), or (Cursor's
 native callback) it is `cursor://anysphere.cursor-mcp/oauth/callback` exactly,
 as written, never through `client_name` or loopback, the only non-http(s)
-redirect URI registration accepts
+redirect URI registration accepts for a built-in client
 ([#3207](https://github.com/kagura-ai/memory-cloud/issues/3207)), or (Google
 connected apps) it is listed in `GOOGLE_CONNECTED_APPS_REDIRECT_URIS`, as
 written ([#2773](https://github.com/kagura-ai/memory-cloud/issues/2773)). A
@@ -1927,6 +1927,16 @@ Registrations are limited to 5 per minute per client address (`429`
 ranges, for example a connector platform's published egress range; behind a
 reverse proxy, set `FORWARDED_ALLOW_IPS` so the address is the caller's.
 A malformed range stops the server at startup.
+
+**Clients an operator added.** A `redirect_uris` entry none of the rules above
+accepts is then looked up among the enabled entries of
+[OAuth registration clients](#oauth-registration-clients): it qualifies when an
+entry lists exactly that string. The entries are read at each registration, so a
+change applies to the next one. Such a client is stored with the provider
+`operator_registered`, whatever the entry's name, and follows the rules of any
+other client: its refresh rotates the token pair and the consent page shows the
+host it sends the user to. The refusal of a registration never names the entries
+([#3298](https://github.com/kagura-ai/memory-cloud/issues/3298)).
 
 **Loopback redirects.** A `redirect_uri` that is `http` on `localhost`,
 `127.0.0.1` or `[::1]` matches a registered loopback URI on any port
@@ -3002,6 +3012,7 @@ Some actions and what their three columns hold:
 | `context_restore` | the actor | the actor | `context:<id>` | `workspace_id`, `name`, `renamed_from`, `deleted_at`, `deleted_by`, `memories_restored`, `memories_left_deleted`, `files_restored`, `file_bytes_restored` |
 | `bm25_drift_reveal_terms` | the actor | the actor | `bm25_drift_log:<id>` | `outcome`, `context_id`, `reason`, `num_terms_resolved`, `num_terms_total` |
 | `mcp_notice.created`, `mcp_notice.withdrawn` | the actor | the actor | `mcp_notice:<id>` | `text_chars`; a create also `starts_at`, `expires_at`, `plans` |
+| `oauth_registration_client.created`, `oauth_registration_client.updated`, `oauth_registration_client.deleted` | the actor | the actor | `oauth_registration_client:<id>` | `name`, `enabled` (as stored after a create or change, before a delete); a change also `changed_fields` (of `name`, `redirect_uris`, `enabled`) |
 | `signup_blocked` | the subject | `oauth-callback` | `signup_gate:<provider>` | `provider` |
 | `signup_admitted` | the subject | the sign-up path | `signup_gate:<provider>` | `provider`, `admission`, `invitations` (each `id`, `workspace_id`, `invited_by`), `invitation_count` |
 | `beta_invite.redeemed` | the subject | `email-signup` or `oauth-callback` | `beta_invite:<id>` | `provider`, `inviter_user_id`, `allowlist_entry_id` |
@@ -3101,6 +3112,39 @@ The rules, checked on create:
 - **Caps**: at most 3 notices live or scheduled at a time (`409 MCPNOTICE-003`); at most 5 created in any 24 hours, withdrawn ones included (`409 MCPNOTICE-007`). Targeted notices count alike.
 
 `POST .../withdraw` with an unknown id: `404 MCPNOTICE-004`.
+
+### OAuth registration clients
+
+Issue #3298. The OAuth clients allowed to register dynamically (`POST /api/v1/oauth/register`) beside the built-in ones: a name and one or more exact redirect URIs. The routes follow `SYSTEM_ADMIN_MODE` like every system-admin route (a service operator may call them). There is no page in the web UI. Setup and removal: [Clients an operator adds](deployment.md#clients-allowed-to-register-dynamically-issue-3298).
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/v1/admin/oauth-registration-clients?limit=50&offset=0` | One page of the entries, newest first (then by `id`): `{"items", "total", "limit", "offset", "builtin"}`. `limit` 1-200 (default 50), `offset` 0 to 2^63-1; `total` counts every entry. |
+| `POST /api/v1/admin/oauth-registration-clients` | Add an entry. Body `{"name", "redirect_uris", "enabled"?}` (`enabled` defaults to `true`; no other key). `201` with the entry. |
+| `PATCH /api/v1/admin/oauth-registration-clients/{id}` | Change any of the three fields: at least one, never `null`. `redirect_uris` replaces the whole list. Answers the entry; a request that changes nothing leaves `updated_at` alone and writes no audit row. |
+| `DELETE /api/v1/admin/oauth-registration-clients/{id}` | Delete an entry. `204`. |
+
+An entry: `{"id", "name", "redirect_uris", "enabled", "created_by", "updated_by", "created_at", "updated_at"}`. `created_by` and `updated_by` hold the admin's user id, or `operator:<address>` for a service operator, and are `null` once that account is deleted. `builtin` (read only, the same on every page, not counted in `total`) lists the clients accepted without an entry, taken from the values registration itself compares with: `{"name", "redirect_uris", "rule"}`, where `redirect_uris` holds the exact callbacks (empty when the client is matched by rule only; for `google_connected_apps`, the configured URIs) and `rule` is a short description of any other match, or `null`.
+
+The rules of a field (`422 VAL-001`, with `loc`, `msg` and `type` per field in `details.errors`):
+
+- **`name`**: 1-100 characters after trimming, printable (spaces allowed; no control, zero-width or formatting character, and no space but U+0020). Two names are the same when they differ only in case, full-width or half-width form, or repeated spaces.
+- **`redirect_uris`**: 1-10 URIs, none twice.
+- **Each URI**: an absolute `https://` URI (lower-case scheme) of at most 512 ASCII characters whose host is a DNS name of two labels or more. A port, a path, a query and a trailing `/` are allowed and are part of the comparison. Not allowed: user information (`user@`), a fragment (`#`), `*`, a backslash, whitespace or a control character, an IP address, a trailing dot on the host, or a character RFC 3986 requires to be percent-encoded.
+- **`enabled`**: `true` or `false`.
+
+`409 RES-002` names the reason in `details.reason` and the field in `details.field`:
+
+| `details.reason` | `details.field` | Meaning |
+|------------------|-----------------|---------|
+| `duplicate_name` | `name` | Another entry, enabled or not, has this name. |
+| `duplicate_redirect_uri` | `redirect_uris` | Another entry, enabled or not, lists one of the URIs. |
+| `builtin_collision` | `name` | The name is a built-in client's or a reserved provider value. |
+| `builtin_collision` | `redirect_uris` | A built-in client already uses one of the URIs. |
+
+An unknown id is `404 RES-001`.
+
+Registration reads the entries in the database at each request and keeps no copy per process, so a change applies to the next registration in every process once the call has answered; no restart. `enabled: false` and `DELETE` both stop new registrations only: clients already registered, and their tokens, keep working. Every create, change and delete writes an audit row (`oauth_registration_client.created`, `.updated`, `.deleted`; see [Audit log](#audit-log)) and one INFO log line `oauth_registration_client_created` / `_updated` / `_deleted` with the actor, the id, the name and, for a change, the fields that changed.
 
 ### Sleep Maintenance
 

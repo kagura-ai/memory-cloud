@@ -388,7 +388,7 @@ Since v0.48.0, REST and MCP batch ingest are thin adapters over `ResourceIngestS
 - **mcp_tool_descriptions** — Admin-editable MCP tool description overrides
 
 **Other domains** (not detailed here; see `backend/src/models/`)
-- **Sign-in & identity** — `webauthn_credentials` (passkeys), `oauth_device_codes`, `oidc_*` (identity-only OIDC provider), `email_signup_requests`, `share_keys`, `signup_allowlist` / `signup_gate_config`
+- **Sign-in & identity** — `webauthn_credentials` (passkeys), `oauth_device_codes`, `oauth_registration_clients` / `oauth_registration_client_uris` (clients an operator allows to register), `oidc_*` (identity-only OIDC provider), `email_signup_requests`, `share_keys`, `signup_allowlist` / `signup_gate_config`
 - **Sync platform** — `sync_*` (services, installations, feeds, runs, records, signing keys and access tokens) and `workspace_integration_*`
 - **Erasure** — `erasure_requests`, `vector_erasure_jobs`, `deferred_point_deletes`
 - **Public MCP endpoints** — `public_mcp_*` and `public_usage_budgets`
