@@ -644,6 +644,23 @@ async def _set_row_agent(db, memory_id: UUID) -> None:
     await db.commit()
 
 
+async def test_a_removed_members_text_does_not_become_the_owners(db_session, quiet_write):  # noqa: F811
+    from services.member_credentials_service import MemberCredentialsService
+
+    owner, ws, ctx = await _scope(db_session, lane=False)
+    await db_session.execute(update(Context).where(Context.id == ctx.id).values(is_private=False))
+    member = await _member(db_session, ws, ctx)
+    row = await _remember(db_session, member, ws, ctx, "The member's note", "B.", "note")
+    await db_session.execute(delete(MemoryRevision).where(MemoryRevision.memory_id == row))
+    await db_session.commit()
+
+    await MemberCredentialsService(db_session).cleanup_member_memories(ws.id, member, owner)
+    await db_session.commit()
+    moved_to = await db_session.scalar(select(Memory.user_id).where(Memory.id == row))
+    assert moved_to == owner
+    assert await load_origins(db_session, [row], user_id=owner) == {row: "member"}
+
+
 async def test_a_linked_accounts_row_is_the_callers_own(db_session, quiet_write):  # noqa: F811
     owner, ws, ctx = await _scope(db_session, lane=False)
     member = await _member(db_session, ws, ctx)
@@ -667,5 +684,5 @@ async def test_a_failed_read_leaves_the_reply_and_the_session_usable(db_session,
         reply = await _recall(db_session, owner, ws, ctx, [row])
 
     assert [r["memory_id"] for r in reply["results"]] == [str(row)]
-    assert "origin" not in reply["results"][0]
+    assert reply["results"][0]["origin"] == "unknown"
     assert (await db_session.execute(select(Memory.id).where(Memory.id == row))).scalar_one() == row

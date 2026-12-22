@@ -18,6 +18,8 @@ client sends (``details``, tags, ``source_type``, ``client``) decides it:
 - ``sleep``: Sleep changed the row after its last edit: it merged a duplicate
   into it, or changed its type. The text is still the author's.
 
+- ``unknown``: the lookup failed; the reply goes out all the same.
+
 One memory can match several. The first in the order above is returned: who
 wrote the text says more than what maintenance did to the row afterwards, so
 ``sleep`` appears only on a row that would otherwise carry nothing.
@@ -97,6 +99,7 @@ ORIGIN_TURNS: Final = "turns"
 ORIGIN_AGENT: Final = "agent"
 ORIGIN_MEMBER: Final = "member"
 ORIGIN_SLEEP: Final = "sleep"
+ORIGIN_UNKNOWN: Final = "unknown"
 
 _MAX_VERSION: Final = 2**31 - 1  # ``memory_revisions.version`` is an int4
 _FIRST_EDIT: Final = 2  # a creation is version 1
@@ -432,8 +435,9 @@ async def load_origins(
     the caller's linked accounts when a row has another author. The ids must be
     memories the caller was already allowed to read.
 
-    Fail-soft, in a savepoint: an error is logged and the reply goes out
-    without the field, since a read must not fail for an annotation.
+    Fail-soft, in a savepoint: a read must not fail for an annotation, so an
+    error is logged and every row says ``unknown``. No field would claim that
+    they are the caller's own.
 
     Args:
         db: The request's session.
@@ -477,7 +481,7 @@ async def load_origins(
                 own = await linked_user_ids(db, user_id)
     except Exception as exc:  # noqa: BLE001 — an annotation never fails a read
         logger.warning("memory_origin_failed", error_class=type(exc).__name__)
-        return {}
+        return dict.fromkeys(ids, ORIGIN_UNKNOWN)
     origins = {row.id: _origin(row, writers[row.id], own) for row in rows}
     return {memory_id: origin for memory_id, origin in origins.items() if origin is not None}
 

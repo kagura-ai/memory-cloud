@@ -655,7 +655,7 @@ class MemoryResponse(TZAwareBaseModel):
     # #3288: who wrote it and by which path, when it is not the caller's own
     # manual write (``services.memory_origin``). Set by the MCP recall tool and
     # the agent bootstrap only; the REST /memory rows stay as they were.
-    origin: Literal["connector", "turns", "agent", "member", "sleep"] | None = Field(
+    origin: Literal["connector", "turns", "agent", "member", "sleep", "unknown"] | None = Field(
         default=None, exclude=True
     )
     client: str
