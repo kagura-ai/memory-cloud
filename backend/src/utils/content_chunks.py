@@ -12,7 +12,8 @@ collection and the same ``dense`` named vector. A chunk point:
 - copies every filterable payload field of the memory's summary point, so all
   search filters and the isolation fields apply to it unchanged;
 - carries no ``bm25`` sparse vector and none of the BM25 token fields (BM25
-  already sees ``content[:2000]`` through the summary point).
+  already sees the content's first ``CONTENT_KEYWORD_INDEX_CHARS`` through the
+  summary point).
 
 Dense searches exclude chunk points by default (``include_chunks=False`` in
 ``db.qdrant.search_memories_qdrant``), so every caller that assumes one point
@@ -39,8 +40,9 @@ CHUNK_OF_FIELD = "chunk_of"
 CONTENT_CHUNK_CHARS = 1200
 CONTENT_CHUNK_OVERLAP_CHARS = 200
 
-#: Content shorter than this is fully covered by BM25's ``content[:2000]`` and
-#: by the summary vector's neighbourhood; no chunks are written.
+#: Content shorter than this is fully covered by BM25 (the first
+#: ``CONTENT_KEYWORD_INDEX_CHARS`` of content) and by the summary
+#: vector's neighbourhood; no chunks are written.
 CONTENT_CHUNK_MIN_CONTENT_CHARS = 1500
 
 #: Upper bound on chunk points per memory (the tail past it is not embedded).

@@ -1073,3 +1073,40 @@ async def test_a_stored_turn_refusal_is_that_items_error(atomic, kind):
     else:
         assert (item["error"], item["quota_type"]) == ("quota_exceeded", "turn_memories")
     assert payload["results"][0]["status"] == ("skipped" if atomic else "success")
+
+
+# ------------------------------------------------- content_long per item (#3306)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("atomic", [False, True])
+async def test_each_item_carries_its_own_content_long_hint(atomic):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from uuid import uuid4 as _uuid4
+
+    from config.constants import CONTENT_KEYWORD_INDEX_CHARS
+    from services.write_lint import _content_hints
+
+    def _response(request, *_args, **_kwargs):
+        lint = _content_hints(request.content)
+        return SimpleNamespace(memory_id=_uuid4(), scope="working", persistence=None, lint=lint)
+
+    async def _many(requests, **_kwargs):
+        return [_response(request) for request in requests]
+
+    service = MagicMock(
+        tag_canonical_map=AsyncMock(return_value={}),
+        remember=AsyncMock(side_effect=_response),
+        remember_many=AsyncMock(side_effect=_many),
+    )
+    at_limit = "検" * CONTENT_KEYWORD_INDEX_CHARS
+    items = [{**ITEM, "content": text} for text in (at_limit, at_limit + "索", "short")]
+    payload = await _run_stubbed({"items": items, "atomic": atomic}, service)
+    assert payload["status"] == "success" and payload["succeeded"] == 3
+    assert [[entry["code"] for entry in r.get("lint", [])] for r in payload["results"]] == [
+        [],
+        ["content_long"],
+        [],
+    ]
+    assert "lint" not in payload

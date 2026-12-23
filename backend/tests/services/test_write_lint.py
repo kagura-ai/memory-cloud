@@ -17,6 +17,7 @@ from uuid import uuid4
 
 import pytest
 
+from config.constants import CONTENT_KEYWORD_INDEX_CHARS
 from models.schemas import (
     SUMMARY_LONG_THRESHOLD,
     SUMMARY_SHORT_THRESHOLD,
@@ -1536,3 +1537,87 @@ class TestEventUnresolved:
         )
         assert len(hints) == MAX_HINTS
         assert "event_unresolved" in [h.code for h in hints]
+
+
+# ------------------------------------------------------------ #3306 content_long
+
+
+async def _content_lint(content, **kwargs):
+    hints = await lint_write(
+        _db_with_vocabulary({"auth": 12}),
+        workspace_id=WS,
+        context_id=CTX,
+        user_id=USER,
+        summary=GOOD_SUMMARY,
+        tags=["auth"],
+        content=content,
+        **kwargs,
+    )
+    return hints
+
+
+class TestContentLong:
+    """#3306: content past what keyword search indexes."""
+
+    def test_the_indexed_length(self):
+        assert CONTENT_KEYWORD_INDEX_CHARS == 2000
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("char", ["x", "\n", "検", "é", "😀"])
+    async def test_both_sides_of_the_boundary_in_characters(self, char):
+        assert await _content_lint(char * CONTENT_KEYWORD_INDEX_CHARS) == []
+        (hint,) = await _content_lint(char * (CONTENT_KEYWORD_INDEX_CHARS + 1))
+        assert hint.code == "content_long"
+        assert hint.subject is None
+        assert "content is 2001 chars" in hint.hint
+        assert "first 2000" in hint.hint
+        assert "Split" in hint.hint and "summary" in hint.hint
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("content", [None, ""])
+    async def test_no_content_is_silent(self, content):
+        assert await _content_lint(content) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("unit", ["x", "検", "😀"])
+    async def test_the_indexer_reads_exactly_what_the_hint_says(self, unit):
+        """The cutoff and the rule move together: the text handed to the tokenizer
+        is the whole content exactly when the lint is silent."""
+        from services.memory_service import memory_keyword_tokens
+
+        for limit in (10, CONTENT_KEYWORD_INDEX_CHARS):
+            for length in (limit, limit + 1):
+                content = unit * length
+                memory = MagicMock(summary="s", context_summary=None, content=content)
+                with (
+                    patch("services.memory_service.CONTENT_KEYWORD_INDEX_CHARS", limit),
+                    patch("services.write_lint.CONTENT_KEYWORD_INDEX_CHARS", limit),
+                    patch("utils.tokenizer.tokenize_for_search", side_effect=str) as tokenize,
+                ):
+                    memory_keyword_tokens(memory)
+                    hints = await _content_lint(content)
+                indexed = tokenize.call_args.args[0]
+                assert indexed == content[:limit]
+                assert (indexed == content) is (hints == [])
+
+    @pytest.mark.asyncio
+    async def test_a_stored_turn_gets_none(self):
+        assert await _content_lint("x" * 3000, turn_kind="turn") == []
+
+    @pytest.mark.asyncio
+    async def test_a_row_indexed_as_a_whole_gets_none(self):
+        assert await _content_lint("x" * 3000, content_indexed_whole=True) == []
+
+    @pytest.mark.asyncio
+    async def test_it_comes_before_the_tag_hints_so_the_cap_cannot_cut_it(self):
+        hints = await lint_write(
+            _db_with_vocabulary({f"tag{i}": 5 for i in range(10)}),
+            workspace_id=WS,
+            context_id=CTX,
+            user_id=USER,
+            summary="short",
+            tags=[f"Tag{i}" for i in range(10)],
+            content="x" * 3000,
+        )
+        assert len(hints) == MAX_HINTS
+        assert [h.code for h in hints].count("content_long") == 1

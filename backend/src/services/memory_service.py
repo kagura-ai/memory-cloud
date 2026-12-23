@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.credential_delegation import credential_is_connector
 from auth.workspace_roles import ACCESS_READ, ACCESS_WRITE, Access
+from config.constants import CONTENT_KEYWORD_INDEX_CHARS
 from config.retention import should_promote_to_persistent
 from db.graph_learning_lock import try_lock_graph_learning
 from db.qdrant import (
@@ -2696,6 +2697,8 @@ class MemoryService:
         tag lint to the tags a call added (None: every tag). ``extra_lint``
         goes first: hints about what the call sent (#3218).
         """
+        from services.resource_indexer import owns_resource_point
+
         await self._audit_update(memory, user_id)
 
         return UpdateMemoryResponse(
@@ -2730,6 +2733,7 @@ class MemoryService:
                 details=memory.details,  # #2752: event_date_mismatch
                 # A stored turn is not written for recall: no hints (#3091, #3229).
                 turn_kind="turn" if memory.source == TURN_SOURCE else "ordinary",
+                content_indexed_whole=owns_resource_point(memory),  # #3306
             ),
         )
 
@@ -7877,6 +7881,7 @@ class MemoryService:
         details: Any = None,
         memory_type: str | None = None,
         turn_kind: str = "ordinary",
+        content_indexed_whole: bool = False,
     ) -> list[WriteLintHint]:
         """#1502: advisory recall-ability hints for a completed write.
 
@@ -7909,6 +7914,7 @@ class MemoryService:
                 details=details,
                 memory_type=memory_type,
                 turn_kind=turn_kind,
+                content_indexed_whole=content_indexed_whole,
             )
         except Exception as e:  # noqa: BLE001 — advisory; never fail a committed write
             logger.warning("write_lint_unavailable", error=str(e))
@@ -12530,7 +12536,7 @@ def memory_keyword_tokens(memory: Memory) -> MemoryKeywordTokens:
 
     normalized_summary = normalize_for_search(memory.summary) or memory.summary
     normalized_ctx = normalize_for_search(memory.context_summary)
-    content_text = (memory.content or "")[:2000]
+    content_text = (memory.content or "")[:CONTENT_KEYWORD_INDEX_CHARS]
 
     summary_tokens, summary_reading, _ = tokenize_and_reading(normalized_summary)
     ctx_tokens = tokenize_for_search(normalized_ctx or "")

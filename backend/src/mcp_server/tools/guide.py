@@ -120,7 +120,10 @@ GUIDE_TOPICS: dict[str, str] = {
         'search would use. Good: "JWT expiry caused 401. Fixed with refresh token '
         'rotation and clock skew handling." Bad: "Discussed auth errors in today\'s '
         'meeting." Long material (>2000 chars): store several memories, one per '
-        "topic, linked by shared tags — never 'part 1/3'. Write with "
+        "topic, linked by shared tags — never 'part 1/3'. Keyword search indexes the "
+        "first 2,000 characters of content: a longer one is stored whole and draws "
+        "lint content_long; split it, or put the key terms of the rest in the summary. "
+        "Write with "
         "tags_normalize=true to reuse the stored tag spellings; list_tags is for a tag "
         "review or a tag filter. Tags: at most 50, 100 characters each; mix "
         "category tags ('category:auth') and entity tags ('oauth2', 'fastapi'); for "
@@ -221,7 +224,8 @@ GUIDE_TOPICS: dict[str, str] = {
         "null: persistence when the scope cannot be classified; lint unless something "
         "about this write will hurt recall (code: summary_short | summary_long | "
         "summary_narrative | no_tags | tag_near_duplicate | event_date_mismatch | "
-        "user_fact_type | observed_at_no_offset | supersedes_shorter | event_unresolved; "
+        "user_fact_type | observed_at_no_offset | supersedes_shorter | event_unresolved | "
+        "content_long; "
         "supersede_sibling, "
         "which also has summary, see remember.supersedes). lint is "
         "advisory — the memory is stored; act on a hint with update_memory(). summary_truncated: true "

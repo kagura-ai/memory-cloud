@@ -924,6 +924,19 @@ async def test_the_3218_hints_stay_readable(handlers, google_view, tool):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tool", ["remember", "update_memory"])
+async def test_content_long_is_kept_whole(handlers, google_view, tool):
+    """#3306: the hint names no tool, so the filter leaves it as it is."""
+    from services.write_lint import _content_hints
+
+    lint = [h.model_dump(exclude_none=True) for h in _content_hints("x" * 3000)]
+    assert len(lint) == 1
+    handlers[tool] = (False, {"status": "success", "memory_id": "m", "lint": copy.deepcopy(lint)})
+    payload = _payload(await execute_tool_call(tool, {"context_id": str(uuid4())}, "u", None))
+    assert payload["lint"] == lint
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("tool", ["remember", "remember_batch", "update_memory"])
 async def test_event_unresolved_keeps_its_next_step_without_a_tool(handlers, google_view, tool):
     # #3229: the hint's first sentences name no tool, so the next step stays.

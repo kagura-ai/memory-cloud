@@ -332,10 +332,11 @@ class Memory(Base):
     # was last indexed, written by the code that writes the point
     # (``write_memory_point``, the resource indexer, the embedding-model
     # migration, ``python -m src.cli.rebuild_keyword_vectors``). A summary
-    # point fills the first four (summary, context_summary, ``content[:2000]``,
-    # the summary's reading), a resource point the fulltext one; the others
-    # are NULL. NULL = no point written since the columns exist: the row is
-    # left out of its context's averages (``services.keyword_stats``).
+    # point fills the first four (summary, context_summary, the first
+    # ``CONTENT_KEYWORD_INDEX_CHARS`` of content, the summary's reading), a
+    # resource point the fulltext one; the others are NULL. NULL =
+    # no point written since the columns exist: the row is left out of its
+    # context's averages (``services.keyword_stats``).
     keyword_summary_len: Mapped[int | None] = mapped_column(Integer, nullable=True)
     keyword_context_summary_len: Mapped[int | None] = mapped_column(Integer, nullable=True)
     keyword_content_len: Mapped[int | None] = mapped_column(Integer, nullable=True)

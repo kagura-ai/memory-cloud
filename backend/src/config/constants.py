@@ -52,6 +52,12 @@ CONTEXT_DESCRIPTION_MAX_LENGTH = 500
 CONTEXT_SUMMARY_MAX_LENGTH = 2000
 CONTEXT_USAGE_GUIDE_MAX_LENGTH = 2000
 
+# #3306: how much of a memory's content its keyword (BM25) fields hold, in
+# characters (code points). The indexer (memory_service.memory_keyword_tokens)
+# cuts there and the ``content_long`` write lint compares with it. Changing it
+# needs a keyword vector rebuild (src.cli.rebuild_keyword_vectors).
+CONTENT_KEYWORD_INDEX_CHARS = 2000
+
 # #1743: get_context_info returns the workspace description on every call, and
 # it had no cap. New writes are held to this; a longer description stored
 # before the cap is served as a preview of this length (description_truncated)
