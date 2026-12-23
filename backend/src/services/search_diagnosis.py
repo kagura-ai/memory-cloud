@@ -89,8 +89,8 @@ def classify_text(summary: str | None, content_prefix: str | None) -> tuple[bool
             ``CONTENT_CHARS`` characters are read.
 
     Returns:
-        ``(cjk, code_like)``. ``cjk`` is the tokenizer's own switch to its
-        morphological path, so Chinese text counts too.
+        ``(cjk, code_like)``. ``cjk`` is the tokenizer's own test for text
+        with kana or an ideograph, so Chinese text counts too.
     """
     text = f"{summary or ''}\n{(content_prefix or '')[:CONTENT_CHARS]}"
     cjk = contains_cjk(text)

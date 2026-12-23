@@ -1074,7 +1074,7 @@ What the context holds, as counts, to help choose its search settings ([#3101](h
 | `text_sample.rows` | Memories sampled: the `limit` most recent memories not from a connected source (fewer when the context holds fewer) |
 | `text_sample.limit` | The sample size, 200 |
 | `text_sample.content_chars` | How much content is read per memory: its summary and the first 500 characters of its content |
-| `text_sample.cjk` | Sampled memories with kana or kanji: the text the keyword index splits with its Japanese morphological analyzer. Chinese text counts too |
+| `text_sample.cjk` | Sampled memories with kana or kanji: the text whose keyword tokens are Japanese normalized forms, with readings. Chinese text counts too |
 | `text_sample.code_like` | Sampled memories with at least one code-like token: an ASCII run of letters and digits, joined by `-`, `_`, `.` or `/`, at least 3 characters long, that mixes letters and digits (`RTX4090`, `gpt-4o`, `v0.193.0`) or holds an `_` (`user_id`). Dates and date-times (`2024-12-04`, `2024-12-04T10:00:00Z`) are not counted. A memory counts once however many such tokens it has |
 
 Memories from a connected source are left out of the sample: their content is the source's document as JSON and their summary is generated, so they would count as code-like by construction. Shares are the client's to compute (`count / memories`, `cjk / rows`). Recall confidence and which side of a hybrid search found a result are not recorded, so the diagnosis does not give them.

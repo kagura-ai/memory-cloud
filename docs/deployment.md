@@ -6460,6 +6460,19 @@ point's full-text column (no vectors are touched), and stores the lengths. It
 rewrites only the rows whose stored tokens differ (`tokens_rewritten`); a
 second run counts every row `unchanged`.
 
+**Tokens of text without kana or kanji** (#3307). Such text used to be
+lowercased and split at spaces only (`bikes.` and `deploy_target` were tokens);
+it now gets the tokens the same words have in Japanese text (`bikes`; `deploy`,
+`target`), with accents folded. Queries use the new tokens as soon as the new
+code runs. A memory or resource document written before keeps its old tokens, so
+a keyword query can miss its identifiers and the words next to punctuation,
+until it is written again or the rebuild of step 3 below rewrites it: run that
+command after the upgrade to this version too, with either vector store. There
+is no migration for it. Tokens of Japanese and mixed text did not change; their
+vectors are rewritten only where the context's averages moved. A feed-managed
+context is left by the rebuild (`managed_contexts`), and its documents get the
+new tokens when the feed writes them again.
+
 **Upgrade.** In this order:
 
 1. `alembic upgrade head` (it adds the five columns: a brief `ACCESS EXCLUSIVE`
