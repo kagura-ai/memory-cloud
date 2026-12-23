@@ -13,13 +13,14 @@ import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from time import monotonic
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI, HTTPException
-from sqlalchemy import delete, event
+from sqlalchemy import delete, event, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.main import memory_cloud_exception_handler
@@ -28,6 +29,7 @@ from auth.dependencies import require_admin
 from db.base import get_db
 from models.auth import Context, UsageStats, User, Workspace
 from models.memory import CONNECTOR_WRITE_SOURCE, TURN_SOURCE, Memory
+from services import user_activity_service
 from services.memory_origin import ADMIN_RECOVERY_SOURCE
 from services.resource_indexer import INDEXER_SOURCE
 from utils.exceptions import MemoryCloudException
@@ -336,6 +338,43 @@ async def test_a_deleted_workspace_ends_its_memories(maker, data):
     days = await _days(maker, user)
     assert [days[f"2026-03-{d:02}"]["memories_total"] for d in range(5, 11)] == [1, 4, 4, 1, 1, 1]
     assert days["2026-03-06"]["memories_added"] == 0
+
+
+async def test_a_memory_written_after_its_workspace_was_deleted(maker, data):
+    user = await data.user("late")
+    gone = await data.workspace(deleted_at=NOW - timedelta(days=6))
+    await data.memory(user, NOW - timedelta(days=2), workspace_id=gone, count=3)
+    await data.memory(
+        user, NOW - timedelta(days=2), ADMIN_RECOVERY_SOURCE, NOW - timedelta(days=1), 2, gone
+    )
+    await data.memory(user, NOW - timedelta(days=8))
+    days = await _days(maker, user)
+    assert [days[f"2026-03-{d:02}"]["memories_total"] for d in range(1, 11)] == [0] + [1] * 9
+    assert (await _item(maker, data, user))["memories_total"] == 1
+
+
+@pytest.mark.parametrize("url", [LIST, "/api/v1/admin/users/{user}/activity"])
+async def test_a_slow_read_is_stopped(maker, data, monkeypatch, async_engine, url):
+    user = await data.user("slow")
+    monkeypatch.setattr(user_activity_service, "QUERY_BUDGET_MS", 200)
+    # Every statement on a user's memories waits longer than that.
+    monkeypatch.setattr(user_activity_service, "_IS_OWN", func.pg_sleep(literal(5)).is_not(None))
+    await data.memory(user, NOW - timedelta(days=1))
+    async with _client(maker) as client:
+        started = monotonic()
+        answer = await client.get(url.format(user=user))
+    assert (answer.status_code, answer.json()["error"]) == (503, "user_activity_query_timeout")
+    assert monotonic() - started < 3
+    # The connection goes back to the pool without the timeout.
+    async with async_engine.connect() as conn:
+        assert await conn.scalar(select(func.current_setting("statement_timeout"))) == "0"
+
+
+async def test_a_used_up_budget_runs_no_statement(maker, data, monkeypatch):
+    monkeypatch.setattr(user_activity_service, "QUERY_BUDGET_MS", 0)
+    async with _client(maker) as client:
+        answer = await client.get(LIST)
+    assert answer.status_code == 503
 
 
 async def test_usage_counts_only_the_accounts_own_requests(maker, data):

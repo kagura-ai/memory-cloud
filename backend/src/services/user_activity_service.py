@@ -23,10 +23,16 @@ What is counted:
 Days are calendar days of the requested time zone. Their boundaries are computed here
 as naive UTC instants (the stored form) and handed to ``width_bucket``, so the database's
 own time zone data is not used and a day around a clock change has its real length.
+
+The statements of one read share ``QUERY_BUDGET_MS``: each runs under a
+transaction-local ``statement_timeout`` of what is left of it, and a read that uses it
+up is a 503 ``user_activity_query_timeout``.
 """
 
 from __future__ import annotations
 
+import math
+import time as clock
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -38,9 +44,12 @@ from sqlalchemy import (
     ARRAY,
     ColumnElement,
     DateTime,
+    Executable,
     Integer,
+    Result,
     Subquery,
     and_,
+    case,
     exists,
     func,
     literal,
@@ -49,6 +58,7 @@ from sqlalchemy import (
     true,
     union,
 )
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
@@ -56,6 +66,8 @@ from models.auth import UsageStats, User, Workspace
 from models.memory import CONNECTOR_WRITE_SOURCE, TURN_SOURCE, Memory
 from services.memory_origin import ADMIN_RECOVERY_SOURCE
 from services.resource_indexer import INDEXER_SOURCE
+from services.search_diagnosis import is_query_cancel
+from utils.exceptions import MemoryCloudException
 
 ActivitySort = Literal[
     "last_memory_at", "memories_added", "memories_total", "active_days", "created_at"
@@ -66,6 +78,9 @@ INGESTED_SOURCES: Final = (INDEXER_SOURCE, CONNECTOR_WRITE_SOURCE)
 NOT_OWN_SOURCES: Final = (*INGESTED_SOURCES, TURN_SOURCE, ADMIN_RECOVERY_SOURCE)
 
 RECENT_DAYS: Final = 7
+
+# All statements of one read together.
+QUERY_BUDGET_MS = 9000
 
 # Deleting a workspace leaves its memories' own ``deleted_at`` empty.
 _IS_LIVE = and_(
@@ -130,6 +145,47 @@ class ActivityWindow:
             UsageStats.created_at >= self.start,
             UsageStats.created_at <= self.as_of,
         )
+
+
+class UserActivityQueryTimeoutError(MemoryCloudException):
+    """The read did not finish within ``QUERY_BUDGET_MS`` (503)."""
+
+    log_level = "warning"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The user activity query took too long. Ask for fewer days or a smaller page.",
+            status_code=503,
+            error_code="user_activity_query_timeout",
+        )
+
+
+class _Reader:
+    """Runs the statements of one read within its budget."""
+
+    def __init__(self, db: AsyncSession) -> None:
+        self._db = db
+        self._deadline = clock.monotonic() + QUERY_BUDGET_MS / 1000
+
+    async def execute(self, statement: Executable) -> Result[Any]:
+        """Run ``statement`` under what is left of the budget.
+
+        Raises:
+            UserActivityQueryTimeoutError: the budget is used up (503).
+        """
+        # Rounded up: 0 would switch the timeout off.
+        left = math.ceil((self._deadline - clock.monotonic()) * 1000)
+        if left <= 0:
+            raise UserActivityQueryTimeoutError()
+        try:
+            await self._db.execute(select(func.set_config("statement_timeout", str(left), True)))
+            return await self._db.execute(statement)
+        except DBAPIError as exc:
+            # The transaction is aborted.
+            await self._db.rollback()
+            if is_query_cancel(exc):
+                raise UserActivityQueryTimeoutError() from exc
+            raise
 
 
 @dataclass
@@ -228,7 +284,7 @@ def _sort_values(sort: ActivitySort, window: ActivityWindow) -> Subquery | None:
 
 
 async def _page_of_users(
-    db: AsyncSession,
+    reader: _Reader,
     window: ActivityWindow,
     *,
     sort: ActivitySort,
@@ -244,7 +300,7 @@ async def _page_of_users(
         # A user without a memory has no time, but does have a count.
         key = values.c.value if sort == "last_memory_at" else func.coalesce(values.c.value, 0)
     ordered = key.asc() if order == "asc" else key.desc()
-    rows = await db.execute(
+    rows = await reader.execute(
         stmt.order_by(ordered.nulls_last(), User.user_id).limit(limit).offset(offset)
     )
     return [
@@ -254,11 +310,11 @@ async def _page_of_users(
 
 
 async def _add_memory_days(
-    db: AsyncSession, window: ActivityWindow, days: dict[str, list[DayActivity]]
+    reader: _Reader, window: ActivityWindow, days: dict[str, list[DayActivity]]
 ) -> None:
     """The ``added`` numbers of each day."""
     bucket = window.bucket(Memory.created_at).label("day")
-    rows = await db.execute(
+    rows = await reader.execute(
         select(
             Memory.user_id,
             bucket,
@@ -277,10 +333,10 @@ async def _add_memory_days(
 
 
 async def _add_usage_days(
-    db: AsyncSession, window: ActivityWindow, days: dict[str, list[DayActivity]]
+    reader: _Reader, window: ActivityWindow, days: dict[str, list[DayActivity]]
 ) -> None:
     bucket = window.bucket(UsageStats.created_at).label("day")
-    rows = await db.execute(
+    rows = await reader.execute(
         select(
             UsageStats.user_id,
             bucket,
@@ -297,11 +353,11 @@ async def _add_usage_days(
 
 
 async def _add_totals(
-    db: AsyncSession, window: ActivityWindow, users: Sequence[UserActivity]
+    reader: _Reader, window: ActivityWindow, users: Sequence[UserActivity]
 ) -> None:
     """The numbers of a user that do not depend on the window."""
     user_ids = [user.user_id for user in users]
-    memory_rows = await db.execute(
+    memory_rows = await reader.execute(
         select(
             Memory.user_id,
             func.count().label("total"),
@@ -323,7 +379,7 @@ async def _add_totals(
         .limit(1)
         .lateral("last_call")
     )
-    call_rows = await db.execute(
+    call_rows = await reader.execute(
         select(User.user_id, last_call.c.created_at)
         .join(last_call, true())
         .where(User.user_id.in_(user_ids))
@@ -356,16 +412,17 @@ async def list_user_activity(
 
     The number of statements is the same for every page size.
     """
-    total = await db.scalar(select(func.count()).select_from(User)) or 0
-    users = await _page_of_users(db, window, sort=sort, order=order, limit=limit, offset=offset)
+    reader = _Reader(db)
+    total = (await reader.execute(select(func.count()).select_from(User))).scalar_one()
+    users = await _page_of_users(reader, window, sort=sort, order=order, limit=limit, offset=offset)
     if not users:
         return [], total
     for user in users:
         user.daily = [DayActivity(date=day) for day in window.dates]
     days = {user.user_id: user.daily for user in users}
-    await _add_memory_days(db, window, days)
-    await _add_usage_days(db, window, days)
-    await _add_totals(db, window, users)
+    await _add_memory_days(reader, window, days)
+    await _add_usage_days(reader, window, days)
+    await _add_totals(reader, window, users)
     return users, total
 
 
@@ -387,11 +444,14 @@ def _held_memories(window: ActivityWindow, user_id: str) -> Subquery:
         or_(copy.summary == Memory.summary, copy.content == Memory.content),
         or_(copy.deleted_at.is_(None), copy.deleted_at > Memory.deleted_at),
     )
+    # LEAST and GREATEST ignore a NULL: the first of the two deletions, or none. A
+    # memory written after its workspace was deleted ends when it begins.
+    first = func.least(Memory.deleted_at, Workspace.deleted_at)
+    deleted_at = case((first.is_not(None), func.greatest(first, Memory.created_at)))
     return (
         select(
             Memory.created_at,
-            # LEAST ignores a NULL: the first of the two deletions, or none.
-            func.least(Memory.deleted_at, Workspace.deleted_at).label("deleted_at"),
+            deleted_at.label("deleted_at"),
             _IS_INGESTED.label("ingested"),
             _IS_TURN.label("turn"),
         )
@@ -406,14 +466,14 @@ def _held_memories(window: ActivityWindow, user_id: str) -> Subquery:
 
 
 async def _add_running_totals(
-    db: AsyncSession, window: ActivityWindow, user_id: str, daily: list[DayActivity]
+    reader: _Reader, window: ActivityWindow, user_id: str, daily: list[DayActivity]
 ) -> None:
     """What the user held at the end of each day: created by then, less deleted by then."""
     held = _held_memories(window, user_id)
     change: dict[int, list[int]] = defaultdict(lambda: [0, 0, 0])
     for column, sign in ((held.c.created_at, 1), (held.c.deleted_at, -1)):
         bucket = window.bucket(column).label("day")
-        rows = await db.execute(
+        rows = await reader.execute(
             select(
                 bucket,
                 func.count().label("total"),
@@ -443,8 +503,9 @@ async def get_user_activity(
     db: AsyncSession, window: ActivityWindow, user_id: str
 ) -> UserActivity | None:
     """One user's days, or None when no account has this ``user_id``."""
+    reader = _Reader(db)
     row = (
-        await db.execute(
+        await reader.execute(
             select(User.user_id, User.email, User.name, User.created_at).where(
                 User.user_id == user_id
             )
@@ -457,7 +518,7 @@ async def get_user_activity(
     )
     user.daily = [DayActivity(date=day) for day in window.dates]
     days = {user.user_id: user.daily}
-    await _add_memory_days(db, window, days)
-    await _add_usage_days(db, window, days)
-    await _add_running_totals(db, window, user.user_id, user.daily)
+    await _add_memory_days(reader, window, days)
+    await _add_usage_days(reader, window, days)
+    await _add_running_totals(reader, window, user.user_id, user.daily)
     return user
