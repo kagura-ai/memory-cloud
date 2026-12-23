@@ -2835,7 +2835,7 @@ What each user added and used, per day (Issue #3301). Both routes read only, ans
 | `order` | list | `desc` (default) or `asc`. |
 | `limit`, `offset` | list | `limit` 1-200 (default 50), `offset` 0 to 2^63-1. |
 
-Any other value is a `422`.
+Any other value is a `422`. A read that takes longer than 9 seconds is stopped and answers `503` with `"error": "user_activity_query_timeout"`: ask for fewer days or a smaller `limit`.
 
 A memory counts for the user who owns it now, in one of these groups:
 

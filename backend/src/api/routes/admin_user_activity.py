@@ -73,6 +73,9 @@ _CALLS = (
     "included, as recorded in the usage statistics. Tools that are not recorded there are not counted: agent state, "
     "measurements, feedback, file transfers, the agent registry and the guides."
 )
+_TIMEOUT = (
+    "A read that takes longer than 9 seconds is `503` with `error` `user_activity_query_timeout`."
+)
 _AT_DAY_END = "at the end of the day, as far as the deleted rows are still stored."
 
 
@@ -189,7 +192,7 @@ def _item(user: UserActivity) -> AdminUserActivityItem:
     description=(
         "Every user with what they added and used in the last `days` calendar days of "
         "`timezone`, today included. Users without a value for the sort field come last in "
-        "both orders; equal values are ordered by `user_id`."
+        "both orders; equal values are ordered by `user_id`. " + _TIMEOUT
     ),
 )
 async def list_activity(
@@ -232,7 +235,7 @@ async def list_activity(
     summary="Read one user's activity per day",
     description=(
         "The last `days` calendar days of `timezone`, today included. An unknown `user_id` "
-        "is `404` with `error` `RES-001`."
+        "is `404` with `error` `RES-001`. " + _TIMEOUT
     ),
 )
 async def read_activity(
