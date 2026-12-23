@@ -372,16 +372,19 @@ async def list_user_activity(
 def _held_memories(window: ActivityWindow, user_id: str) -> Subquery:
     """Every stored memory of the user, with the time it was deleted, if it was.
 
-    A context merge copies a memory with its ``created_at`` and then deletes the
-    original. Both rows are the same memory, so the original is left out: it is a
-    deleted row with a copy (same owner, same instant, another context) that was
-    live longer.
+    A context merge copies a memory with its ``created_at``; the time of the merge is
+    not stored. A copy therefore counts from the creation time, and a deleted original
+    whose copy was live longer is left out, so that one memory is not counted twice.
+    The copy is the row of the same owner and instant in another context with the same
+    summary or content: rows of one ingestion batch share the instant, and either text
+    can be edited after the merge.
     """
     copy = aliased(Memory)
     copied = exists().where(
         copy.user_id == Memory.user_id,
         copy.created_at == Memory.created_at,
         copy.context_id != Memory.context_id,
+        or_(copy.summary == Memory.summary, copy.content == Memory.content),
         or_(copy.deleted_at.is_(None), copy.deleted_at > Memory.deleted_at),
     )
     return (

@@ -115,6 +115,8 @@ class Data:
         count: int = 1,
         workspace_id: UUID | None = None,
         context_id: UUID | None = None,
+        text: str = "activity test row",
+        summary: str | None = None,
     ) -> None:
         async with self.maker() as s:
             s.add_all(
@@ -122,8 +124,8 @@ class Data:
                     user_id=user_id,
                     workspace_id=workspace_id or self.workspace_id,
                     context_id=context_id,
-                    summary="activity test row",
-                    content="activity test row",
+                    summary=summary or text,
+                    content=text,
                     type="note",
                     client="test",
                     source=source,
@@ -300,6 +302,25 @@ async def test_a_merged_context_counts_its_memories_once(maker, data):
         0, 2, 2, 2, 2, 2, 2, 2, 1, 1,
     ]  # fmt: skip
     assert (await _item(maker, data, user))["memories_total"] == 1
+
+
+async def test_a_deleted_row_of_a_merged_batch_stays_in_the_past(maker, data):
+    user = await data.user("batch")
+    source, target = await data.context(user, "source"), await data.context(user, "target")
+    created = NOW - timedelta(days=8)  # 2026-03-02, one instant for the whole batch
+    merged = NOW - timedelta(days=4)  # 2026-03-06
+    # Deleted before the merge, so never copied.
+    await data.memory(
+        user, created, INDEXER_SOURCE, NOW - timedelta(days=6), context_id=source, text="doc 7"
+    )
+    # Copied; the copy's summary was edited afterwards.
+    await data.memory(user, created, INDEXER_SOURCE, merged, context_id=source, text="doc 8")
+    await data.memory(
+        user, created, INDEXER_SOURCE, context_id=target, text="doc 8", summary="doc 8, edited"
+    )
+    days = await _days(maker, user)
+    for field in ("memories_total", "memories_ingested_total"):
+        assert [days[f"2026-03-{d:02}"][field] for d in range(1, 8)] == [0, 2, 2, 1, 1, 1, 1]
 
 
 async def test_a_deleted_workspace_ends_its_memories(maker, data):
