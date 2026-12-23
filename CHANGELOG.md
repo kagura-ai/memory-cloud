@@ -4,6 +4,16 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.217.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.217.1) — 2026-12-23
+
+Two corrections to the user activity endpoints.
+
+### Fixed
+- **User activity** ([#3304](https://github.com/kagura-ai/memory-cloud/issues/3304)). In the days of one user, a memory created after its workspace was deleted is no longer subtracted on days before it was created. A read of either endpoint that takes longer than 9 seconds is stopped in the database and answers `503` with `user_activity_query_timeout`.
+
+### Notes
+- No migration and no new environment variables.
+
 ## [v0.217.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.217.0) — 2026-12-23
 
 An administrator can read what each user added and used, per day.
