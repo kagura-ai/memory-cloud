@@ -1,8 +1,13 @@
-"""#3307: a word gets the same keyword tokens whatever language surrounds it.
+"""#3307: a text gets the same keyword tokens on its own and inside Japanese text.
 
 Text without kana or kanji used to be lowercased only, so ``deploy_target`` was
 one token in English text and two in Japanese text. Both now go through the
 same tokenizer; tokens of Japanese and mixed text did not change.
+
+A few words still depend on their neighbours, in either language
+(``CONTEXT_DEPENDENT``): the dictionary segments the whole text, not word by
+word. ``tests/utils/test_query_surface_words.py`` covers what a query does
+about them.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ from utils.synonyms import expand_query_tokens, expand_synonyms, get_synonym_dic
 from utils.tokenizer import (
     build_fulltext_query,
     normalize_term,
+    text_to_reading,
     tokenize_and_reading,
     tokenize_for_search,
 )
@@ -48,6 +54,8 @@ CASES = [
     ("\uff46\uff49\uff4c\uff45\uff0e\uff50\uff59", "file py"),
     ("🚀 ship it 🎉", "ship it"),
     ("привет, мир!", "привет мир"),
+    ("café résumé", "café résumé"),
+    ("Việt Straße đ йод", "việt straße đ йод"),
     ("★ → ✓", ""),
     ("...", ""),
     ("", ""),
@@ -200,19 +208,27 @@ def test_tokens_of_japanese_and_mixed_text_are_unchanged(text, tokens, readings,
     assert normalize_term(text) == term
 
 
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("café résumé", "cafe resume"),
-        ("cafe\u0301", "cafe"),
-        ("Việt", "viet"),
-        # Only marks on a Latin letter are folded: here they are other letters.
-        ("Straße đ", "straße đ"),
-        ("йод", "йод"),
-    ],
-)
-def test_accents_are_folded(text, expected):
-    assert tokenize_for_search(text) == expected
+#: ``(alone, its tokens, a text around it, that text's tokens)``: the same word,
+#: segmented differently by its neighbours.
+CONTEXT_DEPENDENT = [
+    # Ordinals.
+    ("3rd", "3 rd", "the 3rd floor", "the 3rd floor"),
+    ("21st", "21 st", "the 21st century", "the 2 1st century"),
+    ("101st", "101 st", "on the 101st day", "on the 10 1st day"),
+    # Abbreviations with a final period.
+    ("Inc.", "inc", "Acme Inc. filed", "acme inc. filed"),
+    # A symbol that opens the text.
+    ("^user", "^ user", "a ^user", "a user"),
+]
+
+
+@pytest.mark.parametrize(("alone", "tokens", "text", "text_tokens"), CONTEXT_DEPENDENT)
+def test_words_whose_tokens_depend_on_their_neighbours(alone, tokens, text, text_tokens):
+    """Documented, not wanted: a change here is a change of the dictionary."""
+    assert tokenize_for_search(alone) == tokens
+    assert tokenize_for_search(text) == text_tokens
+    # The neighbours decide, not the language: Japanese text around it agrees.
+    assert tokenize_for_search(f"設定 {text}") == f"設定 {text_tokens}"
 
 
 @pytest.mark.parametrize("text", ["한국어 텍스트", "สวัสดี ชาวโลก", "مرحبا بالعالم", "नमस्ते दुनिया"])
@@ -237,12 +253,107 @@ def test_a_long_run_without_whitespace_is_tokenized():
     assert tokens == ["a"] * 40_000
 
 
+def _one_call(text: str) -> tuple[str, str]:
+    """Tokens and readings of one tokenizer call over the whole text."""
+    kept = [
+        token
+        for token in tokenizer_module._get_sudachi().tokenize(text)
+        if token.part_of_speech()[0] not in tokenizer_module._STOP_POS
+    ]
+    return (
+        " ".join(tokenizer_module._lemma(token) for token in kept),
+        " ".join(token.reading_form() for token in kept),
+    )
+
+
+SENTENCE = "引越しの設定ファイルを確認しました。"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        SENTENCE,
+        "short text with 漢字 and deploy_target",
+        # Longer than one piece, still under the tokenizer's limit: not cut.
+        "認証設定" * 4_000,
+        "あ" * 16_383,
+    ],
+)
+def test_japanese_text_under_the_limit_is_one_tokenizer_call(text):
+    assert len(text.encode()) <= 49_149
+    lemmas, readings = _one_call(text)
+    assert tokenize_for_search(text) == lemmas
+    assert tokenize_and_reading(text)[:2] == (lemmas, readings)
+    assert text_to_reading(text) == readings
+
+
+@pytest.mark.parametrize("sentence", [SENTENCE, SENTENCE[:-1] + "、", SENTENCE[:-1] + "\n"])
+def test_long_japanese_text_gets_real_tokens_and_readings(sentence):
+    """Cut after 。 or 、 or at a line break, so no word is split."""
+    count = 60_000 // len(sentence.encode()) + 1
+    text = sentence * count
+    assert len(text.encode()) > 60_000
+    lemmas, readings = _one_call(sentence)
+    assert tokenize_for_search(text).split() == lemmas.split() * count
+    long_lemmas, long_readings, morphemes = tokenize_and_reading(text)
+    assert long_lemmas.split() == lemmas.split() * count
+    assert long_readings.split() == readings.split() * count
+    assert morphemes
+    assert text_to_reading(text) == long_readings
+
+
+def test_long_japanese_text_without_a_break_is_cut_hard():
+    tokens = tokenize_for_search("認証設定" * 6_000).split()
+    assert set(tokens) == {"認証", "設定"}
+    assert len(tokens) == 12_000
+
+
+def test_a_word_of_long_text_is_not_split_at_a_piece_border():
+    words = 12_000
+    assert (
+        tokenize_for_search("設定 " + "deployment " * words).split()
+        == ["設定"] + ["deployment"] * words
+    )
+
+
+def test_a_piece_that_grows_past_the_limit_is_retried_in_halves():
+    """The library normalizes first (one character here becomes two) and
+    refuses more than 65,535 bytes after it."""
+    text = "は" + "㌔ " * 11_000
+    assert len(text.encode()) <= 49_149
+    with pytest.raises(Exception, match="65535"):
+        tokenizer_module._get_sudachi().tokenize(text)
+    lemmas, readings, _ = tokenize_and_reading(text)
+    assert lemmas == tokenize_for_search(text)
+    assert lemmas.split().count("キロ") == 11_000
+    assert readings.split().count("キロ") == 11_000
+
+
+@pytest.mark.parametrize("prefix", ["", "設定 "])
+def test_only_the_half_that_fails_twice_is_lowercased(monkeypatch, prefix):
+    real = tokenizer_module._get_sudachi()
+
+    class Picky:
+        def tokenize(self, text):
+            if "Broken_word" in text:
+                raise RuntimeError("no")
+            return real.tokenize(text)
+
+    monkeypatch.setattr(tokenizer_module, "_get_sudachi", Picky)
+    tokens = tokenize_for_search(prefix + "deploy_target and more words here Broken_word").split()
+    assert tokens[-1] == "broken_word"
+    assert "deploy" in tokens and "deploy_target" not in tokens
+
+
 def test_a_tokenizer_failure_falls_back_to_lowercase(monkeypatch):
     def broken():
         raise RuntimeError("no dictionary")
 
     monkeypatch.setattr(tokenizer_module, "_get_sudachi", broken)
     assert tokenize_for_search("Deploy target") == "deploy target"
+    assert tokenize_for_search("Deploy の設定") == "deploy の設定"
+    assert tokenize_and_reading("Deploy の設定") == ("deploy の設定", "", None)
+    assert text_to_reading("Deploy の設定") == ""
 
 
 @pytest.mark.parametrize(
@@ -251,7 +362,8 @@ def test_a_tokenizer_failure_falls_back_to_lowercase(monkeypatch):
         ("deploy_target", "本番の deploy_target を変更した"),
         ("bikes", "We sell bikes."),
         ("bikes.", "自転車 (bikes) の話"),
-        ("cafe", "The café is open"),
+        ("café", "The café is open"),
+        ("café", "駅前の café で会う"),
         ("deploy_target の変更", "Set deploy_target first."),
     ],
 )
@@ -270,7 +382,6 @@ def test_synonym_terms_have_the_form_of_the_keyword_tokens():
 
 
 def test_a_synonym_term_keeps_its_accents():
-    """Folded, "résumé" would expand every query with the verb "resume"."""
     assert normalize_term("résumé") == "résumé"
     assert expand_synonyms("resume") == ["resume"]
     assert "résumé" in expand_synonyms("概要")
@@ -279,3 +390,23 @@ def test_a_synonym_term_keeps_its_accents():
 def test_escaped_characters_of_the_synonym_file_are_decoded():
     assert "b/s" in expand_synonyms("貸借対照表")
     assert not any("\\u00" in term for term in get_synonym_dict())
+
+
+def test_marginal_pieces_of_a_multi_token_synonym_are_not_added(monkeypatch):
+    """A single letter or a bare number is no evidence of the synonym."""
+    import utils.synonyms as synonyms_module
+
+    groups = {
+        "鉄道": ["jr h"],
+        "海運": ["mitsui o s k lines", "mitsui bussan"],
+        "感染症": ["coronavirus 2", "19"],
+        "略号": ["x 1"],
+    }
+    monkeypatch.setattr(synonyms_module, "get_synonym_dict", lambda: groups)
+    assert expand_query_tokens("鉄道") == "鉄道 jr"
+    assert expand_query_tokens("海運") == "海運 mitsui lines bussan"
+    # A one-token synonym is the synonym itself: it stays.
+    assert expand_query_tokens("感染症") == "感染症 coronavirus 19"
+    assert expand_query_tokens("略号") == "略号"
+    # The query's own tokens are never dropped.
+    assert expand_query_tokens("k 8 s") == "k 8 s"

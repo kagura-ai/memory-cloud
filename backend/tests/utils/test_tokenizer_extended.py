@@ -32,9 +32,9 @@ class TestTokenizerEdgeCases:
         assert result == "user @ example com"
 
     def test_unicode_non_cjk(self):
-        """Accents are folded in text without kana or kanji (#3307)."""
+        """Accents are kept, as in Japanese text."""
         result = tokenize_for_search("café résumé")
-        assert result == "cafe resume"
+        assert result == "café résumé"
 
     def test_japanese_basic(self):
         """Japanese text is tokenized with Sudachi."""

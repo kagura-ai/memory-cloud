@@ -11,15 +11,16 @@ and queries share ``_lemma``, so they always agree. A morpheme without a CJK
 character (a Latin word) keeps its dictionary form, lowercased; readings are
 unchanged.
 
-#3307: text without kana or a CJK ideograph gets the tokens the same words have
+#3307: text without kana or a CJK ideograph gets the tokens the same text has
 inside Japanese text (``deploy_target`` -> ``deploy target``, ``bikes.`` ->
-``bikes``), with two differences (``_tokenize_non_cjk``): accents are folded, and
-words of a script the dictionary does not know (Hangul, Arabic, ...) are kept.
+``bikes``), except that words of a script the dictionary does not know (Hangul,
+Arabic, ...) are kept (``_tokenize_non_cjk``). In either text a few words are
+segmented by their neighbours ("3rd" alone -> ``3 rd``, "the 3rd floor" keeps
+``3rd``); ``build_fulltext_query`` says how a query allows for them.
 """
 
 import re
-import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from utils.logger import get_logger
@@ -63,8 +64,84 @@ def _get_sudachi():
     return _sudachi_tokenizer
 
 
+#: Sudachi refuses an input over 49,149 UTF-8 bytes, and one over 65,535 bytes
+#: after its own normalization (which can lengthen a text: ㌔ -> キロ).
+_MAX_SUDACHI_BYTES = 49_149
+
+#: Characters per piece of a longer text; a character has at most 4 bytes.
+_MAX_PIECE_CHARS = 12_000
+
+
+def _cut_point(text: str, start: int, end: int) -> int:
+    """The last place up to ``end`` where a cut splits no word.
+
+    Before whitespace (a line break included) or after 。 or 、; ``end`` itself
+    when there is none after ``start``.
+    """
+    for cut in range(end, start, -1):
+        if text[cut].isspace() or text[cut - 1] in "。、":
+            return cut
+    return end
+
+
+def _sudachi_pieces(text: str) -> Iterator[str]:
+    """``text`` whole when Sudachi accepts its length, else in pieces it accepts."""
+    if len(text.encode("utf-8", "surrogatepass")) <= _MAX_SUDACHI_BYTES:
+        yield text
+        return
+    start = 0
+    while len(text) - start > _MAX_PIECE_CHARS:
+        cut = _cut_point(text, start, start + _MAX_PIECE_CHARS)
+        yield text[start:cut]
+        start = cut
+    yield text[start:]
+
+
+def _analyze(
+    text: str, error_label: str = "tokenization"
+) -> Iterator[tuple[str, list[Any] | None]]:
+    """Each piece of ``text`` with its Sudachi morphemes, ``None`` where Sudachi failed.
+
+    A piece it fails on is retried once in halves, so one bad passage (or a
+    piece that normalization makes too long) does not cost the whole piece its
+    tokens. When both halves fail as well, the piece comes back undivided.
+    """
+    for piece in _sudachi_pieces(text):
+        try:
+            yield piece, list(_get_sudachi().tokenize(piece))
+            continue
+        except Exception as e:
+            error = e
+        halves: list[tuple[str, list[Any] | None]] = []
+        if len(piece) > 1:
+            middle = _cut_point(piece, 0, len(piece) // 2)
+            for half in (piece[:middle], piece[middle:]):
+                try:
+                    halves.append((half, list(_get_sudachi().tokenize(half))))
+                except Exception as e:
+                    error = e
+                    halves.append((half, None))
+        failed = [half for half, morphemes in halves if morphemes is None]
+        if halves and not failed:
+            yield from halves
+            continue
+        logger.warning(
+            f"sudachi_{error_label}_failed",
+            text_length=len(failed[0]) if len(failed) == 1 else len(piece),
+            error=str(error),
+            exc_info=error,
+        )
+        if len(failed) == 1:
+            yield from halves
+        else:
+            yield piece, None
+
+
 def _sudachi_extract(
-    text: str, extractor, error_label: str = "tokenization", fallback: str | None = None
+    text: str,
+    extractor: Callable[[Any], str],
+    error_label: str = "tokenization",
+    fallback: str | None = None,
 ) -> str:
     """Shared Sudachi extraction: tokenize, filter stop words, extract attribute.
 
@@ -72,55 +149,21 @@ def _sudachi_extract(
         text: Input CJK text
         extractor: Function to call on each token (e.g., lambda t: t.dictionary_form())
         error_label: Label for error logging
-        fallback: Value to return on error (default: text.lower() for search, "" for reading)
+        fallback: What a piece Sudachi fails on contributes (default: the
+            lowercased piece for search, "" for reading)
 
     Returns:
         Space-separated extracted tokens
     """
-    try:
-        tokenizer = _get_sudachi()
-        tokens = tokenizer.tokenize(text)
-        result = []
-        for token in tokens:
-            if token.part_of_speech()[0] in _STOP_POS:
-                continue
-            result.append(extractor(token))
-        return " ".join(result)
-    except Exception as e:
-        logger.warning(
-            f"sudachi_{error_label}_failed", text_length=len(text), error=str(e), exc_info=True
-        )
-        return fallback if fallback is not None else text.lower()
-
-
-#: Sudachi refuses an input over 49,149 UTF-8 bytes; a character has at most 4.
-_MAX_SUDACHI_CHARS = 12_000
-
-#: An ASCII letter with its combining marks, in decomposed (NFD) text.
-_ACCENTED_LATIN = re.compile(r"([A-Za-z])[\u0300-\u036f]+")
-
-
-def _fold_accents(text: str) -> str:
-    """``text`` without the accents of its Latin letters (café -> cafe)."""
-    if text.isascii():
-        return text
-    folded = _ACCENTED_LATIN.sub(r"\1", unicodedata.normalize("NFD", text))
-    return unicodedata.normalize("NFC", folded)
-
-
-def _sudachi_pieces(text: str) -> Iterator[str]:
-    """``text`` in pieces Sudachi accepts, cut at whitespace where there is any."""
-    start = 0
-    while len(text) - start > _MAX_SUDACHI_CHARS:
-        end = start + _MAX_SUDACHI_CHARS
-        cut = end
-        while cut > start and not text[cut].isspace():
-            cut -= 1
-        if cut == start:
-            cut = end
-        yield text[start:cut]
-        start = cut
-    yield text[start:]
+    result: list[str] = []
+    for piece, morphemes in _analyze(text, error_label):
+        if morphemes is None:
+            failed = piece.lower() if fallback is None else fallback
+            if failed:
+                result.append(failed)
+            continue
+        result += [extractor(m) for m in morphemes if m.part_of_speech()[0] not in _STOP_POS]
+    return " ".join(result)
 
 
 def _is_unknown_script_word(token: Any) -> bool:
@@ -130,35 +173,23 @@ def _is_unknown_script_word(token: Any) -> bool:
     )
 
 
-def _tokenize_non_cjk(text: str, *, fold_accents: bool = True) -> str:
+def _tokenize_non_cjk(text: str) -> str:
     """The keyword tokens of text without kana or a CJK ideograph (#3307).
 
-    The tokens the same words get inside Japanese text, except that:
-
-    - accents are folded first, so "cafe" finds "café". Japanese text keeps
-      them: its stored tokens predate the folding;
-    - words of a script the dictionary does not know (Hangul, Arabic, Thai,
-      ...) are kept. Japanese text drops them as symbols; here they can be all
-      the text has.
-
-    A piece Sudachi fails on is lowercased, as Japanese text is.
+    The tokens the same text gets inside Japanese text, except that words of a
+    script the dictionary does not know (Hangul, Arabic, Thai, ...) are kept.
+    Japanese text drops them as symbols; here they can be all the text has.
     """
     tokens: list[str] = []
-    for piece in _sudachi_pieces(_fold_accents(text) if fold_accents else text):
-        try:
-            tokens += [
-                _lemma(token)
-                for token in _get_sudachi().tokenize(piece)
-                if token.part_of_speech()[0] not in _STOP_POS or _is_unknown_script_word(token)
-            ]
-        except Exception as e:
-            logger.warning(
-                "sudachi_tokenization_failed",
-                text_length=len(piece),
-                error=str(e),
-                exc_info=True,
-            )
+    for piece, morphemes in _analyze(text):
+        if morphemes is None:
             tokens.append(piece.lower())
+            continue
+        tokens += [
+            _lemma(m)
+            for m in morphemes
+            if m.part_of_speech()[0] not in _STOP_POS or _is_unknown_script_word(m)
+        ]
     return " ".join(tokens)
 
 
@@ -183,25 +214,22 @@ def tokenize_and_reading(text: str) -> tuple[str, str, Any | None]:
     if not _CJK_PATTERN.search(text):
         return _tokenize_non_cjk(text), "", None
 
-    try:
-        tokenizer = _get_sudachi()
-        tokens = tokenizer.tokenize(text)
-        lemmas = []
-        readings = []
-        for token in tokens:
+    lemmas: list[str] = []
+    readings: list[str] = []
+    tokens: list[Any] = []
+    analyzed = False
+    for piece, morphemes in _analyze(text):
+        if morphemes is None:
+            lemmas.append(piece.lower())
+            continue
+        analyzed = True
+        tokens += morphemes
+        for token in morphemes:
             if token.part_of_speech()[0] in _STOP_POS:
                 continue
             lemmas.append(_lemma(token))
             readings.append(token.reading_form())
-        return " ".join(lemmas), " ".join(readings), tokens
-    except Exception as e:
-        logger.warning(
-            "sudachi_tokenization_failed",
-            text_length=len(text),
-            error=str(e),
-            exc_info=True,
-        )
-        return text.lower(), "", None
+    return " ".join(lemmas), " ".join(readings), tokens if analyzed else None
 
 
 def text_to_reading(text: str) -> str:
@@ -253,7 +281,11 @@ def augment_reading_tokens(text: str, sudachi_tokens: Any | None = None) -> str:
     extra: list[str] = []
 
     try:
-        tokens = sudachi_tokens if sudachi_tokens is not None else _get_sudachi().tokenize(text)
+        tokens = (
+            sudachi_tokens
+            if sudachi_tokens is not None
+            else [m for _, morphemes in _analyze(text) for m in morphemes or ()]
+        )
         group: list[str] = []
         for token in tokens:
             if token.part_of_speech()[0] in _STOP_POS:
@@ -282,9 +314,9 @@ def tokenize_for_search(text: str) -> str:
     normalized dictionary-form tokens (e.g., "走った" → "走る", "引越し" →
     "引っ越し", #2986).
 
-    For any other text: the tokens the same words have inside Japanese text,
-    lowercased, with accents folded ("Set deploy_target." → "set deploy
-    target", #3307). Nothing splits the result further than at its spaces.
+    For any other text: the tokens the same text has inside Japanese text,
+    lowercased ("Set deploy_target." → "set deploy target", #3307). Nothing
+    splits the result further than at its spaces.
 
     Args:
         text: Input text to tokenize
@@ -307,14 +339,13 @@ def normalize_term(text: str) -> str:
     The lemmas of all of its morphemes, joined without a space: a one-morpheme
     term becomes the token documents and queries carry for it. Non-CJK text
     gives its keyword tokens, space-separated ("Blu-ray" -> "blu ray", #3307):
-    an expansion to it adds each of them to the query. Its accents are kept, as
-    in Japanese text: folded, a term is often another word (résumé / resume),
-    whose queries it would expand. On a Sudachi failure the lowercased text.
+    an expansion to it adds them to the query (``synonyms.expand_query_tokens``).
+    On a Sudachi failure the lowercased text.
     """
     if not text:
         return ""
     if not _CJK_PATTERN.search(text):
-        return _tokenize_non_cjk(text, fold_accents=False)
+        return _tokenize_non_cjk(text)
     try:
         return "".join(_lemma(token) for token in _get_sudachi().tokenize(text))
     except Exception as e:
@@ -322,7 +353,25 @@ def normalize_term(text: str) -> str:
         return text.lower()
 
 
-def build_fulltext_query(query: str) -> str:
+#: The words of a text before #3307: everything between two spaces.
+_SPACED_WORD = re.compile(r"\S+")
+
+
+def _surface_words(query: str, tokens: str, pattern: re.Pattern[str]) -> list[str]:
+    """The lowercased words of ``query`` that are not among ``tokens``, each once."""
+    held = set(tokens.split())
+    words = dict.fromkeys(pattern.findall(query.lower()))
+    return [word for word in words if word not in held]
+
+
+def build_fulltext_query(
+    query: str,
+    *,
+    surface_word: re.Pattern[str] = _SPACED_WORD,
+    tokenize: Callable[[str], tuple[str, str, Any | None]] = tokenize_and_reading,
+    augment: Callable[..., str] = augment_reading_tokens,
+    expand: Callable[[str], str] | None = None,
+) -> str:
     """Build the expanded BM25 query string from raw user text.
 
     Single Sudachi pass producing lemmas + readings, plus hiragana-run
@@ -331,17 +380,42 @@ def build_fulltext_query(query: str) -> str:
     LanceDB FTS path (``db.lance_store``) so both backends tokenize queries
     identically — extracted to keep the two in lockstep.
 
+    #3307: a query without kana or kanji also carries the previous form of its
+    words, the lowercased text split at spaces, where the new tokens lack it.
+    Only the query does, never a document:
+
+    - documents indexed before the keyword rebuild, and those of feed-managed
+      contexts the rebuild leaves alone, hold ``deploy_target`` as one token,
+      and still have to match a query for it;
+    - the dictionary segments some words by their neighbours: "3rd" alone is
+      ``3 rd`` but "the 3rd floor" keeps ``3rd``, "Inc." alone is ``inc`` but
+      "Acme Inc. filed" keeps ``inc.``. The surface form covers those. (An
+      ordinal of more digits inside a text is cut in a third way, "the 21st
+      century" -> ``the 2 1st century``, which a query for "21st" misses.)
+
+    They are added after the synonym expansion, which sees the new tokens only.
+
     Args:
         query: Raw natural-language query.
+        surface_word: What one word of the previous form is. A store whose
+            index splits its text further passes its own pattern.
+        tokenize: ``tokenize_and_reading``; this and the next two are
+            parameters so that a caller can pass its own module's names.
+        augment: ``augment_reading_tokens``.
+        expand: ``utils.synonyms.expand_query_tokens`` (the default).
 
     Returns:
         Space-separated expanded token string (may be empty).
     """
-    from utils.synonyms import expand_query_tokens
+    if expand is None:
+        from utils.synonyms import expand_query_tokens as expand
 
-    tokenized_query, query_reading, sudachi_tokens = tokenize_and_reading(query)
+    tokenized_query, query_reading, sudachi_tokens = tokenize(query)
     combined = f"{tokenized_query} {query_reading}" if query_reading else tokenized_query
-    augmented = augment_reading_tokens(query, sudachi_tokens=sudachi_tokens)
+    augmented = augment(query, sudachi_tokens=sudachi_tokens)
     if augmented:
         combined = f"{combined} {augmented}"
-    return expand_query_tokens(combined)
+    expanded = expand(combined)
+    if contains_cjk(query):
+        return expanded
+    return " ".join([*expanded.split(), *_surface_words(query, expanded, surface_word)])

@@ -6462,14 +6462,22 @@ second run counts every row `unchanged`.
 
 **Tokens of text without kana or kanji** (#3307). Such text used to be
 lowercased and split at spaces only (`bikes.` and `deploy_target` were tokens);
-it now gets the tokens the same words have in Japanese text (`bikes`; `deploy`,
-`target`), with accents folded. Queries use the new tokens as soon as the new
-code runs. A memory or resource document written before keeps its old tokens, so
-a keyword query can miss its identifiers and the words next to punctuation,
-until it is written again or the rebuild of step 3 below rewrites it: run that
-command after the upgrade to this version too, with either vector store. There
-is no migration for it. Tokens of Japanese and mixed text did not change; their
-vectors are rewritten only where the context's averages moved. A feed-managed
+it now gets the tokens the same text has inside Japanese text (`bikes`;
+`deploy`, `target`). Queries use the new tokens as soon as the new code runs,
+and a query without kana or kanji also carries its words in the old form, so a
+query for an identifier as it is written (`deploy_target`, `v0.217.1`,
+`user@example.com`) keeps matching memories and resource documents written
+before. Those keep their old tokens until they are written again or the rebuild
+of step 3 below rewrites them, and until then a keyword query for a part of an
+identifier (`target`), or for a word that stands next to punctuation in the
+text (`bikes` in `bikes.`), can miss them. Running that command after the
+upgrade to this version is therefore still recommended, with either vector
+store. There is no migration for it. Tokens of Japanese and mixed text did not
+change, except in a text over the tokenizer's input limit (49,149 bytes, about
+16,000 Japanese characters; only a resource document is indexed at that
+length): it used to be indexed as lowercased text and is now split into words
+in pieces, which the rebuild applies to stored documents too. Other vectors of
+such text are rewritten only where the context's averages moved. A feed-managed
 context is left by the rebuild (`managed_contexts`), and its documents get the
 new tokens when the feed writes them again.
 

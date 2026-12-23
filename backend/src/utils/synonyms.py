@@ -156,6 +156,23 @@ def expand_synonyms(token: str) -> list[str]:
     return [token]
 
 
+def _expansion_pieces(synonym: str) -> list[str]:
+    """The tokens a synonym adds to a query.
+
+    Of several ("mitsui o s k lines", "jr h", "coronavirus 2"), a single ASCII
+    character or a bare number is left out (#3307): each token matches on its
+    own, and such a piece matches text that has nothing to do with the synonym.
+    """
+    pieces = synonym.split()
+    if len(pieces) < 2:
+        return pieces
+    return [
+        piece
+        for piece in pieces
+        if not (piece.isascii() and len(piece) == 1) and not piece.isdecimal()
+    ]
+
+
 def expand_query_tokens(tokens_str: str) -> str:
     """Expand all tokens in a query with their synonyms.
 
@@ -179,19 +196,15 @@ def expand_query_tokens(tokens_str: str) -> str:
             result.append(token)
 
     # Then: fill remaining capacity with synonyms (cap prevents BM25 distortion)
-    remaining = MAX_EXPANDED_TOKENS - len(result)
-    if remaining > 0:
-        for token in tokens:
-            for synonym in expand_synonyms(token)[1:]:  # Skip token itself (already added)
-                if synonym in seen:
+    for token in tokens:
+        for synonym in expand_synonyms(token)[1:]:  # Skip token itself (already added)
+            for piece in _expansion_pieces(synonym):
+                if piece in seen:
                     continue
-                seen.add(synonym)
-                result.append(synonym)
-                remaining -= 1
-                if remaining <= 0:
+                if len(result) >= MAX_EXPANDED_TOKENS:
                     logger.debug("synonym_expansion_capped", token_count=len(result))
-                    break
-            if remaining <= 0:
-                break
+                    return " ".join(result)
+                seen.add(piece)
+                result.append(piece)
 
     return " ".join(result)

@@ -65,7 +65,11 @@ from utils.resource_field_filter import extract_resource_field_filter, extract_r
 from utils.sparse_vector import build_query_sparse_vector
 from utils.synonyms import expand_query_tokens
 from utils.tag_normalize import TAG_GROUPS_FILTER_KEY
-from utils.tokenizer import augment_reading_tokens, tokenize_and_reading
+from utils.tokenizer import (
+    augment_reading_tokens,
+    build_fulltext_query,
+    tokenize_and_reading,
+)
 from utils.user_facts_arm import USER_FACT_PAYLOAD_KEY, USER_FACTS_TYPE, arm_author_ids
 
 if TYPE_CHECKING:
@@ -1800,15 +1804,14 @@ async def search_memories_fulltext(
     )
 
     try:
-        # Build sparse query vector: single Sudachi pass for lemmas + readings
-        tokenized_query, query_reading, sudachi_tokens = tokenize_and_reading(query)
-        combined_query = f"{tokenized_query} {query_reading}" if query_reading else tokenized_query
-
-        augmented = augment_reading_tokens(query, sudachi_tokens=sudachi_tokens)
-        if augmented:
-            combined_query = f"{combined_query} {augmented}"
-
-        expanded_query = expand_query_tokens(combined_query)
+        # Build sparse query vector. The one helper both stores use; the steps
+        # are passed by this module's names, which tests replace.
+        expanded_query = build_fulltext_query(
+            query,
+            tokenize=tokenize_and_reading,
+            augment=augment_reading_tokens,
+            expand=expand_query_tokens,
+        )
         query_indices, query_values = build_query_sparse_vector(expanded_query)
 
         if not query_indices:
