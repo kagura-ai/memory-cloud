@@ -13,7 +13,7 @@ import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -26,7 +26,7 @@ from api.main import memory_cloud_exception_handler
 from api.routes import admin, admin_user_activity
 from auth.dependencies import require_admin
 from db.base import get_db
-from models.auth import UsageStats, User, Workspace
+from models.auth import Context, UsageStats, User, Workspace
 from models.memory import CONNECTOR_WRITE_SOURCE, TURN_SOURCE, Memory
 from services.memory_origin import ADMIN_RECOVERY_SOURCE
 from services.resource_indexer import INDEXER_SOURCE
@@ -55,7 +55,11 @@ class Data:
         self.maker = maker
         self.tag = secrets.token_hex(6)
         self.users: list[str] = []
-        self.workspace_id = uuid4()
+        self.workspaces: list[UUID] = []
+
+    @property
+    def workspace_id(self) -> UUID:
+        return self.workspaces[0]
 
     async def user(self, label: str, created_at: datetime = NOW - timedelta(days=200), **kw) -> str:
         user_id = f"act-{self.tag}-{label}"
@@ -73,6 +77,35 @@ class Data:
         self.users.append(user_id)
         return user_id
 
+    async def workspace(self, deleted_at: datetime | None = None) -> UUID:
+        workspace_id = uuid4()
+        async with self.maker() as s:
+            s.add(
+                Workspace(
+                    id=workspace_id,
+                    name=f"act-{workspace_id}",
+                    owner_user_id=f"o-{self.tag}",
+                    deleted_at=deleted_at,
+                )
+            )
+            await s.commit()
+        self.workspaces.append(workspace_id)
+        return workspace_id
+
+    async def context(self, user_id: str, name: str) -> UUID:
+        context_id = uuid4()
+        async with self.maker() as s:
+            s.add(
+                Context(
+                    id=context_id,
+                    workspace_id=self.workspace_id,
+                    name=f"{name}-{self.tag}",
+                    created_by=user_id,
+                )
+            )
+            await s.commit()
+        return context_id
+
     async def memory(
         self,
         user_id: str,
@@ -80,12 +113,15 @@ class Data:
         source: str = "mcp_remember",
         deleted_at: datetime | None = None,
         count: int = 1,
+        workspace_id: UUID | None = None,
+        context_id: UUID | None = None,
     ) -> None:
         async with self.maker() as s:
             s.add_all(
                 Memory(
                     user_id=user_id,
-                    workspace_id=self.workspace_id,
+                    workspace_id=workspace_id or self.workspace_id,
+                    context_id=context_id,
                     summary="activity test row",
                     content="activity test row",
                     type="note",
@@ -116,17 +152,14 @@ class Data:
 @pytest_asyncio.fixture(loop_scope="session")
 async def data(maker) -> AsyncIterator[Data]:
     rows = Data(maker)
-    async with maker() as s:
-        s.add(
-            Workspace(id=rows.workspace_id, name=f"act-{rows.tag}", owner_user_id=f"o-{rows.tag}")
-        )
-        await s.commit()
+    await rows.workspace()
     yield rows
     async with maker() as s:
-        await s.execute(delete(Memory).where(Memory.workspace_id == rows.workspace_id))
+        await s.execute(delete(Memory).where(Memory.workspace_id.in_(rows.workspaces)))
+        await s.execute(delete(Context).where(Context.workspace_id.in_(rows.workspaces)))
         await s.execute(delete(UsageStats).where(UsageStats.user_id.in_(rows.users)))
         await s.execute(delete(User).where(User.user_id.in_(rows.users)))
-        await s.execute(delete(Workspace).where(Workspace.id == rows.workspace_id))
+        await s.execute(delete(Workspace).where(Workspace.id.in_(rows.workspaces)))
         await s.commit()
 
 
@@ -242,6 +275,46 @@ async def test_a_day_total_holds_what_was_deleted_later(maker, data):
     ]  # fmt: skip
     # Added counts what is live now.
     assert days["2026-03-05"]["memories_added"] == 1
+
+
+async def test_a_merged_context_counts_its_memories_once(maker, data):
+    user = await data.user("merge")
+    contexts = [await data.context(user, f"c{n}") for n in range(3)]
+    created = NOW - timedelta(days=8)  # 2026-03-02
+    # Merged from the first into the second, then into the third, then deleted there.
+    for context_id, back in zip(contexts, (5, 3, 1), strict=True):
+        await data.memory(
+            user, created, deleted_at=NOW - timedelta(days=back), context_id=context_id
+        )
+    # Merged once and still there.
+    await data.memory(
+        user,
+        created - timedelta(hours=1),
+        deleted_at=NOW - timedelta(days=5),
+        context_id=contexts[0],
+    )
+    await data.memory(user, created - timedelta(hours=1), context_id=contexts[1])
+
+    days = await _days(maker, user)
+    assert [days[f"2026-03-{d:02}"]["memories_total"] for d in range(1, 11)] == [
+        0, 2, 2, 2, 2, 2, 2, 2, 1, 1,
+    ]  # fmt: skip
+    assert (await _item(maker, data, user))["memories_total"] == 1
+
+
+async def test_a_deleted_workspace_ends_its_memories(maker, data):
+    user = await data.user("workspace")
+    gone = await data.workspace(deleted_at=NOW - timedelta(days=2))
+    created = NOW - timedelta(days=4)  # 2026-03-06
+    await data.memory(user, created, workspace_id=gone, count=3)
+    await data.memory(user, created - timedelta(days=1))
+
+    item = await _item(maker, data, user)
+    assert (item["memories_total"], item["memories_added"]) == (1, 1)
+    assert item["last_memory_at"] == (created - timedelta(days=1)).isoformat() + "Z"
+    days = await _days(maker, user)
+    assert [days[f"2026-03-{d:02}"]["memories_total"] for d in range(5, 11)] == [1, 4, 4, 1, 1, 1]
+    assert days["2026-03-06"]["memories_added"] == 0
 
 
 async def test_usage_counts_only_the_accounts_own_requests(maker, data):

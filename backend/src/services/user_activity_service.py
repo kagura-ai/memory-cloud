@@ -14,6 +14,7 @@ What is counted:
 - a day's ``added`` numbers are the memories created that day that are live now. A
   day's ``total`` numbers are the memories created up to the end of that day and not
   deleted by then, as far as the deleted rows are still stored;
+- a memory of a deleted workspace counts as deleted with the workspace;
 - a day is *active* when the account made an MCP call, or has a live own memory or a
   live turn created that day. Web requests never make a day active;
 - usage is read from ``usage_stats``. Public search and resource events are not the
@@ -40,6 +41,7 @@ from sqlalchemy import (
     Integer,
     Subquery,
     and_,
+    exists,
     func,
     literal,
     or_,
@@ -48,8 +50,9 @@ from sqlalchemy import (
     union,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
-from models.auth import UsageStats, User
+from models.auth import UsageStats, User, Workspace
 from models.memory import CONNECTOR_WRITE_SOURCE, TURN_SOURCE, Memory
 from services.memory_origin import ADMIN_RECOVERY_SOURCE
 from services.resource_indexer import INDEXER_SOURCE
@@ -64,7 +67,11 @@ NOT_OWN_SOURCES: Final = (*INGESTED_SOURCES, TURN_SOURCE, ADMIN_RECOVERY_SOURCE)
 
 RECENT_DAYS: Final = 7
 
-_IS_LIVE = Memory.deleted_at.is_(None)
+# Deleting a workspace leaves its memories' own ``deleted_at`` empty.
+_IS_LIVE = and_(
+    Memory.deleted_at.is_(None),
+    Memory.workspace_id.not_in(select(Workspace.id).where(Workspace.deleted_at.is_not(None))),
+)
 _IS_INGESTED = Memory.source.in_(INGESTED_SOURCES)
 _IS_TURN = Memory.source == TURN_SOURCE
 _IS_OWN = Memory.source.not_in(NOT_OWN_SOURCES)
@@ -362,23 +369,55 @@ async def list_user_activity(
     return users, total
 
 
+def _held_memories(window: ActivityWindow, user_id: str) -> Subquery:
+    """Every stored memory of the user, with the time it was deleted, if it was.
+
+    A context merge copies a memory with its ``created_at`` and then deletes the
+    original. Both rows are the same memory, so the original is left out: it is a
+    deleted row with a copy (same owner, same instant, another context) that was
+    live longer.
+    """
+    copy = aliased(Memory)
+    copied = exists().where(
+        copy.user_id == Memory.user_id,
+        copy.created_at == Memory.created_at,
+        copy.context_id != Memory.context_id,
+        or_(copy.deleted_at.is_(None), copy.deleted_at > Memory.deleted_at),
+    )
+    return (
+        select(
+            Memory.created_at,
+            # LEAST ignores a NULL: the first of the two deletions, or none.
+            func.least(Memory.deleted_at, Workspace.deleted_at).label("deleted_at"),
+            _IS_INGESTED.label("ingested"),
+            _IS_TURN.label("turn"),
+        )
+        .outerjoin(Workspace, Workspace.id == Memory.workspace_id)
+        .where(
+            Memory.user_id == user_id,
+            Memory.created_at <= window.as_of,
+            or_(Memory.deleted_at.is_(None), ~copied),
+        )
+        .subquery("held")
+    )
+
+
 async def _add_running_totals(
     db: AsyncSession, window: ActivityWindow, user_id: str, daily: list[DayActivity]
 ) -> None:
     """What the user held at the end of each day: created by then, less deleted by then."""
+    held = _held_memories(window, user_id)
     change: dict[int, list[int]] = defaultdict(lambda: [0, 0, 0])
-    for column, sign in ((Memory.created_at, 1), (Memory.deleted_at, -1)):
+    for column, sign in ((held.c.created_at, 1), (held.c.deleted_at, -1)):
         bucket = window.bucket(column).label("day")
         rows = await db.execute(
             select(
                 bucket,
                 func.count().label("total"),
-                _count_if(_IS_INGESTED).label("ingested"),
-                _count_if(_IS_TURN).label("turns"),
+                _count_if(held.c.ingested).label("ingested"),
+                _count_if(held.c.turn).label("turns"),
             )
-            .where(
-                Memory.user_id == user_id, column <= window.as_of, Memory.created_at <= window.as_of
-            )
+            .where(column <= window.as_of)
             .group_by(bucket)
         )
         for row in rows:

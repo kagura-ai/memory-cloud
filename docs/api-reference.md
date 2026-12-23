@@ -2846,9 +2846,9 @@ A memory counts for the user who owns it now, in one of these groups:
 | Conversation turns | Stored turns; they are removed after their retention period | `turns_added`, `turns_total`, `memories_total` |
 | Restored | Rebuilt by an administrator's recovery | `memories_total` |
 
-- `memories_added`, `memories_ingested` and `turns_added` count what was created in the period and is live now. A list item answers them for the window; each day of `daily` answers its own.
+- `memories_added`, `memories_ingested` and `turns_added` count what was created in the period and is live now. A memory of a deleted workspace is not live. A copy made by a context merge keeps the creation time of its original. A list item answers them for the window; each day of `daily` answers its own.
 - In one user's `daily`, `memories_total`, `memories_ingested_total` and `turns_total` are what the user owned at the end of that day, as far as the deleted rows are still stored.
-- `mcp_calls` counts MCP tool calls made with the user's sign-in or API keys, a connector's key included. `web_requests` (one user only) counts the requests of the signed-in web app, its automatic refreshes included. Public search and resource events are in neither.
+- `mcp_calls` counts MCP tool calls made with the user's sign-in or API keys, a connector's key included, as the usage statistics record them. Calls of these tools are not recorded there and are not counted: `get_state`, `set_state`, `record_measurement`, `recall_series`, `feedback`, the file tools, the agent registry tools, `guide` and `describe_tools`. `web_requests` (one user only) counts the requests of the signed-in web app, its automatic refreshes included. Public search and resource events are in neither.
 - A day is `active` when it has an MCP call, an own memory or a turn. `active_days` counts those days in the window. `web_requests` never makes a day active.
 - `last_memory_at` and `last_active_at` look at all stored rows, not only the window.
 

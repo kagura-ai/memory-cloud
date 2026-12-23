@@ -68,6 +68,11 @@ _ADDED = (
 )
 _INGESTED = "Live memories created {when} by a resource or a connector."
 _TURNS = "Live stored conversation turns created {when}."
+_CALLS = (
+    "MCP tool calls {when} made with the user's sign-in or API keys, as recorded in the "
+    "usage statistics. Tools that are not recorded there are not counted: agent state, "
+    "measurements, feedback, file transfers, the agent registry and the guides."
+)
 _AT_DAY_END = "at the end of the day, as far as the deleted rows are still stored."
 
 
@@ -117,9 +122,7 @@ class AdminUserActivityItem(TZAwareBaseModel):
             "do not count."
         )
     )
-    mcp_calls: int = Field(
-        description="MCP tool calls in the window made with the user's sign-in or API keys."
-    )
+    mcp_calls: int = Field(description=_CALLS.format(when="in the window"))
     daily: list[AdminUserActivityDay] = Field(description="Every day of the window, oldest first.")
 
 
@@ -145,9 +148,7 @@ class AdminUserActivityDetailDay(AdminUserActivityDay):
         description=f"Ingested memories the user owned {_AT_DAY_END}"
     )
     turns_total: int = Field(description=f"Conversation turns the user owned {_AT_DAY_END}")
-    mcp_calls: int = Field(
-        description="MCP tool calls that day made with the user's sign-in or API keys."
-    )
+    mcp_calls: int = Field(description=_CALLS.format(when="that day"))
     web_requests: int = Field(
         description=(
             "Requests of the signed-in web app that day, its automatic refreshes included. "
