@@ -2677,6 +2677,7 @@ class MemoryService:
             dismissed=dismissed_target,
             lint_checked_tags=added_tags,
             extra_lint=offset_hints,
+            content_sent=request.content is not None,
         )
 
     async def _in_place_updated(
@@ -2689,13 +2690,16 @@ class MemoryService:
         superseded: UUID | None = None,
         lint_checked_tags: list[str] | None = None,
         extra_lint: list[WriteLintHint] | None = None,
+        content_sent: bool = False,
     ) -> UpdateMemoryResponse:
         """The committed in-place update's audit event and response.
 
         Shared by the edit path and the #2308 acceptance, so the two cannot
         drift in what they audit or return. ``lint_checked_tags`` narrows the
         tag lint to the tags a call added (None: every tag). ``extra_lint``
-        goes first: hints about what the call sent (#3218).
+        goes first: hints about what the call sent (#3218). ``content_sent``:
+        the call wrote ``content`` (a too-long summary the MCP layer cut is
+        prepended to it only then); only then is its length linted (#3306).
         """
         from services.resource_indexer import owns_resource_point
 
@@ -2733,7 +2737,9 @@ class MemoryService:
                 details=memory.details,  # #2752: event_date_mismatch
                 # A stored turn is not written for recall: no hints (#3091, #3229).
                 turn_kind="turn" if memory.source == TURN_SOURCE else "ordinary",
-                content_indexed_whole=owns_resource_point(memory),  # #3306
+                # #3306: not on a tag, pin or importance edit; and a resource
+                # point's keyword tokens come from the whole content.
+                check_content_length=content_sent and not owns_resource_point(memory),
             ),
         )
 
@@ -7881,7 +7887,7 @@ class MemoryService:
         details: Any = None,
         memory_type: str | None = None,
         turn_kind: str = "ordinary",
-        content_indexed_whole: bool = False,
+        check_content_length: bool = True,
     ) -> list[WriteLintHint]:
         """#1502: advisory recall-ability hints for a completed write.
 
@@ -7914,7 +7920,7 @@ class MemoryService:
                 details=details,
                 memory_type=memory_type,
                 turn_kind=turn_kind,
-                content_indexed_whole=content_indexed_whole,
+                check_content_length=check_content_length,
             )
         except Exception as e:  # noqa: BLE001 — advisory; never fail a committed write
             logger.warning("write_lint_unavailable", error=str(e))

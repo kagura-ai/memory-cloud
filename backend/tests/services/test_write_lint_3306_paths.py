@@ -26,6 +26,17 @@ AT_LIMIT = "検" * CONTENT_KEYWORD_INDEX_CHARS
 OVER = AT_LIMIT + "索"
 
 
+@pytest.fixture(autouse=True)
+def _no_background_work():
+    """No embedding task (it would open a database connection of its own), and an
+    empty tag vocabulary (the stub session has none to read)."""
+    with (
+        patch("services.memory_service.spawn_embedding_task"),
+        patch("services.tag_resolution.vocabulary_before_write", new=AsyncMock(return_value={})),
+    ):
+        yield
+
+
 def _count(result) -> int:
     return [hint.code for hint in result.lint or []].count(CODE)
 
@@ -70,6 +81,33 @@ class TestRemember:
         assert stored == [content]
 
 
+class TestRememberMany:
+    @pytest.mark.asyncio
+    async def test_each_item_of_an_atomic_batch_gets_its_own_hint(self, service):  # noqa: F811
+        """One transaction for all rows, one lint per row."""
+        requests = [
+            RememberRequest(summary="went hiking with the team", content=text, type="event")
+            for text in (AT_LIMIT, OVER)
+        ]
+        quota = {
+            "return_value.check_memory_quota": AsyncMock(return_value=(True, None)),
+            "return_value.reserve_memories_per_day": AsyncMock(return_value=None),
+        }
+        with (
+            patch("services.memory_service.process_pending_embedding", new=AsyncMock()),
+            patch("services.quota_service.QuotaService", **quota),
+        ):
+            results = await service.remember_many(
+                requests,
+                user_id="test_user",
+                client="test",
+                current_context_id=service._mock_context.id,
+                current_workspace_id=None,
+            )
+        assert [_count(result) for result in results] == [0, 1]
+        service.db.commit.assert_awaited_once()
+
+
 class TestUpdate:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("content", "hints"), [(AT_LIMIT, 0), (OVER, 1)], ids=["at", "over"])
@@ -78,10 +116,20 @@ class TestUpdate:
         assert _count(result) == hints
 
     @pytest.mark.asyncio
-    async def test_an_edit_that_leaves_the_content_alone_lints_the_row_as_it_is(self, service):  # noqa: F811
-        """As the summary and event-date rules do: the memory's current state."""
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"importance": 0.9},
+            {"add_tags": ["auth"]},
+            {"delivery_mode": "always"},
+            {"summary": "A new summary for a memory with long content"},
+        ],
+        ids=["importance", "tags", "pin", "summary"],
+    )
+    async def test_an_edit_that_leaves_the_content_alone_is_silent(self, service, fields):  # noqa: F811
+        """The caller of a tag edit has not seen the content, nor changed it."""
         memory = _row(OVER)
-        assert _count(await _update_in_place(service, memory, importance=0.9)) == 1
+        assert _count(await _update_in_place(service, memory, **fields)) == 0
 
     @pytest.mark.asyncio
     async def test_shortening_the_content_clears_it(self, service):  # noqa: F811
@@ -90,9 +138,9 @@ class TestUpdate:
 
     @pytest.mark.asyncio
     async def test_a_stored_turn_is_silent(self, service):  # noqa: F811
-        memory = _row(OVER)
+        memory = _row()
         memory.source = TURN_SOURCE
-        assert _count(await _update_in_place(service, memory, importance=0.9)) == 0
+        assert _count(await _update_in_place(service, memory, content=OVER)) == 0
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("owns_point", "hints"), [(True, 0), (False, 1)])
@@ -100,10 +148,10 @@ class TestUpdate:
         """A row that owns its resource point keeps that point, whose keyword
         tokens come from the whole content; the natural key alone (an API
         memory with an external id) does not say so."""
-        memory = _row(OVER)
+        memory = _row()
         memory.resource_id, memory.resource_doc_id, memory.resource_version = "faq", "d1", 3
         memory.summary_embedding_id = resource_point_id("faq", "d1", 3) if owns_point else memory.id
-        assert _count(await _update_in_place(service, memory, importance=0.9)) == hints
+        assert _count(await _update_in_place(service, memory, content=OVER)) == hints
 
 
 @pytest.mark.asyncio
@@ -117,6 +165,6 @@ async def test_the_service_passes_the_flag_through():
             summary=memory.summary,
             tags=memory.tags,
             content=OVER,
-            content_indexed_whole=True,
+            check_content_length=False,
         )
-    assert spy.await_args.kwargs["content_indexed_whole"] is True
+    assert spy.await_args.kwargs["check_content_length"] is False

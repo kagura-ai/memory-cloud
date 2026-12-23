@@ -533,7 +533,7 @@ async def lint_write(
     details: Any = None,
     memory_type: str | None = None,
     turn_kind: str = "ordinary",
-    content_indexed_whole: bool = False,
+    check_content_length: bool = True,
 ) -> list[WriteLintHint]:
     """Advisory recall-ability hints for a just-written memory.
 
@@ -563,8 +563,9 @@ async def lint_write(
             ``services.turn_store.item_turn_kind``): ``turn`` gets no hints.
             A ``conversation`` write to a context that does not store turns
             is refused, not linted (#3104).
-        content_indexed_whole: The row owns a resource point, whose keyword
-            tokens come from the whole content: no ``content_long`` (#3306).
+        check_content_length: ``False`` = no ``content_long`` (#3306): the call
+            did not write the content, or the row owns a resource point, whose
+            keyword tokens come from the whole content.
 
     Returns:
         Up to ``MAX_HINTS`` hints, or an empty list when the write looks fine —
@@ -577,7 +578,7 @@ async def lint_write(
     try:
         hints = _summary_hints(summary)
         # Ahead of the tag hints, so MAX_HINTS cannot cut them.
-        if not content_indexed_whole:
+        if check_content_length:
             hints.extend(_content_hints(content))
         hints.extend(_user_fact_type_hints(summary, memory_type, details))
         hints.extend(_event_date_hints(summary, content, details))

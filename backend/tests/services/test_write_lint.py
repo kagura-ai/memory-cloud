@@ -1605,8 +1605,8 @@ class TestContentLong:
         assert await _content_lint("x" * 3000, turn_kind="turn") == []
 
     @pytest.mark.asyncio
-    async def test_a_row_indexed_as_a_whole_gets_none(self):
-        assert await _content_lint("x" * 3000, content_indexed_whole=True) == []
+    async def test_a_write_that_is_not_judged_on_its_length_gets_none(self):
+        assert await _content_lint("x" * 3000, check_content_length=False) == []
 
     @pytest.mark.asyncio
     async def test_it_comes_before_the_tag_hints_so_the_cap_cannot_cut_it(self):
