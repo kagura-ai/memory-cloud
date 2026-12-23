@@ -57,8 +57,9 @@ def test_off_document_has_no_admin_operation(mode):
     # erasure-request reads, the audit log, the environment; #2833, #2832,
     # #2846 the deleted-contexts, failed-embeddings and
     # force-transfer-requests lists; #3114 the eligible-on-grant permission;
-    # #3165 the access-event read; #3298 the four registration allowlist routes
-    assert len(ADMIN_OPERATIONS) == 76
+    # #3165 the access-event read; #3298 the four registration allowlist routes;
+    # #3301 the two user activity reads
+    assert len(ADMIN_OPERATIONS) == 78
     assert not ADMIN_OPERATIONS & _operations(schema)
     assert "/api/v1/admin/users" not in schema["paths"]
     # Everything else stays.

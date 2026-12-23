@@ -47,6 +47,7 @@ ROUTER_DEFAULTS: dict[str, str] = {
     "admin_referrals": NOT_APPLICABLE,
     "admin_signup_gate": NOT_APPLICABLE,
     "admin_sleep": NOT_APPLICABLE,
+    "admin_user_activity": NOT_APPLICABLE,  # #3301: counts per user, no memory content
     "announcement_emails": NOT_APPLICABLE,  # #2761: the caller's own consent; public unsubscribe
     "api_keys": NOT_APPLICABLE,
     # #3166: deployment-wide audit export for operators (identifiers, no memory content)

@@ -68,6 +68,7 @@ ROUTER_DEFAULTS: dict[str, str] = {
     "admin_referrals": SYSTEM_ADMIN,
     "admin_signup_gate": SYSTEM_ADMIN,
     "admin_sleep": SYSTEM_ADMIN,
+    "admin_user_activity": SYSTEM_ADMIN,  # #3301
     "bm25_drift": SYSTEM_ADMIN,
     "neural_config": SYSTEM_ADMIN,
     "system_admins": SYSTEM_ADMIN,

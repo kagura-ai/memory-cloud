@@ -525,6 +525,27 @@
         },
         "type": "object"
       },
+      "AdminActivityWindow": {
+        "properties": {
+          "from": {
+            "format": "date",
+            "type": "string"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "to": {
+            "format": "date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from",
+          "timezone",
+          "to"
+        ],
+        "type": "object"
+      },
       "AdminEligibleOnGrantResponse": {
         "properties": {
           "changed": {
@@ -667,6 +688,164 @@
         },
         "required": [
           "plan_name"
+        ],
+        "type": "object"
+      },
+      "AdminUserActivityDay": {
+        "properties": {
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "memories_added": {
+            "type": "integer"
+          },
+          "memories_ingested": {
+            "type": "integer"
+          },
+          "turns_added": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "date",
+          "memories_added",
+          "memories_ingested",
+          "turns_added"
+        ],
+        "type": "object"
+      },
+      "AdminUserActivityDetailDay": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "date": {
+            "format": "date",
+            "type": "string"
+          },
+          "mcp_calls": {
+            "type": "integer"
+          },
+          "memories_added": {
+            "type": "integer"
+          },
+          "memories_ingested": {
+            "type": "integer"
+          },
+          "memories_ingested_total": {
+            "type": "integer"
+          },
+          "memories_total": {
+            "type": "integer"
+          },
+          "turns_added": {
+            "type": "integer"
+          },
+          "turns_total": {
+            "type": "integer"
+          },
+          "web_requests": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active",
+          "date",
+          "mcp_calls",
+          "memories_added",
+          "memories_ingested",
+          "memories_ingested_total",
+          "memories_total",
+          "turns_added",
+          "turns_total",
+          "web_requests"
+        ],
+        "type": "object"
+      },
+      "AdminUserActivityDetailResponse": {
+        "properties": {
+          "as_of": {},
+          "daily": {},
+          "user": {},
+          "window": {}
+        },
+        "required": [
+          "as_of",
+          "daily",
+          "user",
+          "window"
+        ],
+        "type": "object"
+      },
+      "AdminUserActivityItem": {
+        "properties": {
+          "active_days": {},
+          "created_at": {},
+          "daily": {},
+          "email": {},
+          "last_active_at": {},
+          "last_memory_at": {},
+          "mcp_calls": {},
+          "memories_added": {},
+          "memories_added_7d": {},
+          "memories_ingested": {},
+          "memories_ingested_total": {},
+          "memories_total": {},
+          "name": {},
+          "turns_added": {},
+          "user_id": {}
+        },
+        "required": [
+          "active_days",
+          "created_at",
+          "daily",
+          "email",
+          "last_active_at",
+          "last_memory_at",
+          "mcp_calls",
+          "memories_added",
+          "memories_added_7d",
+          "memories_ingested",
+          "memories_ingested_total",
+          "memories_total",
+          "name",
+          "turns_added",
+          "user_id"
+        ],
+        "type": "object"
+      },
+      "AdminUserActivityListResponse": {
+        "properties": {
+          "as_of": {},
+          "items": {},
+          "limit": {},
+          "offset": {},
+          "total": {},
+          "window": {}
+        },
+        "required": [
+          "as_of",
+          "items",
+          "limit",
+          "offset",
+          "total",
+          "window"
+        ],
+        "type": "object"
+      },
+      "AdminUserActivityUser": {
+        "properties": {
+          "created_at": {},
+          "email": {},
+          "name": {},
+          "user_id": {}
+        },
+        "required": [
+          "created_at",
+          "email",
+          "name",
+          "user_id"
         ],
         "type": "object"
       },
@@ -17223,6 +17402,14 @@
         ],
         "type": "object"
       },
+      "WindowDays": {
+        "enum": [
+          7,
+          30,
+          90
+        ],
+        "type": "integer"
+      },
       "WorkerActiveColorResponse": {
         "properties": {
           "active_color": {
@@ -23099,6 +23286,106 @@
         ]
       }
     },
+    "/api/v1/admin/users/activity": {
+      "get": {
+        "operationId": "list_activity_api_v1_admin_users_activity_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/WindowDays",
+              "default": 30
+            }
+          },
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "default": "UTC",
+              "maxLength": 50,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "default": "last_memory_at",
+              "enum": [
+                "last_memory_at",
+                "memories_added",
+                "memories_total",
+                "active_days",
+                "created_at"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "order",
+            "required": false,
+            "schema": {
+              "default": "desc",
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 9223372036854775807,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserActivityListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "admin"
+        ]
+      }
+    },
     "/api/v1/admin/users/{user_id}": {
       "delete": {
         "operationId": "delete_user_api_v1_admin_users__user_id__delete",
@@ -23169,6 +23456,66 @@
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "admin"
+        ]
+      }
+    },
+    "/api/v1/admin/users/{user_id}/activity": {
+      "get": {
+        "operationId": "read_activity_api_v1_admin_users__user_id__activity_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[^\\x00]*$",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 30,
+              "maximum": 90,
+              "minimum": 7,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "timezone",
+            "required": false,
+            "schema": {
+              "default": "UTC",
+              "maxLength": 50,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminUserActivityDetailResponse"
+                }
               }
             }
           },
