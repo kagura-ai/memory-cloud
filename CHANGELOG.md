@@ -4,6 +4,17 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.217.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.217.0) — 2026-12-23
+
+An administrator can read what each user added and used, per day.
+
+### Added
+- **Activity per user and per day** ([#3301](https://github.com/kagura-ai/memory-cloud/issues/3301)). `GET /api/v1/admin/users/activity` lists users with their memories, conversation turns, MCP calls and active days in the last 7, 30 or 90 days, sorted by any of five fields. `GET /api/v1/admin/users/{user_id}/activity` answers one user's days with the totals at the end of each. Ingested memories, conversation turns and memories restored by an administrator are kept apart from the user's own. Days follow the `timezone` parameter. There is no page in the web UI. [User activity](docs/api-reference.md#user-activity) defines every number.
+
+### Notes
+- No migration and no new environment variables.
+- Memories a connector stored before v0.214.0 count as the user's own: the mark that tells them apart is written since that release.
+
 ## [v0.216.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.216.0) — 2026-12-22
 
 An operator can add OAuth clients to the registration allowlist without a release.
