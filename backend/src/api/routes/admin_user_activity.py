@@ -69,8 +69,8 @@ _ADDED = (
 _INGESTED = "Live memories created {when} by a resource or a connector."
 _TURNS = "Live stored conversation turns created {when}."
 _CALLS = (
-    "MCP tool calls {when} made with the user's sign-in or API keys, as recorded in the "
-    "usage statistics. Tools that are not recorded there are not counted: agent state, "
+    "MCP tool calls {when} made with the user's sign-in or API keys, a connector's key "
+    "included, as recorded in the usage statistics. Tools that are not recorded there are not counted: agent state, "
     "measurements, feedback, file transfers, the agent registry and the guides."
 )
 _AT_DAY_END = "at the end of the day, as far as the deleted rows are still stored."
@@ -112,13 +112,13 @@ class AdminUserActivityItem(TZAwareBaseModel):
     )
     active_days: int = Field(
         description=(
-            "Days of the window with an MCP call, a memory counted in `memories_added` or a "
+            "Days of the window with an MCP call (a connector's included), a memory counted in `memories_added` or a "
             "turn counted in `turns_added`."
         )
     )
     last_active_at: datetime | None = Field(
         description=(
-            "The newest MCP call, own memory or conversation turn, at any time. Web requests "
+            "The newest MCP call (a connector's included), own memory or conversation turn, at any time. Web requests "
             "do not count."
         )
     )
@@ -157,7 +157,7 @@ class AdminUserActivityDetailDay(AdminUserActivityDay):
     )
     active: bool = Field(
         description=(
-            "Whether the day has an MCP call, a memory counted in `memories_added` or a turn "
+            "Whether the day has an MCP call (a connector's included), a memory counted in `memories_added` or a turn "
             "counted in `turns_added`."
         )
     )

@@ -2850,7 +2850,7 @@ A memory counts for the user who owns it now, in one of these groups:
 - In one user's `daily`, `memories_total`, `memories_ingested_total` and `turns_total` are what the user owned at the end of that day, as far as the deleted rows are still stored.
 - A copy made by a context merge counts from the creation time of its original, in every number. When the original was deleted, the two count as one memory; while both are live, as two, on the days before the merge too.
 - `mcp_calls` counts MCP tool calls made with the user's sign-in or API keys, a connector's key included, as the usage statistics record them. Calls of these tools are not recorded there and are not counted: `get_state`, `set_state`, `record_measurement`, `recall_series`, `feedback`, the file tools, the agent registry tools, `guide` and `describe_tools`. `web_requests` (one user only) counts the requests of the signed-in web app, its automatic refreshes included. Public search and resource events are in neither.
-- A day is `active` when it has an MCP call, an own memory or a turn. `active_days` counts those days in the window. `web_requests` never makes a day active.
+- A day is `active` when it has an MCP call (one with a connector's key included), an own memory or a turn. `active_days` counts those days in the window. `web_requests` never makes a day active.
 - `last_memory_at` and `last_active_at` look at all stored rows, not only the window.
 
 ### Workspace plans
