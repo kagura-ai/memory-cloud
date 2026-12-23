@@ -84,6 +84,7 @@ PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "admin_referrals": NONE,
     "admin_signup_gate": NONE,
     "admin_sleep": NONE,
+    "admin_user_activity": NONE,  # #3301
     "agent_state": NONE,
     "agents": NONE,
     "analyses": NONE,

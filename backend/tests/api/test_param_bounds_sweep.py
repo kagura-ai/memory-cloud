@@ -92,6 +92,10 @@ REFUSED = [
         {"name": "{value}\u0000"},
     ),
     ("GET", f"{ADMIN}/oauth-registration-clients?offset={PAST_BIGINT}&_={{value}}", None),
+    # admin_user_activity.py
+    ("GET", f"{ADMIN}/users/activity?offset={PAST_BIGINT}&_={{value}}", None),
+    ("GET", f"{ADMIN}/users/activity?timezone={{value}}{NUL}", None),
+    ("GET", f"{ADMIN}/users/{{value}}{NUL}/activity", None),
     # bm25_drift.py
     ("GET", f"{ADMIN}/bm25-drift?offset={PAST_BIGINT}&_={{value}}", None),
     ("GET", f"{ADMIN}/bm25-drift?offset=-1&_={{value}}", None),

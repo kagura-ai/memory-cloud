@@ -2818,6 +2818,40 @@ For `beta_invite`:
 
 For every other value the three fields are null. The invite's label (the inviter's private note) is never part of a response, a log line or an audit row. Neither filter value is written to the application's structured log lines or audit rows; the request line itself (the API's uvicorn access log and a reverse proxy's access log) records the query string, as for any admin URL that names a user.
 
+### User activity
+
+What each user added and used, per day (Issue #3301). Both routes read only, answer numbers and times, never a memory's text, and follow `SYSTEM_ADMIN_MODE` like every system-admin route (`404` in `off`).
+
+| Endpoint | Purpose |
+|----------|---------|
+| `GET /api/v1/admin/users/activity` | One page of users: `{"items", "total", "limit", "offset", "window": {"from", "to", "timezone"}, "as_of"}`. |
+| `GET /api/v1/admin/users/{user_id}/activity` | One user's days: `{"user": {"user_id", "email", "name", "created_at"}, "window", "as_of", "daily"}`. An unknown id is `404 RES-001`. |
+
+| Parameter | Route | Meaning |
+|-----------|-------|---------|
+| `days` | both | Calendar days, today included (default 30). The list takes 7, 30 or 90; one user takes any number from 7 to 90. |
+| `timezone` | both | The IANA time zone whose days are counted (default `UTC`). The last day runs up to `as_of`. |
+| `sort` | list | `last_memory_at` (default), `memories_added`, `memories_total`, `active_days` or `created_at`. A user without a time comes last in both orders; equal values are ordered by `user_id`. |
+| `order` | list | `desc` (default) or `asc`. |
+| `limit`, `offset` | list | `limit` 1-200 (default 50), `offset` 0 to 2^63-1. |
+
+Any other value is a `422`.
+
+A memory counts for the user who owns it now, in one of these groups:
+
+| Group | Memories | Counted in |
+|-------|----------|------------|
+| Own | Every memory not named below | `memories_added`, `memories_added_7d`, `last_memory_at`, `memories_total` |
+| Ingested | Created by a resource or a connector | `memories_ingested`, `memories_ingested_total`, `memories_total` |
+| Conversation turns | Stored turns; they are removed after their retention period | `turns_added`, `turns_total`, `memories_total` |
+| Restored | Rebuilt by an administrator's recovery | `memories_total` |
+
+- `memories_added`, `memories_ingested` and `turns_added` count what was created in the period and is live now. A list item answers them for the window; each day of `daily` answers its own.
+- In one user's `daily`, `memories_total`, `memories_ingested_total` and `turns_total` are what the user owned at the end of that day, as far as the deleted rows are still stored.
+- `mcp_calls` counts MCP tool calls made with the user's sign-in or API keys, a connector's key included. `web_requests` (one user only) counts the requests of the signed-in web app, its automatic refreshes included. Public search and resource events are in neither.
+- A day is `active` when it has an MCP call, an own memory or a turn. `active_days` counts those days in the window. `web_requests` never makes a day active.
+- `last_memory_at` and `last_active_at` look at all stored rows, not only the window.
+
 ### Workspace plans
 
 The plan and add-on reads under `/api/v1/admin/plans`. They answer a session admin in `session` and a service operator in `service`, and `404` in `off`, like every system-admin route.

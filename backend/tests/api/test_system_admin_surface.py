@@ -36,7 +36,7 @@ from config.settings import get_settings
 from db.base import get_db
 from utils.exceptions import MemoryCloudException
 
-# Every (method, path) behind require_admin today (76). A new admin route must
+# Every (method, path) behind require_admin today (78). A new admin route must
 # be added here on purpose: it then follows SYSTEM_ADMIN_MODE automatically.
 ADMIN_SURFACE = frozenset(
     {
@@ -77,7 +77,9 @@ ADMIN_SURFACE = frozenset(
         ("GET", "/api/v1/admin/sleep-reports/{report_id}/actions"),
         ("GET", "/api/v1/admin/system-admins"),
         ("GET", "/api/v1/admin/users"),
+        ("GET", "/api/v1/admin/users/activity"),
         ("GET", "/api/v1/admin/users/{user_id}"),
+        ("GET", "/api/v1/admin/users/{user_id}/activity"),
         ("GET", "/api/v1/admin/users/{user_id}/stats"),
         ("GET", "/api/v1/admin/worker-apps"),
         ("GET", "/api/v1/oauth/providers"),
