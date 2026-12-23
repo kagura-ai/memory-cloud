@@ -17,8 +17,8 @@ class TestTokenizerEdgeCases:
         """English text returned lowercase."""
         assert tokenize_for_search("Hello World") == "hello world"
 
-    def test_pure_ascii_passthrough(self):
-        """ASCII-only text passes through with lowercasing."""
+    def test_pure_ascii_words(self):
+        """ASCII words are lowercased."""
         result = tokenize_for_search("Python FastAPI PostgreSQL")
         assert result == "python fastapi postgresql"
 
@@ -27,14 +27,14 @@ class TestTokenizerEdgeCases:
         assert tokenize_for_search("12345") == "12345"
 
     def test_special_characters(self):
-        """Special characters pass through (no CJK)."""
+        """An identifier is split as inside Japanese text (#3307)."""
         result = tokenize_for_search("user@example.com")
-        assert result == "user@example.com"
+        assert result == "user @ example com"
 
     def test_unicode_non_cjk(self):
-        """Non-CJK unicode (e.g. emoji, accented chars) passes through."""
+        """Accents are folded in text without kana or kanji (#3307)."""
         result = tokenize_for_search("café résumé")
-        assert result == "café résumé"
+        assert result == "cafe resume"
 
     def test_japanese_basic(self):
         """Japanese text is tokenized with Sudachi."""
@@ -72,9 +72,8 @@ class TestTokenizerEdgeCases:
         assert len(result) > 0
 
     def test_whitespace_only(self):
-        """Whitespace-only returns empty (no CJK detected)."""
-        result = tokenize_for_search("   ")
-        assert result == "   "  # Lowercased whitespace = same
+        """Whitespace-only text has no token."""
+        assert tokenize_for_search("   ") == ""
 
     def test_single_character_japanese(self):
         """Single Japanese character works."""
@@ -82,7 +81,6 @@ class TestTokenizerEdgeCases:
         assert len(result) > 0
 
     def test_programming_terms_english(self):
-        """Programming terms in English pass through."""
+        """Code is split into its words (#3307)."""
         result = tokenize_for_search("async def get_user(user_id: str)")
-        assert "async" in result
-        assert "def" in result
+        assert result == "async def get user user id str"

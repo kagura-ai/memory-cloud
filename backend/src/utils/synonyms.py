@@ -13,7 +13,9 @@ entries as a deletion record).
 #2986: the keyword tokens are Sudachi normalized forms, so each surface is
 normalized once at load (``utils.tokenizer.normalize_term``) and the dictionary
 is keyed by, and expands to, normalized forms: spelling variants in one group
-collapse to one entry, and a token never expands to a variant of itself.
+collapse to one entry, and a token never expands to a variant of itself. A
+Latin-script surface becomes its keyword tokens (#3307): one of several tokens
+("blu ray") is an expansion of its group, never a trigger.
 
 Source: ``src/main/text/synonyms.txt`` of SudachiDict release v20261015
 (tag ``v20261015``, commit 830bf9e1313f6f75235ba87ee041e144dbcad8c1, #2985), the
@@ -27,6 +29,7 @@ license of the Sudachi dictionary itself.
 from __future__ import annotations
 
 import csv
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -44,6 +47,9 @@ MAX_EXPANDED_TOKENS = 50
 _EXPAND_ALWAYS = "0"
 _EXPAND_TARGET_ONLY = "1"
 _EXPAND_NEVER = "2"
+
+# The file writes a comma, slash or quote inside a surface as an escape (\u002C)
+_ESCAPE = re.compile(r"\\u([0-9A-Fa-f]{4})")
 
 # Default path: backend/src/data/sudachi_synonyms.txt (relative to this module)
 _DEFAULT_PATH = Path(__file__).parent.parent / "data" / "sudachi_synonyms.txt"
@@ -80,7 +86,7 @@ def _load_synonyms(path: str | Path | None = None) -> dict[str, list[str]]:
             if not row or len(row) < 9:
                 continue
             group_id = row[0].strip()
-            surface = row[8].strip()
+            surface = _ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), row[8]).strip()
             flag = row[2].strip() or _EXPAND_ALWAYS
             if not group_id or not surface or flag == _EXPAND_NEVER:
                 continue

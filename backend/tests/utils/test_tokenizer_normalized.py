@@ -2,8 +2,8 @@
 
 Documents (``tokenize_and_reading`` / ``tokenize_for_search``, the point
 builders) and queries (``build_fulltext_query``) share the lemma function.
-Readings and non-CJK text are unchanged; a Latin-script word inside Japanese
-text keeps its dictionary form, as the same word in an English query has it.
+Readings are unchanged; a Latin-script word keeps its dictionary form in any
+text.
 """
 
 from __future__ import annotations
@@ -52,14 +52,14 @@ def test_readings_are_unchanged():
     assert tokenize_and_reading("サーバ")[1] == "サーバ"
 
 
-def test_non_cjk_text_is_unchanged():
+def test_latin_words_are_only_lowercased():
     assert tokenize_for_search("Server Migration") == "server migration"
     assert tokenize_and_reading("Server")[0] == "server"
 
 
 def test_a_latin_word_inside_japanese_text_keeps_its_dictionary_form():
     """Otherwise "Server" in a Japanese memory would index as サーバー and the
-    English query "server" (not tokenized by Sudachi) would miss it."""
+    English query "server" (dictionary form) would miss it."""
     assert tokenize_for_search("Server の設定").split()[0] == "server"
 
 

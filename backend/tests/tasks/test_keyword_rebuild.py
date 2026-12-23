@@ -22,7 +22,7 @@ from services.resource_indexer import resource_point_id
 from services.sync_managed_guard import TargetFence
 from tasks import keyword_rebuild as task
 from utils.exceptions import QdrantError, SyncLockBusyError
-from utils.sparse_vector import MemoryFieldStats, build_resource_sparse_vector
+from utils.sparse_vector import MemoryFieldStats, build_resource_sparse_vector, hash_token
 from utils.tokenizer import tokenize_for_search
 
 STATS = MemoryFieldStats(summary=6.0, context_summary=20.0, content=90.0, summary_reading=8.0)
@@ -271,6 +271,33 @@ async def test_resource_rows_use_their_own_average():
     assert store.vector(resource.point_id) == pytest.approx(dict(zip(indices, values, strict=True)))
     assert result.tokens_rewritten == 0
     assert "summary_tokens" not in store.points[str(resource.point_id)]["payload"]
+
+
+@pytest.mark.asyncio
+async def test_points_with_lowercased_only_tokens_are_rebuilt():
+    """#3307: a memory and a resource document of plain English, written before it."""
+    context_id = uuid4()
+    memory = _row(
+        context_id, summary="Set deploy_target.", context_summary=None, content="See file.py."
+    )
+    resource = _resource_row(context_id)
+    text = "Run deploy_target, then stop."
+    store = _Store()
+    payload = {**build_memory_point(memory, None)[0], "context_id": str(context_id)}
+    payload |= {"summary_tokens": "set deploy_target.", "content_tokens": "see file.py."}
+    store.add(memory.point_id, payload, [1], [5.0])
+    store.add(resource.point_id, {"content": text, "context_id": str(context_id)}, [1], [5.0])
+
+    pages = [([memory.id, resource.id], [memory, resource])]
+    result = await _run(store, context_id, pages)
+
+    stored = store.points[str(memory.point_id)]["payload"]
+    assert stored["summary_tokens"] == "set deploy target"
+    assert stored["content_tokens"] == "see file py"
+    assert (result.tokens_rewritten, result.vectors_written) == (1, 2)
+    wanted = {hash_token("deploy"), hash_token("target")}
+    assert wanted <= store.vector(memory.point_id).keys()
+    assert wanted <= store.vector(resource.point_id).keys()
 
 
 @pytest.mark.asyncio
