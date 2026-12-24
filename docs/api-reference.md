@@ -2463,6 +2463,59 @@ The link is valid for 7 days and works once. Only a hash of the token is stored,
 
 ---
 
+## Referral APIs
+
+The referral program: a user shares a code, a new user redeems it, and both get a higher memory limit. Off by default — both routes answer a plain `404` (before authentication) unless the deployment sets `ENABLE_REFERRALS=true`; `GET /api/v1/system/info` → `features.referrals` reports availability. Session cookie only (no API keys). See [Referral program](deployment.md#referral-program) for the link form, the screens and the settings, and [Referral ledger](#referral-ledger) for the admin routes.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/v1/referrals/me` | The caller's code and standing. The first call creates the code |
+| `POST /api/v1/referrals/redeem` | Redeem somebody's code: body `{"code": "<code>"}`, 1–24 characters (`201`) |
+
+`GET /api/v1/referrals/me`:
+
+```json
+{
+  "code": "q3Zx-8VbN_t0LrKe",
+  "max_grants": 3,
+  "used_grants": 1,
+  "remaining_grants": 2,
+  "referee_reward_memories": 500,
+  "referrer_reward_memories": 500,
+  "earned_memories": 500,
+  "can_redeem": false,
+  "redeem_window_ends_at": "2026-09-04T12:00:00Z"
+}
+```
+
+- `referee_reward_memories` is added to the invited user's memory limit, `referrer_reward_memories` to the caller's for each referral. Either may be `0`.
+- `can_redeem` and `redeem_window_ends_at` ([#3310](https://github.com/kagura-ai/memory-cloud/issues/3310)) are about the caller as an invited user. The window is `REFERRAL_REDEEM_WINDOW_HOURS` from the caller's sign-up (`null`: no end). `can_redeem` is `true` while it is open and no grant names the caller as the invited user. A revoked grant counts: a user is referred at most once.
+
+`POST /api/v1/referrals/redeem` → `201`:
+
+```json
+{
+  "id": "8f0e7c52-0b51-4b0e-9a55-6d1f5f0f2c10",
+  "granted_at": "2026-09-01T12:00:00Z",
+  "referrer_bonus_memories": 500,
+  "referred_bonus_memories": 500,
+  "revoked_at": null
+}
+```
+
+| Status | `error` | When |
+|---|---|---|
+| `400` | `REFERRAL-001` | Unknown code, or its owner has no referral left. The two are not told apart on purpose |
+| `400` | `REFERRAL-002` | The caller's own code |
+| `400` | `REFERRAL-003` | The caller already redeemed a code (also after that grant was revoked) |
+| `400` | `REFERRAL-004` | The redeem window is over (`details.window_hours`) |
+| `409` | `RES-002` | A workspace to credit was busy. Nothing was paid; the call may be sent again |
+| `404` | `HTTP-404` | Program disabled (both routes) |
+
+The bonus is part of the workspace's effective memory limit. `GET /api/v1/workspace/usage/current` names it in the `memories` entry of `quota_usage` as `referral_bonus` (already in `limit` and in `bonus`), and `GET /api/v1/workspaces/{workspace_id}/plan` as `quotas.referral_memory_bonus` (already in `quotas.memory_limit`).
+
+---
+
 ## System APIs
 
 ### GET /health
@@ -2497,6 +2550,7 @@ System information. Public (no authentication): the version plus non-sensitive d
   "chatgpt_app_url": null,
   "claude_directory_url": null,
   "connect_help_url": null,
+  "referral_help_url": null,
   "kagura_public_return_url": null,
   "search_defaults": {
     "use_rerank": false,
@@ -2537,7 +2591,7 @@ System information. Public (no authentication): the version plus non-sensitive d
 
 `features.public_mcp_domains` is `MCP_PUBLIC_DOMAINS_ENABLED`: when true, owners may bind verified custom domains to their public MCP endpoints ([#2809](https://github.com/kagura-ai/memory-cloud/issues/2809), [Custom domains of a public MCP endpoint](#custom-domains-of-a-public-mcp-endpoint)). It says nothing about the deployment's hosts.
 
-`search_defaults` are the reranker values and the content chunk flag (`DEFAULT_CONTENT_CHUNKS_ENABLED`) new contexts are created with (provider and model names only). Each `features` flag mirrors a deployment setting (`ENABLE_*`, `MANAGED_LLM_PROVIDER`); the values above are illustrative, not the defaults of every deployment. `terms_version` is the deployment's `TERMS_VERSION`, or `null` when it is empty (server-side terms acceptance off) — see [Terms-of-service acceptance](#terms-of-service-acceptance). `announcement_consent_version` is the version of the announcement-email consent wording while `ANNOUNCEMENT_EMAILS_ENABLED` is on, `null` otherwise — see [Announcement-email consent](#announcement-email-consent). `chatgpt_app_url` is the deployment's `CHATGPT_APP_URL` (the public URL of its app in ChatGPT's app directory), or `null` when it is empty — see [Client directory links](deployment.md#chatgpt-app-link-issue-2760). `claude_directory_url` is the deployment's `CLAUDE_DIRECTORY_URL` (the public URL of its connector in Claude's connector directory) and `connect_help_url` its `CONNECT_HELP_URL` (its own page on connecting AI clients), each `null` when empty — same section. `kagura_public_return_url` is the deployment's `KAGURA_PUBLIC_RETURN_URL` (the https address the plan page links back to after a visit from the application), or `null` when it is empty — see [Link back to the application on the plan page](deployment.md#link-back-to-the-application-on-the-plan-page-issue-2950). `features.system_admin` is `true` only when this process serves the system-admin surface to signed-in admins (`SYSTEM_ADMIN_MODE=session`, the default); the web UI hides the admin menu and `/admin/*` otherwise (#2767, [Admin APIs](#admin-apis)).
+`search_defaults` are the reranker values and the content chunk flag (`DEFAULT_CONTENT_CHUNKS_ENABLED`) new contexts are created with (provider and model names only). Each `features` flag mirrors a deployment setting (`ENABLE_*`, `MANAGED_LLM_PROVIDER`); the values above are illustrative, not the defaults of every deployment. `terms_version` is the deployment's `TERMS_VERSION`, or `null` when it is empty (server-side terms acceptance off) — see [Terms-of-service acceptance](#terms-of-service-acceptance). `announcement_consent_version` is the version of the announcement-email consent wording while `ANNOUNCEMENT_EMAILS_ENABLED` is on, `null` otherwise — see [Announcement-email consent](#announcement-email-consent). `chatgpt_app_url` is the deployment's `CHATGPT_APP_URL` (the public URL of its app in ChatGPT's app directory), or `null` when it is empty — see [Client directory links](deployment.md#chatgpt-app-link-issue-2760). `claude_directory_url` is the deployment's `CLAUDE_DIRECTORY_URL` (the public URL of its connector in Claude's connector directory) and `connect_help_url` its `CONNECT_HELP_URL` (its own page on connecting AI clients), each `null` when empty — same section. `referral_help_url` is the deployment's `REFERRAL_HELP_URL` (its own page about its referral program), or `null` when it is empty — see [Referral program](deployment.md#referral-program). `kagura_public_return_url` is the deployment's `KAGURA_PUBLIC_RETURN_URL` (the https address the plan page links back to after a visit from the application), or `null` when it is empty — see [Link back to the application on the plan page](deployment.md#link-back-to-the-application-on-the-plan-page-issue-2950). `features.system_admin` is `true` only when this process serves the system-admin surface to signed-in admins (`SYSTEM_ADMIN_MODE=session`, the default); the web UI hides the admin menu and `/admin/*` otherwise (#2767, [Admin APIs](#admin-apis)).
 
 ---
 
