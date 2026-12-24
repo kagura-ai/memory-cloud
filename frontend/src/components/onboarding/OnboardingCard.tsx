@@ -38,12 +38,16 @@
  *  - #3264: while the guide is open or still deciding whether to open, it
  *    holds the one-time announcement-email question closed, so the two modal
  *    dialogs never stack; the question opens after the guide closes.
+ *  - #3326: the context step asks what the context is for (lib/contextUses).
+ *    The choice, the name a pending create sent and settings not applied yet
+ *    are in the stored progress: a reload finds the created context by its
+ *    name and applies what is missing. Skipping creates the context as before.
  */
 
 import Link from "next/link";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useAuth } from "@/contexts/AuthContext";
-import { advancePractice, claimPractice, endPracticeProgress, leaveConnectProgress, onboardingScope, practiceContextName, readIntro, readProgress, updateProgress, writeIntro, type IntroStage } from "./progress";
+import { advancePractice, claimPractice, endPracticeProgress, leaveConnectProgress, onboardingScope, practiceContextName, readIntro, readProgress, saveChoice, settingsApplied, updateProgress, writeIntro, type IntroStage, type PracticeProgress } from "./progress";
 import { ChatStep, MCP_CONNECTION_HREF, PreferencesStep } from "./IntroSteps";
 import { KaguraLogo } from "@/components/icons/KaguraLogo";
 import { useHoldAnnouncementPrompt } from "@/components/account/announcementPromptHold";
@@ -63,6 +67,11 @@ import { getContexts, createContext } from "@/lib/api/contexts";
 import { rememberMemory, recallMemories } from "@/lib/api/memory";
 import { checkOpenAIKeyStatus } from "@/lib/api/workspaces";
 import { useSystemFeatures } from "@/hooks/useSystemFeatures";
+import { useFeatureGate } from "@/hooks/useFeatureGate";
+import { useErrorGate } from "@/hooks/useErrorGate";
+import { applyContextSetup, CONTEXT_USE_PRESETS, type ContextUse } from "@/lib/contextUses";
+import { ContextUseChoice, contextUseAllowed, useContextUseText } from "@/components/contexts/ContextUseChoice";
+import { FeatureGateNotice } from "@/components/common/FeatureGateNotice";
 import type { Context } from "@/lib/types/context";
 import type { RecallResultItem } from "@/lib/types/memory";
 
@@ -97,6 +106,8 @@ export function OnboardingCard({ replay = false, onClose, onCreated }: PracticeO
 
 function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOptions & { scope: string; userId: string }) {
   const t = useTranslations("onboarding");
+  const tContexts = useTranslations("contexts");
+  const useText = useContextUseText();
   const router = useRouter();
   const {
     currentWorkspace,
@@ -129,6 +140,19 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
   // #3247: the context this dialog just created; its connection screen comes
   // next even when the chat screen was already seen (intro "done").
   const [connectContextId, setConnectContextId] = useState<string | null>(null);
+  // #3326: what the first context is for. A reload starts from the stored choice.
+  const [use, setUse] = useState<ContextUse | null>(() => readProgress(scope).use ?? null);
+  const [aboutYou, setAboutYou] = useState(() => !readProgress(scope).aboutYouOff);
+  const [notApplied, setNotApplied] = useState(false);
+  const [createRefusal, setCreateRefusal] = useState<unknown>(null);
+  const createGate = useErrorGate(createRefusal, "contexts");
+  const shared = useFeatureGate("shared_contexts");
+  const invite = useFeatureGate("team_invitations");
+  const choose = (next: ContextUse | null, nextAboutYou: boolean) => {
+    setUse(next);
+    setAboutYou(nextAboutYou);
+    void saveChoice(scope, next ?? undefined, !nextAboutYou);
+  };
   // Next and "do this later" leave the screen for good. The stored stage
   // decides, not `intro`, which a replay forces to "done": a stored "chat" is
   // this screen and is done now, while a stored "prefs" stays (a replay never
@@ -152,7 +176,10 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
   const [busy, setBusy] = useState(false);
   // A pending create or save keeps the guide open (a second write must not
   // start from a closed and replayed guide); a read-only Recall does not.
-  const [writePending, setWritePending] = useState(false);
+  // #3326: settings applied after a reload can overlap a save, so they count apart.
+  const [writeRunning, setWritePending] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const writePending = writeRunning || applying;
   const [actionError, setActionError] = useState<string | null>(null);
   const writing = useRef(false);
 
@@ -169,6 +196,20 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
     onCloseRef.current = onClose;
   });
 
+  // #3326: a failure keeps the context; the stored mark makes a reload try again.
+  const applyUse = useCallback(async (id: string, on: boolean, repeat: boolean) => {
+    setApplying(true);
+    try {
+      await applyContextSetup(id, { aboutYou: on }, { onlyIfUntouched: repeat });
+      await settingsApplied(scope, id);
+      setNotApplied(false);
+    } catch {
+      setNotApplied(true);
+    } finally {
+      setApplying(false);
+    }
+  }, [scope]);
+
   useEffect(() => {
     let alive = true;
     // Wait for the workspace to hydrate — current_user_role is null mid-load.
@@ -177,7 +218,7 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
     if (workspaceLoading || !currentWorkspace || !currentWorkspaceId) return;
     if (systemFeatures === null) return;
 
-    const saved = readProgress(scope);
+    let saved = readProgress(scope);
     if (saved.step === "ended" || (saved.dismissed && !replay)) {
       setReady(true);
       return;
@@ -189,7 +230,13 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
         if (!alive) return;
         setLoadFailed(false);
         // The server lists only this user's accessible contexts in the selected workspace.
-        const sample = contexts.find(ctx => ctx.id === saved.contextId && ctx.is_private && !ctx.is_public && ctx.workspace_id === currentWorkspaceId && ctx.created_by === userId);
+        const own = (ctx: Context) => ctx.is_private === (saved.use !== "team") && !ctx.is_public && ctx.workspace_id === currentWorkspaceId && ctx.created_by === userId;
+        // #3326: a reload during the create. The name is unique to it, so a
+        // match is the context that was created: go on with it.
+        const made = saved.step === "creating" && saved.name ? contexts.find(ctx => ctx.name === saved.name && own(ctx)) : undefined;
+        if (made && await advancePractice(scope, { step: "creating" }, { step: "memory", contextId: made.id, connect: true })) saved = readProgress(scope);
+        if (!alive) return;
+        const sample = contexts.find(ctx => ctx.id === saved.contextId && own(ctx));
         if (saved.step === "creating" || saved.step === "saving" || (saved.contextId && !sample)) {
           setStep("recovery");
           setVisible(true);
@@ -205,6 +252,7 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
           // #3247: a reload before the connection screen was left shows it again.
           if (saved.connect) setConnectContextId(sample.id);
           setStep(saved.step === "recall" ? "recall" : "memory");
+          if (saved.apply) void applyUse(sample.id, !saved.aboutYouOff, true);
         }
         const status = byokEnabled ? await checkOpenAIKeyStatus(currentWorkspaceId).catch(() => null) : null;
         if (!alive) return;
@@ -228,7 +276,7 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
     };
     // byokEnabled is derived from systemFeatures, so listing systemFeatures
     // alone covers both.
-  }, [workspaceLoading, currentWorkspace, currentWorkspaceId, systemFeatures, scope, userId, replay, byokEnabled, loadAttempt]);
+  }, [workspaceLoading, currentWorkspace, currentWorkspaceId, systemFeatures, scope, userId, replay, byokEnabled, loadAttempt, applyUse]);
 
   const dismiss = useCallback(() => {
     void updateProgress(scope, current => ({ ...current, dismissed: true }));
@@ -243,32 +291,54 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
     else router.push("/workspace/contexts");
   };
 
-  const handleCreateContext = async () => {
+  const handleCreateContext = async (chosen: ContextUse | null) => {
     if (!currentWorkspaceId || writing.current) return;
     writing.current = true;
     setBusy(true);
     setWritePending(true);
     setActionError(null);
-    const claimed = { step: "creating" } as const;
+    setCreateRefusal(null);
+    setUse(chosen);
+    const isPrivate = chosen ? CONTEXT_USE_PRESETS[chosen].is_private : true;
+    const applies = !!chosen && CONTEXT_USE_PRESETS[chosen].offers_about_you;
+    const name = practiceContextName();
+    // Explicit undefined: a skipped choice must not leave an earlier one stored.
+    const choice: Partial<PracticeProgress> = {
+      use: chosen ?? undefined,
+      aboutYouOff: applies && !aboutYou ? true : undefined,
+      apply: applies ? true : undefined,
+    };
+    const claimed: PracticeProgress = { step: "creating", name, ...choice };
     try {
       if (!await claimPractice(scope, "context", claimed)) { setStep("recovery"); return; }
-      const ctx = await createContext({ name: practiceContextName(), display_name: "My First Context", is_private: true, expected_workspace_id: currentWorkspaceId });
-      if (ctx.workspace_id !== currentWorkspaceId || !ctx.is_private || ctx.is_public || ctx.created_by !== userId) {
+      const ctx = await createContext({
+        name,
+        display_name: "My First Context",
+        is_private: isPrivate,
+        ...(chosen ? { usage_guide: useText.guide(chosen) } : {}),
+        expected_workspace_id: currentWorkspaceId,
+      });
+      if (ctx.workspace_id !== currentWorkspaceId || ctx.is_private !== isPrivate || ctx.is_public || ctx.created_by !== userId) {
         setStep("recovery"); return;
       }
-      if (!await advancePractice(scope, claimed, { step: "memory", contextId: ctx.id, connect: true })) { setStep("recovery"); return; }
+      if (!await advancePractice(scope, claimed, { step: "memory", contextId: ctx.id, connect: true })
+        // Another tab may have found the context by its name and moved on with it.
+        && readProgress(scope).contextId !== ctx.id) { setStep("recovery"); return; }
       onCreated?.(ctx);
       setContextId(ctx.id);
       setConnectContextId(ctx.id);
+      // Before the settings: the person may leave the connection screen first.
       setStep("memory");
+      if (applies) await applyUse(ctx.id, aboutYou, false);
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         await endPracticeProgress(scope);
         setStep("stopped");
         setActionError(t(error.details?.reason === "workspace_changed" ? "errors.workspaceChanged" : "errors.conflict"));
       } else {
-        if (error instanceof ApiError && error.status >= 400 && error.status < 500) await advancePractice(scope, claimed, { step: "context" });
+        if (error instanceof ApiError && error.status >= 400 && error.status < 500) await advancePractice(scope, claimed, { step: "context", apply: undefined });
         else setStep("recovery");
+        setCreateRefusal(error);
         setActionError(t("errors.createFailed"));
       }
     } finally {
@@ -300,7 +370,9 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
     try {
       if (!await claimPractice(scope, "memory", claimed)) { setStep("recovery"); return; }
       await rememberMemory({
-        private_workspace_id: currentWorkspaceId,
+        // The server takes this only for a private context (#3326: a team
+        // context is shared by choice).
+        ...(use === "team" ? {} : { private_workspace_id: currentWorkspaceId }),
         summary: summary.trim(),
         content: content.trim(),
         type: "note",
@@ -362,6 +434,12 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
   // A resumed first visit (intro "chat") shows it for the practice context.
   const connectId = connectContextId ?? (intro === "chat" && step !== "context" ? contextId : null);
 
+  // #3326: the stored step says what was interrupted. Only a create leaves the
+  // context and its choice in doubt; `apply` says the settings are still due.
+  const pending = step === "recovery" ? readProgress(scope) : null;
+  const doubtfulUse = pending?.step === "creating" ? pending.use : undefined;
+  const settingsDue = !notApplied && !!pending?.apply && (pending.step === "creating" || pending.step === "saving");
+
   return (
     <Dialog open={visible} onOpenChange={open => {
       if (open || writePending) return;
@@ -382,7 +460,10 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
           <DialogDescription className="text-slate-600 dark:text-slate-300">{t("subtitle")}</DialogDescription>
         </DialogHeader>
         <div>
-          {actionError && <Alert variant="destructive" className="mb-4"><AlertDescription>{actionError}</AlertDescription></Alert>}
+          {actionError && (createGate
+            ? <FeatureGateNotice gate={createGate} />
+            : <Alert variant="destructive" className="mb-4"><AlertDescription>{actionError}</AlertDescription></Alert>)}
+          {notApplied && <Alert variant="destructive" className="mb-4"><AlertDescription>{tContexts("use.created")} {tContexts("use.aboutYouNotApplied")}</AlertDescription></Alert>}
         {loadFailed ? (
           <Alert variant="destructive"><AlertDescription>
             <p>{t("errors.loadFailed")}</p>
@@ -395,6 +476,8 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
         ) : step === "recovery" ? (
           <Alert><AlertDescription>
             <p>{t("recovery")}</p>
+            {doubtfulUse && <p>{t("recoveryUse", { use: useText.label(doubtfulUse) })}</p>}
+            {settingsDue && <p>{tContexts("use.aboutYouNotApplied")}</p>}
             <Button variant="link" onClick={() => { dismiss(); router.push("/workspace/contexts"); }}>{t("openContexts")}</Button>
             <Button variant="ghost" onClick={endPractice}>{t("endPractice")}</Button>
           </AlertDescription></Alert>
@@ -442,14 +525,30 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
                   <h3 className="font-semibold">{t("context.title")}</h3>
                   <p className="text-sm text-muted-foreground">{t("context.lead")}</p>
                 </div>
-                <Button
-                  onClick={handleCreateContext}
+                <ContextUseChoice
+                  question={tContexts("use.firstQuestion")}
+                  value={use}
+                  onChange={next => choose(next, true)}
+                  aboutYou={aboutYou}
+                  onAboutYouChange={on => choose(use, on)}
+                  mayCreatePrivate
+                  shared={shared}
+                  showGuide
                   disabled={busy}
-                >
-                  {busy && <InlineSpinner />}
-                  {t("context.createButton")}
-                  <ArrowRight className="ml-2 h-4 w-4" />
-                </Button>
+                />
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    onClick={() => handleCreateContext(use)}
+                    disabled={busy || !use || !contextUseAllowed(use, true, shared)}
+                  >
+                    {busy && <InlineSpinner />}
+                    {t("context.createButton")}
+                    <ArrowRight className="ml-2 h-4 w-4" />
+                  </Button>
+                  <Button variant="outline" onClick={() => handleCreateContext(null)} disabled={busy}>
+                    {tContexts("use.skip")}
+                  </Button>
+                </div>
               </div>
             )}
 
@@ -461,6 +560,7 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
                   <p className="text-sm text-muted-foreground">
                     {t("memory.body")}
                   </p>
+                  {use === "team" && <p className="text-sm font-medium">{t("memory.shared")}</p>}
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="onboarding-summary">
@@ -594,6 +694,16 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
                     </Link>
                   </Button>
                 </div>
+
+                {use === "team" && invite.state === "allowed" && (
+                  <div className="rounded-md border border-dashed p-3">
+                    <h4 className="mb-1 text-sm font-semibold">{t("invite.heading")}</h4>
+                    <p className="text-sm text-muted-foreground">{t("invite.body")}</p>
+                    <Button asChild variant="link" className="h-auto p-0">
+                      <Link href="/workspace/members">{t("invite.link")}</Link>
+                    </Button>
+                  </div>
+                )}
 
                 <Button onClick={finish}>{t("finish")}</Button>
               </div>

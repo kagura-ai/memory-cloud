@@ -103,6 +103,7 @@
   "onboarding": {
     "retryLoad": "Try loading again",
     "recovery": "The last practice write could not be confirmed. Review your contexts to see what was saved, or continue with the read-only guide.",
+    "recoveryUse": "Your choice was: {use}. If the context was created, its usage guide and visibility are set. If not, you can make the same choice in the advanced create dialog on the contexts page.",
     "openContexts": "Review my contexts",
     "endPractice": "Continue with the read-only guide",
     "title": "Welcome to Kagura AI",
@@ -136,6 +137,7 @@
     "memory": {
       "title": "2. Save your first memory",
       "optional": "Optional: try saving and finding a memory here in the web app.",
+      "shared": "This context is shared. Workspace members can also see the memory you save.",
       "body": "Memories have a short summary (used for search) and full content. Here's a sample — edit it or save as-is.",
       "summaryLabel": "Summary",
       "sampleSummary": "Kagura recall blends semantic search with full-text matching.",
@@ -163,6 +165,11 @@
       "recallBody": "precision search — finds the memories most relevant to your query. It does not auto-expand into the graph.",
       "exploreTitle": "explore",
       "exploreBody": "discovery — separately walks the neural graph to surface related memories you didn't search for."
+    },
+    "invite": {
+      "heading": "Invite your team",
+      "body": "Invite the people who will use this context to the workspace.",
+      "link": "Invite members"
     },
     "mcp": {
       "heading": "Make it automatic with MCP",
@@ -2058,8 +2065,34 @@
     "cannotDeleteLocked": "Cannot delete \"{name}\" — context is locked. Unlock it first.",
     "deleteContextUnlocked": "This will permanently delete \"{name}\" and all memories in this context. This action cannot be undone.",
     "searchPurposeHint": "Sets the context's search weights and fusion. You can change them later in the context's search settings.",
-    "searchPurposeNotApplied": "The context was created, but its search purpose was not applied. You can change it in the context's search settings.",
-    "searchPurposeNotAppliedReason": "The context was created, but its search purpose was not applied ({reason}). You can change it in the context's search settings.",
+    "searchPurposeNotApplied": "The context was created, but the search settings for its content were not applied. You can change it in the context's search settings.",
+    "searchPurposeNotAppliedReason": "The context was created, but the search settings for its content were not applied ({reason}). You can change it in the context's search settings.",
+    "use": {
+      "question": "What will you use this context for? (optional)",
+      "firstQuestion": "What will you use your first context for?",
+      "note": "You can change this later.",
+      "none": "No choice",
+      "personal": "Personal use",
+      "personalDescription": "Have it remember things about you, such as likes, plans and health. Only you can see it.",
+      "work": "Work on my own",
+      "workDescription": "Keep decisions, procedures and problems you solved. Only you can see it.",
+      "team": "Work with other people",
+      "teamDescription": "Share knowledge as a team. Workspace members can see it.",
+      "skip": "Continue without choosing",
+      "sets": "What this choice sets",
+      "off": "Off",
+      "aboutYou": "Add memories about you",
+      "aboutYouDescription": "When your AI searches memories, it also gets memories about you that were saved as facts (type fact), even if they do not match the question directly. Memory text is not sent to the AI that does the check.",
+      "guideLabel": "Usage guide (notes the AI reads)",
+      "guideFilled": "Usage guide: filled in above. You can edit it.",
+      "guideKept": "Usage guide: your own text above was kept.",
+      "personalGuide": "A context about the user. Save each like, circumstance or constraint as its own memory with type fact, and things that happened as event. Keep names, numbers and dates as the user said them. Do not save passwords or other secrets.",
+      "workGuide": "A context for one person's work. Save each decision with its reason (decision), procedure (pattern), and problem with its solution (troubleshooting) as its own memory. Start the summary with the conclusion. Do not save passwords or other secrets.",
+      "teamGuide": "A context shared by a team. Save each decision with its reason (decision), procedure (pattern), and problem with its solution (troubleshooting) as its own memory. Also write who decided and when. Do not save personal matters or secrets.",
+      "created": "The context was created.",
+      "aboutYouNotApplied": "The setting \"Add memories about you\" was not applied. You can change it in the context's search settings. If turning it on there shows a checkbox for the AI check and you do not want memory text to be sent to the AI that does the check, clear it before you save.",
+      "reason": "Reason: {reason}"
+    },
     "storeTurns": {
       "title": "Store conversation turns",
       "description": "Connected AI tools can send whole conversation turns to this context. Both your messages and the assistant's replies are stored as sent; most turns are deleted after the retention period.",
@@ -2897,7 +2930,7 @@
     "fusion": {
       "label": "Fusion",
       "description": "How a hybrid search combines its semantic and keyword results.",
-      "guidance": "Both purposes above use Auto, which follows the deployment's setting and the weights (see below). Rank fusion (rrf) or Weighted pins this context to that fusion, whatever the deployment uses.",
+      "guidance": "Both kinds of content above use Auto, which follows the deployment's setting and the weights (see below). Rank fusion (rrf) or Weighted pins this context to that fusion, whatever the deployment uses.",
       "autoDesc": "Auto uses weighted when the weights above differ from 0.6 / 0.4, and the deployment's default otherwise.",
       "auto": "Auto",
       "autoCurrent": "Auto (currently {effective})",
@@ -2959,14 +2992,14 @@
       "backfillPending": "{count, plural, one {# memory is} other {# memories are}} waiting to be re-embedded in chunks. Reload to update."
     },
     "purpose": {
-      "label": "Purpose",
+      "label": "Content to store",
       "conversation": "Conversation and work history",
       "documents": "Documents and manuals",
       "custom": "Custom",
       "conversationGuidance": "for conversations, session notes and work history. Semantic {semantic} / keyword {keyword}, fusion auto.",
       "documentsGuidance": "for documents, manuals and FAQs. Semantic {semantic} / keyword {keyword}, fusion auto.",
       "customGuidance": "for mixed content, or values you tuned yourself: set the weights and the fusion below.",
-      "settingsHint": "Choosing a purpose fills the weights and the fusion below as unsaved changes. Every value stays editable."
+      "settingsHint": "Choosing the content fills the weights and the fusion below as unsaved changes. Every value stays editable."
     },
     "unsavedFieldLaneRows": "memories added per search",
     "unsavedFieldLaneChars": "characters added per search"

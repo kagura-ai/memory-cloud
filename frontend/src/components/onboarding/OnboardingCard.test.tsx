@@ -44,6 +44,8 @@ const mockPush = vi.fn();
 const mockToast = vi.fn();
 const mockGetContexts = vi.fn();
 const mockCreateContext = vi.fn();
+const mockGetConfig = vi.fn();
+const mockUpdateConfig = vi.fn();
 const mockRemember = vi.fn();
 const mockRecall = vi.fn();
 const mockCheckKey = vi.fn();
@@ -56,6 +58,7 @@ vi.mock("next/navigation", () => ({
 // Identity translator: returns the key so assertions can match on keys.
 vi.mock("next-intl", () => ({
   useTranslations: () => (k: string) => k,
+  useLocale: () => "en",
 }));
 
 vi.mock("@/contexts/WorkspaceContext", () => ({
@@ -69,7 +72,12 @@ vi.mock("@/hooks/use-toast", () => ({
 vi.mock("@/lib/api/contexts", () => ({
   getContexts: (...a: unknown[]) => mockGetContexts(...a),
   createContext: (...a: unknown[]) => mockCreateContext(...a),
+  getContextSearchConfig: (...a: unknown[]) => mockGetConfig(...a),
+  updateContextSearchConfig: (...a: unknown[]) => mockUpdateConfig(...a),
 }));
+// #3326: the plan decides on shared contexts and on inviting members.
+let mockTiers: Record<string, unknown>[] | null = null;
+vi.mock("@/hooks/usePlanFeatures", () => ({ usePlanTierMatrix: () => mockTiers }));
 
 vi.mock("@/lib/api/memory", () => ({
   rememberMemory: (...a: unknown[]) => mockRemember(...a),
@@ -92,12 +100,18 @@ vi.mock("@/hooks/useSystemFeatures", () => ({
 import { OnboardingCard } from "./OnboardingCard";
 import { useAnnouncementPromptHeld } from "@/components/account/announcementPromptHold";
 import { ApiError } from "@/lib/api/base";
+import { normalizeGate } from "@/lib/gates/featureGates";
 import en from "@/messages/en.json";
 import ja from "@/messages/ja.json";
 
+const STORED_CONFIG = {
+  context_id: "ctx-1", semantic_weight: 0.6, bm25_weight: 0.4, fetch_factor: 3, use_rerank: false,
+  reranker_provider: "voyage", reranker_model: "rerank-2", user_facts_lane: false, user_fact_mark: "auto",
+};
+
 function setWorkspace(role: string = "owner") {
   mockUseWorkspace.mockReturnValue({
-    currentWorkspace: { id: "ws-1", current_user_role: role },
+    currentWorkspace: { id: "ws-1", current_user_role: role, plan_name: "pro" },
     currentWorkspaceId: "ws-1",
     loading: false,
   });
@@ -118,6 +132,9 @@ beforeEach(() => {
   setWorkspace("owner");
   mockFeatures = { byok: true };
   mockSystemInfo = null;
+  mockTiers = [{ name: "pro", display_name: "L", shared_contexts: true, team_invitations: true }];
+  mockGetConfig.mockResolvedValue(STORED_CONFIG);
+  mockUpdateConfig.mockResolvedValue(STORED_CONFIG);
   mockGetContexts.mockResolvedValue({ contexts: [], total: 0 });
   mockCheckKey.mockResolvedValue({
     has_key: true,
@@ -248,7 +265,7 @@ describe("OnboardingCard trigger gating", () => {
       mockCreateContext.mockRejectedValueOnce(conflict);
     }
     render(<OnboardingCard replay />);
-    fireEvent.click(await screen.findByText(operation === "create" ? "context.createButton" : "memory.saveButton"));
+    fireEvent.click(await screen.findByText(operation === "create" ? "use.skip" : "memory.saveButton"));
     expect(await screen.findByText("errors.workspaceChanged")).toBeVisible();
     expect(screen.queryByText("recovery")).not.toBeInTheDocument();
     expect(screen.queryByText("English server prose")).not.toBeInTheDocument();
@@ -360,7 +377,7 @@ describe("OnboardingCard trigger gating", () => {
   });
   it("withholds the save step when a create response belongs to another workspace", async () => {
     mockCreateContext.mockResolvedValue({ id: "other", workspace_id: "ws-B", created_by: "u1", is_private: true });
-    render(<OnboardingCard />); fireEvent.click(await screen.findByText("context.createButton"));
+    render(<OnboardingCard />); fireEvent.click(await screen.findByText("use.skip"));
     expect(await screen.findByText("recovery")).toBeInTheDocument();
     expect(mockRemember).not.toHaveBeenCalled();
   });
@@ -498,7 +515,7 @@ describe("OnboardingCard value-moment happy path", () => {
     expect(screen.getByRole("dialog")).toBeVisible();
     expect(screen.queryByLabelText("context.nameLabel")).not.toBeInTheDocument();
     expect(screen.getByText("context.lead")).toBeInTheDocument();
-    fireEvent.click(screen.getByText("context.createButton"));
+    fireEvent.click(screen.getByText("use.skip"));
 
     // #3247: the connection screen for the new context comes first, also
     // when the first screens were seen already; "later" moves on.
@@ -559,7 +576,7 @@ describe("OnboardingCard value-moment happy path", () => {
     await waitFor(() =>
       expect(screen.getByText("context.createButton")).toBeInTheDocument(),
     );
-    fireEvent.click(screen.getByText("context.createButton"));
+    fireEvent.click(screen.getByText("use.skip"));
     fireEvent.click(await screen.findByRole("button", { name: "chat.next" }));
     await waitFor(() =>
       expect(screen.getByText("memory.saveButton")).toBeInTheDocument(),
@@ -579,7 +596,7 @@ describe("OnboardingCard value-moment happy path", () => {
   it("shows a failed creation inside the dialog", async () => {
     mockCreateContext.mockRejectedValueOnce(new Error("offline"));
     render(<OnboardingCard />);
-    fireEvent.click(await screen.findByText("context.createButton"));
+    fireEvent.click(await screen.findByText("use.skip"));
     expect(await screen.findByText("errors.createFailed")).toBeVisible();
     expect(screen.getByRole("dialog")).toContainElement(screen.getByText("errors.createFailed"));
     expect(mockToast).not.toHaveBeenCalled();
@@ -599,7 +616,7 @@ describe("OnboardingCard value-moment happy path", () => {
   it("keeps the guide open while a create is pending", async () => {
     mockCreateContext.mockReturnValue(new Promise(() => {}));
     render(<OnboardingCard />);
-    fireEvent.click(await screen.findByText("context.createButton"));
+    fireEvent.click(await screen.findByText("use.skip"));
     await waitFor(() => expect(screen.getByRole("button", { name: "dismiss" })).toBeDisabled());
     fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -632,7 +649,7 @@ describe("OnboardingCard value-moment happy path", () => {
     try {
       mockCreateContext.mockResolvedValue({ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" });
       render(<OnboardingCard />);
-      fireEvent.click(await screen.findByText("context.createButton"));
+      fireEvent.click(await screen.findByText("use.skip"));
       fireEvent.click(await screen.findByRole("button", { name: "chat.later" }));
       expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
       expect(mockCreateContext).toHaveBeenCalledWith(expect.objectContaining({
@@ -649,7 +666,7 @@ describe("OnboardingCard value-moment happy path", () => {
     const wizard = () => JSON.parse(localStorage.getItem("onboarding:u1:ws-1:wizard")!);
     mockCreateContext.mockResolvedValue({ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" });
     const first = render(<OnboardingCard />);
-    fireEvent.click(await screen.findByText("context.createButton"));
+    fireEvent.click(await screen.findByText("use.skip"));
     expect(await screen.findByText("chat.title")).toBeInTheDocument();
     expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true });
     first.unmount();
@@ -671,7 +688,7 @@ describe("OnboardingCard value-moment happy path", () => {
     const wizard = () => JSON.parse(localStorage.getItem("onboarding:u1:ws-1:wizard")!);
     mockCreateContext.mockResolvedValue({ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1" });
     const first = render(<OnboardingCard />);
-    fireEvent.click(await screen.findByText("context.createButton"));
+    fireEvent.click(await screen.findByText("use.skip"));
     fireEvent.click(await screen.findByRole("link", { name: "chat.guide" }));
     // Following the link leaves nothing done, so the screen stays due.
     expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true });
@@ -817,7 +834,7 @@ describe("OnboardingCard first screens (#2701)", () => {
     expect(await screen.findByText("context.createButton")).toBeInTheDocument();
     expect(screen.queryByText("chat.title")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByText("context.createButton"));
+    fireEvent.click(screen.getByText("use.skip"));
 
     expect(await screen.findByText("chat.title")).toBeInTheDocument();
     expect(screen.queryByText("memory.saveButton")).not.toBeInTheDocument();
@@ -957,7 +974,7 @@ describe("OnboardingCard first screens (#2701)", () => {
   it("a replay that creates a context shows its connection screen, and leaving it keeps the stored first screens (#3247)", async () => {
     mockCreateContext.mockResolvedValue({ id: "ctx-9", workspace_id: "ws-1", is_private: true, created_by: "u1" });
     render(<OnboardingCard replay />);
-    fireEvent.click(await screen.findByText("context.createButton"));
+    fireEvent.click(await screen.findByText("use.skip"));
     expect(await screen.findByText("chat.title")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "chat.later" }));
     expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
@@ -972,7 +989,7 @@ describe("OnboardingCard first screens (#2701)", () => {
     window.localStorage.setItem("onboarding:u1:ws-1:wizard", JSON.stringify({ step: "context", dismissed: true }));
     mockCreateContext.mockResolvedValue({ id: "ctx-9", workspace_id: "ws-1", is_private: true, created_by: "u1" });
     const replay = render(<OnboardingCard replay />);
-    fireEvent.click(await screen.findByText("context.createButton"));
+    fireEvent.click(await screen.findByText("use.skip"));
     expect(await screen.findByText("chat.title")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "chat.later" }));
     expect(await screen.findByText("memory.saveButton")).toBeInTheDocument();
@@ -998,5 +1015,252 @@ describe("OnboardingCard first screens (#2701)", () => {
     render(<OnboardingCard replay />);
     expect(await screen.findByText("context.createButton")).toBeInTheDocument();
     expect(screen.queryByText("prefs.title")).not.toBeInTheDocument();
+  });
+});
+
+describe("OnboardingCard: what the first context is for (#3326)", () => {
+  const wizard = () => JSON.parse(localStorage.getItem("onboarding:u1:ws-1:wizard")!);
+  const store = (progress: object) => localStorage.setItem("onboarding:u1:ws-1:wizard", JSON.stringify(progress));
+  const created = (over: object = {}) => ({ id: "ctx-1", workspace_id: "ws-1", is_private: true, created_by: "u1", ...over });
+  const choose = async (use: string) => fireEvent.click(await screen.findByRole("radio", { name: use }));
+  const create = () => fireEvent.click(screen.getByRole("button", { name: "context.createButton" }));
+
+  beforeEach(() => {
+    mockCreateContext.mockImplementation(async (body: { name: string; is_private: boolean }) => created({ name: body.name, is_private: body.is_private }));
+  });
+
+  it("personal use: private, its guide, and the lane with the mark off in one update", async () => {
+    render(<OnboardingCard />);
+    await choose("use.personal");
+    // What the choice sets is on the screen before anything is created.
+    expect(screen.getByRole("switch", { name: "use.aboutYou" })).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByText("use.personalGuide")).toBeInTheDocument();
+    expect(mockCreateContext).not.toHaveBeenCalled();
+    create();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
+    expect(mockCreateContext).toHaveBeenCalledWith({
+      name: expect.stringMatching(/^my-first-context-/), display_name: "My First Context",
+      is_private: true, usage_guide: "use.personalGuide", expected_workspace_id: "ws-1",
+    });
+    expect(mockUpdateConfig).toHaveBeenCalledTimes(1);
+    expect(mockUpdateConfig).toHaveBeenCalledWith("ctx-1", expect.objectContaining({ user_facts_lane: true, user_fact_mark: "off", semantic_weight: 0.6 }));
+    await waitFor(() => expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true, use: "personal", dismissed: false }));
+  });
+
+  it("personal use with the switch turned off still turns the mark off", async () => {
+    render(<OnboardingCard />);
+    await choose("use.personal");
+    fireEvent.click(screen.getByRole("switch", { name: "use.aboutYou" }));
+    create();
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledWith("ctx-1", expect.objectContaining({ user_facts_lane: false, user_fact_mark: "off" })));
+  });
+
+  it("work alone: private with its guide and no settings update", async () => {
+    render(<OnboardingCard />);
+    await choose("use.work");
+    expect(screen.queryByRole("switch")).toBeNull();
+    create();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
+    expect(mockCreateContext).toHaveBeenCalledWith(expect.objectContaining({ is_private: true, usage_guide: "use.workGuide" }));
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("team: shared, saves the sample without the private-only guard, and ends with the link to invite members", async () => {
+    mockRemember.mockResolvedValue({ status: "success" });
+    mockRecall.mockResolvedValue({ results: [], related_tags: [] });
+    render(<OnboardingCard />);
+    await choose("use.team");
+    create();
+    fireEvent.click(await screen.findByRole("button", { name: "chat.later" }));
+    expect(mockCreateContext).toHaveBeenCalledWith(expect.objectContaining({ is_private: false, usage_guide: "use.teamGuide" }));
+    expect(await screen.findByText("memory.shared")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("memory.saveButton"));
+    fireEvent.click(await screen.findByText("recall.searchButton"));
+    expect(mockRemember.mock.calls[0][0]).not.toHaveProperty("private_workspace_id");
+    expect(await screen.findByRole("link", { name: "invite.link" })).toHaveAttribute("href", "/workspace/members");
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("skipping creates the context as before, also after a choice", async () => {
+    render(<OnboardingCard />);
+    expect(await screen.findByRole("button", { name: "context.createButton" })).toBeDisabled();
+    await choose("use.team");
+    fireEvent.click(screen.getByText("use.skip"));
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
+    expect(mockCreateContext).toHaveBeenCalledWith({
+      name: expect.any(String), display_name: "My First Context", is_private: true, expected_workspace_id: "ws-1",
+    });
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+    expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true });
+  });
+
+  it("a plan without shared contexts says why and leaves the other uses", async () => {
+    mockTiers = [
+      { name: "pro", display_name: "S", shared_contexts: false, team_invitations: false },
+      { name: "team", display_name: "L", shared_contexts: true, team_invitations: true },
+    ];
+    render(<OnboardingCard />);
+    const team = await screen.findByRole("radio", { name: "use.team" });
+    expect(team).toBeDisabled();
+    const reason = team.getAttribute("aria-describedby")!.split(" ").map(id => document.getElementById(id)?.textContent);
+    expect(reason).toEqual(["use.teamDescription", expect.stringMatching(/^plan\./)]);
+    await choose("use.work");
+    expect(screen.getByRole("button", { name: "context.createButton" })).toBeEnabled();
+  });
+
+  it("failed settings keep the context and say so; a reload applies them once", async () => {
+    mockUpdateConfig.mockRejectedValueOnce(new Error("offline"));
+    const first = render(<OnboardingCard />);
+    await choose("use.personal");
+    create();
+    expect(await screen.findByText("use.created use.aboutYouNotApplied")).toBeInTheDocument();
+    expect(screen.getByText("chat.title")).toBeInTheDocument();
+    expect(wizard()).toMatchObject({ step: "memory", contextId: "ctx-1", use: "personal", apply: true });
+    first.unmount();
+
+    mockGetContexts.mockResolvedValue({ contexts: [created()] });
+    render(<OnboardingCard />);
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(wizard().apply).toBeUndefined());
+    expect(screen.queryByText("use.created use.aboutYouNotApplied")).toBeNull();
+    expect(mockCreateContext).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reload before the create keeps the choice", async () => {
+    const first = render(<OnboardingCard />);
+    await choose("use.personal");
+    fireEvent.click(screen.getByRole("switch", { name: "use.aboutYou" }));
+    await waitFor(() => expect(wizard()).toMatchObject({ step: "context", use: "personal", aboutYouOff: true }));
+    first.unmount();
+    render(<OnboardingCard />);
+    expect(await screen.findByRole("radio", { name: "use.personal" })).toBeChecked();
+    expect(screen.getByRole("switch", { name: "use.aboutYou" })).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("a reload during the create goes on with the created context and applies its settings", async () => {
+    store({ step: "creating", name: "my-first-context-x", use: "personal", apply: true });
+    mockGetContexts.mockResolvedValue({ contexts: [created({ name: "my-first-context-x" })] });
+    render(<OnboardingCard />);
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledWith("ctx-1", expect.objectContaining({ user_facts_lane: true, user_fact_mark: "off" })));
+    await waitFor(() => expect(wizard()).toEqual({ step: "memory", contextId: "ctx-1", connect: true, use: "personal", dismissed: false }));
+    expect(mockCreateContext).not.toHaveBeenCalled();
+  });
+
+  it("a reload during a create that cannot be found names the choice and creates nothing", async () => {
+    store({ step: "creating", name: "my-first-context-x", use: "personal", apply: true });
+    render(<OnboardingCard />);
+    expect(await screen.findByText("recovery")).toBeInTheDocument();
+    expect(screen.getByText("recoveryUse")).toBeInTheDocument();
+    expect(screen.getByText("use.aboutYouNotApplied")).toBeInTheDocument();
+    expect(mockCreateContext).not.toHaveBeenCalled();
+  });
+
+  it("resumes a team context, which is shared", async () => {
+    store({ step: "memory", contextId: "ctx-1", use: "team" });
+    mockGetContexts.mockResolvedValue({ contexts: [created({ is_private: false })] });
+    render(<OnboardingCard />);
+    expect(await screen.findByText("memory.shared")).toBeInTheDocument();
+  });
+
+  it("a refused create keeps the choice for another try", async () => {
+    mockCreateContext.mockRejectedValueOnce(new ApiError({ status: 400, error: "VAL-001", message: "no", details: {} }));
+    render(<OnboardingCard />);
+    await choose("use.personal");
+    create();
+    expect(await screen.findByText("errors.createFailed")).toBeInTheDocument();
+    expect(wizard()).toEqual({ step: "context", use: "personal" });
+    expect(screen.getByRole("radio", { name: "use.personal" })).toBeChecked();
+  });
+
+  it("a reload during the sample save does not question the context or its settings", async () => {
+    store({ step: "saving", contextId: "ctx-1", use: "personal" });
+    mockGetContexts.mockResolvedValue({ contexts: [created()] });
+    render(<OnboardingCard />);
+    expect(await screen.findByText("recovery")).toBeInTheDocument();
+    expect(screen.queryByText("recoveryUse")).toBeNull();
+    expect(screen.queryByText("use.aboutYouNotApplied")).toBeNull();
+  });
+
+  it("a reload during the sample save still names settings that were never applied", async () => {
+    store({ step: "saving", contextId: "ctx-1", use: "personal", apply: true });
+    mockGetContexts.mockResolvedValue({ contexts: [created()] });
+    render(<OnboardingCard />);
+    expect(await screen.findByText("use.aboutYouNotApplied")).toBeInTheDocument();
+    expect(screen.queryByText("recoveryUse")).toBeNull();
+  });
+
+  it("a practice context that is gone does not bring the choice back", async () => {
+    store({ step: "memory", contextId: "gone", use: "personal" });
+    render(<OnboardingCard />);
+    expect(await screen.findByText("recovery")).toBeInTheDocument();
+    expect(screen.queryByText("recoveryUse")).toBeNull();
+    expect(screen.queryByText("use.aboutYouNotApplied")).toBeNull();
+  });
+
+  it("leaving the connection screen while the settings are sent goes on, not back", async () => {
+    mockUpdateConfig.mockReturnValue(new Promise(() => {}));
+    render(<OnboardingCard />);
+    await choose("use.personal");
+    create();
+    fireEvent.click(await screen.findByRole("button", { name: "chat.next" }));
+    expect(await screen.findByText("memory.title")).toBeInTheDocument();
+    expect(screen.queryByText("context.title")).toBeNull();
+    expect(screen.getByRole("button", { name: "dismiss" })).toBeDisabled();
+  });
+
+  it.each([
+    ["plan", 403, "FEAT-001", { gate: "plan", feature: "shared_contexts", required_plan: "team", required_plan_display: "L" }, "plan.title"],
+    ["quota", 429, "QUOTA-001", { gate: "quota", quota_type: "contexts", current: 3, limit: 3 }, "quota.title"],
+  ])("a %s refusal of the create shows the gate notice", async (_label, status, error, details, title) => {
+    mockCreateContext.mockRejectedValueOnce(new ApiError({ status, error, message: "no", details, gate: normalizeGate(status, error, details) }));
+    render(<OnboardingCard />);
+    await choose("use.team");
+    create();
+    expect(await screen.findByText(title)).toBeInTheDocument();
+    expect(screen.queryByText("errors.createFailed")).toBeNull();
+  });
+
+  it.each([
+    ["the lane is on already", { user_facts_lane: true, user_fact_mark: "auto" }],
+    ["the mark was changed", { user_facts_lane: false, user_fact_mark: "off" }],
+  ])("the repeat after a reload writes nothing when %s", async (_label, config) => {
+    store({ step: "memory", contextId: "ctx-1", use: "personal", apply: true });
+    mockGetContexts.mockResolvedValue({ contexts: [created()] });
+    mockGetConfig.mockResolvedValue({ ...STORED_CONFIG, ...config });
+    render(<OnboardingCard />);
+    await waitFor(() => expect(wizard().apply).toBeUndefined());
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("goes on when another tab found the created context first", async () => {
+    mockCreateContext.mockImplementation(async (body: { name: string }) => {
+      store({ step: "memory", contextId: "ctx-1", connect: true, use: "work" });
+      return created({ name: body.name });
+    });
+    render(<OnboardingCard />);
+    await choose("use.work");
+    create();
+    expect(await screen.findByText("chat.title")).toBeInTheDocument();
+    expect(screen.queryByText("recovery")).toBeNull();
+  });
+
+  it("shows no invite link where the plan has no invitations", async () => {
+    mockTiers = [{ name: "pro", display_name: "L", shared_contexts: true, team_invitations: false }];
+    store({ step: "recall", contextId: "ctx-1", use: "team" });
+    mockGetContexts.mockResolvedValue({ contexts: [created({ is_private: false })] });
+    mockRecall.mockResolvedValue({ results: [], related_tags: [] });
+    render(<OnboardingCard />);
+    fireEvent.click(await screen.findByText("recall.searchButton"));
+    expect(await screen.findByText("done.title")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "invite.link" })).toBeNull();
+  });
+
+  it("a stored team choice cannot be created on a plan without shared contexts", async () => {
+    mockTiers = [{ name: "pro", display_name: "S", shared_contexts: false, team_invitations: false }];
+    store({ step: "context", use: "team" });
+    render(<OnboardingCard />);
+    expect(await screen.findByRole("radio", { name: "use.team" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "context.createButton" })).toBeDisabled();
   });
 });
