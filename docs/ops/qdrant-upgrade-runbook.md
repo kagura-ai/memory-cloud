@@ -65,6 +65,10 @@ errors — but each start logs the warning until the server reaches 1.17.
 | 4 | `v1.18.3` | v0.87.0 |
 | 5 | `v1.19.2` (the image the compose files pin) | v0.87.0 |
 
+v0.87.0 in steps 3 to 5 stands for the release you deploy there, v0.87.0 or
+later. Step 5 takes the version that release's compose files pin: if it is not
+`v1.19.2`, use its version in the `wait_qdrant` check of step 5 too.
+
 Patch versions inside a minor may be skipped; the intermediate tags are the
 latest patch of each minor as of 2026-10-02. A server already on 1.17 starts at
 step 3, one on 1.16 at step 2.
@@ -82,7 +86,7 @@ dense / tag / geo results.
 on the new release. The restart interrupts recall and vector writes as any step
 in this runbook does; [back up the volume](#before-you-start) first.
 
-- **Single host** — with `wait_qdrant` from
+- **Single host** — with `qdrant_status` and `wait_qdrant` from
   [Procedure — single host](#procedure--single-host) defined:
 
   ```bash
