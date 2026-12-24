@@ -13,21 +13,23 @@ unchanged.
 
 #3307: text without kana or a CJK ideograph gets the tokens the same text has
 inside Japanese text (``deploy_target`` -> ``deploy target``, ``bikes.`` ->
-``bikes``), with two differences (``_non_cjk_words``). No word is dropped for
-its part of speech: words of a script the dictionary does not know (Hangul,
-Arabic, ...) and the ASCII words it takes for a particle or an emoticon ("Yo",
-"ToT") are kept. And a word split into single letters or digits is indexed
-whole as well, after its fragments (``k8s`` -> ``k 8 s k8s``, ``C#`` -> ``c
-c#``); a query for it carries the whole word instead of those fragments
-(``build_fulltext_query``). In either text a few words are segmented by their
-neighbours ("Inc." alone -> ``inc``, "Acme Inc. filed" keeps ``inc.``);
-``build_fulltext_query`` says how a query allows for them. Ordinals were such
-words; their fragments are joined again (``_join_ordinals``), the one change to
-the tokens of Japanese text under Sudachi's input limit (a longer one used to
-be lowercased only).
+``bikes``), except that no word is dropped for its part of speech: words of a
+script the dictionary does not know (Hangul, Arabic, ...) and the ASCII words it
+takes for a particle or an emoticon ("Yo", "ToT") are kept (``_is_kept``).
+
+The dictionary cuts at every border of a letter and a digit (``k8s`` -> k + 8 +
+s) and before a symbol (``C#`` -> C + #). In either text those are joined again
+(``_join_runs``): a run of ASCII letters and digits is one token, with the + or
+# right after it. Such words and texts over the analyzer's input limit (they
+used to be lowercased only) are the changes to the tokens of Japanese text.
+
+In either text a few words are segmented by their neighbours ("Inc." alone ->
+``inc``, "Acme Inc. filed" keeps ``inc.``); ``build_fulltext_query`` says how a
+query allows for them.
 """
 
 import re
+import threading
 import unicodedata
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -54,8 +56,12 @@ def cjk_char_count(text: str) -> int:
 # Parts of speech to exclude (functional words with low search value)
 _STOP_POS = frozenset({"助詞", "助動詞", "補助記号", "空白"})
 
-# Lazy-loaded Sudachi tokenizer
-_sudachi_tokenizer = None
+# Lazy-loaded Sudachi dictionary, and one tokenizer per thread: a tokenizer
+# raises when two threads use it at the same time (long texts are tokenized in
+# worker threads, #3307), the dictionary can be shared.
+_sudachi_dictionary: Any = None
+_dictionary_lock = threading.Lock()
+_thread = threading.local()
 
 
 def _lemma(token: Any) -> str:
@@ -65,29 +71,37 @@ def _lemma(token: Any) -> str:
     return token.dictionary_form().lower()
 
 
-def _get_sudachi():
-    global _sudachi_tokenizer
-    if _sudachi_tokenizer is None:
-        from sudachipy import Dictionary
+def _get_sudachi() -> Any:
+    """This thread's Sudachi tokenizer."""
+    global _sudachi_dictionary
+    tokenizer = getattr(_thread, "tokenizer", None)
+    if tokenizer is None:
+        with _dictionary_lock:
+            if _sudachi_dictionary is None:
+                from sudachipy import Dictionary
 
-        _sudachi_tokenizer = Dictionary().create()
-    return _sudachi_tokenizer
+                _sudachi_dictionary = Dictionary()
+            tokenizer = _thread.tokenizer = _sudachi_dictionary.create()
+    return tokenizer
 
 
 @dataclass(frozen=True)
-class _Ordinal:
-    """The fragments of one ordinal as a single morpheme (the methods used here).
+class _Joined:
+    """Adjacent morphemes as a single one (the methods used here).
 
-    Its reading is the ordinal itself, as for any word the dictionary has no
-    reading for: those of the fragments (ニ + ファースト) are not its reading.
+    Its reading is the word itself, as for any word the dictionary has no
+    reading for: those of the pieces (キロ + ハチ + s) are not its reading.
     """
 
     text: str
     word: str
-    start: int
+    pieces: tuple[Any, ...]
 
     def begin(self) -> int:
-        return self.start
+        return self.pieces[0].begin()
+
+    def end(self) -> int:
+        return self.begin() + len(self.text)
 
     def surface(self) -> str:
         return self.text
@@ -105,62 +119,101 @@ class _Ordinal:
         return ("名詞", "普通名詞", "一般", "*", "*", "*")
 
 
-_ORDINAL = re.compile(r"[0-9]+(?:st|nd|rd|th)", re.ASCII | re.IGNORECASE)
-
-#: Without it no ordinal is in the text, in either width.
-_ORDINAL_HINT = re.compile(r"\d[snrtｓｎｒｔ]", re.IGNORECASE)
+#: A run of + or # (in either width), which belongs to the word right before it.
+_MARKS = re.compile("[+#\uff0b\uff03]+")
 
 
-def _join_ordinals(morphemes: list[Any]) -> list[Any]:
-    """``morphemes`` with the fragments of each ordinal joined into one (#3307).
+def _ascii_form(surface: str) -> str:
+    """``surface`` in NFKC form; "" for superscripts, which are no part of a word.
 
-    The dictionary holds some ordinals only and cuts the others by what stands
-    next to them: "3rd" alone is 3 + rd, "the 21st century" has 2 + 1st. An
-    ordinal is a whole run of adjacent letter-and-digit morphemes, so nothing
-    is joined across a space and "21sts" or "v21st" is none. (A "#" the
-    dictionary took together with a digit, #9 + 1st, stands before the run.)
+    A footnote mark or ™ next to a word would otherwise hide the word.
+    """
+    if surface.isascii():
+        return surface
+    form = unicodedata.normalize("NFKC", surface)
+    if form.isascii() and all(unicodedata.decomposition(c).startswith("<super>") for c in surface):
+        return ""
+    return form
+
+
+def _marks_after(text: str, end: int) -> str:
+    """The run of + or # at ``end`` when it belongs to the word before it (``C++``, ``C#``).
+
+    It does not where a letter or digit follows (``a+b``, ``repo#12``). Kana and
+    kanji do not count as such: ``C#`` stands next to them without a space.
+    """
+    match = _MARKS.match(text, end)
+    if match is None:
+        return ""
+    after = unicodedata.normalize("NFKC", text[match.end() : match.end() + 1])
+    return "" if after[:1].isalnum() and not contains_cjk(after) else match.group()
+
+
+def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
+    """``morphemes`` of ``text`` with the pieces of mixed words joined (#3307).
+
+    Adjacent morphemes of ASCII letters and digits only become one (``k8s``,
+    ``oauth2``, ``21st``), with a run of + or # after them (``_marks_after``).
+    Nothing is joined across a space or punctuation, and what the dictionary
+    keeps whole (``USB-C``, ``3.14``) stays as it is. Without this the pieces
+    say little, and an ordinal is cut by what stands next to it: "3rd" alone is
+    3 + rd, "the 21st century" has 2 + 1st. (A "#" the dictionary took together
+    with a digit, #9 + 1st, stands before the run; the "+" it took together with
+    a letter in 「g++」, G+ + +, is one of the marks after it.)
     """
     result: list[Any] = []
     run: list[Any] = []
     word = ""
-    end = -1
+    end = -1  # of the last morpheme
+    stop = -1  # of the run, without the marks its last morpheme holds
+    marked = -1  # of the last run with its marks
 
     def close() -> None:
-        if len(run) > 1 and _ORDINAL.fullmatch(word):
-            text = "".join(morpheme.surface() for morpheme in run)
-            result.append(_Ordinal(text, word.lower(), run[0].begin()))
+        nonlocal marked
+        if not run:
+            return
+        begin, held = run[0].begin(), run[-1].end() - stop
+        marks = _marks_after(text, stop)
+        if marks:
+            marked = stop + len(marks)
+        if len(run) > 1 or len(marks) != held:
+            form = (word + unicodedata.normalize("NFKC", marks)).lower()
+            result.append(_Joined(text[begin : stop + len(marks)], form, tuple(run)))
         else:
             result.extend(run)
 
     for morpheme in morphemes:
-        form = unicodedata.normalize("NFKC", morpheme.surface())
+        form = _ascii_form(morpheme.surface())
         starts = form.startswith("#")
         form = form.removeprefix("#")
-        joins = form.isascii() and form.isalnum()
+        name = form.rstrip("+#")
+        joins = name.isascii() and name.isalnum()
         if starts or not joins or morpheme.begin() != end:
             close()
             run, word = [], ""
         end = morpheme.end()
         if joins:
             run.append(morpheme)
-            word += form
-        else:
+            word += name
+            stop = end - (len(form) - len(name))
+            if stop != end:
+                close()
+                run, word = [], ""
+        elif end > marked:
             result.append(morpheme)
     close()
     return result
 
 
 def _morphemes(text: str) -> list[Any]:
-    """The Sudachi morphemes of ``text``, ordinals whole; raises where Sudachi does."""
-    morphemes = list(_get_sudachi().tokenize(text))
-    return _join_ordinals(morphemes) if _ORDINAL_HINT.search(text) else morphemes
+    """The Sudachi morphemes of ``text``, mixed words whole; raises where Sudachi does."""
+    return _join_runs(text, list(_get_sudachi().tokenize(text)))
 
 
-#: Sudachi refuses an input over 49,149 UTF-8 bytes, and one over 65,535 bytes
-#: after its own normalization (which can lengthen a text: ㌔ -> キロ).
-_MAX_SUDACHI_BYTES = 49_149
-
-#: Characters per piece of a longer text; a character has at most 4 bytes.
+#: Characters per tokenizer call. Sudachi refuses an input over 49,149 UTF-8
+#: bytes (a character has at most 4), and its time grows faster than the text
+#: where that is mostly numbers (49,000 characters of CSV take five times as
+#: long in one call as in pieces of this size).
 _MAX_PIECE_CHARS = 12_000
 
 
@@ -181,10 +234,7 @@ def _cut_point(text: str, start: int, end: int) -> int:
 
 
 def _sudachi_pieces(text: str) -> Iterator[str]:
-    """``text`` whole when Sudachi accepts its length, else in pieces it accepts."""
-    if len(text.encode("utf-8", "surrogatepass")) <= _MAX_SUDACHI_BYTES:
-        yield text
-        return
+    """``text`` in pieces of at most ``_MAX_PIECE_CHARS`` characters."""
     start = 0
     while len(text) - start > _MAX_PIECE_CHARS:
         cut = _cut_point(text, start, start + _MAX_PIECE_CHARS)
@@ -200,7 +250,9 @@ def _analyze(
 
     A piece it fails on is retried once in halves, so one bad passage (or a
     piece that normalization makes too long) does not cost the whole piece its
-    tokens. When both halves fail as well, the piece comes back undivided.
+    tokens. (Sudachi also refuses more than 65,535 bytes after its own
+    normalization, which can lengthen a text: ㍿ -> 株式会社.) When both halves
+    fail as well, the piece comes back undivided.
     """
     for piece in _sudachi_pieces(text):
         try:
@@ -263,54 +315,6 @@ def _sudachi_extract(
     return " ".join(result)
 
 
-def _is_tiny(token: str) -> bool:
-    """A single ASCII letter or digit, or digits only: no evidence of the word it is from."""
-    return (len(token) == 1 and token.isascii() and token.isalnum()) or token.isdecimal()
-
-
-def is_noise_fragment(token: str) -> bool:
-    """Whether a query leaves ``token`` out when it is a fragment of a longer word.
-
-    The tiny ones but for numbers of three or more digits: the 210 of
-    ``v0.210.0`` tells something, its zeros match any text with a 0 (#3307).
-    """
-    return _is_tiny(token) and len(token) < 3
-
-
-def _is_word_char(char: str) -> bool:
-    """A letter, a digit or other number, or a mark (the vowel signs of some scripts)."""
-    return unicodedata.category(char)[0] in "LNM"
-
-
-def whole_word(word: str) -> str:
-    """The form in which a split word is indexed whole (#3307).
-
-    Lowercased and in the width of its fragments (NFKC), without the
-    punctuation around it, except that a run of + or # right after it stays:
-    ``(v0.210.0)`` -> ``v0.210.0``, ``C++,`` -> ``c++``.
-    """
-    form = "".join(unicodedata.normalize("NFKC", word).lower().split())
-    held = [index for index, char in enumerate(form) if _is_word_char(char)]
-    if not held:
-        return ""
-    end = held[-1] + 1
-    while end < len(form) and form[end] in "+#":
-        end += 1
-    return form[held[0] : end]
-
-
-#: Everything between two spaces: the words of a text before #3307.
-_SPACED_WORD = re.compile(r"\S+")
-
-#: A run of printable ASCII: where a query with kana or kanji can hold a word
-#: that text without them indexes whole (``k8s`` in "k8s の設定").
-_ASCII_RUN = re.compile(r"[!-~]+")
-
-#: The longest word indexed whole next to its fragments. A longer one is an
-#: encoded blob or a hash, which nobody types as a query word.
-_WHOLE_WORD_MAX_CHARS = 64
-
-
 def _is_kept(morpheme: Any) -> bool:
     """Whether a morpheme of text without kana or a CJK ideograph is a token.
 
@@ -324,68 +328,15 @@ def _is_kept(morpheme: Any) -> bool:
     )
 
 
-def _located_tokens(morphemes: list[Any]) -> Iterator[tuple[int, str]]:
-    """Each keyword token with the place in the text of a character of its word."""
-    for morpheme in morphemes:
-        if not _is_kept(morpheme):
-            continue
-        begin, tokens = morpheme.begin(), _lemma(morpheme).split()
-        if len(tokens) == 1:
-            yield begin, tokens[0]
-            continue
-        # A name the dictionary holds with its space ("New York").
-        places = [begin + match.start() for match in _SPACED_WORD.finditer(morpheme.surface())]
-        for index, token in enumerate(tokens):
-            yield places[min(index, len(places) - 1)], token
-
-
-def _non_cjk_words(text: str) -> Iterator[tuple[list[str], str]]:
-    """The tokens of text without kana or a CJK ideograph, with whole split words (#3307).
-
-    Yields ``(tokens, whole)``. ``tokens`` are those the same text has inside
-    Japanese text (and the words ``_is_kept`` adds). Where they are the
-    fragments of one space-separated word and one of them is tiny, ``whole`` is
-    that word (``whole_word``); else it is empty: for a word that is not
-    split, or only into real words (``deploy_target``), and for one that the
-    input limit cut in two (only text without spaces is).
-    """
-    position = 0
-    for piece, morphemes in _analyze(text):
-        start, position = position, position + len(piece)
-        if morphemes is None:
-            yield piece.lower().split(), ""
-            continue
-        located = list(_located_tokens(morphemes))
-        if not any(_is_tiny(token) for _, token in located):
-            yield [token for _, token in located], ""
-            continue
-        index = 0
-        for match in _SPACED_WORD.finditer(piece):
-            first = index
-            while index < len(located) and located[index][0] < match.end():
-                index += 1
-            tokens = [token for _, token in located[first:index]]
-            if not tokens:
-                continue
-            whole = ""
-            if any(map(_is_tiny, tokens)):
-                before, after = start + match.start() - 1, start + match.end()
-                cut = (before >= 0 and not text[before].isspace()) or (
-                    after < len(text) and not text[after].isspace()
-                )
-                if not cut and len(match.group()) <= _WHOLE_WORD_MAX_CHARS:
-                    whole = whole_word(match.group())
-            yield tokens, "" if whole in tokens else whole
-
-
 def _tokenize_non_cjk(text: str) -> str:
-    """The keyword tokens of a document without kana or a CJK ideograph (#3307)."""
-    result: list[str] = []
-    for tokens, whole in _non_cjk_words(text):
-        result += tokens
-        if whole:
-            result.append(whole)
-    return " ".join(result)
+    """The keyword tokens of text without kana or a CJK ideograph (#3307)."""
+    tokens: list[str] = []
+    for piece, morphemes in _analyze(text):
+        if morphemes is None:
+            tokens.append(piece.lower())
+        else:
+            tokens += [_lemma(morpheme) for morpheme in morphemes if _is_kept(morpheme)]
+    return " ".join(tokens)
 
 
 def tokenize_and_reading(text: str) -> tuple[str, str, Any | None]:
@@ -400,7 +351,7 @@ def tokenize_and_reading(text: str) -> tuple[str, str, Any | None]:
     Returns:
         (lemma_tokens, reading_tokens, raw_sudachi_tokens) tuple.
         Lemmas/readings are space-separated. raw_sudachi_tokens is the
-        morpheme list (ordinals joined) for reuse by augment_reading_tokens.
+        morpheme list (mixed words joined) for reuse by augment_reading_tokens.
         For non-CJK text: (``tokenize_for_search(text)``, "", None)
     """
     if not text:
@@ -510,10 +461,11 @@ def tokenize_for_search(text: str) -> str:
     "引っ越し", #2986).
 
     For any other text: the tokens the same text has inside Japanese text,
-    lowercased ("Set deploy_target." → "set deploy target", #3307), and each
-    word that was split into single letters or digits once more as a whole
-    ("Use k8s." → "use k 8 s k8s"). Nothing splits the result further than at
-    its spaces.
+    lowercased ("Set deploy_target." → "set deploy target", #3307). Nothing
+    splits the result further than at its spaces.
+
+    In both, a run of ASCII letters and digits is one token, with the + or #
+    after it ("k8s", "c#", ``_join_runs``).
 
     Args:
         text: Input text to tokenize
@@ -535,20 +487,23 @@ def normalize_term(text: str) -> str:
 
     The lemmas of all of its morphemes, joined without a space: a one-morpheme
     term becomes the token documents and queries carry for it. Non-CJK text
-    gives its keyword tokens, space-separated ("Blu-ray" -> "blu ray", #3307),
-    without the whole form of a split word ("COVID-19" -> "covid 19"): an
-    expansion to it adds them to the query (``synonyms.expand_query_tokens``).
+    gives its keyword tokens, space-separated ("Blu-ray" -> "blu ray", #3307):
+    an expansion to it adds them to the query (``synonyms.expand_query_tokens``).
     On a Sudachi failure the lowercased text.
     """
     if not text:
         return ""
     if not _CJK_PATTERN.search(text):
-        return " ".join(token for tokens, _ in _non_cjk_words(text) for token in tokens)
+        return _tokenize_non_cjk(text)
     try:
         return "".join(_lemma(token) for token in _morphemes(text))
     except Exception as e:
         logger.warning("sudachi_normalize_failed", text_length=len(text), error=str(e))
         return text.lower()
+
+
+#: The words of a text before #3307: everything between two spaces.
+_SPACED_WORD = re.compile(r"\S+")
 
 
 def _surface_words(query: str, tokens: str, pattern: re.Pattern[str]) -> list[str]:
@@ -558,18 +513,17 @@ def _surface_words(query: str, tokens: str, pattern: re.Pattern[str]) -> list[st
     return [word for word in words if word not in held]
 
 
-def _fragments_left_out(query: str) -> set[str]:
-    """The tokens of a query without kana or kanji that only fragments of split words are.
-
-    Their whole word stands for them. "c" and "2" stay when the query also has
-    them as words of their own ("C C#").
-    """
-    dropped: set[str] = set()
-    held: set[str] = set()
-    for tokens, whole in _non_cjk_words(query):
-        for token in tokens:
-            (dropped if whole and is_noise_fragment(token) else held).add(token)
-    return dropped - held
+def _joined_pieces(morphemes: Any | None) -> list[str]:
+    """The tokens Japanese text held before #3307 for its joined words, each once."""
+    return list(
+        dict.fromkeys(
+            _lemma(piece)
+            for morpheme in morphemes or ()
+            if isinstance(morpheme, _Joined)
+            for piece in morpheme.pieces
+            if piece.part_of_speech()[0] not in _STOP_POS
+        )
+    )
 
 
 def build_fulltext_query(
@@ -588,29 +542,24 @@ def build_fulltext_query(
     LanceDB FTS path (``db.lance_store``) so both backends tokenize queries
     identically — extracted to keep the two in lockstep.
 
-    #3307: of a word that is split into single letters or digits, a query
-    without kana or kanji carries the whole word and the fragments that tell
-    something (``oauth2`` -> ``oauth oauth2``, ``v0.210.0`` -> ``210 v0.210.0``,
-    ``C#`` -> ``c#``), not the others: each term matches on its own, and a "2"
-    or a "c" matches text that has nothing to do with the word. A query with
-    kana or kanji keeps all fragments, the only form Japanese documents hold,
-    and adds the whole word, the form that text without kana or kanji holds
-    ("k8s の設定" -> ``k 8 s ... k8s``).
+    #3307: next to its tokens a query carries the previous form of its words,
+    where the tokens lack it. Only the query does, never a document:
 
-    A query without kana or kanji also carries the previous form of its words,
-    the lowercased text split at spaces, where the new tokens lack it. Only the
-    query does, never a document:
-
-    - documents indexed before the keyword rebuild, and those of feed-managed
-      contexts the rebuild leaves alone, hold ``deploy_target`` as one token,
-      and still have to match a query for it;
-    - the dictionary segments some words by their neighbours: "Inc." alone is
-      ``inc`` but "Acme Inc. filed" keeps ``inc.``. The surface form covers
-      those.
-
-    They are added after the synonyms, which are those of all tokens, the
-    fragments left out included. A word the synonym dictionary holds as
-    written ("blu-ray", whose tokens ``blu ray`` are two) is expanded too.
+    - A query without kana or kanji carries its words as typed, the lowercased
+      text split at spaces. Documents without them that were indexed before the
+      keyword rebuild, and those of feed-managed contexts the rebuild leaves
+      alone, hold ``deploy_target`` as one token, and still have to match a
+      query for it. The dictionary also segments some words by their
+      neighbours: "Inc." alone is ``inc`` but "Acme Inc. filed" keeps
+      ``inc.``. The typed form covers those. (A decimal before a final period
+      is cut in a third way, "pi is 3.14." -> ``pi is 3 14``, which a query for
+      "3.14" misses.) These words are added after the synonyms. One the synonym
+      dictionary holds as written ("blu-ray", whose tokens ``blu ray`` are two)
+      is expanded too.
+    - A query with kana or kanji carries the pieces of its mixed words
+      ("k8s の設定" -> ``k8s 設定 ... k 8 s``), as it did before they were
+      joined: documents with kana or kanji held only those. The pieces can go
+      once every row is rebuilt.
 
     Args:
         query: Raw natural-language query.
@@ -633,24 +582,14 @@ def build_fulltext_query(
     if augmented:
         combined = f"{combined} {augmented}"
     if contains_cjk(query):
-        expanded = expand(combined)
-        held = set(expanded.split())
-        wholes = dict.fromkeys(
-            whole
-            for run in _ASCII_RUN.findall(query)
-            for _, whole in _non_cjk_words(run)
-            if whole and whole not in held
-        )
-        return " ".join([expanded, *wholes]) if wholes else expanded
-    left_out: set[str] = set()
-    if any(map(is_noise_fragment, combined.split())):
-        left_out = _fragments_left_out(query)
+        held = set(combined.split())
+        pieces = [piece for piece in _joined_pieces(sudachi_tokens) if piece not in held]
+        return expand(" ".join([combined, *pieces]) if pieces else combined)
     from utils.synonyms import get_synonym_dict
 
     synonyms = get_synonym_dict()
     triggers = [w for w in _surface_words(query, combined, _SPACED_WORD) if w in synonyms]
-    left_out.update(triggers)
     expanded = " ".join(
-        token for token in expand(" ".join([combined, *triggers])).split() if token not in left_out
+        token for token in expand(" ".join([combined, *triggers])).split() if token not in triggers
     )
     return " ".join([*expanded.split(), *_surface_words(query, expanded, surface_word)])

@@ -6460,37 +6460,44 @@ point's full-text column (no vectors are touched), and stores the lengths. It
 rewrites only the rows whose stored tokens differ (`tokens_rewritten`); a
 second run counts every row `unchanged`.
 
-**Tokens of text without kana or kanji** (#3307). Such text used to be
-lowercased and split at spaces only (`bikes.` and `deploy_target` were tokens);
-it now gets the tokens the same text has inside Japanese text (`bikes`;
-`deploy`, `target`). A word split into single letters or bare numbers is also
-indexed whole (`k8s` as `k`, `8`, `s` and `k8s`; `C#` as `c` and `c#`), and a
-query without kana or kanji searches the whole word instead of those small
-pieces, so `k8s` does not match every text with an 8 and `C#` does not match
-`C++`. Queries use the new tokens as soon as the new code runs, and a query
-without kana or kanji also carries its words in the old form, so a query for an
-identifier as it is written (`deploy_target`, `v0.217.1`, `user@example.com`)
-keeps matching memories and resource documents written before. Those keep their
-old tokens until they are written again or the rebuild of step 3 below rewrites
-them, and until then a keyword query for a part of an identifier (`target`, or
-the `217` of `v0.217.1`), or for a word that stands next to punctuation in the
-text (`bikes` in `bikes.`), can miss them. Running that command after the
-upgrade to this version is therefore still recommended, with either vector
-store. There is no migration for it. (The embedded store cuts words at
-punctuation itself: it finds more of these before the rebuild, but a query for
-`C#` can match a row written before the upgrade that has a `C`, also after the
-rebuild when the row's tokens did not change.) Tokens of documents with kana or
-kanji are unchanged with two exceptions, which the rebuild applies to stored
-documents too. An ordinal is one token (`21st`, before `2 1st` or `21 st`, by
-its neighbours); until the rebuild, a query for one can miss such a document.
-And a text over the tokenizer's input limit (49,149 bytes, about 16,000
-Japanese characters; only a resource document is indexed at that length) used
-to be indexed as lowercased text and is now split into words in pieces. Other
-vectors of such text are rewritten only where the context's averages moved. The
-synonym expansion of a Japanese query changes slightly: a synonym of several
-words adds each word once, without its single letters and bare numbers. A
-feed-managed context is left by the rebuild (`managed_contexts`), and its
-documents get the new tokens when the feed writes them again.
+**Tokens of mixed words and of text without kana or kanji** (#3307). Text
+without kana or kanji used to be lowercased and split at spaces only (`bikes.`
+and `deploy_target` were tokens); it now gets the tokens the same text has
+inside Japanese text (`bikes`; `deploy`, `target`). And a word that mixes ASCII
+letters and digits is one token in every language (`k8s`, `oauth2`, `21st`),
+with a `+` or `#` right after it (`c++`, `c#`). Text with kana or kanji used to
+hold such words in pieces (`k 8 s`, `oauth 2`, `c`), so its tokens change where
+it has one, and the keyword rebuild of step 3 below rewrites those rows too.
+
+Queries use the new tokens as soon as the new code runs. Rows keep their old
+tokens until they are written again or the rebuild rewrites them, and until then:
+
+- A query without kana or kanji also carries its words in the old form, so a
+  query for an identifier as it is written (`deploy_target`, `v0.217.1`,
+  `user@example.com`) keeps matching rows without kana or kanji. A keyword
+  query for a part of an identifier (`target`), or for a word that stands next
+  to punctuation in the text (`bikes` in `bikes.`), can miss them. (The embedded
+  store cuts words at punctuation itself and finds these before the rebuild.)
+- A query with kana or kanji (`k8s の設定`) also carries the old pieces of its
+  mixed words and finds the rows with kana or kanji through them.
+- A query without kana or kanji for a mixed word (`k8s`) does not find a row
+  with kana or kanji by keyword, as before this release.
+
+After the rebuild all of these match. A part of a mixed word does not match
+it: `oauth` no longer finds `oauth2` by keyword (inside Japanese text it did,
+and still does in a row not rebuilt yet; in text without kana or kanji it never
+did). Running the rebuild after the upgrade to this version is therefore
+recommended, with either vector store. There is no migration for it.
+
+Two smaller changes: a text over the tokenizer's input limit (49,149 bytes,
+about 16,000 Japanese characters; only a resource document is indexed at that
+length) used to be indexed as lowercased text and is now split into words, in
+pieces of at most 12,000 characters, which the rebuild applies to stored
+documents too; and a synonym of several words adds each word to a query once,
+without its single letters and bare numbers. Other vectors of text with kana or
+kanji are rewritten only where the context's averages moved. A feed-managed
+context is left by the rebuild (`managed_contexts`), and its documents get the
+new tokens when the feed writes them again.
 
 **Upgrade.** In this order:
 

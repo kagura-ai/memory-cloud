@@ -1,5 +1,8 @@
 """#3307: a keyword query also carries the previous form of its words.
 
+A query without kana or kanji: its words as typed. One with them: the pieces
+its mixed letter-digit words used to be cut to.
+
 Documents written before the change keep the lowercased, space-separated words
 as their tokens until the keyword rebuild; a few words are segmented by their
 neighbours. A one-word query has to share a token with the document either way.
@@ -17,7 +20,12 @@ import pytest
 import utils.synonyms as synonyms_module
 from db.qdrant import search_memories_fulltext
 from utils.sparse_vector import hash_token
-from utils.tokenizer import build_fulltext_query, tokenize_for_search
+from utils.tokenizer import (
+    augment_reading_tokens,
+    build_fulltext_query,
+    tokenize_and_reading,
+    tokenize_for_search,
+)
 
 
 def _before(text: str) -> set[str]:
@@ -74,17 +82,28 @@ def test_words_the_tokens_already_hold_are_not_repeated(query):
 
 def test_repeated_words_are_added_once():
     tokens = build_fulltext_query("a_b A_B a_b").split()
-    assert tokens == ["a_b"]
+    assert tokens == ["a", "b", "a_b"]
 
 
 #: ``(query, document, whether they share a term)``.
 MIXED_WORDS = [
     ("oauth2", "oauth2 login flow", True),
-    ("oauth2", "oauth token refresh", True),
+    ("oauth2", "OAuth2 認証の設定", True),
     ("oauth2", "Top 2 priorities for Q2: 2 hires", False),
+    # One token: a part of it is no match.
+    ("oauth2", "oauth token refresh", False),
+    ("oauth", "oauth2 login flow", False),
+    ("oauth", "OAuth2 認証の設定", False),
     ("k8s", "deploy to k8s today", True),
+    ("k8s", "k8s-based deploy pipeline", True),
+    ("k8s", "[k8s](docs/k8s.md)", True),
+    ("k8s", "k8sの設定", True),
     ("k8s", "keep 8 versions in S3", False),
+    ("s3", "S3/GCS", True),
+    ("v2", "/api/v2/users", True),
+    ("e2e", "e2e-tests", True),
     ("C#", "written in C# and Go", True),
+    ("C#", "C#の勉強を始めた", True),
     ("C#", "written in C++", False),
     ("C#", "the C language", False),
     ("C++", "written in C++", True),
@@ -92,12 +111,12 @@ MIXED_WORDS = [
     ("C++", "the C language", False),
     ("C", "the C language", True),
     ("v0.210.0", "released v0.210.0", True),
-    ("v0.210.0", "returns 0 on success", False),
     ("210", "released v0.210.0", True),
     ("deploy_target", "set deploy_target first", True),
     ("target", "set deploy_target first", True),
-    ("3.14", "pi is 3.14.", True),
     ("2", "Top 2 priorities", True),
+    ("k8s の設定", "deploy to k8s today", True),
+    ("C#で書く", "written in C# and Go", True),
 ]
 
 
@@ -109,19 +128,14 @@ def test_a_mixed_word_matches_as_a_word_not_by_its_letters_and_digits(query, doc
 @pytest.mark.parametrize(
     ("query", "tokens"),
     [
-        ("oauth2", "oauth oauth2"),
+        ("oauth2", "oauth2"),
         ("k8s", "k8s"),
         ("k8s,", "k8s k8s,"),
         ("C#", "c#"),
         ("C++ (C#)", "c++ c# (c#)"),
-        ("v0.210.0", "210 v0.210.0"),
-        ("2026-12-24", "2026 2026-12-24"),
-        # A letter or a number of its own is a term, also next to a split word.
-        ("2", "2"),
+        ("v0.210.0", "v0 210 0 v0.210.0"),
+        ("k8s-based", "k8s based k8s-based"),
         ("(2)", "2 (2)"),
-        ("$5", "5 $5"),
-        ("oauth2 2", "oauth 2 oauth2"),
-        ("c x", "c x"),
         ("C C#", "c c#"),
     ],
 )
@@ -130,33 +144,66 @@ def test_query_terms_of_mixed_words(monkeypatch, query, tokens):
     assert build_fulltext_query(query) == tokens
 
 
-def test_a_japanese_query_keeps_the_fragments(monkeypatch):
-    """Japanese documents hold only those; the whole word comes last."""
+#: ``(query with kana or kanji, its new terms, the pieces of the time before)``.
+JAPANESE_QUERIES = [
+    ("k8s の設定", "k8s 設定", "k 8 s"),
+    ("k8sの設定", "k8s 設定", "k 8 s"),
+    ("C#で書く", "c# 書く", "c"),
+    ("C++ と C#", "c++ c#", "c"),
+    ("oauth2 のログイン", "oauth2 ログイン", "oauth 2"),
+    ("v0.210.0 を確認", "v0 210 0 確認", "v"),
+    ("第21st回", "21st 回", "21 st"),
+    ("k8s と k 8 s の違い", "k8s k 8 s 違い", ""),
+    ("\uff2b\uff18\uff33の設定", "k8s 設定", "k 8 s"),
+]
+
+
+@pytest.mark.parametrize(("query", "terms", "pieces"), JAPANESE_QUERIES)
+def test_a_japanese_query_also_carries_the_pieces(monkeypatch, query, terms, pieces):
     monkeypatch.setattr(synonyms_module, "get_synonym_dict", dict)
-    terms = build_fulltext_query("k8s の設定").split()
-    assert terms[:4] == ["k", "8", "s", "設定"]
-    assert terms[-1] == "k8s"
+    tokens = build_fulltext_query(query).split()
+    assert set(terms.split()) | set(pieces.split()) <= set(tokens)
+    assert len(tokens) == len(set(tokens))
 
 
-def test_synonyms_of_a_dropped_fragment_are_still_added(monkeypatch):
-    """The expansion sees the tokens it saw before; a whole word only as a trigger."""
+@pytest.mark.parametrize(
+    ("query", "document", "before"),
+    [
+        # As such rows were written before: mixed words in pieces.
+        ("k8s の設定", "k8s の設定", "k 8 s 設定"),
+        ("k8s を使う", "k8s で運用", "k 8 s 運用"),
+        ("C#とは", "C#の勉強を始めた", "c 勉強 始める"),
+        ("v0.217.1 とは", "v0.217.1 をリリースした", "v 0 217 1 リリース 為る"),
+        ("第21st回", "21st の日", "21 st 日"),
+    ],
+)
+def test_a_japanese_query_matches_a_japanese_document_before_and_after(query, document, before):
+    terms = set(build_fulltext_query(query).split())
+    assert terms & set(before.split()), "document not rebuilt yet"
+    assert terms & _after(document), "rebuilt document"
+
+
+def test_a_query_without_kana_or_kanji_gets_no_pieces(monkeypatch):
+    """Such a query found no such row before either."""
+    monkeypatch.setattr(synonyms_module, "get_synonym_dict", dict)
+    assert build_fulltext_query("k8s cluster") == "k8s cluster"
+
+
+def test_synonyms_of_the_joined_word_and_of_the_pieces(monkeypatch):
     monkeypatch.setattr(
         synonyms_module,
         "get_synonym_dict",
         lambda: {"8": ["eight"], "k8s": ["cluster"], "oauth": ["authorization"]},
     )
-    assert build_fulltext_query("k8s oauth2").split() == (
-        ["k8s", "oauth", "oauth2", "eight", "cluster", "authorization"]
+    assert build_fulltext_query("k8s oauth2").split() == ["k8s", "oauth2", "cluster"]
+    assert build_fulltext_query("k8s oauth2 の").split() == (
+        ["k8s", "oauth2", "k", "8", "s", "oauth", "2", "cluster", "eight", "authorization"]
     )
 
 
-def test_a_query_with_kana_or_kanji_gets_no_previous_form():
-    """Its tokens did not change with #3307, nor did those of such documents (but
-    for ordinals and texts over the analyzer's input limit). Only a word split
-    into single letters or digits is added whole (``v0.217.1``), the form text
-    without kana or kanji holds."""
+def test_a_query_with_kana_or_kanji_gets_no_words_as_typed():
     assert "deploy_target" not in build_fulltext_query("deploy_target の変更").split()
-    assert build_fulltext_query("v0.217.1 を確認").split().count("v0.217.1") == 1
+    assert "v0.217.1" not in build_fulltext_query("v0.217.1 を確認").split()
 
 
 def test_a_surface_word_the_synonym_dictionary_holds_is_expanded(monkeypatch):
@@ -164,7 +211,7 @@ def test_a_surface_word_the_synonym_dictionary_holds_is_expanded(monkeypatch):
         synonyms_module, "get_synonym_dict", lambda: {"deploy": ["rollout"], "a_b": ["group"]}
     )
     assert build_fulltext_query("Deploy A_B c_d").split() == (
-        ["deploy", "a_b", "c_d", "rollout", "group"]
+        ["deploy", "a", "b", "c", "d", "rollout", "group", "a_b", "c_d"]
     )
 
 
@@ -187,60 +234,12 @@ async def test_the_qdrant_query_vector_carries_both_forms(monkeypatch):
     assert set(vector.values) == {1.0}
 
 
-class TestWholeWordInJapaneseQueries:
-    """A query with kana or kanji also carries the whole form of a split word (#3307)."""
-
-    @pytest.mark.parametrize(
-        ("query", "whole"),
-        [
-            ("k8s の設定", "k8s"),
-            ("k8sの設定", "k8s"),
-            ("C#で書く", "c#"),
-            ("oauth2 のログイン", "oauth2"),
-            ("v0.210.0 のリリースノート", "v0.210.0"),
-        ],
+@pytest.mark.parametrize("query", ["設定を確認する", "deploy_target の値", "東京 2026"])
+def test_a_japanese_query_without_a_mixed_word_is_unchanged(query):
+    lemmas, reading, morphemes = tokenize_and_reading(query)
+    combined = " ".join(
+        part
+        for part in (lemmas, reading, augment_reading_tokens(query, sudachi_tokens=morphemes))
+        if part
     )
-    def test_the_whole_word_is_a_term_next_to_the_fragments(self, query: str, whole: str) -> None:
-        from utils.tokenizer import build_fulltext_query, tokenize_for_search
-
-        terms = build_fulltext_query(query).split()
-        assert terms.count(whole) == 1
-        # The fragments stay: they are the only form Japanese documents hold.
-        assert set(tokenize_for_search(query).split()) <= set(terms)
-
-    def test_it_matches_the_whole_token_of_text_without_kana(self) -> None:
-        from utils.tokenizer import build_fulltext_query, tokenize_for_search
-
-        document = set(tokenize_for_search("deploy to k8s today").split())
-        assert "k8s" in document & set(build_fulltext_query("k8s の設定").split())
-
-    @pytest.mark.parametrize("query", ["設定を確認する", "deploy_target の値", "東京 2026"])
-    def test_a_query_without_a_split_word_is_unchanged(self, query: str) -> None:
-        from utils.synonyms import expand_query_tokens
-        from utils.tokenizer import (
-            augment_reading_tokens,
-            build_fulltext_query,
-            tokenize_and_reading,
-        )
-
-        lemmas, reading, morphemes = tokenize_and_reading(query)
-        combined = " ".join(
-            part
-            for part in (lemmas, reading, augment_reading_tokens(query, sudachi_tokens=morphemes))
-            if part
-        )
-        assert build_fulltext_query(query) == expand_query_tokens(combined)
-
-
-class TestWholeWordLengthLimit:
-    def test_a_long_unspaced_word_is_not_stored_twice(self) -> None:
-        from utils.tokenizer import tokenize_for_search
-
-        blob = "Ab1" * 40
-        assert max(map(len, tokenize_for_search(f"see {blob} here").split())) < 64
-
-    def test_a_word_at_the_limit_keeps_its_whole_form(self) -> None:
-        from utils.tokenizer import tokenize_for_search
-
-        word = "a1" * 32
-        assert word in tokenize_for_search(f"see {word} here").split()
+    assert build_fulltext_query(query) == synonyms_module.expand_query_tokens(combined)

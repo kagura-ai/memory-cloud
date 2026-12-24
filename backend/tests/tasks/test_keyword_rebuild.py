@@ -293,7 +293,7 @@ async def test_points_with_lowercased_only_tokens_are_rebuilt():
 
     stored = store.points[str(memory.point_id)]["payload"]
     assert stored["summary_tokens"] == "set deploy target"
-    assert stored["content_tokens"] == "use k 8 s k8s file py"
+    assert stored["content_tokens"] == "use k8s file py"
     assert (result.tokens_rewritten, result.vectors_written) == (1, 2)
     wanted = {hash_token("deploy"), hash_token("target")}
     assert wanted <= store.vector(memory.point_id).keys()
