@@ -552,3 +552,25 @@ async def test_logging_capacity_purge_complete_redacts_the_recipient() -> None:
     assert kwargs["email_dispatch_required"] is True
     assert kwargs["memories_deleted"] == 1200
     assert "owner@example.test" not in repr(log.info.call_args)
+
+
+@pytest.mark.asyncio
+async def test_logging_referral_bonus_removed_redacts_the_recipient() -> None:
+    """#3316."""
+    from services.email_service import LoggingEmailService
+
+    with patch("services.email_service.logger") as log:
+        ok = await LoggingEmailService().send_referral_bonus_removed(
+            to_email="owner@example.test",
+            locale="ja",
+            workspace_name="Research",
+            memory_limit=1000,
+            capacity_locked=False,
+            plan_url="https://app.example.test/workspace/settings/plan",
+        )
+    assert ok is True
+    kwargs = log.info.call_args.kwargs
+    assert kwargs["template"] == "referral_bonus_removed"
+    assert kwargs["email_dispatch_required"] is True
+    assert kwargs["memory_limit"] == 1000
+    assert "owner@example.test" not in repr(log.info.call_args)

@@ -25,7 +25,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -33,6 +33,7 @@ from auth.dependencies import AdminUser
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from models.auth import AuditLog
+from services.referral_notifications import schedule_revoke_notices
 from services.referral_service import ReferralService
 from utils.db_helpers import db_transaction
 from utils.logger import get_logger
@@ -146,6 +147,7 @@ async def revoke_referral_grant(
     grant_id: uuid.UUID,
     payload: RevokeRequest,
     user: AdminUser,
+    background_tasks: BackgroundTasks,
     db: AsyncSession = Depends(get_db),
 ) -> AdminReferralGrantResponse:
     """Revoke a grant and recompute both sides' referral bonuses.
@@ -153,10 +155,15 @@ async def revoke_referral_grant(
     Idempotent: revoking an already-revoked grant is a no-op that still returns
     the row, so an admin retry (or a double-click) is harmless.
 
+    Both users of the grant are emailed after the response (#3316), only by the
+    call that revoked. The mail never carries the reason, and a mail that fails
+    changes nothing here.
+
     Args:
         grant_id: The ledger row to revoke.
         payload: Revocation reason.
         user: Authenticated system admin.
+        background_tasks: Sends the notices after the response.
         db: Database session.
 
     Returns:
@@ -209,4 +216,6 @@ async def revoke_referral_grant(
             db.add(audit)
         await db.commit()
 
+    if changed:
+        schedule_revoke_notices(background_tasks, grant)
     return _to_response(grant)

@@ -971,7 +971,9 @@ ignored.
   drops; memories above it are kept, the usage page shows the count over the
   limit, and new memories are refused until the count is below it. A Free
   workspace whose plan comes from the billing service is locked over capacity
-  until then, like after a downgrade, and shows the capacity banner.
+  until then, like after a downgrade, and shows the capacity banner. Both users
+  of the grant are emailed:
+  [Notices of a revoked referral grant](#notices-of-a-revoked-referral-grant).
 
 ## Workspace invitation links
 
@@ -7749,6 +7751,38 @@ are `referral_pending_grant_sweep_done` (with `candidates`, `users_applied`,
 user's workspace was still busy; the next run retries),
 `referral_pending_grant_sweep_user_failed` and
 `referral_pending_grant_sweep_failed` (the run itself raised).
+
+### Notices of a revoked referral grant
+
+When an administrator revokes a grant
+(`POST /api/v1/admin/referrals/{grant_id}/revoke`), both users of the grant are
+emailed that the referral bonus was removed and what the memory limit of their
+workspace is now ([#3316](https://github.com/kagura-ai/memory-cloud/issues/3316)),
+in Japanese for an account whose language is Japanese and in English otherwise.
+For a workspace that is then locked over the Free capacity it says that search
+and saving are paused, for any other that new memories are refused at the limit.
+The administrator's reason is not in the mail. The workspace and its limit are
+left out when the bonus counted for no workspace the user owns now (a pending
+grant, a deleted workspace, or one handed to another owner). Like the security
+notices these mails cannot be turned off and go only to a verified address.
+
+They are sent once, after the revoke is committed; a failed mail is not tried
+again and never undoes the revoke. Revoking the grant again sends nothing. Each
+revoke writes one `referral_revoke_notices` log line with `grant_id` and, for
+each side, `referrer_notice` and `referred_notice`, without addresses:
+
+| Value | Meaning |
+|-------|---------|
+| `sent` | The provider accepted the mail. |
+| `logged_only` | `EMAIL_PROVIDER=logging`: nobody was mailed; the mail is one `referral_bonus_removed_email` line. |
+| `uncertain` | The provider's answer never came; the mail may have gone out. |
+| `failed` | The mail was not sent; the line before it says why. |
+| `no_account` | The user's account no longer exists. |
+| `no_address` | The account has no verified address. |
+| `no_bonus` | The grant gave this side nothing. |
+
+Tell a user with `failed`, `logged_only` or `no_address` another way if they
+need to know.
 
 ## LLM & Embedding Pricing (cost tracking and spend caps)
 

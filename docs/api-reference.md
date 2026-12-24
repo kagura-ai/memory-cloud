@@ -2966,6 +2966,9 @@ A value outside these rules answers `422` (`VAL-001`); nothing is clamped. `tota
 | Endpoint | Purpose |
 |----------|---------|
 | `GET /api/v1/admin/referrals` | The referral grants, newest first: `{"items", "total", "limit", "offset"}`. Filters, combined with AND: `referrer_user_id` (the grants a user earned by inviting others), `referred_user_id` (Issue #2836: the grant a user received; exact, and a user is referred at most once, so at most one row) and `include_revoked` (default `true`). `limit` 1 to 200 (default 50), `offset` from 0 (at most 2^63 - 1). A user id with a NUL, like any value outside these, answers `422`. The grant of an erased user is not found by `referred_user_id`. |
+| `POST /api/v1/admin/referrals/{grant_id}/revoke` | Revoke a grant: body `{"reason": "<text>"}`, 1 to 500 characters. Both workspaces lose the bonus and the answer is the grant with `revoked_at` and `revoked_reason`. An unknown id answers `404`; a workspace that stays busy answers `409` (`RES-002`) and nothing is revoked. Revoking a revoked grant again changes nothing and answers the grant as it is, with its first reason. |
+
+The call that revokes a grant also emails both of its users ([#3316](https://github.com/kagura-ai/memory-cloud/issues/3316)), after the answer: the referral bonus was removed, and the memory limit of their workspace now. The mail does not carry the reason. The answer does not say whether a mail went out, and a mail that fails changes nothing about the revoke; see [Notices of a revoked grant](deployment.md#notices-of-a-revoked-referral-grant). `GET /api/v1/referrals/me` does not show that a bonus was removed: its numbers only count the grants that are left.
 
 ### Deleted contexts
 

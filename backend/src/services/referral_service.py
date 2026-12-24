@@ -861,14 +861,15 @@ class ReferralService:
 
         Idempotent: revoking an already-revoked grant leaves ``revoked_at`` and
         the original ``revoked_reason`` untouched, so an admin retry (or a
-        double-click) changes nothing.
+        double-click) changes nothing. The row is locked before that check, so
+        of two revokes at the same time only one is told that it revoked.
 
         The ``changed`` flag exists because "idempotent" has to cover the side
-        effects too. Callers that write an audit row must key off it: auditing
-        unconditionally would stamp a *new* reason onto a no-op, producing an
-        audit trail that disagrees with the ``revoked_reason`` actually stored on
-        the row — the log would claim a revocation happened for a reason that was
-        never recorded anywhere.
+        effects too. Callers that write an audit row or notify the users (#3316)
+        must key off it: auditing unconditionally would stamp a *new* reason onto
+        a no-op, producing an audit trail that disagrees with the
+        ``revoked_reason`` actually stored on the row — the log would claim a
+        revocation happened for a reason that was never recorded anywhere.
 
         Args:
             grant_id: The ledger row to revoke.
@@ -882,7 +883,13 @@ class ReferralService:
             ConflictError: A workspace row stays busy past the ``NOWAIT`` tries
                 (409); the caller rolls back the revocation and retries.
         """
-        grant = await self.db.get(ReferralGrant, grant_id)
+        # The lock the UPDATE below takes anyway, only earlier.
+        grant = await self.db.get(
+            ReferralGrant,
+            grant_id,
+            populate_existing=True,
+            with_for_update={"key_share": True},
+        )
         if grant is None:
             return None, False
 
