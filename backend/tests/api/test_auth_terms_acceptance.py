@@ -606,6 +606,7 @@ class TestAuthMe:
             password_hash=None,
             totp_enabled=False,
             is_initial_admin=False,
+            created_at=utcnow(),
         )
         db = MagicMock()
         db.execute = AsyncMock(
