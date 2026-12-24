@@ -97,6 +97,7 @@ from services.announcement_consent_service import (
 from services.beta_invite_service import BETA_INVITE_TOKEN_PATTERN
 from services.identity_link_service import linked_user_ids
 from services.known_device_service import note_browser_sign_in
+from services.mcp_notice_service import mcp_notice_prompt_version
 from services.password_account_service import (
     credential_fingerprint,
     find_password_user_by_email,
@@ -2938,6 +2939,14 @@ async def get_current_user_info(
             # runs while ANNOUNCEMENT_EMAILS_ENABLED is off.
             "announcement_prompt_version": (
                 await announcement_prompt_version(db, db_user) if db_user else None
+            ),
+            # Issue #3324: non-null when this account is to be asked about
+            # service notices in AI tools (offered, not asked about this wording
+            # yet, and no answer or only a "yes" to an earlier wording); the
+            # answer goes to POST /me/mcp-notices/prompt. No statement runs
+            # while MCP_NOTICES_ENABLED is off or once the account was asked.
+            "mcp_notice_prompt_version": (
+                await mcp_notice_prompt_version(db, db_user) if db_user else None
             ),
             # Issue #3162: REQUIRE_MFA_FOR_PASSWORD. The web UI shows the
             # set-up page while ``mfa_enrolment_required``; all false while the

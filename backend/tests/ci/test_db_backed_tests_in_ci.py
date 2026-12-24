@@ -57,7 +57,8 @@ def _db_step() -> dict:
 
 
 def test_the_db_step_selects_what_backend_unit_selects() -> None:
-    (unit,) = _pytest_steps("backend-unit")
+    # The other step is the short run (tests/ci/test_ci_run_conditions.py).
+    (unit,) = [s for s in _pytest_steps("backend-unit") if "--ignore=" in s["run"]]
 
     assert _selection(_db_step()) == _selection(unit) | _EXTRA_IGNORES
 

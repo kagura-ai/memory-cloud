@@ -1210,6 +1210,9 @@ export function SearchSettingsSection({
                     <p className="text-sm text-muted-foreground">
                       {t("userFactsLane.description")}
                     </p>
+                    <p className="text-xs text-muted-foreground">
+                      {t("userFactsLane.example")}
+                    </p>
                     {/* #3076: the plan lacks the user-fact mark (gated
                         deployments only); informational, no call to action. */}
                     {config.user_fact_mark_state === "plan" && (
@@ -1217,6 +1220,26 @@ export function SearchSettingsSection({
                         {t("userFactsLane.markNotInPlan")}
                       </p>
                     )}
+                    {/* #3323: said before the switch is turned on, and only
+                        where saving it on would send text: the check is
+                        available and not switched off for this context. */}
+                    {(config.user_fact_mark_state === "on" ||
+                      config.user_fact_mark_state === "context_off") &&
+                      getCurrentValue("user_facts_lane") !== true &&
+                      getCurrentValue("user_fact_mark") !== "off" && (
+                        <p className="text-xs text-muted-foreground">
+                          {t("userFactsLane.markSendsText")}
+                        </p>
+                      )}
+                    {/* null: the server could not tell (it failed to read the
+                        plan); an older backend omits the field. */}
+                    {config.user_fact_mark_state === null &&
+                      getCurrentValue("user_facts_lane") !== true &&
+                      getCurrentValue("user_fact_mark") !== "off" && (
+                        <p className="text-xs text-muted-foreground">
+                          {t("userFactsLane.markStateUnknown")}
+                        </p>
+                      )}
                     {storeTurnsEnabled && (
                       <p className="text-xs text-muted-foreground">
                         {tStoreTurns("laneLocked")}

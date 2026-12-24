@@ -30,6 +30,7 @@ AUTH_REQUIRED_ENDPOINTS = [
     # Service-notice opt-in (#2762: session only)
     ("GET", "/api/v1/me/mcp-notices"),
     ("PUT", "/api/v1/me/mcp-notices"),
+    ("POST", "/api/v1/me/mcp-notices/prompt"),  # #3324
     # Workspaces
     ("GET", "/api/v1/workspaces"),
     ("POST", "/api/v1/workspaces"),

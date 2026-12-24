@@ -466,8 +466,8 @@ openapi_tags = [
     {
         "name": "mcp-notices",
         "description": (
-            "Service notices over MCP (Issue #2762): the signed-in user's opt-in "
-            "toggle (session only). Off by default; offered only while "
+            "Service notices over MCP (Issues #2762, #3324): the signed-in user's opt-in "
+            "toggle and the answer to the one-time question (session only). Off by default; offered only while "
             "MCP_NOTICES_ENABLED is on, turning it off always works."
         ),
     },

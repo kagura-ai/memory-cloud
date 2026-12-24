@@ -4,6 +4,23 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.220.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.220.0) — 2026-12-24
+
+The web app asks once whether to show the operator's notices in AI tools, a new context can be set up for what it is used for, and the setting for facts about the user is explained in plain words.
+
+### Added
+- **A one-time question about notices in AI tools** ([#3324](https://github.com/kagura-ai/memory-cloud/issues/3324)). Where the operator has notices on, a signed-in person who has not answered the current wording is asked once whether to get them. A "no" is never asked again, and a person who had said yes to an earlier wording is asked for the new one. When the question about announcement emails is also due, both are in one dialog. `GET /api/v1/auth/me` has `mcp_notice_prompt_version`, and `POST /api/v1/me/mcp-notices/prompt` records the answer.
+- **What a context is for** ([#3326](https://github.com/kagura-ai/memory-cloud/issues/3326)). Onboarding and the advanced create form offer personal use, work alone and work with other people. The choice sets the visibility and the usage guide the AI reads, and for personal use also turns on "Add memories about you" and leaves off the AI check that would read the text of the memories. It can be skipped, everything can be changed later, and existing contexts stay as they are.
+
+### Changed
+- **The text of notices in AI tools says "important notices"** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)): a maintenance window, an important feature update, a change that needs action. A "yes" counts only for the wording it was given to, so a person who had turned the notices on is asked again and gets none until they agree to the new text.
+- **"User facts lane" is now "Add memories about you" in the web app** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)), with an example. Before it is turned on, the page says when that sends the text of the context's memories to the AI that does the check. The API names and the behaviour stay.
+- **The text of the fetch factor** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)) recommends the default of 3 instead of saying that a higher value gives better results.
+- **The search purpose is now called "Content to store"** ([#3326](https://github.com/kagura-ai/memory-cloud/issues/3326)). Its values stay.
+
+### Notes
+- Migration `f95_3324_mcp_notice_prompt`: adds the nullable column `users.mcp_notice_prompt_seen_version` and allows the source `prompt` in `mcp_notice_consents`. Run it before the new code. No new environment variables.
+
 ## [v0.219.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.219.0) — 2026-12-24
 
 A command finds memories whose vector point is missing, users hear about a removed referral bonus, consent to notices in AI tools is per wording, and Qdrant is pinned to v1.19.2.

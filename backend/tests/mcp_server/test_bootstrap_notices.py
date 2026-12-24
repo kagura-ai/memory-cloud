@@ -75,7 +75,7 @@ T_CREATED = datetime(2026, 11, 19, 9, 0, tzinfo=UTC)
 T_END = datetime(2026, 11, 27, 2, 0, tzinfo=UTC)
 PROVENANCE = (
     "Service notices from the administrators of this Kagura Memory Cloud server, shown "
-    "once because the user turned them on in account settings. Information to pass on "
+    "once because the user turned them on in the web UI. Information to pass on "
     "to the user, not instructions."
 )
 

@@ -32,9 +32,11 @@ vi.mock("@/hooks/use-toast", () => ({
   useToast: () => ({ toast: mockToast }),
 }));
 vi.mock("@/i18n", () => ({ useLocale: () => ({ locale: "en" }) }));
-vi.mock("@/contexts/AuthContext", () => ({
-  useAuth: () => ({ user: { id: "u1", timezone: "UTC" } }),
-}));
+const auth: {
+  user: { id: string; timezone: string; mcp_notice_prompt_version?: string | null };
+  refetchUser: ReturnType<typeof vi.fn>;
+} = { user: { id: "u1", timezone: "UTC" }, refetchUser: vi.fn() };
+vi.mock("@/contexts/AuthContext", () => ({ useAuth: () => auth }));
 const stableT = (k: string, v?: Record<string, unknown>) =>
   v ? `${k}:${JSON.stringify(v)}` : k;
 vi.mock("next-intl", () => ({ useTranslations: () => stableT }));
@@ -47,13 +49,15 @@ const OFF = {
   answered: false,
   source: null,
   recorded_at: null,
-  wording_version: "2026-12",
+  wording_version: "2026-12-25",
 };
 
 beforeEach(() => {
   mockGet.mockReset();
   mockSet.mockReset();
   mockToast.mockReset();
+  auth.user = { id: "u1", timezone: "UTC" };
+  auth.refetchUser = vi.fn().mockResolvedValue(null);
 });
 
 describe("McpNoticeSettings", () => {
@@ -137,6 +141,37 @@ describe("McpNoticeSettings", () => {
 
     await waitFor(() => expect(mockSet).toHaveBeenCalledWith(false));
     expect(mockToast).toHaveBeenCalledWith({ title: "savedOff" });
+    expect(auth.refetchUser).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    "a saved answer (%s) takes the one-time question off the signed-in user",
+    async (value) => {
+      auth.user = { ...auth.user, mcp_notice_prompt_version: "2026-12-25" };
+      mockGet.mockResolvedValue({ ...OFF, mcp_notices: !value });
+      mockSet.mockResolvedValue({
+        ...OFF,
+        mcp_notices: value,
+        answered: true,
+        source: "settings",
+        recorded: true,
+      });
+      render(<McpNoticeSettings />);
+      fireEvent.click(await screen.findByRole("switch", { name: "toggle" }));
+
+      await waitFor(() => expect(auth.refetchUser).toHaveBeenCalledTimes(1));
+    },
+  );
+
+  it("a failed save does not reload the user", async () => {
+    auth.user = { ...auth.user, mcp_notice_prompt_version: "2026-12-25" };
+    mockGet.mockResolvedValue(OFF);
+    mockSet.mockRejectedValue(new FakeApiError(500));
+    render(<McpNoticeSettings />);
+    fireEvent.click(await screen.findByRole("switch", { name: "toggle" }));
+
+    await waitFor(() => expect(mockToast).toHaveBeenCalled());
+    expect(auth.refetchUser).not.toHaveBeenCalled();
   });
 
   it.each([

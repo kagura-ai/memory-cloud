@@ -327,7 +327,9 @@ describe("StoreTurnsSection", () => {
       Object.keys(en.contexts.storeTurns.notice),
     );
     expect(en.contexts.storeTurns.turnOffConfirm).toContain("refused");
-    expect(en.contexts.storeTurns.disabled.mark_off).toContain("user facts lane first");
+    expect(en.contexts.storeTurns.disabled.mark_off).toContain(
+      "\"Add memories about you\" first",
+    );
   });
 
   it("words the count without promising a judgement (#3098)", () => {

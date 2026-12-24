@@ -46,10 +46,10 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base
 
-# Where an answer came from. Byte-identical to the CHECK below and to the f42
+# Where an answer came from. Byte-identical to the CHECK below and to the f95
 # migration (schema drift test).
-McpNoticeConsentSource = Literal["settings"]
-MCP_NOTICE_CONSENT_SOURCES: tuple[McpNoticeConsentSource, ...] = ("settings",)
+McpNoticeConsentSource = Literal["settings", "prompt"]
+MCP_NOTICE_CONSENT_SOURCES: tuple[McpNoticeConsentSource, ...] = ("settings", "prompt")
 
 
 class McpNotice(Base):
@@ -150,7 +150,8 @@ class McpNoticeConsent(Base):
         value: True when the user wants notices.
         wording_version: The consent copy version the person saw. Required
             when ``value`` is true; NULL for a withdrawal.
-        source: ``settings`` (the toggle in account settings).
+        source: ``settings`` (the toggle in account settings) or ``prompt``
+            (the one-time question after sign-in, #3324).
         recorded_at: When the row was written (timezone-aware).
     """
 
@@ -170,7 +171,7 @@ class McpNoticeConsent(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("source IN ('settings')", name="valid_mcp_notice_consent_source"),
+        CheckConstraint("source IN ('settings', 'prompt')", name="valid_mcp_notice_consent_source"),
         # A "yes" must name the copy the person agreed to.
         CheckConstraint(
             "value = false OR wording_version IS NOT NULL",

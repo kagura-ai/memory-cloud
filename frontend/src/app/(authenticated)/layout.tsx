@@ -327,7 +327,7 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
               )}
 
               <WorkspaceBanners />
-              {/* #3264: only in the full layout, behind the workspace guard:
+              {/* #3264, #3324: only in the full layout, behind the workspace guard:
                   never over the terms step, the workspace creation form or
                   the workspace selection screen. */}
               <AnnouncementEmailsPrompt />

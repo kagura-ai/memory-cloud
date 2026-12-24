@@ -100,12 +100,13 @@ vi.mock("@/contexts/AuthContext", () => ({
   }),
 }));
 
+let mockRole = "owner";
 vi.mock("@/contexts/WorkspaceContext", () => ({
   useWorkspace: () => ({
     currentWorkspace: {
       id: "ws-1",
       plan_name: "pro",
-      current_user_role: "owner",
+      current_user_role: mockRole,
     },
   }),
 }));
@@ -159,6 +160,8 @@ const STORED = {
   reranker_model: "rerank-2",
   fusion: "auto",
   fusion_effective: "rrf",
+  user_facts_lane: false,
+  user_fact_mark: "auto",
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
 };
@@ -195,6 +198,7 @@ async function submit(dialog: HTMLElement) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockRole = "owner";
   mockGetContexts.mockResolvedValue({ contexts: [] });
   mockCreateContext.mockResolvedValue({ id: "new-ctx", name: "my-docs" });
   mockGetConfig.mockResolvedValue(STORED);
@@ -375,5 +379,175 @@ describe("create dialog — search purpose", () => {
     );
     dialog = await screen.findByRole("dialog");
     expect(purposeSelect(dialog).value).toBe("conversation");
+  });
+});
+
+describe("create dialog — what the context is for (#3326)", () => {
+  const choose = (dialog: HTMLElement, use: string) =>
+    fireEvent.click(within(dialog).getByRole("radio", { name: use }));
+  const guide = (dialog: HTMLElement) =>
+    within(dialog).getByPlaceholderText(
+      "usageGuidePlaceholder",
+    ) as HTMLTextAreaElement;
+  const privacy = (dialog: HTMLElement, value: string) =>
+    dialog.querySelector(`input[value="${value}"]`) as HTMLInputElement;
+
+  it("personal use sends the purpose, the lane and the mark in one update", async () => {
+    const dialog = await openDialog();
+    choose(dialog, "use.personal");
+    expect(guide(dialog).value).toBe("use.personalGuide");
+    fireEvent.change(purposeSelect(dialog), { target: { value: "documents" } });
+    await submit(dialog);
+    await waitFor(() => expect(mockUpdateConfig).toHaveBeenCalledTimes(1));
+    expect(mockCreateContext.mock.calls[0][0]).toEqual({
+      ...TODAYS_REQUEST,
+      usage_guide: "use.personalGuide",
+    });
+    expect(mockUpdateConfig.mock.calls[0][1]).toMatchObject({
+      semantic_weight: 0.8,
+      user_facts_lane: true,
+      user_fact_mark: "off",
+    });
+  });
+
+  it("team makes the context shared and needs no update", async () => {
+    const dialog = await openDialog();
+    choose(dialog, "use.team");
+    expect(privacy(dialog, "shared").checked).toBe(true);
+    await submit(dialog);
+    await waitFor(() => expect(mockCreateContext).toHaveBeenCalledTimes(1));
+    expect(mockCreateContext.mock.calls[0][0]).toMatchObject({
+      is_private: false,
+      usage_guide: "use.teamGuide",
+    });
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("replaces an unedited preset text, never text the person wrote", async () => {
+    const dialog = await openDialog();
+    choose(dialog, "use.personal");
+    choose(dialog, "use.work");
+    expect(guide(dialog).value).toBe("use.workGuide");
+    choose(dialog, "use.none");
+    expect(guide(dialog).value).toBe("");
+    choose(dialog, "use.work");
+    fireEvent.change(guide(dialog), { target: { value: "use.workGuide mine" } });
+    choose(dialog, "use.team");
+    choose(dialog, "use.none");
+    expect(guide(dialog).value).toBe("use.workGuide mine");
+  });
+
+  it("a visibility the use does not set ends the choice, and the lane is not sent", async () => {
+    const dialog = await openDialog();
+    choose(dialog, "use.personal");
+    fireEvent.click(privacy(dialog, "shared"));
+    expect(
+      within(dialog).getByRole("radio", { name: "use.none" }),
+    ).toBeChecked();
+    await submit(dialog);
+    await waitFor(() => expect(mockCreateContext).toHaveBeenCalledTimes(1));
+    expect(mockCreateContext.mock.calls[0][0]).toEqual({
+      ...TODAYS_REQUEST,
+      is_private: false,
+    });
+    expect(mockUpdateConfig).not.toHaveBeenCalled();
+  });
+
+  it("an admin sees why the private uses are refused and can pick the shared one", async () => {
+    mockRole = "admin";
+    const dialog = await openDialog();
+    const personal = within(dialog).getByRole("radio", { name: "use.personal" });
+    expect(personal).toBeDisabled();
+    const ids = personal.getAttribute("aria-describedby")!.split(" ");
+    expect(document.getElementById(ids[1])?.textContent).toContain(
+      "onlyOwnersCanCreatePrivate",
+    );
+    choose(dialog, "use.team");
+    await submit(dialog);
+    await waitFor(() => expect(mockCreateContext).toHaveBeenCalledTimes(1));
+  });
+
+  it("a failed update keeps the context and names what was not applied", async () => {
+    mockUpdateConfig.mockRejectedValue(new Error("boom"));
+    const dialog = await openDialog();
+    choose(dialog, "use.personal");
+    await submit(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(1));
+    expect(mockToast.mock.calls[0][0]).toMatchObject({
+      description:
+        'use.created use.aboutYouNotApplied use.reason {"reason":"boom"}',
+      variant: "destructive",
+      // Too long to read in the default five seconds.
+      duration: Infinity,
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  const button = (root: HTMLElement, text: string) =>
+    within(root)
+      .getAllByRole("button")
+      .find((b) => b.textContent === text) as HTMLButtonElement;
+  const reopen = async () => {
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^advancedCreate$/i }),
+    );
+    return screen.findByRole("dialog");
+  };
+
+  it.each([
+    ["Cancel", (d: HTMLElement) => fireEvent.click(button(d, "cancel"))],
+    ["Escape", (d: HTMLElement) => fireEvent.keyDown(d, { key: "Escape" })],
+  ])(
+    "a use left with %s reaches neither quick create nor the next form",
+    async (_how, leave) => {
+      let dialog = await openDialog();
+      choose(dialog, "use.team");
+      leave(dialog);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      fireEvent.click(await screen.findByRole("button", { name: "create" }));
+      const quick = await screen.findByRole("dialog");
+      fireEvent.change(
+        within(quick).getByPlaceholderText("contextNamePlaceholder"),
+        { target: { value: "quick" } },
+      );
+      await submit(quick);
+      await waitFor(() => expect(mockCreateContext).toHaveBeenCalledTimes(1));
+      expect(mockCreateContext.mock.calls[0][0]).toMatchObject({
+        is_private: true,
+      });
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+      dialog = await reopen();
+      expect(
+        within(dialog).getByRole("radio", { name: "use.none" }),
+      ).toBeChecked();
+      expect(guide(dialog).value).toBe("");
+      expect(privacy(dialog, "private").checked).toBe(true);
+    },
+  );
+
+  it("leaving the form keeps a guide the person wrote", async () => {
+    let dialog = await openDialog();
+    choose(dialog, "use.team");
+    fireEvent.change(guide(dialog), { target: { value: "mine" } });
+    fireEvent.click(button(dialog, "cancel"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    dialog = await reopen();
+    expect(guide(dialog).value).toBe("mine");
+  });
+
+  it("says, in a live region, whether the guide was filled in or kept", async () => {
+    const dialog = await openDialog();
+    // The region is there before the choice, so the change is announced.
+    const live = dialog.querySelector('[aria-live="polite"]') as HTMLElement;
+    expect(live).toHaveTextContent("");
+    choose(dialog, "use.personal");
+    expect(live).toHaveTextContent("use.guideFilled");
+    fireEvent.change(guide(dialog), { target: { value: "mine" } });
+    choose(dialog, "use.work");
+    expect(live).toHaveTextContent("use.guideKept");
+    choose(dialog, "use.none");
+    expect(live).toHaveTextContent("");
   });
 });

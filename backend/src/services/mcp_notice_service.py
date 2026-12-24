@@ -13,7 +13,13 @@ asked for it, at the start of their next AI session:
   in ``mcp_notice_consents`` (append-only, newest row wins), the #2761 shape in
   a table of its own. A "yes" counts for the wording it was given to (#3322):
   after a bump of :data:`MCP_NOTICES_WORDING_VERSION` an earlier "yes" gets no
-  notice and shows as off until the person turns the setting on again.
+  notice and shows as off until the person says "yes" again.
+- The one-time question (#3324): while notices are offered, a web session of
+  an account with no answer, or with a "yes" to an earlier wording, is asked
+  once per wording version (:func:`mcp_notice_prompt_version`, read by
+  ``/auth/me``). :func:`record_mcp_notice_prompt_outcome` records "yes" and
+  "no" with source ``prompt``; closing it without an answer writes no consent
+  row. Nothing is ever recorded for an account that did not answer.
 - A notice is written by whoever passes ``require_admin`` (a system admin in
   ``session`` mode, an operator console in ``service`` mode). Its text passes
   ``services.mcp_notice_text.normalize_notice_text`` and is immutable; every
@@ -48,7 +54,7 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Final, Literal
+from typing import Any, Final, Literal, get_args
 
 from sqlalchemy import String, and_, any_, case, exists, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -58,7 +64,12 @@ from config.plan_tiers import PLAN_ORDER, PLAN_TIERS
 from config.settings import get_settings
 from models.auth import AuditLog, User, Workspace
 from models.erasure import STATUS_COOLING_OFF, STATUS_IN_PROGRESS, STATUS_PENDING, ErasureRequest
-from models.mcp_notice import McpNotice, McpNoticeConsent, McpNoticeDelivery
+from models.mcp_notice import (
+    McpNotice,
+    McpNoticeConsent,
+    McpNoticeConsentSource,
+    McpNoticeDelivery,
+)
 from services.mcp_notice_text import NoticeTextError, normalize_notice_text
 from utils.exceptions import (
     McpNoticeActiveLimitError,
@@ -79,6 +90,8 @@ __all__ = [
     "MCP_NOTICE_MAX_SCHEDULE_DAYS",
     "McpNoticeConsentRecordResult",
     "McpNoticeConsentState",
+    "McpNoticePromptAnswer",
+    "McpNoticePromptOutcome",
     "NoticeActor",
     "NoticeCandidate",
     "NoticeListState",
@@ -88,10 +101,12 @@ __all__ = [
     "current_mcp_notice_consent",
     "current_mcp_notice_wording_version",
     "list_notices",
+    "mcp_notice_prompt_version",
     "mcp_notices_enabled",
     "normalize_notice_plans",
     "read_notice_candidates",
     "record_mcp_notice_consent",
+    "record_mcp_notice_prompt_outcome",
     "withdraw_notice",
 ]
 
@@ -100,7 +115,7 @@ __all__ = [
 # same name in frontend/src/lib/api/mcpNotices.ts; a "yes" records the
 # version the person saw. After a bump an earlier "yes" no longer counts, so
 # bump it for a change of what the notices are for, not for a typo.
-MCP_NOTICES_WORDING_VERSION: Final = "2026-12"
+MCP_NOTICES_WORDING_VERSION: Final = "2026-12-25"
 
 # Documented caps (docs/deployment.md, "Service notices over MCP").
 MCP_NOTICE_MAX_ACTIVE: Final = 3
@@ -123,7 +138,10 @@ _CLAIM_LOCK_TIMEOUT_SQL: Final = text("SET LOCAL lock_timeout = '1s'")
 _CLAIM_STATEMENT_TIMEOUT_SQL: Final = text("SET LOCAL statement_timeout = '2s'")
 
 _ACTIVE_ERASURE_STATUSES: Final = (STATUS_PENDING, STATUS_COOLING_OFF, STATUS_IN_PROGRESS)
-_CONSENT_SOURCE: Final = "settings"
+
+# What the one-time question reports: an answer, or closed without one (#3324).
+McpNoticePromptAnswer = Literal["yes", "no", "dismissed"]
+_PROMPT_ANSWERS: Final = frozenset(get_args(McpNoticePromptAnswer))
 
 NoticeState = Literal["scheduled", "active", "ended"]
 NoticeListState = Literal["active", "scheduled", "ended", "all"]
@@ -196,6 +214,55 @@ async def current_mcp_notice_consent(
     )
 
 
+async def _lock_user(session: AsyncSession, user_id: str) -> None:
+    """Lock the ``users`` row before an answer is read and appended.
+
+    Serialises the changes of one user, so two of them cannot both read the
+    same newest row. The lock is ``FOR NO KEY UPDATE``, the repository's lock
+    for a ``users`` row before inserting rows that reference it: it serialises
+    two changes and waits on an erasure's ``FOR UPDATE``, but not on the ``FOR
+    KEY SHARE`` that any open insert of a row referencing the user holds (a
+    delivery claim, say).
+
+    Raises:
+        NotFoundException: No ``users`` row (the account is gone).
+    """
+    locked = await session.scalar(
+        select(User.user_id).where(User.user_id == user_id).with_for_update(key_share=True)
+    )
+    if locked is None:
+        raise NotFoundException("User", user_id)
+
+
+async def _append_consent(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    value: bool,
+    source: McpNoticeConsentSource,
+    wording_version: str | None,
+) -> McpNoticeConsentState:
+    """Append one row and return it as the newest answer. Flushes.
+
+    A "no" stores no wording version.
+    """
+    row = McpNoticeConsent(
+        user_id=user_id,
+        value=value,
+        source=source,
+        wording_version=wording_version if value else None,
+    )
+    session.add(row)
+    await session.flush()
+    await session.refresh(row, attribute_names=["recorded_at"])
+    return McpNoticeConsentState(
+        value=row.value,
+        source=row.source,
+        wording_version=row.wording_version,
+        recorded_at=row.recorded_at,
+    )
+
+
 async def record_mcp_notice_consent(
     session: AsyncSession,
     *,
@@ -205,14 +272,9 @@ async def record_mcp_notice_consent(
 ) -> McpNoticeConsentRecordResult:
     """Record an answer (source ``settings``). Flushes; the caller commits.
 
-    Serialised per user by a row lock on the ``users`` row, so two concurrent
-    changes cannot both read the same newest row. The lock is ``FOR NO KEY
-    UPDATE``, the repository's lock for a ``users`` row before inserting rows
-    that reference it: it serialises two changes and waits on an erasure's
-    ``FOR UPDATE``, but not on the ``FOR KEY SHARE`` that any open insert of a
-    row referencing the user holds (a delivery claim, say). Appends only when
-    the answer changes ("the same": the same value and, for a "yes", the same
-    wording version). A withdrawal stores no wording version.
+    Serialised per user (:func:`_lock_user`). Appends only when the answer
+    changes ("the same": the same value and, for a "yes", the same wording
+    version). A withdrawal stores no wording version.
 
     Raises:
         ValueError: ``value`` is true without a ``wording_version``.
@@ -220,33 +282,104 @@ async def record_mcp_notice_consent(
     """
     if value and not wording_version:
         raise ValueError("an opt-in must name the wording version the person saw")
-    locked = await session.scalar(
-        select(User.user_id).where(User.user_id == user_id).with_for_update(key_share=True)
-    )
-    if locked is None:
-        raise NotFoundException("User", user_id)
+    await _lock_user(session, user_id)
     current = await current_mcp_notice_consent(session, user_id)
     if current is not None and current.value == value:
         if not value or current.wording_version == wording_version:
             return McpNoticeConsentRecordResult(state=current, recorded=False)
-    row = McpNoticeConsent(
-        user_id=user_id,
-        value=value,
-        source=_CONSENT_SOURCE,
-        wording_version=wording_version if value else None,
+    state = await _append_consent(
+        session, user_id=user_id, value=value, source="settings", wording_version=wording_version
     )
-    session.add(row)
-    await session.flush()
-    await session.refresh(row, attribute_names=["recorded_at"])
-    return McpNoticeConsentRecordResult(
-        state=McpNoticeConsentState(
-            value=row.value,
-            source=row.source,
-            wording_version=row.wording_version,
-            recorded_at=row.recorded_at,
-        ),
-        recorded=True,
-    )
+    return McpNoticeConsentRecordResult(state=state, recorded=True)
+
+
+async def mcp_notice_prompt_version(session: AsyncSession, user: User) -> str | None:
+    """The wording version when this account is to be asked, else ``None`` (#3324).
+
+    Asked while notices are offered, the account was not yet asked about this
+    wording, and its newest answer is absent or a "yes" to an earlier wording.
+    A "no" is never questioned again. No statement runs while notices are off
+    or once the account was asked; otherwise one read of the newest answer
+    (also for an account that answered in account settings instead).
+    """
+    version = current_mcp_notice_wording_version()
+    if version is None or user.mcp_notice_prompt_seen_version == version:
+        return None
+    current = await current_mcp_notice_consent(session, user.user_id)
+    if current is None or (current.value and not current.in_effect):
+        return version
+    return None
+
+
+@dataclass(frozen=True)
+class McpNoticePromptOutcome:
+    """What :func:`record_mcp_notice_prompt_outcome` did.
+
+    ``state``: the newest answer after the call, ``None`` when there is none.
+    ``recorded``: a consent row was written.
+    """
+
+    state: McpNoticeConsentState | None
+    recorded: bool
+
+
+async def record_mcp_notice_prompt_outcome(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    answer: McpNoticePromptAnswer,
+    wording_version: str | None,
+) -> McpNoticePromptOutcome:
+    """Record how the one-time question was closed (#3324). Flushes; the caller commits.
+
+    ``wording_version`` is the version of the copy on screen, for every
+    ``answer``:
+
+    - ``yes`` appends a row (source ``prompt``) when there is no answer or the
+      newest is a "yes" to an earlier wording. After a "no" given elsewhere it
+      changes nothing.
+    - ``no`` appends when there is no answer or the newest is any "yes".
+    - ``dismissed`` appends nothing.
+
+    Every outcome marks the current wording as asked, but only when
+    ``wording_version`` is the current one: a page with an earlier wording did
+    not show the current one. Whether a "yes" may be recorded (offered,
+    current wording) is the caller's check. Serialised per user
+    (:func:`_lock_user`).
+
+    Raises:
+        ValueError: An unknown ``answer``, or ``yes`` without a
+            ``wording_version``.
+        NotFoundException: No ``users`` row (the account is gone).
+    """
+    if answer not in _PROMPT_ANSWERS:
+        raise ValueError(f"unknown prompt answer: {answer!r}")
+    if answer == "yes" and not wording_version:
+        raise ValueError("an opt-in must name the wording version the person saw")
+    await _lock_user(session, user_id)
+    state = await current_mcp_notice_consent(session, user_id)
+    if answer == "yes":
+        records = state is None or (state.value and state.wording_version != wording_version)
+    else:
+        records = answer == "no" and (state is None or state.value)
+    if records:
+        state = await _append_consent(
+            session,
+            user_id=user_id,
+            value=answer == "yes",
+            source="prompt",
+            wording_version=wording_version,
+        )
+    if wording_version == MCP_NOTICES_WORDING_VERSION:
+        await session.execute(
+            update(User)
+            .where(
+                User.user_id == user_id,
+                User.mcp_notice_prompt_seen_version.is_distinct_from(wording_version),
+            )
+            .values(mcp_notice_prompt_seen_version=wording_version)
+        )
+    return McpNoticePromptOutcome(state=state, recorded=records)
 
 
 # ---------------------------------------------------------------------------

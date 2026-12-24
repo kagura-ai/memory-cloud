@@ -1068,6 +1068,32 @@ async def test_a_plan_notice_goes_to_its_plan_only(db_session, make_users, make_
 
 
 @pytest.mark.asyncio(loop_scope="session")
+async def test_a_free_plan_notice_reaches_an_opted_in_person_in_a_free_workspace_only(
+    db_session, make_users, make_workspace
+) -> None:
+    """#3323: consent to the current wording and the plan both decide."""
+    agreed, earlier_wording, refused = [await make_users() for _ in range(3)]
+    await _opt(db_session, agreed, True)
+    await svc.record_mcp_notice_consent(
+        db_session, user_id=earlier_wording.user_id, value=True, wording_version="2026-12"
+    )
+    await _opt(db_session, refused, False)
+    free_ws = await make_workspace("free")
+    paid = [await make_workspace(plan) for plan in ("basic", "pro", "promax")]
+    notice = await _create(db_session, "Limits of the free plan change next month.", plans=["free"])
+
+    for workspace_id in paid:
+        assert await _ids(db_session, agreed, workspace_id) == []
+        assert await _claim(db_session, agreed, [notice.id], workspace_id) == set()
+    for user in (earlier_wording, refused):
+        assert await _ids(db_session, user, free_ws) == []
+        assert await _claim(db_session, user, [notice.id], free_ws) == set()
+    assert await _ids(db_session, agreed, free_ws) == [notice.id]
+    assert await _claim(db_session, agreed, [notice.id], free_ws) == {notice.id}
+    assert await _delivery_rows(db_session, notice.id) == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
 async def test_the_plan_is_read_at_delivery_time(db_session, make_users, make_workspace) -> None:
     pia = await make_users()
     await _opt(db_session, pia, True)

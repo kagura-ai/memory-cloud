@@ -1,9 +1,11 @@
 /**
  * Tests for the service-notices opt-in API client (#2762).
  *
- * Pins the wire contract of `GET/PUT /api/v1/me/mcp-notices`: the path, the
- * method, and that turning it off always sends `wording_version: null` (a
- * stale version on an off request must never be able to make "turn off" fail).
+ * Pins the wire contract of `GET/PUT /api/v1/me/mcp-notices` and of
+ * `POST .../prompt` (#3324): the path, the method, that turning it off always
+ * sends `wording_version: null` (a stale version on an off request must never
+ * be able to make "turn off" fail), and that every prompt answer names the
+ * version of the copy in this bundle.
  */
 
 import { readFileSync } from "node:fs";
@@ -13,15 +15,18 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const mockGet = vi.fn();
 const mockPut = vi.fn();
+const mockPost = vi.fn();
 
 vi.mock("./base", () => ({
   apiClient: {
     get: (...args: unknown[]) => mockGet(...args),
     put: (...args: unknown[]) => mockPut(...args),
+    post: (...args: unknown[]) => mockPost(...args),
   },
 }));
 
 import {
+  closeMcpNoticePrompt,
   getMcpNotices,
   MCP_NOTICES_WORDING_VERSION,
   setMcpNotices,
@@ -32,6 +37,7 @@ const PATH = "/api/v1/me/mcp-notices";
 beforeEach(() => {
   mockGet.mockReset();
   mockPut.mockReset();
+  mockPost.mockReset();
 });
 
 describe("getMcpNotices", () => {
@@ -93,6 +99,23 @@ describe("setMcpNotices", () => {
 
     await expect(setMcpNotices(true)).rejects.toBe(err);
   });
+});
+
+describe("closeMcpNoticePrompt", () => {
+  it.each(["yes", "no", "dismissed"] as const)(
+    "POSTs %s with the version of the copy in this bundle",
+    async (answer) => {
+      const reply = { recorded: answer !== "dismissed" };
+      mockPost.mockResolvedValue(reply);
+
+      await expect(closeMcpNoticePrompt(answer)).resolves.toBe(reply);
+      expect(mockPost).toHaveBeenCalledTimes(1);
+      expect(mockPost).toHaveBeenCalledWith(`${PATH}/prompt`, {
+        answer,
+        wording_version: MCP_NOTICES_WORDING_VERSION,
+      });
+    },
+  );
 });
 
 describe("MCP_NOTICES_WORDING_VERSION", () => {
