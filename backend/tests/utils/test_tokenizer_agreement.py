@@ -149,7 +149,7 @@ JOINED = [
     ("k 8 s", "k 8 s"),
     ("New York2 hotels", "new york 2 hotels"),  # a name kept with its space
     # Full-width forms.
-    ("\uff21\uff22\uff23\uff11\uff12\uff13", "abc 123 abc123"),
+    ("\uff21\uff22\uff23\uff11\uff12\uff13", "abc123"),  # reads as a hexadecimal id
     ("\uff2b8\uff33", "k8s"),
     ("\uff23\uff0b\uff0b", "c++"),
     ("\uff23\uff03", "c#"),
@@ -171,7 +171,7 @@ JOINED = [
     ("f1a0bad3", "f1a0bad3"),
     ("5abc8f67", "5abc8f67"),
     ("G+", "g+"),
-    ("Disney+", "disney+"),  # a word of the dictionary
+    ("Disney+", "disney"),  # a word of the dictionary, cut before the sign in other text
     ("(C++), C#.", "c++ c#"),
     ("C++)", "c++"),
     ("C#/F#", "c# f#"),
@@ -288,8 +288,8 @@ UNCHANGED = [
     ),
     (
         "ＡＢＣ１２３の全角、ｆｉｌｅ．ｐｙ",
-        "abc 123 abc123 全角 file py",
-        "エービーシー イチニサン ゼンカク ファイル py",
+        "abc123 全角 file py",  # reads as a hexadecimal id: one token
+        "abc123 ゼンカク ファイル py",
         "abc123の全角、file.py",
     ),
     (
@@ -986,3 +986,49 @@ class TestNamesWithANumberAndALetter:
         assert not set(build_fulltext_query(query).split()) & set(
             tokenize_for_search(document).split()
         )
+
+
+class TestReviewRoundEight:
+    """Cases a review of #3307 named."""
+
+    @pytest.mark.parametrize(
+        ("text", "tokens"),
+        [
+            # A sign between a word and kana or kanji joins two words.
+            ("Python+\u6a5f\u68b0\u5b66\u7fd2", "python \u6a5f\u68b0\u5b66\u7fd2"),
+            ("AI\uff0b\u4eba\u9593", "ai \u4eba\u9593"),
+            ("GitHub#\u8ab2\u984c", "github \u8ab2\u984c"),
+            # A single letter keeps it there.
+            ("C#\u306f\u826f\u3044", "c# \u826f\u3044"),
+            ("C++\u306e\u672c", "c++ \u672c"),
+            ("Disney+ notepad++ end", "disney notepad end"),
+            # A hexadecimal id is one token, whatever its shape.
+            ("be12345 add1234 cafe123 de94f", "be12345 add1234 cafe123 de94f"),
+            ("ec2 db2", "ec 2 ec2 db 2 db2"),
+            # Words of signs only are no tokens, as inside Japanese text.
+            ("great job \U0001f44d and => done", "great job and done"),
+        ],
+    )
+    def test_document_tokens(self, text: str, tokens: str) -> None:
+        from utils.tokenizer import tokenize_for_search
+
+        assert tokenize_for_search(text) == tokens
+
+    def test_a_japanese_query_keeps_the_number_of_a_name(self) -> None:
+        from utils.tokenizer import build_fulltext_query, tokenize_for_search
+
+        terms = build_fulltext_query("Windows11 \u306e\u8a2d\u5b9a").split()
+        assert terms[:3] == ["windows", "11", "windows11"]
+        this = set(tokenize_for_search("Windows 11 \u306e\u8a2d\u5b9a\u65b9\u6cd5").split())
+        other = set(tokenize_for_search("Windows 10 \u306e\u8a2d\u5b9a\u65b9\u6cd5").split())
+        assert len(set(terms) & this) > len(set(terms) & other)
+
+    def test_a_query_without_kana_leaves_the_number_out(self) -> None:
+        from utils.tokenizer import build_fulltext_query
+
+        assert build_fulltext_query("oauth2").split()[:2] == ["oauth", "oauth2"]
+
+    def test_a_query_for_a_hexadecimal_id_is_the_id(self) -> None:
+        from utils.tokenizer import build_fulltext_query
+
+        assert build_fulltext_query("be12345") == "be12345"

@@ -96,7 +96,9 @@ MIXED_WORDS = [
     ("oauth", "oauth2 login flow", True),
     ("oauth", "OAuth2 認証の設定", True),
     ("oauth", "oauth2認証", True),
-    ("oauth2 の設定", "Top 2 priorities for Q2: 2 hires", False),
+    # A query with kana or kanji keeps the number, as it always did.
+    ("oauth2 の設定", "Top 2 priorities for Q2: 2 hires", True),
+    ("oauth2 setup", "Top 2 priorities for Q2: 2 hires", False),
     ("Python", "Python3で書く", True),
     ("Python", "install python3 today", True),
     ("python3", "Python3で書く", True),
@@ -197,17 +199,25 @@ def test_a_japanese_query_also_carries_the_pieces(monkeypatch, query, terms, pie
 @pytest.mark.parametrize(
     ("query", "tokens"),
     [
-        ("iPhone15の価格", "iphone iphone15 価格 アイフォーン カカク"),
-        ("oauth2 の設定", "oauth oauth2 設定 oauth セッテイ"),
-        ("100MB の設定", "mb 100mb 設定 メガバイト セッテイ"),
+        ("iPhone15の価格", "iphone 15 iphone15 価格 アイフォーン カカク"),
+        ("oauth2 の設定", "oauth 2 oauth2 設定 oauth セッテイ"),
+        ("100MB の設定", "100 mb 100mb 設定 メガバイト セッテイ"),
     ],
 )
-def test_the_number_of_a_name_is_no_term_of_a_query(monkeypatch, query, tokens):
-    """Neither as written nor by its reading (15 is read イチゴ, as is 苺)."""
+def test_a_japanese_query_keeps_the_number_of_a_name_without_its_reading(
+    monkeypatch, query, tokens
+):
+    """As written only: 15 is read イチゴ, as is 苺. It tells "Windows 11" from "Windows 10"."""
     monkeypatch.setattr(synonyms_module, "get_synonym_dict", dict)
     terms = build_fulltext_query(query).split()
     assert terms[: len(set(tokens.split()))] == list(dict.fromkeys(tokens.split()))
-    assert not {"15", "2", "100"} & set(terms)
+    assert not {"イチゴ", "ニ", "ヒャク"} & set(terms)
+
+
+@pytest.mark.parametrize("query", ["iPhone15 price", "oauth2", "100MB file"])
+def test_the_number_of_a_name_is_no_term_of_a_query_without_kana(monkeypatch, query):
+    monkeypatch.setattr(synonyms_module, "get_synonym_dict", dict)
+    assert not {"15", "2", "100"} & set(build_fulltext_query(query).split())
 
 
 @pytest.mark.parametrize(
@@ -259,7 +269,7 @@ def test_synonyms_of_the_joined_word_and_of_the_pieces(monkeypatch):
         ["k8s", "oauth", "oauth2", "cluster", "authorization"]
     )
     assert build_fulltext_query("k8s oauth2 の").split() == (
-        ["k8s", "oauth", "oauth2", "k", "8", "s", "cluster", "authorization", "eight"]
+        ["k8s", "oauth", "2", "oauth2", "k", "8", "s", "cluster", "authorization", "eight"]
     )
 
 

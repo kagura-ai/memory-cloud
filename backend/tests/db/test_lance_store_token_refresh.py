@@ -257,8 +257,10 @@ async def test_a_name_with_its_number_in_the_full_text_index(tmp_path):
     store, texts = await _table(
         tmp_path, [(t, tokenize_for_search(t)) for t in (japanese, english, rules)]
     )
-    for query in ("python", "Python", "python3", "Python3 の本"):
+    for query in ("python", "Python", "python3"):
         assert await _found(store, texts, query) == {japanese, english}, query
+    # A query with kana or kanji keeps the number, as it always did.
+    assert await _found(store, texts, "Python3 の本") == {japanese, english, rules}
     assert await _found(store, texts, "3") == {japanese, english, rules}
 
 

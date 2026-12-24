@@ -68,11 +68,18 @@ _dictionary_lock = threading.Lock()
 _thread = threading.local()
 
 
+_MARKED_WORD = re.compile("([a-z0-9]{2,})[+#]+")
+
+
 def _lemma(token: Any) -> str:
     """The keyword token of one Sudachi morpheme (#2986)."""
     if _CJK_PATTERN.search(token.surface()):
         return token.normalized_form().lower()
-    return token.dictionary_form().lower()
+    form = token.dictionary_form().lower()
+    # The few longer words the dictionary holds with a sign ("Disney+") lose
+    # it: next to other text it cuts them before the sign.
+    marked = _MARKED_WORD.fullmatch(form)
+    return marked.group(1) if marked else form
 
 
 def _get_sudachi() -> Any:
@@ -126,24 +133,30 @@ class _Joined:
         return ("名詞", "普通名詞", "一般", "*", "*", "*")
 
 
-def _parts(morpheme: Any, in_query: bool = False) -> list[Any]:
+def _parts(morpheme: Any, in_query: bool = False, numbers: bool = False) -> list[Any]:
     """The morphemes ``morpheme`` stands for: itself, or the parts of a joined word.
 
     A query takes only the parts that are words (``python`` of ``python3``,
-    ``iphone`` of ``iphone6s``).
+    ``iphone`` of ``iphone6s``), and with ``numbers`` the numbers too.
     """
     if not isinstance(morpheme, _Joined) or not morpheme.parts:
         return [morpheme]
     if not in_query:
         return list(morpheme.parts)
-    # A query leaves out the numbers and single letters: each term matches on
-    # its own, and a "2" or an "s" matches text that has nothing to do with it.
-    return [p for p in morpheme.parts if sum(map(str.isalpha, p.surface())) >= 2]
+    # A query leaves out the single letters and, unless asked for, the numbers:
+    # each term matches on its own, and a "2" or an "s" matches text that has
+    # nothing to do with it.
+    return [
+        p
+        for p in morpheme.parts
+        if sum(map(str.isalpha, p.surface())) >= 2
+        or (numbers and _ascii_form(p.surface()).isdecimal())
+    ]
 
 
-def _lemmas(morpheme: Any, in_query: bool = False) -> list[str]:
+def _lemmas(morpheme: Any, in_query: bool = False, numbers: bool = False) -> list[str]:
     """The keyword tokens of one morpheme: of a joined word with parts, theirs and its own."""
-    lemmas = [_lemma(part) for part in _parts(morpheme, in_query)]
+    lemmas = [_lemma(part) for part in _parts(morpheme, in_query, numbers)]
     if isinstance(morpheme, _Joined) and morpheme.parts:
         lemmas.append(_lemma(morpheme))
     return lemmas
@@ -194,6 +207,8 @@ _ORDINAL = re.compile("[0-9]+(?:st|nd|rd|th)", re.IGNORECASE)
 # differently by what stands next to it. Anything else of letters and digits
 # is an id or a short form (k8s, a1b2c3, f1a0bad3) whose pieces say nothing.
 _NAMED = re.compile("[a-z]{2,}[0-9]+[a-z]?|[0-9]+[a-z]{2,}", re.IGNORECASE)
+# ... unless it reads as a hexadecimal id (be12345, cafe123, de94f, 123abc)
+_HEX_ID = re.compile("(?=(?:[a-f]*[0-9]){2})[0-9a-f]+", re.IGNORECASE)
 
 
 def _own_parts(word: str, run: list[Any], names: list[str]) -> tuple[Any, ...]:
@@ -204,7 +219,13 @@ def _own_parts(word: str, run: list[Any], names: list[str]) -> tuple[Any, ...]:
     finds it. A short form or an id (``k8s``, ``s3``, ``2k8s``, a commit hash)
     has none: single letters and numbers say little on their own.
     """
-    if len(run) < 2 or word.isdecimal() or _ORDINAL.fullmatch(word) or not _NAMED.fullmatch(word):
+    if (
+        len(run) < 2
+        or word.isdecimal()
+        or _ORDINAL.fullmatch(word)
+        or not _NAMED.fullmatch(word)
+        or _HEX_ID.fullmatch(word)
+    ):
         return ()
     if _ascii_form(run[0].surface()).startswith("#"):  # "#9" + ab: the number is 9
         run = [_Joined(run[0].surface()[1:], names[0].lower(), (run[0],)), *run[1:]]
@@ -238,10 +259,10 @@ def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
         word = "".join(names)
         begin, held = run[0].begin(), run[-1].end() - stop
         # A number keeps none: "1000+" and "10+人" are found by their number.
-        # Only a word of letters takes the marks (c++, c#, a+): after a number
-        # or a version they are "or more" (1000+, v2+, 5G+), and the word
-        # with them would not be found by the word itself.
-        marks = _marks_after(text, stop) if word.isalpha() else ""
+        # Only a single letter takes the marks (c++, c#, a+). After a longer
+        # word, a number or a version they are "plus" or "or more" (Python+,
+        # 1000+, v2+), and the word with them would not be found by itself.
+        marks = _marks_after(text, stop) if len(word) == 1 and word.isalpha() else ""
         if marks:
             marked = stop + len(marks)
         # "#9" is one morpheme at the start of a text and two after a space.
@@ -448,7 +469,12 @@ def tokenize_and_reading(text: str, *, in_query: bool = False) -> tuple[str, str
         for token in morphemes:
             if token.part_of_speech()[0] in _STOP_POS:
                 continue
-            lemmas += _lemmas(token, in_query)
+            # A query with kana or kanji keeps the number of a name
+            # (Windows11 -> windows 11 windows11), as it always did: text
+            # that writes it apart ("Windows 11") holds it, and it tells
+            # that row from one about another version. Its reading is left
+            # out (15 reads イチゴ).
+            lemmas += _lemmas(token, in_query, numbers=in_query)
             readings += _readings(token, in_query)
     return " ".join(lemmas), " ".join(readings), tokens if analyzed else None
 
