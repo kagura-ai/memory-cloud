@@ -19,6 +19,7 @@ before any variant was run, and later the result.
 | Tuning set | its 40 `public` queries (the dev split) |
 | Extra queries | `backend/tests/eval/fixtures/stemming_queries.yaml`: 40 in a new bucket, `english-stemming` |
 | Search settings | the harness defaults (`tests/eval/_provisioning.py`): 60/40, no rerank, neural layer off, `recall k=10` |
+| Embeddings | `qwen3-embedding:8b` (4096 dimensions), self-hosted |
 | Metric | nDCG@10, binary relevance |
 
 All variants of one run search the same stored points: the corpus is embedded
@@ -26,6 +27,13 @@ once per run, and only the keyword vectors are rebuilt between variants. The
 query embeddings are reused in the same way. The `semantic` arm must therefore
 return the same rankings for every variant; if it does not, the run is invalid
 and nothing is decided from it.
+
+The embedding model was fixed after the rule and before any variant was run.
+The harness default (`text-embedding-3-small`, 512 dimensions) could not be
+called from the measuring environment. The one used is in the harness's
+registry, and smaller models of its family measured this corpus before
+(`results/day4-*.json`). It affects the `hybrid` arm: the better the semantic
+half is, the less a change of the keyword half can move it.
 
 ## Statistics
 
