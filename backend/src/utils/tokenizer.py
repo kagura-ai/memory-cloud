@@ -188,33 +188,42 @@ def _ascii_form(surface: str) -> str:
 def _marks_after(text: str, end: int) -> str:
     """The run of + or # at ``end`` when it belongs to the word before it (``C++``, ``C#``).
 
-    It does not where a letter or digit follows (``a+b``, ``repo#12``) nor
-    before "=" (``x+=1``). Kana and kanji do not count as such: ``C#`` stands
-    next to them without a space.
+    It does not where an ASCII letter or digit follows (``a+b``, ``repo#12``)
+    nor before "=" (``x+=1``). Other letters do not count as such: ``C#`` and
+    ``C++`` stand next to them without a space.
     """
     match = _MARKS.match(text, end)
     if match is None or text[match.end() : match.end() + 1] in ("=", "\uff1d"):
         return ""
-    after = unicodedata.normalize("NFKC", text[match.end() : match.end() + 1])
-    return "" if after[:1].isalnum() and not contains_cjk(after) else match.group()
+    after = unicodedata.normalize("NFKC", text[match.end() : match.end() + 1])[:1]
+    if after.isascii() and after.isalnum():
+        return ""
+    # One "+" is "and" or "or more" (ビタミンC+鉄, A+B, G+): the letter is the word
+    if unicodedata.normalize("NFKC", match.group()) == "+":
+        return ""
+    return match.group()
 
 
 #: An ordinal. The dictionary cuts it by its neighbours, so its pieces are no tokens.
 _ORDINAL = re.compile("[0-9]+(?:st|nd|rd|th)", re.IGNORECASE)
-# A name with its number, and at most one letter after it (python3, oauth2,
-# iphone6s, log4j), or a number with its unit or name (100mb, 2fa, 1docker).
-# The word itself decides, not its pieces: the dictionary cuts the same word
-# differently by what stands next to it. Anything else of letters and digits
-# is an id or a short form (k8s, a1b2c3, f1a0bad3) whose pieces say nothing.
-_NAMED = re.compile("[a-z]{2,}[0-9]+[a-z]?|[0-9]+[a-z]{2,}", re.IGNORECASE)
-# ... unless it reads as a hexadecimal id (be12345, cafe123, de94f, 123abc)
-_HEX_ID = re.compile("(?=(?:[a-f]*[0-9]){2})[0-9a-f]+", re.IGNORECASE)
+# A word of letters and digits keeps its pieces when one of them is a name of
+# two or more letters (python3, iphone15pro, ff14, 250cc, utf8mb4): the name
+# finds it, as it always did inside Japanese text. The word itself decides,
+# not its pieces, which the dictionary cuts by what stands next to the word;
+# the ending of an ordinal inside it is no name (v21st).
+_NAME = re.compile("[a-z]{2,}", re.IGNORECASE)
+_ORDINAL_IN_WORD = re.compile("(?<![0-9])[0-9]+(?:st|nd|rd|th)(?![a-z])", re.IGNORECASE)
+# ... unless it reads as a hexadecimal id: seven characters or more, letters
+# and digits changing at least twice (f1a0bad3, not dec2025 or 250cc)
+_HEX_ID = re.compile(
+    "(?=[0-9a-f]{7,}$)(?:[0-9]+[a-f]+[0-9]|[a-f]+[0-9]+[a-f])[0-9a-f]*", re.IGNORECASE
+)
 
 
 def _own_parts(word: str, run: list[Any], names: list[str]) -> tuple[Any, ...]:
     """The pieces of ``run`` that are tokens next to the joined ``word``.
 
-    Only a name with its number (``_NAMED``) has them: ``iphone6s`` keeps
+    A word with a name in it (``_NAME``) has them: ``iphone6s`` keeps
     ``iphone 6 s``, as it always had inside Japanese text, so the name still
     finds it. A short form or an id (``k8s``, ``s3``, ``2k8s``, a commit hash)
     has none: single letters and numbers say little on their own.
@@ -223,7 +232,7 @@ def _own_parts(word: str, run: list[Any], names: list[str]) -> tuple[Any, ...]:
         len(run) < 2
         or word.isdecimal()
         or _ORDINAL.fullmatch(word)
-        or not _NAMED.fullmatch(word)
+        or not _NAME.search(_ORDINAL_IN_WORD.sub(" ", word))
         or _HEX_ID.fullmatch(word)
     ):
         return ()

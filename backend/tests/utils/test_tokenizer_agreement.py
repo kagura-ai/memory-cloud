@@ -149,7 +149,7 @@ JOINED = [
     ("k 8 s", "k 8 s"),
     ("New York2 hotels", "new york 2 hotels"),  # a name kept with its space
     # Full-width forms.
-    ("\uff21\uff22\uff23\uff11\uff12\uff13", "abc123"),  # reads as a hexadecimal id
+    ("\uff21\uff22\uff23\uff11\uff12\uff13", "abc 123 abc123"),
     ("\uff2b8\uff33", "k8s"),
     ("\uff23\uff0b\uff0b", "c++"),
     ("\uff23\uff03", "c#"),
@@ -167,16 +167,16 @@ JOINED = [
     ("k8s+", "k8s"),
     ("5G+", "5g"),
     ("abc123def", "abc123def"),  # an id: no name with its number
-    ("utf8mb4", "utf8mb4"),
+    ("utf8mb4", "utf 8 mb 4 utf8mb4"),
     ("f1a0bad3", "f1a0bad3"),
     ("5abc8f67", "5abc8f67"),
-    ("G+", "g+"),
+    ("G+", "g"),  # one "+" is "and" or "or more"
     ("Disney+", "disney"),  # a word of the dictionary, cut before the sign in other text
     ("(C++), C#.", "c++ c#"),
     ("C++)", "c++"),
     ("C#/F#", "c# f#"),
     ("C++-like", "c++ like"),
-    ("C+", "c+"),
+    ("C+", "c"),
     ("C C#", "c c#"),
     # Not where a letter or digit follows, nor in front of a word.
     ("C++11", "c 11"),
@@ -288,8 +288,8 @@ UNCHANGED = [
     ),
     (
         "ＡＢＣ１２３の全角、ｆｉｌｅ．ｐｙ",
-        "abc123 全角 file py",  # reads as a hexadecimal id: one token
-        "abc123 ゼンカク ファイル py",
+        "abc 123 abc123 全角 file py",
+        "エービーシー イチニサン ゼンカク ファイル py",
         "abc123の全角、file.py",
     ),
     (
@@ -1002,8 +1002,15 @@ class TestReviewRoundEight:
             ("C#\u306f\u826f\u3044", "c# \u826f\u3044"),
             ("C++\u306e\u672c", "c++ \u672c"),
             ("Disney+ notepad++ end", "disney notepad end"),
-            # A hexadecimal id is one token, whatever its shape.
-            ("be12345 add1234 cafe123 de94f", "be12345 add1234 cafe123 de94f"),
+            # A hexadecimal id is one token; a short or two-part word is a name.
+            ("f1a0bad3 5abc8f67 9f678a07a1", "f1a0bad3 5abc8f67 9f678a07a1"),
+            ("Dec2025 FF14 250cc", "dec 2025 dec2025 ff 14 ff14 250 cc 250cc"),
+            # A name with its number and more: the name and the number find it.
+            ("iPhone15Pro", "iphone 15 pro iphone15pro"),
+            ("GTX1080Ti", "gtx 1080 ti gtx1080ti"),
+            # One "+" before kana or kanji joins two words; "#" and "++" stay.
+            ("\u30d3\u30bf\u30df\u30f3C+\u9244", "\u30d3\u30bf\u30df\u30f3 c \u9244"),
+            ("C#\uc744 \uc0ac\uc6a9", "c# \uc744 \uc0ac\uc6a9"),
             ("ec2 db2", "ec 2 ec2 db 2 db2"),
             # Words of signs only are no tokens, as inside Japanese text.
             ("great job \U0001f44d and => done", "great job and done"),
@@ -1031,4 +1038,4 @@ class TestReviewRoundEight:
     def test_a_query_for_a_hexadecimal_id_is_the_id(self) -> None:
         from utils.tokenizer import build_fulltext_query
 
-        assert build_fulltext_query("be12345") == "be12345"
+        assert build_fulltext_query("5abc8f67") == "5abc8f67"

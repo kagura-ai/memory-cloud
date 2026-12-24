@@ -6464,11 +6464,12 @@ second run counts every row `unchanged`.
 without kana or kanji used to be lowercased and split at spaces only (`bikes.`
 and `deploy_target` were tokens); it now gets the tokens the same text has
 inside Japanese text (`bikes`; `deploy`, `target`). And in every language a word
-that mixes ASCII letters and digits follows one rule: a name with its number
-keeps its parts and adds the whole word (`oauth2` is `oauth 2 oauth2`, `100MB`
-is `100 mb 100mb`, `iPhone6s` is `iphone 6 s iphone6s`), and every other such
-word, an ordinal included, is one token (`k8s`, `s3`, `21st`, a commit hash).
-A `+` or `#` right after a single letter belongs to it (`c++`, `c#`).
+that mixes ASCII letters and digits follows one rule: one with a name of two or
+more letters in it keeps its parts and adds the whole word (`oauth2` is
+`oauth 2 oauth2`, `100MB` is `100 mb 100mb`, `iPhone15Pro` is
+`iphone 15 pro iphone15pro`), and every other such word is one token (`k8s`,
+`s3`, an ordinal such as `21st`, a commit hash). A `#` or `++` right after a
+single letter belongs to it (`c#`, `c++`).
 A word of signs only (an emoji, `=>`) is no token, as inside Japanese text.
 Text with kana or kanji used to hold such words in pieces only (`k 8 s`,
 `oauth 2`, `c`), so its tokens change where it has one, and the keyword rebuild
