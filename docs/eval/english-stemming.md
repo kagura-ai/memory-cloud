@@ -1,10 +1,13 @@
 # English stemming for keyword search (Issue #3308)
 
 Does stemming the English tokens of keyword search improve retrieval when it is
-combined with semantic search? This file holds the decision rule, committed
-before any variant was run, and later the result.
+combined with semantic search? The sections from "What is compared" to
+"Order of work" were committed before the held-out queries were run; the
+commits show the order.
 
-**Status: T2 chosen on the dev split; the held-out set is not measured yet.**
+**Decision (2026-12-24): do not adopt.** A guard bucket went down
+(`hiragana-only` on the keyword arm). Keyword search tokens stay as they are.
+See [Result](#result).
 
 ## What is compared
 
@@ -113,3 +116,109 @@ else (`k8s`, `python3`, `c#`, Japanese) stays as it is in T1.
    writes its results file only when all of them finished, and refuses to run
    when that file exists. An attempt that stops before (an unreachable service)
    prints no metric and may be started again; it is mentioned in the result.
+
+## Result
+
+Run on 2026-12-24, one attempt, 3 runs:
+[`stemming-heldout-2026-12-24.json`](../../backend/tests/eval/results/stemming-heldout-2026-12-24.json).
+T2 is `porter2-both`. The control held: in every run the `semantic` arm returned
+the same rankings for all variants.
+
+nDCG@10 over the 240 held-out queries:
+
+| | keyword | semantic | hybrid |
+|---|---|---|---|
+| T0 | 0.4595 | 0.7047 | 0.6475 |
+| T1 | 0.4787 | 0.7047 | 0.6721 |
+| T2 | 0.5184 | 0.7047 | 0.6823 |
+
+T2 − T1:
+
+| Queries | n | hybrid | keyword |
+|---|---|---|---|
+| **all held-out** | 240 | **+0.0102** [−0.0112, +0.0327] | **+0.0397** [+0.0191, +0.0631] |
+| `retrieval-exact` (guard) | 30 | +0.0123 [0.0000, +0.0615] | 0.0000 |
+| `hiragana-only` (guard) | 35 | 0.0000 | **−0.0140** [−0.0477, 0.0000] |
+| `cross-source` | 60 | +0.0249 [−0.0124, +0.0660] | +0.0669 [+0.0304, +0.1133] |
+| `retrieval-semantic` | 40 | +0.0088 [−0.0673, +0.0954] | +0.0674 [+0.0224, +0.1212] |
+| `resource-only` | 35 | +0.0219 [−0.0154, +0.0862] | +0.0465 [−0.0335, +0.1404] |
+| `memory-only` | 40 | −0.0131 [−0.0846, +0.0556] | +0.0422 [−0.0165, +0.1160] |
+| extra: `word-form` | 20 | +0.1654 [+0.0774, +0.3226] | +0.2360 [+0.1243, +0.3920] |
+| extra: `stem-risk` | 20 | −0.0219 [−0.1107, 0.0000] | −0.0075 [−0.0374, 0.0000] |
+
+### Decision by the rule
+
+1. Guard buckets: `hiragana-only` is down on the keyword arm (−0.0140; 2 of 35
+   queries worse, none better). This line holds, so: **do not adopt**.
+
+The lines after it did not get to decide, but this is how they read. "Adopt"
+does not hold: the lower bound on hybrid is −0.0112. "Adopt as opt-in" would
+hold: hybrid is +0.0102 and keyword +0.0397.
+
+**The outcome depends on where the guard is read.** The issue asks that the guard
+buckets do not go down and names no arm; this file fixed both arms and no
+tolerance before the measurement. Read on the hybrid arm only, no guard went
+down and the rule would have given "adopt as opt-in". The rule was not changed
+after the fact. Whoever takes this up again should know that the decision rests
+on two queries.
+
+### What it says
+
+- Stemming does what it is meant to do for keyword search, clearly when only the
+  word form differs. In hybrid search most of that gain disappears: 49 queries
+  got better and 46 worse.
+- The feared harm is small: 2 of 20 `stem-risk` queries got worse on hybrid
+  (`engine` / `engineer`, `custom` / `customer`), and no identifier lookup did.
+- The hiragana queries have the same tokens in T1 and T2. What changed is the
+  rest of the index. The two that got worse carry an English synonym (`search`,
+  `finish`), which now also matches the inflected words of English documents,
+  and keeping token and stem makes English documents about a third longer, which
+  moves the average length that every document is weighted with.
+
+### Without a role in the rule
+
+T1 − T0, the consistent ASCII tokenization itself: hybrid +0.0246
+[+0.0048, +0.0472], keyword +0.0191 [−0.0001, +0.0415].
+
+Hybrid − semantic, over the same 240 queries:
+
+| | nDCG@10 | P@5 |
+|---|---|---|
+| T0 | −0.0572 [−0.1031, −0.0086] | −0.0333 [−0.0483, −0.0183] |
+| T1 | −0.0326 [−0.0762, +0.0141] | −0.0233 [−0.0392, −0.0083] |
+| T2 | −0.0224 [−0.0671, +0.0236] | −0.0200 [−0.0333, −0.0058] |
+
+The new tokens narrow the gap, but on this corpus and with this embedding model
+hybrid search is still not better than semantic search alone, as in
+[`retrieval-benchmark.md`](retrieval-benchmark.md#reconsidering-the-6040-hybrid-default-on-knowledge-base-corpora-1404).
+The router thresholds were not re-measured.
+
+### Limits
+
+- One corpus of 300 documents, mostly English, with one embedding model. A
+  weaker one leaves more for the keyword half to add, so the hybrid numbers may
+  differ with the default model.
+- The 3 runs are nearly identical (one query differed in one of them): the
+  embeddings are close to deterministic. The interval covers the choice of
+  queries, not much else.
+- T2 was picked on 40 queries, none of them in hiragana.
+- The held-out set is used up for this question. Trying another candidate
+  (`porter2`, which does not lengthen documents, or a synonym form that is not
+  stemmed) needs new queries.
+
+## Reproduce
+
+It needs Postgres, Redis, an embedding provider and a Qdrant instance **of its
+own**: the runner recreates the collection for every variant and refuses to start
+when it holds points. T0 is read from the git tag `v0.217.1`; T1 is the
+tokenizer of the checkout, so a later tokenizer change makes it another T1.
+
+```bash
+cd backend && uv sync --locked --extra dev && alembic upgrade head
+export EMBEDDING_MODEL=qwen3-embedding:8b EMBEDDING_PROVIDER=self_hosted
+PYTHONPATH=src:. python -m tests.eval.stemming_runner dev
+PYTHONPATH=src:. python -m tests.eval.stemming_runner heldout \
+    --dev-result tests/eval/results/stemming-dev-2026-12-24.json
+```
+
+The second command refuses to run while a held-out result is in `results/`.
