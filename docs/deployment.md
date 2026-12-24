@@ -6472,12 +6472,16 @@ of step 3 below rewrites them, and until then a keyword query for a part of an
 identifier (`target`), or for a word that stands next to punctuation in the
 text (`bikes` in `bikes.`), can miss them. Running that command after the
 upgrade to this version is therefore still recommended, with either vector
-store. There is no migration for it. Tokens of Japanese and mixed text did not
-change, except in a text over the tokenizer's input limit (49,149 bytes, about
-16,000 Japanese characters; only a resource document is indexed at that
-length): it used to be indexed as lowercased text and is now split into words
-in pieces, which the rebuild applies to stored documents too. Other vectors of
-such text are rewritten only where the context's averages moved. A feed-managed
+store. There is no migration for it. Tokens of documents with kana or kanji are
+unchanged with two exceptions, which the rebuild applies to stored documents
+too. An ordinal is one token (`21st`, before `2 1st` or `21 st`, by its
+neighbours); until the rebuild, a query for one can miss such a document. And a
+text over the tokenizer's input limit (49,149 bytes, about 16,000 Japanese
+characters; only a resource document is indexed at that length) used to be
+indexed as lowercased text and is now split into words in pieces. Other vectors
+of such text are rewritten only where the context's averages moved. The synonym
+expansion of a Japanese query changes slightly: a synonym of several words adds
+each word once, without its single letters and bare numbers. A feed-managed
 context is left by the rebuild (`managed_contexts`), and its documents get the
 new tokens when the feed writes them again.
 

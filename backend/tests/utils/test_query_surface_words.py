@@ -7,6 +7,7 @@ neighbours. A one-word query has to share a token with the document either way.
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -70,15 +71,25 @@ def test_repeated_words_are_added_once():
 
 @pytest.mark.parametrize("query", ["deploy_target の変更", "v0.217.1 を確認"])
 def test_a_query_with_kana_or_kanji_gets_none(query):
-    """Its tokens did not change with #3307, nor did those of such documents."""
+    """Its tokens did not change with #3307, nor did those of such documents (but
+    for ordinals and texts over the analyzer's input limit)."""
     assert not {"deploy_target", "v0.217.1"} & set(build_fulltext_query(query).split())
 
 
-def test_surface_words_are_not_expanded(monkeypatch):
+def test_a_surface_word_the_synonym_dictionary_holds_is_expanded(monkeypatch):
     monkeypatch.setattr(
-        synonyms_module, "get_synonym_dict", lambda: {"deploy": ["rollout"], "a_b": ["wrong"]}
+        synonyms_module, "get_synonym_dict", lambda: {"deploy": ["rollout"], "a_b": ["group"]}
     )
-    assert build_fulltext_query("deploy a_b").split() == ["deploy", "a", "b", "rollout", "a_b"]
+    assert build_fulltext_query("Deploy A_B c_d").split() == (
+        ["deploy", "a", "b", "c", "d", "rollout", "group", "a_b", "c_d"]
+    )
+
+
+def test_such_a_word_is_added_only_as_the_store_splits_words(monkeypatch):
+    """Whole, a store that splits at punctuation would count its parts twice."""
+    monkeypatch.setattr(synonyms_module, "get_synonym_dict", lambda: {"a-b": ["group"]})
+    query = build_fulltext_query("a-b", surface_word=re.compile(r"[^\W_]+"))
+    assert query.split() == ["a", "b", "group"]
 
 
 @pytest.mark.asyncio

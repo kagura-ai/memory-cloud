@@ -15,12 +15,17 @@ unchanged.
 inside Japanese text (``deploy_target`` -> ``deploy target``, ``bikes.`` ->
 ``bikes``), except that words of a script the dictionary does not know (Hangul,
 Arabic, ...) are kept (``_tokenize_non_cjk``). In either text a few words are
-segmented by their neighbours ("3rd" alone -> ``3 rd``, "the 3rd floor" keeps
-``3rd``); ``build_fulltext_query`` says how a query allows for them.
+segmented by their neighbours ("Inc." alone -> ``inc``, "Acme Inc. filed" keeps
+``inc.``); ``build_fulltext_query`` says how a query allows for them. Ordinals
+were such words; their fragments are joined again (``_join_ordinals``), the one
+change to the tokens of Japanese text under Sudachi's input limit (a longer one
+used to be lowercased only).
 """
 
 import re
+import unicodedata
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 from utils.logger import get_logger
@@ -64,6 +69,84 @@ def _get_sudachi():
     return _sudachi_tokenizer
 
 
+@dataclass(frozen=True)
+class _Ordinal:
+    """The fragments of one ordinal as a single morpheme (the methods used here).
+
+    Its reading is the ordinal itself, as for any word the dictionary has no
+    reading for: those of the fragments (ニ + ファースト) are not its reading.
+    """
+
+    text: str
+    word: str
+
+    def surface(self) -> str:
+        return self.text
+
+    def dictionary_form(self) -> str:
+        return self.word
+
+    def normalized_form(self) -> str:
+        return self.word
+
+    def reading_form(self) -> str:
+        return self.word
+
+    def part_of_speech(self) -> tuple[str, ...]:
+        return ("名詞", "普通名詞", "一般", "*", "*", "*")
+
+
+_ORDINAL = re.compile(r"[0-9]+(?:st|nd|rd|th)", re.ASCII | re.IGNORECASE)
+
+#: Without it no ordinal is in the text, in either width.
+_ORDINAL_HINT = re.compile(r"\d[snrtｓｎｒｔ]", re.IGNORECASE)
+
+
+def _join_ordinals(morphemes: list[Any]) -> list[Any]:
+    """``morphemes`` with the fragments of each ordinal joined into one (#3307).
+
+    The dictionary holds some ordinals only and cuts the others by what stands
+    next to them: "3rd" alone is 3 + rd, "the 21st century" has 2 + 1st. An
+    ordinal is a whole run of adjacent letter-and-digit morphemes, so nothing
+    is joined across a space and "21sts" or "v21st" is none. (A "#" the
+    dictionary took together with a digit, #9 + 1st, stands before the run.)
+    """
+    result: list[Any] = []
+    run: list[Any] = []
+    word = ""
+    end = -1
+
+    def close() -> None:
+        if len(run) > 1 and _ORDINAL.fullmatch(word):
+            text = "".join(morpheme.surface() for morpheme in run)
+            result.append(_Ordinal(text, word.lower()))
+        else:
+            result.extend(run)
+
+    for morpheme in morphemes:
+        form = unicodedata.normalize("NFKC", morpheme.surface())
+        starts = form.startswith("#")
+        form = form.removeprefix("#")
+        joins = form.isascii() and form.isalnum()
+        if starts or not joins or morpheme.begin() != end:
+            close()
+            run, word = [], ""
+        end = morpheme.end()
+        if joins:
+            run.append(morpheme)
+            word += form
+        else:
+            result.append(morpheme)
+    close()
+    return result
+
+
+def _morphemes(text: str) -> list[Any]:
+    """The Sudachi morphemes of ``text``, ordinals whole; raises where Sudachi does."""
+    morphemes = list(_get_sudachi().tokenize(text))
+    return _join_ordinals(morphemes) if _ORDINAL_HINT.search(text) else morphemes
+
+
 #: Sudachi refuses an input over 49,149 UTF-8 bytes, and one over 65,535 bytes
 #: after its own normalization (which can lengthen a text: ㌔ -> キロ).
 _MAX_SUDACHI_BYTES = 49_149
@@ -73,13 +156,17 @@ _MAX_PIECE_CHARS = 12_000
 
 
 def _cut_point(text: str, start: int, end: int) -> int:
-    """The last place up to ``end`` where a cut splits no word.
+    """The last place after ``start`` and up to ``end`` where a cut splits no word.
 
-    Before whitespace (a line break included) or after 。 or 、; ``end`` itself
-    when there is none after ``start``.
+    Before whitespace (a line break included) or after 。 or 、. Without one,
+    after any other character that is no letter or digit (！, ", a comma: text
+    such as minified JSON). Without that either, ``end`` itself.
     """
     for cut in range(end, start, -1):
         if text[cut].isspace() or text[cut - 1] in "。、":
+            return cut
+    for cut in range(end, start, -1):
+        if not text[cut - 1].isalnum():
             return cut
     return end
 
@@ -108,16 +195,17 @@ def _analyze(
     """
     for piece in _sudachi_pieces(text):
         try:
-            yield piece, list(_get_sudachi().tokenize(piece))
+            yield piece, _morphemes(piece)
             continue
         except Exception as e:
             error = e
         halves: list[tuple[str, list[Any] | None]] = []
         if len(piece) > 1:
-            middle = _cut_point(piece, 0, len(piece) // 2)
+            # In the middle third: a cut near an end leaves the other part too long.
+            middle = _cut_point(piece, len(piece) // 3, len(piece) // 2)
             for half in (piece[:middle], piece[middle:]):
                 try:
-                    halves.append((half, list(_get_sudachi().tokenize(half))))
+                    halves.append((half, _morphemes(half)))
                 except Exception as e:
                     error = e
                     halves.append((half, None))
@@ -205,7 +293,7 @@ def tokenize_and_reading(text: str) -> tuple[str, str, Any | None]:
     Returns:
         (lemma_tokens, reading_tokens, raw_sudachi_tokens) tuple.
         Lemmas/readings are space-separated. raw_sudachi_tokens is the
-        Sudachi morpheme list for reuse by augment_reading_tokens.
+        morpheme list (ordinals joined) for reuse by augment_reading_tokens.
         For non-CJK text: (``tokenize_for_search(text)``, "", None)
     """
     if not text:
@@ -347,7 +435,7 @@ def normalize_term(text: str) -> str:
     if not _CJK_PATTERN.search(text):
         return _tokenize_non_cjk(text)
     try:
-        return "".join(_lemma(token) for token in _get_sudachi().tokenize(text))
+        return "".join(_lemma(token) for token in _morphemes(text))
     except Exception as e:
         logger.warning("sudachi_normalize_failed", text_length=len(text), error=str(e))
         return text.lower()
@@ -387,13 +475,13 @@ def build_fulltext_query(
     - documents indexed before the keyword rebuild, and those of feed-managed
       contexts the rebuild leaves alone, hold ``deploy_target`` as one token,
       and still have to match a query for it;
-    - the dictionary segments some words by their neighbours: "3rd" alone is
-      ``3 rd`` but "the 3rd floor" keeps ``3rd``, "Inc." alone is ``inc`` but
-      "Acme Inc. filed" keeps ``inc.``. The surface form covers those. (An
-      ordinal of more digits inside a text is cut in a third way, "the 21st
-      century" -> ``the 2 1st century``, which a query for "21st" misses.)
+    - the dictionary segments some words by their neighbours: "Inc." alone is
+      ``inc`` but "Acme Inc. filed" keeps ``inc.``. The surface form covers
+      those. (A decimal before a final period is cut in a third way, "pi is
+      3.14." -> ``pi is 3 14``, which a query for "3.14" misses.)
 
-    They are added after the synonym expansion, which sees the new tokens only.
+    They are added after the synonyms. A word the synonym dictionary holds as
+    written ("blu-ray", whose tokens ``blu ray`` are two) is expanded too.
 
     Args:
         query: Raw natural-language query.
@@ -415,7 +503,13 @@ def build_fulltext_query(
     augmented = augment(query, sudachi_tokens=sudachi_tokens)
     if augmented:
         combined = f"{combined} {augmented}"
-    expanded = expand(combined)
     if contains_cjk(query):
-        return expanded
+        return expand(combined)
+    from utils.synonyms import get_synonym_dict
+
+    synonyms = get_synonym_dict()
+    triggers = [w for w in _surface_words(query, combined, _SPACED_WORD) if w in synonyms]
+    expanded = " ".join(
+        token for token in expand(" ".join([combined, *triggers])).split() if token not in triggers
+    )
     return " ".join([*expanded.split(), *_surface_words(query, expanded, surface_word)])

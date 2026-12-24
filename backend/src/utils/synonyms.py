@@ -15,7 +15,11 @@ normalized once at load (``utils.tokenizer.normalize_term``) and the dictionary
 is keyed by, and expands to, normalized forms: spelling variants in one group
 collapse to one entry, and a token never expands to a variant of itself. A
 Latin-script surface becomes its keyword tokens (#3307): one of several tokens
-("blu ray") is an expansion of its group, never a trigger.
+("blu ray") is an expansion of its group, but no single token equals it. Such a
+surface, and one whose tokens differ from it otherwise ("€" has none), triggers
+its group as written, lowercased ("blu-ray"), when it has no space: that is a
+word of a query (``utils.tokenizer.build_fulltext_query``), and for a few
+("fade-in") one token inside Japanese text.
 
 Source: ``src/main/text/synonyms.txt`` of SudachiDict release v20261015
 (tag ``v20261015``, commit 830bf9e1313f6f75235ba87ee041e144dbcad8c1, #2985), the
@@ -62,11 +66,11 @@ def _load_synonyms(path: str | Path | None = None) -> dict[str, list[str]]:
         path: Path to synonyms.txt (default: backend/data/sudachi_synonyms.txt)
 
     Returns:
-        Dict mapping each normalized form that triggers an expansion (flag 0)
-        to the other normalized forms of its group(s) (flag 0 or 1), in file
+        Dict mapping each normalized form that triggers an expansion (flag 0),
+        and each lowercased Latin-script surface that differs from it, to the other normalized forms of its group(s) (flag 0 or 1), in file
         order, without duplicates
     """
-    from utils.tokenizer import normalize_term
+    from utils.tokenizer import contains_cjk, normalize_term
 
     filepath = Path(path) if path else _DEFAULT_PATH
     if not filepath.exists():
@@ -78,6 +82,8 @@ def _load_synonyms(path: str | Path | None = None) -> dict[str, list[str]]:
     # is left out; a flag-1 one is a member (an expansion) only.
     groups: dict[str, list[str]] = defaultdict(list)
     triggers: dict[str, set[str]] = defaultdict(set)
+    # As-written trigger -> its term, where the two differ (module docstring).
+    written: dict[str, dict[str, str]] = defaultdict(dict)
     normalized: dict[str, str] = {}
 
     with open(filepath, encoding="utf-8") as f:
@@ -93,23 +99,23 @@ def _load_synonyms(path: str | Path | None = None) -> dict[str, list[str]]:
             term = normalized.get(surface)
             if term is None:
                 term = normalized[surface] = normalize_term(surface)
-            if not term:
-                continue
-            if term not in groups[group_id]:
+            if term and term not in groups[group_id]:
                 groups[group_id].append(term)
             if flag != _EXPAND_TARGET_ONLY:
                 triggers[group_id].add(term)
+                word = surface.lower()
+                if word != term and len(word.split()) == 1 and not contains_cjk(word):
+                    written[group_id][word] = term
 
     # Build reverse lookup: trigger term → the other terms of its group(s)
     synonym_dict: dict[str, list[str]] = {}
     for group_id, surfaces in groups.items():
-        if len(surfaces) < 2:
-            continue  # Skip single-entry groups (no synonyms)
-        for surface in surfaces:
-            if surface not in triggers[group_id]:
-                continue
+        keys = {term: term for term in surfaces if term in triggers[group_id]}
+        for surface, term in (keys | written[group_id]).items():
             # Include all group members except self
-            others = [s for s in surfaces if s != surface]
+            others = [s for s in surfaces if s not in (surface, term)]
+            if not others:
+                continue  # A group of one entry has no synonyms
             if surface in synonym_dict:
                 # Surface appears in multiple groups — merge deterministically
                 existing_list = synonym_dict[surface]
@@ -162,15 +168,17 @@ def _expansion_pieces(synonym: str) -> list[str]:
     Of several ("mitsui o s k lines", "jr h", "coronavirus 2"), a single ASCII
     character or a bare number is left out (#3307): each token matches on its
     own, and such a piece matches text that has nothing to do with the synonym.
+    Where nothing else is left ("m a c"), the pieces joined ("mac") stand for it.
     """
     pieces = synonym.split()
     if len(pieces) < 2:
         return pieces
-    return [
+    telling = [
         piece
         for piece in pieces
         if not (piece.isascii() and len(piece) == 1) and not piece.isdecimal()
     ]
+    return telling or ["".join(pieces)]
 
 
 def expand_query_tokens(tokens_str: str) -> str:

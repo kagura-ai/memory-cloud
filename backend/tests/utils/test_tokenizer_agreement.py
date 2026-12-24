@@ -2,7 +2,8 @@
 
 Text without kana or kanji used to be lowercased only, so ``deploy_target`` was
 one token in English text and two in Japanese text. Both now go through the
-same tokenizer; tokens of Japanese and mixed text did not change.
+same tokenizer. Tokens of Japanese and mixed text did not change, except
+ordinals (``ORDINALS``) and texts over the analyzer's input limit.
 
 A few words still depend on their neighbours, in either language
 (``CONTEXT_DEPENDENT``): the dictionary segments the whole text, not word by
@@ -16,8 +17,14 @@ import pytest
 
 import utils.tokenizer as tokenizer_module
 from utils.sparse_vector import build_query_sparse_vector, build_resource_sparse_vector
-from utils.synonyms import expand_query_tokens, expand_synonyms, get_synonym_dict
+from utils.synonyms import (
+    _load_synonyms,
+    expand_query_tokens,
+    expand_synonyms,
+    get_synonym_dict,
+)
 from utils.tokenizer import (
+    augment_reading_tokens,
     build_fulltext_query,
     normalize_term,
     text_to_reading,
@@ -211,14 +218,15 @@ def test_tokens_of_japanese_and_mixed_text_are_unchanged(text, tokens, readings,
 #: ``(alone, its tokens, a text around it, that text's tokens)``: the same word,
 #: segmented differently by its neighbours.
 CONTEXT_DEPENDENT = [
-    # Ordinals.
-    ("3rd", "3 rd", "the 3rd floor", "the 3rd floor"),
-    ("21st", "21 st", "the 21st century", "the 2 1st century"),
-    ("101st", "101 st", "on the 101st day", "on the 10 1st day"),
     # Abbreviations with a final period.
     ("Inc.", "inc", "Acme Inc. filed", "acme inc. filed"),
-    # A symbol that opens the text.
+    # A decimal right before a sentence-final period.
+    ("3.14", "3.14", "pi is 3.14.", "pi is 3 14"),
+    # A symbol that opens the text, or stands next to a space.
     ("^user", "^ user", "a ^user", "a user"),
+    ("me@example", "me @ example", "me @ example", "me example"),
+    # An ordinal with a thousands separator.
+    ("1,001st", "1,001 st", "the 1,001st day", "the 1 001st day"),
 ]
 
 
@@ -229,6 +237,59 @@ def test_words_whose_tokens_depend_on_their_neighbours(alone, tokens, text, text
     assert tokenize_for_search(text) == text_tokens
     # The neighbours decide, not the language: Japanese text around it agrees.
     assert tokenize_for_search(f"設定 {text}") == f"設定 {text_tokens}"
+
+
+#: ``(text, tokens)``. The dictionary cuts an ordinal by its neighbours ("3rd"
+#: alone -> 3 + rd, "the 21st century" -> 2 + 1st); the fragments are joined.
+ORDINALS = [
+    ("3rd", "3rd"),
+    ("3RD", "3rd"),
+    ("the 3rd floor", "the 3rd floor"),
+    ("the 21st century", "the 21st century"),
+    ("on the 101st day", "on the 101st day"),
+    ("(21st)", "21st"),
+    ("21st.", "21st"),
+    ("21st-century", "21st century"),
+    ("x_21st", "x 21st"),
+    ("#91st", "91st"),
+    ("1st/22nd", "1st 22nd"),
+    ("\uff12\uff11\uff53\uff54 floor", "21st floor"),
+    # Not across whitespace, and not a part of a longer word.
+    ("21 st", "21 st"),
+    ("2 1st", "2 1st"),
+    ("v21st", "v 21 st"),
+    ("21sts", "21 sts"),
+    ("1.5th", "1.5 th"),
+]
+
+
+@pytest.mark.parametrize(("text", "tokens"), ORDINALS)
+def test_an_ordinal_is_one_token_whatever_stands_next_to_it(text, tokens):
+    assert tokenize_for_search(text) == tokens
+    assert tokenize_for_search(f"設定 {text}") == f"設定 {tokens}"
+    assert tokenize_and_reading(f"設定 {text}")[0] == f"設定 {tokens}"
+
+
+@pytest.mark.parametrize("template", ["{}", "the {} day", "on the {}.", "{}-x", "第{}回", "{}の日"])
+def test_ordinals_of_every_ending_are_joined(template):
+    for number in range(1, 125):
+        teen = 10 <= number % 100 <= 20
+        ending = "th" if teen else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+        ordinal = f"{number}{ending}"
+        assert ordinal in tokenize_for_search(template.format(ordinal)).split()
+
+
+def test_a_joined_ordinal_has_one_reading_the_ordinal_itself():
+    """One reading per token; the fragments' readings (ニ + ファースト) say nothing."""
+    lemmas, readings, morphemes = tokenize_and_reading("第21st回の会議")
+    assert lemmas == "第 21st 回 会議"
+    assert readings == "ダイ 21st カイ カイギ"
+    assert text_to_reading("第21st回の会議") == readings
+    assert morphemes is not None
+    assert [m.surface() for m in morphemes] == ["第", "21st", "回", "の", "会議"]
+    assert augment_reading_tokens("第21st回のひ", morphemes) == "ダイ21stカイ"
+    # One the dictionary has as a word keeps its reading.
+    assert tokenize_and_reading("設定 the 3rd floor")[1] == "セッテイ ザ サード フロア"
 
 
 @pytest.mark.parametrize("text", ["한국어 텍스트", "สวัสดี ชาวโลก", "مرحبا بالعالم", "नमस्ते दुनिया"])
@@ -308,6 +369,20 @@ def test_long_japanese_text_without_a_break_is_cut_hard():
     assert len(tokens) == 12_000
 
 
+@pytest.mark.parametrize(
+    "record",
+    [
+        '{"名前":"設定","値":"deploy_target","list":[1,2,3]},',
+        "これは設定です！次の文です？",
+        "「引越しの確認」",
+    ],
+)
+def test_long_text_without_whitespace_is_cut_after_punctuation(record):
+    text = record * 3_000
+    assert len(text.encode()) > 49_149
+    assert tokenize_for_search(text).split() == tokenize_for_search(record).split() * 3_000
+
+
 def test_a_word_of_long_text_is_not_split_at_a_piece_border():
     words = 12_000
     assert (
@@ -327,6 +402,15 @@ def test_a_piece_that_grows_past_the_limit_is_retried_in_halves():
     assert lemmas == tokenize_for_search(text)
     assert lemmas.split().count("キロ") == 11_000
     assert readings.split().count("キロ") == 11_000
+
+
+def test_a_retried_piece_is_cut_near_its_middle():
+    """The only space is at its start: cut there, the other half fails again."""
+    text = "あ " + "㌔" * 16_000
+    assert len(text.encode()) <= 49_149
+    tokens = tokenize_for_search(text).split()
+    assert "㌔" not in "".join(tokens)
+    assert "キロ" in tokens[-1]
 
 
 @pytest.mark.parametrize("prefix", ["", "設定 "])
@@ -381,6 +465,46 @@ def test_synonym_terms_have_the_form_of_the_keyword_tokens():
     assert {"blu", "ray"} <= set(expand_query_tokens("ブルーレイ").split())
 
 
+@pytest.mark.parametrize(
+    ("query", "synonyms"),
+    [
+        ("Blu-ray", {"ブルーレイ"}),
+        ("buy a blu-ray disc", {"ブルーレイ"}),
+        ("€", {"ユーロ"}),
+        ("COVID-19", {"新型コロナウイルス感染症"}),
+        ("3rd", {"サード"}),
+        ("the 3rd floor", {"サード"}),
+        ("3rd の予選", {"サード"}),
+        ("今日は3rdの試合", {"サード"}),
+        # One token inside Japanese text, two in the term's own form.
+        ("fade-in の設定", {"フェードイン"}),
+    ],
+)
+def test_a_synonym_trigger_written_with_punctuation_fires(query, synonyms):
+    assert synonyms <= set(build_fulltext_query(query).split())
+
+
+def test_a_surface_trigger_expands_like_its_term():
+    synonyms = get_synonym_dict()
+    assert synonyms["blu-ray"] == synonyms["blu ray"]
+    assert "blu ray" not in synonyms["blu-ray"]
+
+
+def test_a_target_only_surface_is_no_trigger(tmp_path):
+    path = tmp_path / "synonyms.txt"
+    path.write_text(
+        "000001,1,0,1,1,0,0,(),ディスク,,\n"
+        "000001,1,1,1,1,0,0,(),Blu-ray,,\n"
+        "000001,1,0,1,1,0,0,(),Sold-Out,,\n"
+        "000001,1,0,1,1,0,0,(),On-line shop,,\n",
+        encoding="utf-8",
+    )
+    loaded = _load_synonyms(path)
+    assert "blu-ray" not in loaded
+    assert loaded["sold-out"] == ["ディスク", "blu ray", "on line shop"]
+    assert "on-line shop" not in loaded  # no query word is that
+
+
 def test_a_synonym_term_keeps_its_accents():
     assert normalize_term("résumé") == "résumé"
     assert expand_synonyms("resume") == ["resume"]
@@ -407,6 +531,7 @@ def test_marginal_pieces_of_a_multi_token_synonym_are_not_added(monkeypatch):
     assert expand_query_tokens("海運") == "海運 mitsui lines bussan"
     # A one-token synonym is the synonym itself: it stays.
     assert expand_query_tokens("感染症") == "感染症 coronavirus 19"
-    assert expand_query_tokens("略号") == "略号"
+    # Nothing would be left: the pieces joined.
+    assert expand_query_tokens("略号") == "略号 x1"
     # The query's own tokens are never dropped.
     assert expand_query_tokens("k 8 s") == "k 8 s"
