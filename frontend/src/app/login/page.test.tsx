@@ -1216,6 +1216,96 @@ describe("LoginPage referral code (#3310)", () => {
     expect(kept()).toBeNull();
   });
 
+  describe("while the session check takes longer than its timeout", () => {
+    /** Render, let the timeout pass; returns what answers the check. */
+    async function timedOut() {
+      let answer!: (user: unknown) => void;
+      mockGetCurrentUser.mockReturnValue(new Promise((r) => (answer = r)));
+      vi.useFakeTimers();
+      renderLogin();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3_000);
+      });
+      return async (user: unknown) => {
+        await act(async () => {
+          answer(user);
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      };
+    }
+
+    it("drops the code when the visitor turns out to be signed in", async () => {
+      window.localStorage.setItem("kagura:referral-claim", CODE);
+      mockSearchParams.set("ref", CODE);
+      const answer = await timedOut();
+      expect(kept()).toBe(CODE);
+      mockSearchParams.delete("ref"); // what the replace does
+      await answer(SIGNED_IN_USER);
+      expect(mockReplace).toHaveBeenLastCalledWith("/workspace/dashboard");
+      expect(kept()).toBeNull();
+      expect(window.localStorage.getItem("kagura:referral-claim")).toBe(CODE);
+    });
+
+    it("drops a typed code as well", async () => {
+      const answer = await timedOut();
+      fireEvent.click(screen.getByRole("button", { name: "login.toggle" }));
+      fireEvent.change(screen.getByLabelText("login.label"), {
+        target: { value: CODE },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "login.submit" }));
+      expect(kept()).toBe(CODE);
+      await answer(SIGNED_IN_USER);
+      expect(kept()).toBeNull();
+    });
+
+    it("keeps the code when the visitor is signed out", async () => {
+      mockSearchParams.set("ref", CODE);
+      const answer = await timedOut();
+      mockSearchParams.delete("ref");
+      await answer(null);
+      expect(kept()).toBe(CODE);
+      expect(screen.getByText("login.notice")).toBeVisible();
+    });
+  });
+
+  it("leaves a code kept before the sign-in for the redeem", async () => {
+    // Signed up in another tab, then came back to this one.
+    window.sessionStorage.setItem("kagura:referral-code", CODE);
+    mockGetCurrentUser.mockResolvedValue(SIGNED_IN_USER);
+    renderLogin();
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    expect(kept()).toBe(CODE);
+  });
+
+  it("takes ref out of the address bar and keeps the rest and the notice", async () => {
+    mockSearchParams.set("return_to", "/device?user_code=ABC");
+    mockSearchParams.set("ref", CODE);
+    mockSearchParams.set("method", "password");
+    const view = renderLogin();
+    await screen.findByText("login.notice");
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(mockReplace).toHaveBeenCalledWith(
+      "/login?return_to=%2Fdevice%3Fuser_code%3DABC&method=password",
+      { scroll: false },
+    );
+    mockSearchParams.delete("ref");
+    view.rerender(
+      <AuthProvider>
+        <LoginPage />
+      </AuthProvider>,
+    );
+    expect(screen.getByText("login.notice")).toBeVisible();
+    expect(mockReplace).toHaveBeenCalledTimes(1);
+    expect(mockGetAuthConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves no question mark when ref was the only parameter", async () => {
+    mockSearchParams.set("ref", CODE);
+    renderLogin();
+    await screen.findByText("login.notice");
+    expect(mockReplace).toHaveBeenCalledWith("/login", { scroll: false });
+  });
+
   it("keeps a code typed in, says so and gives the focus back", async () => {
     await submitCode(` ${CODE} `);
     expect(kept()).toBe(CODE);

@@ -932,12 +932,14 @@ ignored.
   "Invite a friend" card; the account menu keeps the entries of both.
 - **`/login?ref=<code>`**: one line says that the sign-up carries a referral
   bonus. "Have a referral code?" on the same page takes a code typed or pasted
-  (or a whole link). The code is kept in the tab's `sessionStorage` and is not
-  part of any sign-in provider's URL. A visitor who is signed in already is
-  forwarded, and the code is not kept.
+  (or a whole link). The code is kept in the tab's `sessionStorage`, `ref` is
+  then taken out of the address bar, and the code is not part of any sign-in
+  provider's URL. A visitor who is signed in already is forwarded, and the code
+  is not kept.
 - **After the sign-in** (and the terms step, if any) the web UI redeems the
   kept code once and shows the bonus, or the reason it was refused. The code is
-  removed before the call: a reload or a second tab does not send it again.
+  removed before the call: a reload, or another tab of the same browser with
+  the same code, does not send it again.
   Signing out or switching the account drops it.
 - **Account settings, "Referral code"**: the manual entry, for a user who
   signed up in another tab or browser than the one with the link. That includes

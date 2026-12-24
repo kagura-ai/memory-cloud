@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  REFERRAL_CLAIM_WINDOW_MS,
+  REFERRAL_CLAIM_KEY,
   REFERRAL_CODE_STORAGE_KEY,
   claimReferralCode,
   clearReferralCode,
+  dropKeptReferralCode,
   hasReferralCode,
   isReferralCode,
   parseReferralCodeInput,
@@ -19,7 +20,6 @@ beforeEach(() => {
   window.localStorage.clear();
 });
 afterEach(() => {
-  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -50,7 +50,24 @@ describe("referral code validation (#3310)", () => {
   });
 
   it.each([
+    `app.example.com/login?ref=${CODE}`,
+    `app.example.com:8080/login/?utm=x&ref=${CODE}`,
+    `localhost:3000/login?ref=${CODE}`,
+    `/login?ref=${CODE}`,
+    ` HTTPS://app.example.com/login?ref=${CODE}#top `,
+  ])("reads the code out of %s", (value) => {
+    expect(parseReferralCodeInput(value)).toBe(CODE);
+  });
+
+  it.each([
     "",
+    "/login",
+    "/login?ref=bad!code",
+    `/login?ref=${"x".repeat(25)}`,
+    `/join/x?ref=${CODE}`,
+    "app.example.com/login?ref=bad!code",
+    `app.example.com/other?ref=${CODE}`,
+    `ftp://app.example.com/login?ref=${CODE}`,
     "https://app.example.com/login",
     "https://app.example.com/login?ref=bad!code",
     `https://app.example.com/join/${CODE}`,
@@ -79,19 +96,24 @@ describe("the code kept across the sign-in (#3310)", () => {
   });
 
   it("is not taken a second time by a duplicated tab", () => {
-    vi.useFakeTimers();
     rememberReferralCode(CODE);
     expect(claimReferralCode()).toBe(CODE);
     // The copy of the tab brought its own sessionStorage, sharing localStorage.
     rememberReferralCode(CODE);
     expect(claimReferralCode()).toBeNull();
     expect(hasReferralCode()).toBe(false);
-    // Another code, and the same one later, are new attempts.
+    // Another code is a new attempt.
     rememberReferralCode("other");
     expect(claimReferralCode()).toBe("other");
-    vi.advanceTimersByTime(REFERRAL_CLAIM_WINDOW_MS + 1);
-    rememberReferralCode("other");
-    expect(claimReferralCode()).toBe("other");
+  });
+
+  it("can be dropped without forgetting that it was claimed", () => {
+    rememberReferralCode(CODE);
+    claimReferralCode();
+    rememberReferralCode(CODE);
+    dropKeptReferralCode();
+    expect(hasReferralCode()).toBe(false);
+    expect(window.localStorage.getItem(REFERRAL_CLAIM_KEY)).toBe(CODE);
   });
 
   it("is forgotten with its claim on an identity change", () => {
@@ -112,5 +134,6 @@ describe("the code kept across the sign-in (#3310)", () => {
     expect(hasReferralCode()).toBe(false);
     expect(claimReferralCode()).toBeNull();
     expect(() => clearReferralCode()).not.toThrow();
+    expect(() => dropKeptReferralCode()).not.toThrow();
   });
 });

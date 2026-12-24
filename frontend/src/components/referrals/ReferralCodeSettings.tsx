@@ -26,6 +26,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { InlineSpinner } from "@/components/common/LoadingState";
 import { useAuth } from "@/contexts/AuthContext";
+import { useWorkspace } from "@/contexts/WorkspaceContext";
 import { useToast } from "@/hooks/use-toast";
 import {
   getMyReferral,
@@ -33,6 +34,7 @@ import {
   type ReferralSummary,
 } from "@/lib/api/referrals";
 import { parseReferralCodeInput } from "@/lib/auth/referralCode";
+import { loadUsageCurrent } from "@/lib/usageCurrentStore";
 import { formatDateTime } from "@/lib/utils/datetime";
 import { useReferralRedeemMessages } from "./useReferralRedeemMessages";
 
@@ -48,6 +50,7 @@ export function ReferralCodeSettings({
   const t = useTranslations("referrals");
   const locale = useLocale();
   const { user } = useAuth();
+  const { currentWorkspaceId } = useWorkspace();
   const { toast } = useToast();
   const messages = useReferralRedeemMessages("here");
   const inputId = useId();
@@ -92,6 +95,10 @@ export function ReferralCodeSettings({
     try {
       toast(messages.success(await redeemReferral(code)));
       setSummary((prev) => prev && { ...prev, can_redeem: false });
+      if (currentWorkspaceId) {
+        // The memory limit on screen is out of date.
+        loadUsageCurrent(currentWorkspaceId, { force: true }).catch(() => {});
+      }
     } catch (error) {
       toast({ ...messages.refusal(error), variant: "destructive" });
       // Already redeemed or too late by now: the re-read hides the card.

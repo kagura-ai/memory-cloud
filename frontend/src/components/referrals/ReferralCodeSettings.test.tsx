@@ -20,6 +20,14 @@ vi.mock("@/hooks/use-toast", () => ({
 vi.mock("@/contexts/AuthContext", () => ({
   useAuth: () => ({ user: { id: "u1", timezone: "UTC" } }),
 }));
+let mockWorkspaceId: string | null;
+vi.mock("@/contexts/WorkspaceContext", () => ({
+  useWorkspace: () => ({ currentWorkspaceId: mockWorkspaceId }),
+}));
+const mockLoadUsage = vi.fn();
+vi.mock("@/lib/usageCurrentStore", () => ({
+  loadUsageCurrent: (...a: unknown[]) => mockLoadUsage(...a),
+}));
 
 import { ReferralCodeSettings } from "./ReferralCodeSettings";
 
@@ -59,6 +67,8 @@ async function submit(value: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers({ now: NOW });
+  mockWorkspaceId = "ws-1";
+  mockLoadUsage.mockResolvedValue({});
   mockGetMine.mockResolvedValue(summary());
   mockRedeem.mockResolvedValue({ referred_bonus_memories: 500 });
 });
@@ -99,10 +109,34 @@ describe("ReferralCodeSettings (#3310)", () => {
     expect(mockRedeem).toHaveBeenCalledWith("Friend_1");
     expect(mockToast).toHaveBeenCalledWith({
       title: en.referrals.redeem.successTitle,
-      description: "Your memory limit is 500 higher.",
+      description: "Referral bonus: +500 to your memory limit.",
     });
     expect(field()).toBeNull();
     expect(onVisibilityChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("re-reads the usage after a redeem, even when that read fails", async () => {
+    mockLoadUsage.mockRejectedValue(new Error("down"));
+    await show();
+    await submit("Friend_1");
+    expect(mockLoadUsage).toHaveBeenCalledTimes(1);
+    expect(mockLoadUsage).toHaveBeenCalledWith("ws-1", { force: true });
+    expect(mockToast).toHaveBeenCalledTimes(1);
+    expect(mockToast.mock.lastCall![0].variant).toBeUndefined();
+  });
+
+  it("re-reads no usage without a workspace or after a refusal", async () => {
+    await show();
+    mockRedeem.mockRejectedValueOnce(
+      new ApiError({ error: "REFERRAL-001", status: 400, message: "x" }),
+    );
+    await submit("Wrong");
+    cleanup();
+    mockWorkspaceId = null;
+    await show();
+    await submit("Friend_1");
+    expect(mockRedeem).toHaveBeenCalledTimes(2);
+    expect(mockLoadUsage).not.toHaveBeenCalled();
   });
 
   it("refuses a malformed code beside the field without a request", async () => {

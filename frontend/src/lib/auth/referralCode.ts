@@ -17,14 +17,12 @@ export const REFERRAL_CODE_PATTERN = /^[A-Za-z0-9_-]{1,24}$/;
 /** sessionStorage key of the code waiting for the sign-in. */
 export const REFERRAL_CODE_STORAGE_KEY = "kagura:referral-code";
 
-/** localStorage key of the last claim: `<code> <Date.now()>`. */
-export const REFERRAL_CLAIM_KEY = "kagura:referral-claim";
-
 /**
- * Duplicating a tab copies its sessionStorage. A second claim of the same code
- * within this time is that copy, not a new attempt.
+ * localStorage key of the last code this browser took for a redeem. Another
+ * tab holding the same code, however late, is not a new attempt. Kept until
+ * the identity changes (`clearReferralCode`).
  */
-export const REFERRAL_CLAIM_WINDOW_MS = 60_000;
+export const REFERRAL_CLAIM_KEY = "kagura:referral-claim";
 
 export function isReferralCode(value: unknown): value is string {
   return typeof value === "string" && REFERRAL_CODE_PATTERN.test(value);
@@ -37,18 +35,23 @@ export function referralLink(origin: string, code: string): string {
 
 /**
  * The code in what someone typed or pasted: a bare code, or a whole referral
- * link. Anything else is `null`.
+ * link, also without its scheme or host (`app.example.com/login?ref=...`,
+ * `/login?ref=...`). Anything else is `null`.
  */
 export function parseReferralCodeInput(value: string): string | null {
   const trimmed = value.trim();
-  if (isReferralCode(trimmed)) return trimmed;
+  if (REFERRAL_CODE_PATTERN.test(trimmed)) return trimmed;
+  // Not left to `new URL`: it reads the host of "localhost:3000/login" as a
+  // scheme. Only the path and the parameter are used, never the host.
+  let absolute = trimmed;
+  if (trimmed.startsWith("/")) absolute = `https://app.invalid${trimmed}`;
+  else if (!/^https?:\/\//i.test(trimmed)) absolute = `https://${trimmed}`;
   let url: URL;
   try {
-    url = new URL(trimmed);
+    url = new URL(absolute);
   } catch {
     return null;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
   if (url.pathname.replace(/\/$/, "") !== "/login") return null;
   const code = url.searchParams.get(REFERRAL_PARAM);
   return isReferralCode(code) ? code : null;
@@ -76,6 +79,15 @@ export function hasReferralCode(): boolean {
   }
 }
 
+/** Drop the kept code only: what was claimed stays known. Never throws. */
+export function dropKeptReferralCode(): void {
+  try {
+    window.sessionStorage.removeItem(REFERRAL_CODE_STORAGE_KEY);
+  } catch {
+    // Storage blocked: nothing was kept either.
+  }
+}
+
 /** Forget the kept code and the last claim. Never throws. */
 export function clearReferralCode(): void {
   try {
@@ -86,20 +98,11 @@ export function clearReferralCode(): void {
   }
 }
 
-/** True when another tab claimed this code a moment ago; else records ours. */
+/** True when another tab claimed this code already; else records ours. */
 function claimedElsewhere(code: string): boolean {
-  const now = Date.now();
   try {
-    const [claimed, at] = (
-      window.localStorage.getItem(REFERRAL_CLAIM_KEY) ?? ""
-    ).split(" ");
-    if (
-      claimed === code &&
-      Math.abs(now - Number(at)) < REFERRAL_CLAIM_WINDOW_MS
-    ) {
-      return true;
-    }
-    window.localStorage.setItem(REFERRAL_CLAIM_KEY, `${code} ${now}`);
+    if (window.localStorage.getItem(REFERRAL_CLAIM_KEY) === code) return true;
+    window.localStorage.setItem(REFERRAL_CLAIM_KEY, code);
   } catch {
     // Without localStorage the server still pays a user at most once.
   }
@@ -109,7 +112,7 @@ function claimedElsewhere(code: string): boolean {
 /**
  * Take the kept code for the one redeem call. It is removed here, before the
  * call, so a second effect run, a reload or a refusal never sends it again.
- * `null` when there is none, or when a copy of this tab already took it.
+ * `null` when there is none, or when another tab already took the same one.
  */
 export function claimReferralCode(): string | null {
   let code: string | null;

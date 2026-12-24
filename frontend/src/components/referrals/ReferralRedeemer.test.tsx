@@ -84,7 +84,7 @@ describe("ReferralRedeemer (#3310)", () => {
     expect(mockToast).toHaveBeenCalledTimes(1);
     expect(mockToast).toHaveBeenCalledWith({
       title: en.referrals.redeem.successTitle,
-      description: "Your memory limit is 500 higher.",
+      description: "Referral bonus: +500 to your memory limit.",
     });
     expect(mockLoadUsage).toHaveBeenCalledWith("ws-1", { force: true });
     expect(hasReferralCode()).toBe(false);
@@ -156,6 +156,24 @@ describe("ReferralRedeemer (#3310)", () => {
     await act(async () => answer(grant()));
     expect(mockRedeem).toHaveBeenCalledTimes(1);
     expect(mockToast).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing from a second tab with the same code, however late", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      rememberReferralCode(CODE);
+      await show();
+      cleanup();
+      vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+      // The other tab: its own sessionStorage, the same localStorage.
+      rememberReferralCode(CODE);
+      await show();
+      expect(mockRedeem).toHaveBeenCalledTimes(1);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(hasReferralCode()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does nothing without a kept code", async () => {

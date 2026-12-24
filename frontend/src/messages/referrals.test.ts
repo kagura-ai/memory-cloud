@@ -32,6 +32,17 @@ describe("referral copy", () => {
     expect(ours(ja)).not.toMatch(/割引|クレジット|クーポン|料金/);
   });
 
+  it("says a success that also holds before the user has a workspace", () => {
+    expect(en.referrals.redeem.successTitle).toBe("Referral code applied");
+    expect(en.referrals.redeem.successBody).toBe(
+      "Referral bonus: +{amount} to your memory limit.",
+    );
+    expect(ja.referrals.redeem.successTitle).toBe("紹介コードを適用しました");
+    expect(ja.referrals.redeem.successBody).toBe(
+      "紹介特典として、記憶の上限に {amount} 件が追加されます。",
+    );
+  });
+
   it.each([
     ["en", en],
     ["ja", ja],

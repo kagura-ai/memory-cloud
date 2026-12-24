@@ -4908,8 +4908,8 @@
       "notKept": "Your browser doesn't let this page keep the referral code. Sign up first, then enter it in your account settings."
     },
     "redeem": {
-      "successTitle": "Referral bonus added",
-      "successBody": "Your memory limit is {amount} higher.",
+      "successTitle": "Referral code applied",
+      "successBody": "Referral bonus: +{amount} to your memory limit.",
       "successNoBonus": "The referral code was applied.",
       "refusedTitle": "Referral code not applied",
       "invalid": "This referral code isn't valid or can no longer be used.",

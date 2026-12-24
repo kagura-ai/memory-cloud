@@ -58,6 +58,7 @@ import { resolveForwardTarget } from "@/lib/auth/resolveForwardTarget";
 import { parseBetaInviteInput } from "@/lib/auth/betaInviteToken";
 import {
   REFERRAL_PARAM,
+  dropKeptReferralCode,
   hasReferralCode,
   isReferralCode,
   rememberReferralCode,
@@ -200,9 +201,18 @@ function LoginContent() {
   const skipForward = hasBanner || isMockAuth;
   const shouldForward = !skipForward && !authLoading && user !== null;
   const [sessionCheckTimedOut, setSessionCheckTimedOut] = useState(false);
+  // #3310: this page kept a referral code before the session check answered.
+  const referralKeptUnchecked = useRef(false);
 
   useEffect(() => {
     if (!shouldForward) return;
+    // #3310: the late answer is "signed in": the code came with an established
+    // account, not with a sign-up. A code kept while signed out stays, for a
+    // visitor who signed up in another tab.
+    if (referralKeptUnchecked.current) {
+      referralKeptUnchecked.current = false;
+      dropKeptReferralCode();
+    }
     // The sanitized value only — never the raw parameter — and re-resolved
     // same-origin on top of that. replace, not push: Back must not land on a
     // page that bounces forward again.
@@ -222,18 +232,34 @@ function LoginContent() {
 
   // #3310: keep the code of `/login?ref=<code>`. Waits for the flag, and for
   // the session check: a visitor who is signed in already is forwarded, and
-  // may enter a code in the account settings instead. The line depends on the
-  // kept code, not on the parameter, so it is still there after a cancelled
-  // provider sign-in came back without it.
+  // may enter a code in the account settings instead. Once kept, the code
+  // leaves the address bar. The line depends on the kept code, not on the
+  // parameter, so it stays then, and is still there after a cancelled provider
+  // sign-in came back without it.
   const referralsEnabled = features?.referrals === true;
   const signedOut = user === null && (!authLoading || sessionCheckTimedOut);
   const referralParam = searchParams.get(REFERRAL_PARAM);
   const [referralKept, setReferralKept] = useState(false);
   useEffect(() => {
     if (!referralsEnabled || !signedOut) return;
-    if (isReferralCode(referralParam)) rememberReferralCode(referralParam);
+    if (!authLoading) referralKeptUnchecked.current = false;
+    if (isReferralCode(referralParam) && rememberReferralCode(referralParam)) {
+      referralKeptUnchecked.current = authLoading;
+      const rest = new URLSearchParams(searchParams.toString());
+      rest.delete(REFERRAL_PARAM);
+      router.replace(rest.size > 0 ? `/login?${rest}` : "/login", {
+        scroll: false,
+      });
+    }
     setReferralKept(hasReferralCode());
-  }, [referralsEnabled, signedOut, referralParam]);
+  }, [
+    referralsEnabled,
+    signedOut,
+    authLoading,
+    referralParam,
+    searchParams,
+    router,
+  ]);
 
   useEffect(() => {
     const errorParam = searchParams.get("error");
@@ -295,11 +321,14 @@ function LoginContent() {
       setNotice(t("signinCancelled"));
     }
 
-    if (isMockAuth) {
-      router.push("/workspace/contexts");
-      return;
-    }
+    if (isMockAuth) router.push("/workspace/contexts");
+  }, [searchParams, isMockAuth, router, t]);
 
+  // Its own effect: a changed address (#3310 takes `ref` out of it) must not
+  // read the config again and close a password form the visitor opened.
+  const passwordRequested = searchParams.get("method") === "password";
+  useEffect(() => {
+    if (isMockAuth) return;
     getAuthConfig()
       .then((config) => {
         setAuthConfig(config);
@@ -308,7 +337,6 @@ function LoginContent() {
         // invitation page's "Sign in with email and password").
         const hasOAuth =
           config.google_oauth_enabled || config.github_oauth_enabled;
-        const passwordRequested = searchParams.get("method") === "password";
         if ((!hasOAuth || passwordRequested) && config.password_login_enabled) {
           setShowPasswordLogin(true);
         } else {
@@ -323,7 +351,7 @@ function LoginContent() {
         });
         setShowPasswordLogin(true);
       });
-  }, [searchParams, isMockAuth, router, t]);
+  }, [isMockAuth, passwordRequested]);
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1023,7 +1051,12 @@ function LoginContent() {
                 {/* #3310: beside the invite entry, in the same form */}
                 {referralsEnabled && (
                   <div className="mt-4 border-t border-gray-200 pt-4">
-                    <ReferralLoginEntry onKept={() => setReferralKept(true)} />
+                    <ReferralLoginEntry
+                      onKept={() => {
+                        referralKeptUnchecked.current = authLoading;
+                        setReferralKept(true);
+                      }}
+                    />
                   </div>
                 )}
 
