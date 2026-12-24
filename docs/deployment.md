@@ -1274,8 +1274,8 @@ for them. The server records every answer; it sends no announcement itself.
 
 ## Service notices over MCP (Issue #2762)
 
-A deployment's administrators can put a short notice (a maintenance window, a
-new feature, a promotion, a change that needs action) in front of the people
+A deployment's administrators can put a short notice (a maintenance window, an
+important feature update, a change that needs action) in front of the people
 who asked for it, once, at the start of their next AI session over MCP.
 Anything everyone must be told still goes by email as a service notice.
 
@@ -1320,13 +1320,9 @@ Anything everyone must be told still goes by email as a service notice.
   `plans` goes to everyone who opted in, as before. The plan-headroom notice
   is placed first, so a notice for a plan whose workspaces often show plan
   headroom (such as `free`) can wait longest for exactly the people it names.
-- **Promotions (Issue #3323).** The consent text names promotions next to
-  maintenance windows and new features. It does not say which plans get one:
-  that is your choice per notice. A promotion for the Free plan is a notice
-  with `plans: ["free"]`; the plan that counts is that of the workspace whose
-  context the `bootstrap` call opens (see above), not of the person. Say who
-  gets promotions, and what else applies to them, in your own terms: the
-  consent text leaves those details to them.
+- **What the consent text names (Issue #3323).** Important notices: a
+  maintenance window, an important feature update, a change that needs action.
+  It does not name promotions, so do not send one as a notice.
 - **The one-time question (Issue #3324).** While the variable is `true`, the
   web UI asks a signed-in person once whether they want notices, with the text
   of the account setting and nothing selected. Asked is an account whose newest
@@ -1351,12 +1347,11 @@ Anything everyone must be told still goes by email as a service notice.
   `2026-12-25`). A "yes" counts only for the wording it was given to: after an
   upgrade that changes the version, a person who had turned notices on gets
   none and sees the toggle off until they say "yes" again (Issue #3322), in
-  account settings or in the one-time question. The text names maintenance
-  windows, new features and promotions; keep to short notices of that kind.
-  Earlier releases asked with a text that does not name promotions, and
-  releases before v0.219.0 count a "yes" to any wording: write a promotion only
-  once every API process runs this release, and see "Rolling back past the
-  one-time question" below before an application rollback.
+  account settings or in the one-time question. The text names
+  maintenance windows, important feature updates and changes that need action;
+  keep to short notices of that kind. Releases before v0.219.0 count a "yes" to
+  any wording. See "Rolling back past the one-time question" below before an
+  application rollback.
 - **What is stored.** `mcp_notices` holds each notice's text, window and
   target plans (no author column; the author is in `audit_logs`). `mcp_notice_deliveries` holds
   one row per person and notice, `mcp_notice_consents` every answer (value,
@@ -1387,13 +1382,6 @@ curl -X POST https://example.com/api/v1/admin/mcp-notices \
   -H "X-Operator-Email: ops@example.com" \
   -H "Content-Type: application/json" \
   -d '{"text": "The memory limit of the pro plan changes on December 1.", "expires_at": "2026-11-28T00:00:00Z", "plans": ["pro"]}'
-
-# Write a promotion for workspaces on the Free plan only
-curl -X POST https://example.com/api/v1/admin/mcp-notices \
-  -H "Authorization: Bearer $SYSTEM_ADMIN_SERVICE_TOKEN" \
-  -H "X-Operator-Email: ops@example.com" \
-  -H "Content-Type: application/json" \
-  -d '{"text": "Workspaces on the Free plan can try the pro plan until December 31.", "expires_at": "2026-12-31T00:00:00Z", "plans": ["free"]}'
 
 # List them (state: active, scheduled, ended or all) with the number of people each reached
 curl "https://example.com/api/v1/admin/mcp-notices?state=active" \
@@ -1510,12 +1498,11 @@ the question.
   replaced on `mcp_notice_consents` (never both at once) and validated in a
   transaction of its own.
 - **Application rollback.** Leave the migration in place. v0.219.0 delivers to
-  people whose newest answer is a "yes" to its own wording, which does not name
-  promotions, and shows the toggle off for a "yes" to `2026-12-25`; releases
-  before it deliver to a "yes" to any wording. So before the rollback withdraw
-  every live or scheduled promotion, or set `MCP_NOTICES_ENABLED=false` on the
-  colour that comes back. The recorded answers stay and count again after the
-  roll-forward, unless the person gave another answer meanwhile.
+  people whose newest answer is a "yes" to its own wording (maintenance windows
+  and new features), and shows the toggle off for a "yes" to `2026-12-25`;
+  releases before it deliver to a "yes" to any wording. The recorded answers
+  stay and count again after the roll-forward, unless the person gave another
+  answer meanwhile.
 - **Database downgrade.** Stop the new code first. The downgrade keeps the
   answers given in the question and records them as `settings`, restores the
   earlier CHECK and drops the column, so an account that had closed the

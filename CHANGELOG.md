@@ -13,14 +13,13 @@ The web app asks once whether to show the operator's notices in AI tools, a new 
 - **What a context is for** ([#3326](https://github.com/kagura-ai/memory-cloud/issues/3326)). Onboarding and the advanced create form offer personal use, work alone and work with other people. The choice sets the visibility and the usage guide the AI reads, and for personal use also turns on "Add memories about you" and leaves off the AI check that would read the text of the memories. It can be skipped, everything can be changed later, and existing contexts stay as they are.
 
 ### Changed
-- **The text of notices in AI tools names promotions** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)). A "yes" counts only for the wording it was given to, so nobody gets a notice until they agree to the new text.
+- **The text of notices in AI tools says "important notices"** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)): a maintenance window, an important feature update, a change that needs action. A "yes" counts only for the wording it was given to, so a person who had turned the notices on is asked again and gets none until they agree to the new text.
 - **"User facts lane" is now "Add memories about you" in the web app** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)), with an example. Before it is turned on, the page says when that sends the text of the context's memories to the AI that does the check. The API names and the behaviour stay.
 - **The text of the fetch factor** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)) recommends the default of 3 instead of saying that a higher value gives better results.
 - **The search purpose is now called "Content to store"** ([#3326](https://github.com/kagura-ai/memory-cloud/issues/3326)). Its values stay.
 
 ### Notes
 - Migration `f95_3324_mcp_notice_prompt`: adds the nullable column `users.mcp_notice_prompt_seen_version` and allows the source `prompt` in `mcp_notice_consents`. Run it before the new code. No new environment variables.
-- Write a notice about promotions only once every API process runs v0.220.0. Before an application rollback to v0.219.0, withdraw such notices or set `MCP_NOTICES_ENABLED=false` there: v0.219.0 delivers to people who agreed to its own text, which does not name promotions.
 
 ## [v0.219.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.219.0) — 2026-12-24
 

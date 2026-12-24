@@ -2723,7 +2723,7 @@ No authentication. What the unsubscribe page posts: `{"token": "<token>"}`. Same
 
 ## Service notices over MCP
 
-Issue #2762. Whether the person wants short service notices from this deployment's operator (a maintenance window, a new feature, a promotion) in the MCP `bootstrap` reply of their AI tools. Off by default; kept in its own history, apart from the announcement-email answers. See [Service notices over MCP](deployment.md#service-notices-over-mcp-issue-2762) for the operator view and [`bootstrap` → `notices`](mcp-tools.md#service-notices--notices) for what the tools receive.
+Issue #2762. Whether the person wants short service notices from this deployment's operator (a maintenance window, an important feature update, a change that needs action) in the MCP `bootstrap` reply of their AI tools. Off by default; kept in its own history, apart from the announcement-email answers. See [Service notices over MCP](deployment.md#service-notices-over-mcp-issue-2762) for the operator view and [`bootstrap` → `notices`](mcp-tools.md#service-notices--notices) for what the tools receive.
 
 - `GET /api/v1/auth/me` → `user.mcp_notice_prompt_version` (Issue #3324): the current consent wording version when the web UI should ask this account (`MCP_NOTICES_ENABLED` is on, the account was not asked about this wording yet, and its newest answer is absent or a "yes" to an earlier wording), `null` otherwise. Never set for an account whose newest answer is "no". See [POST /api/v1/me/mcp-notices/prompt](#post-apiv1memcp-noticesprompt).
 
