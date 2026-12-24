@@ -2961,7 +2961,7 @@
     "bm25WeightLabel": "BM25 Weight (Auto-calculated)",
     "bm25WeightDesc": "Automatically calculated as 1.0 - semantic_weight",
     "fetchFactorLabel": "Fetch Factor",
-    "fetchFactorDesc": "Multiplier for candidate retrieval. Higher = better quality, higher cost. (default: 3)",
+    "fetchFactorDesc": "Multiplier for candidate retrieval. The default of 3 suits normal use. A lower value can make a search miss memories you need.",
     "fetchFactorExample": "Example: For top 10 results, retrieve {count} candidates.",
     "impactOnQuality": "Impact on Search Quality",
     "impactOnQualityDesc": "Higher semantic weight favors meaning-based search (better for conceptual queries). Higher BM25 weight favors exact keyword matching (better for technical terms). Fetch factor controls the diversity of candidates before reranking.",

@@ -2961,7 +2961,7 @@
     "bm25WeightLabel": "BM25重み（自動計算）",
     "bm25WeightDesc": "1.0 - semantic_weight として自動計算",
     "fetchFactorLabel": "取得係数",
-    "fetchFactorDesc": "候補取得の倍率。高いほど品質向上、コスト増。（デフォルト: 3）",
+    "fetchFactorDesc": "候補取得の倍率。ふだんは既定の 3 のままで使います。下げると、必要な記憶を見落としやすくなることがあります。",
     "fetchFactorExample": "例: トップ10件の結果に対して、{count}件の候補を取得。",
     "impactOnQuality": "検索品質への影響",
     "impactOnQualityDesc": "セマンティック重みが高いほど意味ベースの検索に有利（概念的なクエリに最適）。BM25重みが高いほど完全一致のキーワード検索に有利（技術用語に最適）。取得係数はリランキング前の候補の多様性を制御します。",

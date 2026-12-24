@@ -15,6 +15,7 @@ The web app asks once whether to show the operator's notices in AI tools, a new 
 ### Changed
 - **The text of notices in AI tools names promotions** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)). A "yes" counts only for the wording it was given to, so nobody gets a notice until they agree to the new text.
 - **"User facts lane" is now "Add memories about you" in the web app** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)), with an example. Before it is turned on, the page says when that sends the text of the context's memories to the AI that does the check. The API names and the behaviour stay.
+- **The text of the fetch factor** ([#3323](https://github.com/kagura-ai/memory-cloud/issues/3323)) recommends the default of 3 instead of saying that a higher value gives better results.
 - **The search purpose is now called "Content to store"** ([#3326](https://github.com/kagura-ai/memory-cloud/issues/3326)). Its values stay.
 
 ### Notes
