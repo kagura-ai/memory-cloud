@@ -184,7 +184,7 @@ paths that differ, rather than by the raw fixture diff.
 
 CI runs via `.github/workflows/ci.yml` on pull requests against `main` and via manual `workflow_dispatch`. A tag push starts no CI run: a release tag is put on the squash commit of the release pull request, which CI checked just before.
 
-A **draft** pull request runs no job. Open the pull request as a draft while you still push to it, and mark it ready for review when it is complete: that starts the run. A later push to a pull request that is ready starts a new run and cancels the older one.
+A **draft** pull request runs no job. Open the pull request as a draft while you still push to it, and mark it ready for review when it is complete: that starts the run. A later push to a pull request that is ready starts a new run and cancels the older one. The skipped checks of a draft are not a pass: before merging, wait until the run started by "ready for review" is green, and do not re-run a run made while the pull request was a draft.
 
 ### Jobs
 

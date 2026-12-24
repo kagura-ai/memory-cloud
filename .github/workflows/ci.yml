@@ -158,8 +158,10 @@ jobs:
 
   # The whole suite, or only the tests that read frontend and docs files when a
   # pull request changes nothing else (`detect-changes`, output `backend-unit`).
+  # When `detect-changes` fails, its output is empty and the whole suite runs.
   backend-unit:
     needs: [detect-changes]
+    if: ${{ !cancelled() && github.event.pull_request.draft != true }}
     runs-on: ubuntu-latest
     services:
       # Redis is required at FastAPI lifespan startup (SessionManager eagerly

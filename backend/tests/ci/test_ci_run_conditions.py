@@ -36,6 +36,8 @@ def test_no_job_runs_on_a_draft() -> None:
         condition = str(job.get("if", ""))
         if "needs" not in job:
             assert condition == _NOT_DRAFT, name
+        elif name == "backend-unit":  # runs in full when detect-changes failed
+            assert condition == f"${{{{ !cancelled() && {_NOT_DRAFT} }}}}"
         else:
             assert not any(f in condition for f in ("always()", "cancelled()", "failure()")), name
 
