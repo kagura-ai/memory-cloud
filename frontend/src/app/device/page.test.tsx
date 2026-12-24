@@ -25,6 +25,7 @@ import {
 import { ApiError } from "@/lib/api";
 import enMessages from "@/messages/en.json";
 import jaMessages from "@/messages/ja.json";
+import { hasReferralCode, rememberReferralCode } from "@/lib/auth/referralCode";
 import DevicePage from "./page";
 
 // ---------- Mocks ------------------------------------------------------------
@@ -58,6 +59,16 @@ vi.mock("next-intl", () => ({
     if (params?.scope) return k.replace("{scope}", params.scope);
     return activeMessages ? lookupMessage(k) : k;
   },
+  useLocale: () => "en",
+}));
+
+let mockFeatures: Record<string, boolean> | null = null;
+vi.mock("@/hooks/useSystemFeatures", () => ({
+  useSystemFeatures: () => mockFeatures,
+}));
+const mockRedeemReferral = vi.fn();
+vi.mock("@/lib/api/referrals", () => ({
+  redeemReferral: (...args: unknown[]) => mockRedeemReferral(...args),
 }));
 
 const mockRouterReplace = vi.fn();
@@ -100,6 +111,7 @@ function typeCode(code: string) {
 
 beforeEach(() => {
   activeMessages = null;
+  mockFeatures = null;
   mockVerifyDeviceCode.mockReset();
   mockConfirmDevice.mockReset();
   mockRouterReplace.mockReset();
@@ -680,5 +692,44 @@ describe("device page audit ping on unauth (#779)", () => {
     });
 
     mockSearchParams.delete("user_code");
+  });
+});
+
+describe("DevicePage — referral code kept across the sign-up (#3310)", () => {
+  const signedInAs = (user: Record<string, unknown> | null) =>
+    mockUseAuth.mockReturnValue({ user, isLoading: false });
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    mockFeatures = { referrals: true };
+    mockRedeemReferral.mockReset().mockReturnValue(new Promise(() => {}));
+    rememberReferralCode("Friend_1");
+  });
+
+  it("is redeemed once, across the steps of the page", async () => {
+    mockVerifyDeviceCode.mockResolvedValue({
+      user_code: "ABCD1234",
+      client_name: "Test CLI",
+      scope: "memory:read",
+      expires_at: "2026-01-01T00:00:00Z",
+      is_authorized: false,
+      is_expired: false,
+    });
+    mockSearchParams.set("user_code", "ABCD1234");
+    render(<DevicePage />);
+    await screen.findByText("Test CLI");
+    expect(mockRedeemReferral).toHaveBeenCalledExactlyOnceWith("Friend_1");
+    expect(hasReferralCode()).toBe(false);
+  });
+
+  it.each([
+    ["nobody is signed in", null],
+    ["the terms are not accepted", { id: "u1", terms_acceptance_required: true }],
+  ])("stays kept while %s", async (_label, user) => {
+    signedInAs(user);
+    render(<DevicePage />);
+    await waitFor(() => expect(mockUseAuth).toHaveBeenCalled());
+    expect(mockRedeemReferral).not.toHaveBeenCalled();
+    expect(hasReferralCode()).toBe(true);
   });
 });

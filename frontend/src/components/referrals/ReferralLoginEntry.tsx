@@ -2,7 +2,7 @@
 
 /**
  * "Have a referral code?" on the login page (#3310): the place and form of the
- * invite-link entry (#1655). A valid code is only kept in this tab; it is
+ * invite-link entry (#1655). A valid code is only kept in this browser; it is
  * redeemed after the sign-in.
  */
 

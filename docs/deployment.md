@@ -932,19 +932,23 @@ ignored.
   "Invite a friend" card; the account menu keeps the entries of both.
 - **`/login?ref=<code>`**: one line says that the sign-up carries a referral
   bonus. "Have a referral code?" on the same page takes a code typed or pasted
-  (or a whole link). The code is kept in the tab's `sessionStorage`, `ref` is
-  then taken out of the address bar, and the code is not part of any sign-in
+  (or a whole link). The code is kept in the browser's `localStorage` for 24
+  hours, so a sign-up link opened from the mail in another tab finds it. `ref`
+  is then taken out of the address bar, and the code is not part of any sign-in
   provider's URL. A visitor who is signed in already is forwarded, and the code
   is not kept.
 - **After the sign-in** (and the terms step, if any) the web UI redeems the
   kept code once and shows the bonus, or the reason it was refused. The code is
-  removed before the call: a reload, or another tab of the same browser with
-  the same code, does not send it again.
-  Signing out or switching the account drops it.
+  removed before the call: a reload or another tab of the same browser does not
+  send it again. The browser also remembers the last redeem (user id and code),
+  so the same user is not refused for opening the same link again. The app's
+  pages and the device authorization page (`/device`) redeem; a sign-up that
+  ends anywhere else is redeemed on the next of those pages opened within the 24
+  hours. Signing out does not drop a waiting code: a new account that must sign
+  in again before its first page keeps it.
 - **Account settings, "Referral code"**: the manual entry, for a user who
-  signed up in another tab or browser than the one with the link. That includes
-  an email sign-up whose link opened in a new tab. Shown only while the user
-  can still redeem.
+  signed up in another browser than the one with the link, or more than 24 hours
+  after opening it. Shown only while the user can still redeem.
 - **Usage and plan pages**: the memory limit names the referral bonus as a part
   of it. A plan change keeps the bonus. When an admin revokes a grant the limit
   drops; memories above it are kept, the usage page shows the count over the

@@ -28,9 +28,9 @@ let mockFeatures: Record<string, boolean> | null;
 vi.mock("@/hooks/useSystemFeatures", () => ({
   useSystemFeatures: () => mockFeatures,
 }));
-let mockWorkspaceId: string | null;
-vi.mock("@/contexts/WorkspaceContext", () => ({
-  useWorkspace: () => ({ currentWorkspaceId: mockWorkspaceId }),
+let mockUser: Record<string, unknown> | null;
+vi.mock("@/contexts/AuthContext", () => ({
+  useAuth: () => ({ user: mockUser }),
 }));
 const mockLoadUsage = vi.fn();
 vi.mock("@/lib/usageCurrentStore", () => ({
@@ -69,7 +69,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   window.localStorage.clear();
   mockFeatures = { referrals: true };
-  mockWorkspaceId = "ws-1";
+  mockUser = { id: "a", current_workspace_id: "ws-1" };
   mockLoadUsage.mockResolvedValue({});
   mockRedeem.mockResolvedValue(grant());
 });
@@ -92,7 +92,7 @@ describe("ReferralRedeemer (#3310)", () => {
 
   it("names no amount when the deployment gives the new user none", async () => {
     mockRedeem.mockResolvedValue(grant(0));
-    mockWorkspaceId = null;
+    mockUser = { id: "a", current_workspace_id: null };
     rememberReferralCode(CODE);
     await show();
     expect(mockToast.mock.calls[0][0].description).toBe(
@@ -158,14 +158,13 @@ describe("ReferralRedeemer (#3310)", () => {
     expect(mockToast).toHaveBeenCalledTimes(1);
   });
 
-  it("sends nothing from a second tab with the same code, however late", async () => {
+  it("sends nothing for a user who redeemed the same code, however late", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       rememberReferralCode(CODE);
       await show();
       cleanup();
-      vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
-      // The other tab: its own sessionStorage, the same localStorage.
+      vi.setSystemTime(Date.now() + 48 * 60 * 60 * 1000);
       rememberReferralCode(CODE);
       await show();
       expect(mockRedeem).toHaveBeenCalledTimes(1);
@@ -174,6 +173,62 @@ describe("ReferralRedeemer (#3310)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("redeems for the next user of the browser with the same code", async () => {
+    rememberReferralCode(CODE);
+    await show();
+    cleanup(); // the session is lost without a sign-out
+    mockUser = { id: "b", current_workspace_id: null };
+    rememberReferralCode(CODE);
+    await show();
+    expect(mockRedeem).toHaveBeenCalledTimes(2);
+    expect(mockRedeem).toHaveBeenLastCalledWith(CODE);
+  });
+
+  it("redeems in another tab than the one that kept the code", async () => {
+    rememberReferralCode(CODE);
+    window.sessionStorage.clear(); // a new tab has a session storage of its own
+    await show();
+    expect(mockRedeem).toHaveBeenCalledExactlyOnceWith(CODE);
+  });
+
+  it("calls once for two tabs open at the same time", async () => {
+    rememberReferralCode(CODE);
+    await show(
+      <>
+        {tree()}
+        {tree()}
+      </>,
+    );
+    expect(mockRedeem).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends nothing for a code older than 24 hours", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      rememberReferralCode(CODE);
+      vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000 + 1);
+      await show();
+      expect(mockRedeem).not.toHaveBeenCalled();
+      expect(mockToast).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["nobody is signed in", null],
+    ["the terms step is open", { id: "a", terms_acceptance_required: true }],
+  ])("waits and keeps the code while %s", async (_label, user) => {
+    mockUser = user;
+    rememberReferralCode(CODE);
+    const view = await show();
+    expect(mockRedeem).not.toHaveBeenCalled();
+    expect(hasReferralCode()).toBe(true);
+    mockUser = { id: "a" };
+    await act(async () => view.rerender(tree()));
+    expect(mockRedeem).toHaveBeenCalledTimes(1);
   });
 
   it("does nothing without a kept code", async () => {
@@ -189,9 +244,20 @@ describe("ReferralRedeemer (#3310)", () => {
   ])("sends nothing while the flag is %s", async (_label, features) => {
     mockFeatures = features;
     rememberReferralCode(CODE);
+    const { localStorage } = window;
+    const read = vi.spyOn(localStorage, "getItem");
+    const write = vi.spyOn(localStorage, "setItem");
+    const remove = vi.spyOn(localStorage, "removeItem");
+    hasReferralCode(); // the spies do see a read
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockClear();
     await show();
     expect(mockRedeem).not.toHaveBeenCalled();
     expect(mockToast).not.toHaveBeenCalled();
+    for (const spy of [read, write, remove]) {
+      expect(spy.mock.calls.flat().join()).not.toContain("referral");
+      spy.mockRestore();
+    }
   });
 
   it("redeems once the flags arrive", async () => {

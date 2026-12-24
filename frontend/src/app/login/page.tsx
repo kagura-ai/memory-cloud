@@ -21,7 +21,8 @@
  * sign-up on and registration open (`features.email_signup` and
  * `features.open_registration`); the `email_in_use` copy names no method.
  * Issue #3310: `?ref=<code>` or "Have a referral code?" keeps a referral code
- * in this tab for after the sign-in, where the referral program is on.
+ * in this browser, for up to 24 hours, for after the sign-in, where the
+ * referral program is on.
  * Issue #2786: where the deployment can mail a provider link confirmation
  * (`features.provider_link_confirmation`), the `email_in_use` hint says a
  * confirmation link may have been emailed.
@@ -247,9 +248,9 @@ function LoginContent() {
       referralKeptUnchecked.current = authLoading;
       const rest = new URLSearchParams(searchParams.toString());
       rest.delete(REFERRAL_PARAM);
-      router.replace(rest.size > 0 ? `/login?${rest}` : "/login", {
-        scroll: false,
-      });
+      // Not `rest.size`: older browsers (Safari 16) do not have it.
+      const query = rest.toString();
+      router.replace(query ? `/login?${query}` : "/login", { scroll: false });
     }
     setReferralKept(hasReferralCode());
   }, [

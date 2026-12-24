@@ -23,11 +23,15 @@
  * After a sign-out or an account switch in the same tab the plan page shows
  * its notice for the account then signed in, about that account's workspace.
  *
+ * A waiting referral code (#3310, `referralCode.ts`) is kept: a new account may
+ * have to sign in again before its first page, and signing it out must not lose
+ * its code. A signed-in visitor never stores one, it is removed when redeemed,
+ * and it expires after 24 hours. The record of the last redeem names its user.
+ *
  * Called on sign-out AND on account switch: both change who the cached data
  * belongs to, so both must clear it.
  */
 
-import { clearReferralCode } from "@/lib/auth/referralCode";
 import { clearSelectionPrompts } from "@/lib/navigation/workspaceManagement";
 import { resetUsageCurrentStore } from "@/lib/usageCurrentStore";
 
@@ -58,9 +62,6 @@ export function clearIdentityScopedClientState(): void {
   // #3260: the shared workspace usage answer (in memory; it carries the
   // account's own figures) and any read still in flight.
   resetUsageCurrentStore();
-  // #3310: a referral code still waiting belongs to the sign-in that brought
-  // it: it must not be redeemed for the next account in this tab.
-  clearReferralCode();
 
   try {
     for (const key of IDENTITY_SCOPED_KEYS) {

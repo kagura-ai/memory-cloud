@@ -3,19 +3,22 @@
 /**
  * Redeems the referral code kept across the sign-in, once (#3310).
  *
- * Renders nothing. The authenticated layout mounts it after the terms step, in
- * the full layout and in the workspace creation layout: a new user without a
- * workspace is credited when they create one.
+ * Renders nothing, and waits for a signed-in user who has accepted the terms.
+ * Mounted by the authenticated layout (the full one and the workspace creation
+ * one: a new user without a workspace is credited when they create one) and by
+ * the device page, where a sign-up started from a CLI ends. A sign-up that
+ * ends elsewhere is redeemed on the next such page within the code's 24 hours.
  *
  * The code leaves storage before the call, so strict mode's second effect, a
- * reload or a remount finds none and nothing is ever retried. The answer is
- * shown even if this instance is gone by then (the layout changes while a new
- * user is sent to workspace creation); the toaster lives in the root layout.
+ * second tab, a reload or a remount finds none and nothing is ever retried.
+ * The answer is shown even if this instance is gone by then (the layout
+ * changes while a new user is sent to workspace creation); the toaster lives
+ * in the root layout.
  */
 
 import { useEffect, useRef } from "react";
 
-import { useWorkspace } from "@/contexts/WorkspaceContext";
+import { useAuth } from "@/contexts/AuthContext";
 import { useSystemFeatures } from "@/hooks/useSystemFeatures";
 import { useToast } from "@/hooks/use-toast";
 import { redeemReferral } from "@/lib/api/referrals";
@@ -25,7 +28,10 @@ import { useReferralRedeemMessages } from "./useReferralRedeemMessages";
 
 export function ReferralRedeemer() {
   const enabled = useSystemFeatures()?.referrals === true;
-  const { currentWorkspaceId } = useWorkspace();
+  const { user } = useAuth();
+  const userId = user && !user.terms_acceptance_required ? user.id : null;
+  // From the user, not the WorkspaceProvider: the device page has none.
+  const currentWorkspaceId = user?.current_workspace_id ?? null;
   const { toast } = useToast();
   const messages = useReferralRedeemMessages("settings");
 
@@ -37,8 +43,8 @@ export function ReferralRedeemer() {
   });
 
   useEffect(() => {
-    if (!enabled) return;
-    const code = claimReferralCode();
+    if (!enabled || !userId) return;
+    const code = claimReferralCode(userId);
     if (!code) return;
     redeemReferral(code).then(
       (grant) => {
@@ -56,7 +62,7 @@ export function ReferralRedeemer() {
         now.toast({ ...now.messages.refusal(error), variant: "destructive" });
       },
     );
-  }, [enabled]);
+  }, [enabled, userId]);
 
   return null;
 }

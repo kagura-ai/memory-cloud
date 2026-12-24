@@ -20,6 +20,7 @@ import {
 import { AuthProvider } from "@/contexts/AuthContext";
 import en from "@/messages/en.json";
 import ja from "@/messages/ja.json";
+import { rememberReferralCode } from "@/lib/auth/referralCode";
 import LoginPage from "./page";
 
 // ---------- Mocks ------------------------------------------------------------
@@ -1150,7 +1151,9 @@ describe("LoginPage invite entry (#1655)", () => {
 
 describe("LoginPage referral code (#3310)", () => {
   const CODE = "Friend_Code-0001";
-  const kept = () => window.sessionStorage.getItem("kagura:referral-code");
+  const kept = (): string | null =>
+    JSON.parse(window.localStorage.getItem("kagura:referral-code") ?? "null")
+      ?.code ?? null;
   const heading = () => screen.findByRole("heading", { name: "signInToAccount" });
 
   async function submitCode(value: string) {
@@ -1163,7 +1166,6 @@ describe("LoginPage referral code (#3310)", () => {
   }
 
   beforeEach(() => {
-    window.sessionStorage.clear();
     window.localStorage.clear();
     mockFeatures = { referrals: true };
   });
@@ -1190,7 +1192,7 @@ describe("LoginPage referral code (#3310)", () => {
   });
 
   it("says so again after a cancelled provider sign-in came back without ref", async () => {
-    window.sessionStorage.setItem("kagura:referral-code", CODE);
+    rememberReferralCode(CODE);
     mockSearchParams.set("cancelled", "1");
     renderLogin();
     expect(await screen.findByText("login.notice")).toBeVisible();
@@ -1235,7 +1237,7 @@ describe("LoginPage referral code (#3310)", () => {
     }
 
     it("drops the code when the visitor turns out to be signed in", async () => {
-      window.localStorage.setItem("kagura:referral-claim", CODE);
+      window.localStorage.setItem("kagura:referral-claim", `u ${CODE}`);
       mockSearchParams.set("ref", CODE);
       const answer = await timedOut();
       expect(kept()).toBe(CODE);
@@ -1243,7 +1245,9 @@ describe("LoginPage referral code (#3310)", () => {
       await answer(SIGNED_IN_USER);
       expect(mockReplace).toHaveBeenLastCalledWith("/workspace/dashboard");
       expect(kept()).toBeNull();
-      expect(window.localStorage.getItem("kagura:referral-claim")).toBe(CODE);
+      expect(window.localStorage.getItem("kagura:referral-claim")).toBe(
+        `u ${CODE}`,
+      );
     });
 
     it("drops a typed code as well", async () => {
@@ -1270,7 +1274,7 @@ describe("LoginPage referral code (#3310)", () => {
 
   it("leaves a code kept before the sign-in for the redeem", async () => {
     // Signed up in another tab, then came back to this one.
-    window.sessionStorage.setItem("kagura:referral-code", CODE);
+    rememberReferralCode(CODE);
     mockGetCurrentUser.mockResolvedValue(SIGNED_IN_USER);
     renderLogin();
     await waitFor(() => expect(mockReplace).toHaveBeenCalled());
@@ -1297,6 +1301,19 @@ describe("LoginPage referral code (#3310)", () => {
     expect(screen.getByText("login.notice")).toBeVisible();
     expect(mockReplace).toHaveBeenCalledTimes(1);
     expect(mockGetAuthConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the rest in a browser without URLSearchParams.size", async () => {
+    vi.spyOn(URLSearchParams.prototype, "size", "get").mockReturnValue(
+      undefined as unknown as number,
+    );
+    mockSearchParams.set("ref", CODE);
+    mockSearchParams.set("return_to", "/device");
+    renderLogin();
+    await screen.findByText("login.notice");
+    expect(mockReplace).toHaveBeenCalledWith("/login?return_to=%2Fdevice", {
+      scroll: false,
+    });
   });
 
   it("leaves no question mark when ref was the only parameter", async () => {
@@ -1326,7 +1343,7 @@ describe("LoginPage referral code (#3310)", () => {
   });
 
   it("says when the browser cannot keep the code", async () => {
-    vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+    vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
       throw new Error("blocked");
     });
     await submitCode(CODE);

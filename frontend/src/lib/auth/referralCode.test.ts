@@ -4,7 +4,6 @@ import {
   REFERRAL_CLAIM_KEY,
   REFERRAL_CODE_STORAGE_KEY,
   claimReferralCode,
-  clearReferralCode,
   dropKeptReferralCode,
   hasReferralCode,
   isReferralCode,
@@ -16,10 +15,10 @@ import {
 const CODE = "-AbC_0123456789z";
 
 beforeEach(() => {
-  window.sessionStorage.clear();
   window.localStorage.clear();
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -78,62 +77,95 @@ describe("referral code validation (#3310)", () => {
 });
 
 describe("the code kept across the sign-in (#3310)", () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const stored = () => window.localStorage.getItem(REFERRAL_CODE_STORAGE_KEY);
+
   it("is taken once", () => {
     expect(rememberReferralCode(CODE)).toBe(true);
     expect(hasReferralCode()).toBe(true);
-    expect(claimReferralCode()).toBe(CODE);
+    expect(claimReferralCode("a")).toBe(CODE);
     expect(hasReferralCode()).toBe(false);
-    expect(claimReferralCode()).toBeNull();
+    expect(claimReferralCode("a")).toBeNull();
+    expect(claimReferralCode("b")).toBeNull();
   });
 
-  it("never stores a malformed code, nor hands out a tampered one", () => {
+  it("lives for 24 hours and is then removed", () => {
+    vi.useFakeTimers();
+    rememberReferralCode(CODE);
+    vi.advanceTimersByTime(DAY_MS);
+    expect(hasReferralCode()).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(hasReferralCode()).toBe(false);
+    expect(stored()).toBeNull();
+    rememberReferralCode(CODE);
+    vi.advanceTimersByTime(DAY_MS + 1);
+    expect(claimReferralCode("a")).toBeNull();
+    // Nothing was claimed either.
+    expect(window.localStorage.length).toBe(0);
+  });
+
+  it("is never stored malformed", () => {
     expect(rememberReferralCode("bad code!")).toBe(false);
-    expect(window.sessionStorage.length).toBe(0);
-    window.sessionStorage.setItem(REFERRAL_CODE_STORAGE_KEY, "bad code!");
-    expect(hasReferralCode()).toBe(false);
-    expect(claimReferralCode()).toBeNull();
-    expect(window.sessionStorage.length).toBe(0);
+    expect(window.localStorage.length).toBe(0);
   });
 
-  it("is not taken a second time by a duplicated tab", () => {
+  it.each([
+    ["a malformed code", { code: "bad code!", expiresAt: Date.now() + 1000 }],
+    ["no code", { expiresAt: Date.now() + 1000 }],
+    ["no expiry", { code: CODE }],
+    ["an expiry that is no number", { code: CODE, expiresAt: "9999999999999" }],
+    ["an expiry too far ahead", { code: CODE, expiresAt: Date.now() * 2 }],
+    ["null", null],
+    ["a bare string", CODE],
+  ])("is refused and removed when storage holds %s", (_label, value) => {
+    for (const read of [hasReferralCode, () => claimReferralCode("a")]) {
+      window.localStorage.setItem(
+        REFERRAL_CODE_STORAGE_KEY,
+        JSON.stringify(value),
+      );
+      expect(read()).toBeFalsy();
+      expect(stored()).toBeNull();
+    }
+    window.localStorage.setItem(REFERRAL_CODE_STORAGE_KEY, "{not json");
+    expect(claimReferralCode("a")).toBeNull();
+  });
+
+  it("is taken once per user", () => {
     rememberReferralCode(CODE);
-    expect(claimReferralCode()).toBe(CODE);
-    // The copy of the tab brought its own sessionStorage, sharing localStorage.
+    expect(claimReferralCode("a")).toBe(CODE);
     rememberReferralCode(CODE);
-    expect(claimReferralCode()).toBeNull();
+    expect(claimReferralCode("a")).toBeNull();
     expect(hasReferralCode()).toBe(false);
-    // Another code is a new attempt.
     rememberReferralCode("other");
-    expect(claimReferralCode()).toBe("other");
+    expect(claimReferralCode("a")).toBe("other");
+    rememberReferralCode("other");
+    expect(claimReferralCode("b")).toBe("other");
   });
 
-  it("can be dropped without forgetting that it was claimed", () => {
+  it("can be dropped without forgetting who claimed it", () => {
     rememberReferralCode(CODE);
-    claimReferralCode();
+    claimReferralCode("a");
     rememberReferralCode(CODE);
     dropKeptReferralCode();
     expect(hasReferralCode()).toBe(false);
-    expect(window.localStorage.getItem(REFERRAL_CLAIM_KEY)).toBe(CODE);
-  });
-
-  it("is forgotten with its claim on an identity change", () => {
-    rememberReferralCode(CODE);
-    claimReferralCode();
-    rememberReferralCode(CODE);
-    clearReferralCode();
-    expect(hasReferralCode()).toBe(false);
-    rememberReferralCode(CODE);
-    expect(claimReferralCode()).toBe(CODE);
+    expect(window.localStorage.getItem(REFERRAL_CLAIM_KEY)).toBe(`a ${CODE}`);
   });
 
   it("reports blocked storage instead of throwing", () => {
-    vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+    vi.spyOn(window, "localStorage", "get").mockImplementation(() => {
       throw new Error("blocked");
     });
     expect(rememberReferralCode(CODE)).toBe(false);
     expect(hasReferralCode()).toBe(false);
-    expect(claimReferralCode()).toBeNull();
-    expect(() => clearReferralCode()).not.toThrow();
+    expect(claimReferralCode("a")).toBeNull();
     expect(() => dropKeptReferralCode()).not.toThrow();
+  });
+
+  it("is not sent when it cannot be removed first", () => {
+    rememberReferralCode(CODE);
+    vi.spyOn(window.localStorage, "removeItem").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    expect(claimReferralCode("a")).toBeNull();
   });
 });
