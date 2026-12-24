@@ -4148,8 +4148,10 @@ lock that keeps the orphan sweep's delete pass out while a point is written); a
 memory another transaction holds is counted `skipped` and taken by a later run.
 Each memory commits on its own, so a run can be stopped (`--limit N` prints a `resume --after <id>`
 line) and run again; once everything is repaired the plan counts nothing.
-`missing_points` (a holder memory whose point is gone) are counted only; the
-orphan sweep's and the embedding pipeline's own repairs are unchanged.
+`missing_points` (a holder memory whose point is gone) are counted only
+([`requeue_missing_points`](#memories-whose-vector-point-is-missing--issue-3317)
+queues them for embedding again); the orphan sweep's
+and the embedding pipeline's own repairs are unchanged.
 
 ## Supersede catch-up pass — Issue #2256
 
@@ -6609,9 +6611,13 @@ new tokens when the feed writes them again.
    once: `skipped` = another writer holds it (locked, or changed between the
    two passes), `not_embedded` = a live row that is not embedded (pending,
    being embedded, failed), `missing_point` = its point is not in the vector
-   store (or was removed during the run); none of these is an error, the
-   row's writer weights it. A feed-managed context (a sync feed, or one
-   stopping) is left untouched and counted in `managed_contexts`. A second run
+   store (or was removed during the run); none of these is an error. The
+   writer of a `skipped` or `not_embedded` row weights it; a `missing_point` row
+   has no writer coming, and the rebuild does not repair it:
+   [`requeue_missing_points`](#memories-whose-vector-point-is-missing--issue-3317)
+   lists such rows and queues them for embedding again. A feed-managed context
+   (a sync feed, or one stopping) is left untouched and counted in
+   `managed_contexts`. A second run
    over unchanged rows writes nothing (`unchanged`). `--context <uuid>`
    rebuilds one context; `--limit N` stops after N contexts and prints
    `resume --after <context id>` to go on from; an interrupted run is safe to
@@ -6637,6 +6643,60 @@ themselves; their spread is narrower than with raw term frequencies, so the
 `confidence` level computed from it (when the semantic leg returns no rows) can
 differ from before for the same query. Hybrid recall normalises each leg and is
 not affected by the scale.
+
+### Memories whose vector point is missing — Issue #3317
+
+A memory can be recorded as embedded while its point is not in the vector
+store: the store was restored from an older backup than Postgres, or a write was
+lost after the row was marked. Such a memory is in `list`, recall never returns
+it, and the embedding sweep passes it over. The keyword rebuild above counts
+these rows (`missing_point`). This command finds them and puts them back in the
+embedding queue, where the API runs, from `backend/`:
+
+```bash
+python -m src.cli.requeue_missing_points --all                  # plan: counts per context
+python -m src.cli.requeue_missing_points --all --show-ids       # and the row ids
+python -m src.cli.requeue_missing_points --all --apply --yes
+python -m src.cli.requeue_missing_points --context <uuid> --apply --yes
+```
+
+The plan compares the embedded rows with the points that exist, 200 at a time,
+and writes nothing. `--apply` sets the rows without a point to `pending` with a
+fresh retry budget. The API's embedding sweep (every 30 seconds, 20 rows at a
+time, oldest memory first) then writes the whole point again, dense and keyword
+vector, and the content chunks where the context has them. Each re-queued memory
+costs one embedding call plus its chunks, and a large re-queue is worked off
+before the queued rows of newer memories. The rows of a suspended workspace wait
+until it is resumed. No migration; both vector stores (on LanceDB the command
+only reads the store, so it can run next to the API).
+
+The report has one line per context with missing rows, or that was left, then
+the totals:
+
+| Count | Meaning |
+|---|---|
+| `embedded_rows` | Rows compared with the vector store. A superseded memory is one of them, a forgotten one is not |
+| `missing` / `requeued` | Rows without a point, found by the plan / queued by `--apply` |
+| `changed` | Had no point when listed, but another writer changed or holds the row, or wrote its point, before it was confirmed. Left alone; run the command again to be sure |
+| `not_embedded` | Pending, being embedded or failed: never touched |
+| `resource_rows_left` | Resource memories that are not supposed to own the point they name (the context released the slug, or the point holds another context's document): `repair_resource_point_holders` has them ([Resource points follow the slug holder](#resource-points-follow-the-slug-holder)). With LanceDB, which holds no resource points, every resource memory |
+| `managed_contexts` | Feed-managed contexts, left |
+| `erasure_contexts` | Contexts an account erasure is working on, left: its subject wrote one of the memories, created the context or owns the workspace, or its vector cleanup is not finished. Run the command again afterwards |
+| `migrating_contexts` | Contexts with points in a second collection, left: an [embedding migration](#embedding-model-migration--issue-1525) that has not switched yet, or whose source was not purged. `--include-migrating` takes them too; use it when the switch is done and the source is kept on purpose |
+
+A line `the collection ... does not exist` means that none of the context's
+points can be there. If you did not expect that, check the vector store settings
+before `--apply`, which creates the collection and queues every memory of the
+context.
+
+`--limit N` stops after N contexts and prints `resume --after <context id>`. A
+run can be stopped and started again: a queued row is `pending` and no longer
+counted as missing. A row whose embedding then fails becomes `failed` with the
+reason, as any other; a resource document that can no longer be rebuilt (its
+schema is gone) ends there and needs a newer version of the document. A vector
+store that cannot be read ends the run with exit code 1 and flags nothing.
+The command checks summary and resource points, not content chunks: chunks lost
+on their own are not reported.
 
 ### Self-hosted recipe (keyless reranking as standard equipment)
 

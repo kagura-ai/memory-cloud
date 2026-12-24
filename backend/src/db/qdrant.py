@@ -2347,6 +2347,79 @@ async def retrieve_vectors_and_contexts(
     return out
 
 
+async def retrieve_point_contexts(
+    collection_name: str, point_ids: Sequence[str]
+) -> dict[str, str | None] | None:
+    """Which of ``point_ids`` exist, with the ``context_id`` each payload carries (#3317).
+
+    The existence check of a scan (``tasks.missing_points``): no vector and no
+    other payload key is read. Batching is the caller's.
+
+    Returns:
+        ``{str(point_id): context_id}``; a point that does not exist is
+        absent. ``None`` when the collection itself does not exist (Qdrant
+        answers 404 to a retrieve only then). The LanceDB store answers ``{}``
+        for a table that does not exist: its first write creates it.
+
+    Raises:
+        QdrantError: The read failed. Never reported as "no point".
+    """
+    if not point_ids:
+        return {}
+    store = _active_store()
+    if store is not None:
+        return await store.retrieve_point_contexts(collection_name, point_ids)
+    client = get_qdrant_client()
+    try:
+        points = await client.retrieve(
+            collection_name=collection_name,
+            ids=list(point_ids),
+            with_payload=["context_id"],
+            with_vectors=False,
+        )
+    except UnexpectedResponse as e:
+        if e.status_code == 404:
+            return None
+        raise QdrantError(f"Failed to look up points: {e}") from e
+    except Exception as e:
+        raise QdrantError(f"Failed to look up points: {e}") from e
+    out: dict[str, str | None] = {}
+    for point in points:
+        context_id = (point.payload or {}).get("context_id")
+        out[str(point.id)] = str(context_id) if context_id else None
+    return out
+
+
+async def collection_has_context_points(collection_name: str, context_id: str) -> bool:
+    """Whether ``collection_name`` holds a summary (or resource) point of the context (#3317).
+
+    Raises:
+        QdrantError: The read failed (a collection dropped meanwhile is False).
+    """
+    _validate_uuid_format(context_id, "context_id")
+    store = _active_store()
+    if store is not None:
+        return await store.has_context_points(collection_name, context_id)
+    client = get_qdrant_client()
+    try:
+        points, _ = await client.scroll(
+            collection_name=collection_name,
+            scroll_filter=summary_points_filter(
+                FieldCondition(key="context_id", match=MatchValue(value=context_id))
+            ),
+            limit=1,
+            with_payload=False,
+            with_vectors=False,
+        )
+    except UnexpectedResponse as e:
+        if e.status_code == 404:
+            return False
+        raise QdrantError(f"Failed to look up context points: {e}") from e
+    except Exception as e:
+        raise QdrantError(f"Failed to look up context points: {e}") from e
+    return bool(points)
+
+
 async def delete_context_points(
     workspace_id: str, context_id: str, collection_name: str = KAGURA_MEMORIES_COLLECTION
 ) -> int:

@@ -16,6 +16,7 @@ import sys
 import warnings
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,6 +44,58 @@ def add_log_level_argument(parser: argparse.ArgumentParser) -> None:
         help="diagnostics go to stderr at this level (default INFO; DEBUG also prints "
         "one vector-store line per memory)",
     )
+
+
+def positive_int(value: str) -> int:
+    """An argparse ``type`` for a count of 1 or more."""
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
+def print_progress(line: str) -> None:
+    """A progress line on stderr: stdout stays the report."""
+    print(line, file=sys.stderr, flush=True)
+
+
+def add_context_walk_arguments(
+    parser: argparse.ArgumentParser, *, plan_help: str, apply_help: str
+) -> None:
+    """The arguments of a command that walks one context or every context by id.
+
+    ``--context`` / ``--all``, ``--plan`` / ``--apply``, ``--yes``, ``--after``
+    and ``--limit``; parse with :func:`parse_context_walk`.
+    """
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--context", type=UUID, help="one context")
+    target.add_argument("--all", action="store_true", help="every live context, by id")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true", help=plan_help)
+    mode.add_argument("--apply", action="store_true", help=apply_help)
+    parser.add_argument("--yes", action="store_true", help="no confirmation prompt")
+    parser.add_argument(
+        "--after",
+        type=UUID,
+        default=None,
+        help="with --all: only contexts with an id above this (the resume line of a run)",
+    )
+    parser.add_argument(
+        "--limit", type=positive_int, default=None, help="with --all: at most this many contexts"
+    )
+
+
+def parse_context_walk(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> argparse.Namespace:
+    """Parse, refusing ``--after`` / ``--limit`` without ``--all``."""
+    args = parser.parse_args(argv)
+    if args.context is not None and (args.after is not None or args.limit is not None):
+        parser.error("--after and --limit go with --all")
+    return args
 
 
 def configure_logging(level: str = "INFO") -> None:
