@@ -1231,6 +1231,15 @@ export function SearchSettingsSection({
                           {t("userFactsLane.markSendsText")}
                         </p>
                       )}
+                    {/* null: the server could not tell (it failed to read the
+                        plan); an older backend omits the field. */}
+                    {config.user_fact_mark_state === null &&
+                      getCurrentValue("user_facts_lane") !== true &&
+                      getCurrentValue("user_fact_mark") !== "off" && (
+                        <p className="text-xs text-muted-foreground">
+                          {t("userFactsLane.markStateUnknown")}
+                        </p>
+                      )}
                     {storeTurnsEnabled && (
                       <p className="text-xs text-muted-foreground">
                         {tStoreTurns("laneLocked")}

@@ -610,27 +610,16 @@ def test_no_lane_text_says_up_to_two(path):
         assert "two minutes" in window or "more attempts" in window, window
 
 
-def test_the_japanese_lane_description_names_the_cap():
-    catalogue = json.loads((REPO / "frontend/src/messages/ja.json").read_text())
-    en = json.loads((REPO / "frontend/src/messages/en.json").read_text())
+def test_the_lane_description_gives_two_as_the_default_only():
+    """The cap can be set per context, so the text must not state it as fixed."""
 
-    def lane_description(messages: dict) -> str:
-        found: list[str] = []
+    def lane_description(language: str) -> str:
+        messages = json.loads((REPO / f"frontend/src/messages/{language}.json").read_text())
+        return messages["searchSettings"]["userFactsLane"]["description"]
 
-        def walk(node):
-            if isinstance(node, dict):
-                for key, value in node.items():
-                    if key == "description" and isinstance(value, str) and "recall" in value:
-                        if "fact" in value and ("judge" in value or "判定" in value):
-                            found.append(value)
-                    walk(value)
-
-        walk(messages)
-        (text,) = found
-        return text
-
-    assert "最大 2 件" not in lane_description(catalogue)
-    assert "up to two" not in lane_description(en)
+    assert "既定は 2 件" in lane_description("ja")
+    assert "最大 2 件" not in lane_description("ja")
+    assert "the default limit is two" in lane_description("en")
 
 
 # The PUT refuses a job switch change without the person's own credential

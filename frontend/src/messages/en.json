@@ -2909,10 +2909,11 @@
     "unsavedFieldUserFactMark": "check for memories about you",
     "userFactsLane": {
       "label": "Add memories about you",
-      "description": "When the AI searches your memories, it also gets a few about you, such as your health, circumstances or likes, that may help the answer even when they do not match the question (up to two by default).",
+      "description": "When the AI searches your memories, it also gets a few about you, such as your health, circumstances or likes, that may help the answer even when they do not match the question (the default limit is two).",
       "example": "Example: with a knee injury remembered, the AI can take it into account when you ask how to carry bags upstairs.",
       "markNotInPlan": "On the current plan, only memories saved as facts are used. No memory text is sent to the AI that does the check.",
       "markSendsText": "Once this is on and saved, the text of this context's memories is sent to the AI that does the check. If you do not want that, turn this on and clear the checkbox that appears below before you save.",
+      "markStateUnknown": "Whether turning this on sends memory text to the AI that does the check cannot be determined right now. Reload the page before you turn it on.",
       "markLabel": "Use AI to find memories about you among the others",
       "markDescription": "When checked, the text of this context's memories is sent to the AI that does the check. When unchecked, no text is sent and only memories saved as facts are used. Results already stored are kept.",
       "markNotStored": "The setting for the check was not stored. Reload the page and save it again.",
@@ -3816,11 +3817,11 @@
           "budgetCutPhase": "Stopped when its budget ran out; the rest waits for a later run"
         },
         "analysisNoPhases": "This row records the LLM spend of a Memory Analysis run (cluster labeling). None of the Sleep phases ran, and the labeling phase keeps no per-phase result here: the clusters are on the analysis itself.",
-        "laneSelect": "Lane selection (experimental)",
+        "laneSelect": "Selection of memories about the user (experimental)",
         "topicBundle": "Topic bundles (experimental)",
-        "laneActionsWithheld": "{count, plural, one {# lane selection action is} other {# lane selection actions are}} not listed: they are shown only to the report's own user.",
+        "laneActionsWithheld": "{count, plural, one {# selection of memories about the user is} other {# selections of memories about the user are}} not listed: they are shown only to the report's own user.",
         "actionTypes": {
-          "lanePick": "Picked for the lane",
+          "lanePick": "Picked as a memory about the user",
           "laneEvict": "Pick taken back",
           "laneAsk": "Question asked",
           "bundleWrite": "Bundle written",
@@ -3853,7 +3854,7 @@
           "importance": "Importance Re-evaluation",
           "consolidation": "Consolidation",
           "supersedeApply": "Supersede links",
-          "laneSelect": "Lane selection",
+          "laneSelect": "Selection of memories about the user",
           "topicBundle": "Topic bundles"
         }
       }

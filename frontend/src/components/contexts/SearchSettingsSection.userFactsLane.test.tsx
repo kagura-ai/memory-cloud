@@ -584,6 +584,22 @@ describe("the note about sending text before the switch is on (#3323)", () => {
     expect(screen.getByText("userFactsLane.example")).toBeTruthy();
     expect(screen.queryByText(SENDS)).toBeNull();
   });
+
+  it.each([
+    ["auto", null, true],
+    ["off", null, false],
+    ["auto", "off", false],
+    ["auto", undefined, false],
+  ])("says it cannot tell for %s / %s: %s", async (stored, state, shown) => {
+    await renderWith({
+      ...OFF,
+      user_fact_mark: stored,
+      user_fact_mark_state: state,
+    });
+    expect(screen.queryByText("userFactsLane.markStateUnknown") !== null).toBe(
+      shown,
+    );
+  });
 });
 
 describe("store_turns locks the lane and the mark (#3091)", () => {
