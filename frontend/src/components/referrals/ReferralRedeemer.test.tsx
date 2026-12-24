@@ -112,7 +112,7 @@ describe("ReferralRedeemer (#3310)", () => {
   });
 
   it.each([
-    ["REFERRAL-001", 400, "invalid"],
+    ["REFERRAL-001", 400, "invalidAfterSignUp"],
     ["REFERRAL-002", 400, "ownCode"],
     ["REFERRAL-003", 400, "alreadyRedeemed"],
     ["REFERRAL-004", 400, "windowClosed"],

@@ -4899,7 +4899,7 @@
       "learnMore": "Learn more about referrals"
     },
     "login": {
-      "notice": "After you sign up, the referral bonus for your referral code is added to your memory limit.",
+      "notice": "Your referral code is applied after you sign up, if it can still be used.",
       "toggle": "Have a referral code?",
       "label": "Referral code",
       "placeholder": "Enter the code you received",
@@ -4913,6 +4913,7 @@
       "successNoBonus": "The referral code was applied.",
       "refusedTitle": "Referral code not applied",
       "invalid": "This referral code isn't valid or can no longer be used.",
+      "invalidAfterSignUp": "The referral code you signed up with isn't valid or can no longer be used, so no referral bonus was added. If you have another code, you can enter it in your account settings.",
       "ownCode": "You can't use your own referral code.",
       "alreadyRedeemed": "You have already used a referral code.",
       "windowClosed": "A referral code can only be used shortly after signing up, and that time is over.",

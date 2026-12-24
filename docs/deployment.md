@@ -930,8 +930,12 @@ ignored.
   user's link, both rewards, the referrals used and the bonus earned so far.
   Shown on every plan. While the program is on, the card takes the place of the
   "Invite a friend" card; the account menu keeps the entries of both.
-- **`/login?ref=<code>`**: one line says that the sign-up carries a referral
-  bonus. "Have a referral code?" on the same page takes a code typed or pasted
+- **`/login?ref=<code>`**: one line says that the referral code is applied
+  after the sign-up if it can still be used. It is the same line for every
+  code: the page does not ask the server about the code, so it cannot say that
+  a code is unknown or that its owner has no referral left
+  ([#3315](https://github.com/kagura-ai/memory-cloud/issues/3315)). "Have a
+  referral code?" on the same page takes a code typed or pasted
   (or a whole link). The code is kept in the browser's `localStorage` for 24
   hours after the link was last opened, so a sign-up link opened from the mail
   in another tab finds it. `ref` is then taken out of the address bar, and the

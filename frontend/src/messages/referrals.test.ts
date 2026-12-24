@@ -47,9 +47,31 @@ describe("referral copy", () => {
     ["en", en],
     ["ja", ja],
   ] as const)("%s has a message of its own per refusal", (_l, m) => {
-    const { invalid, ownCode, alreadyRedeemed, windowClosed } =
-      m.referrals.redeem;
-    const all = [invalid, ownCode, alreadyRedeemed, windowClosed];
-    expect(new Set(all).size).toBe(4);
+    const {
+      invalid,
+      invalidAfterSignUp,
+      ownCode,
+      alreadyRedeemed,
+      windowClosed,
+    } = m.referrals.redeem;
+    const all = [
+      invalid,
+      invalidAfterSignUp,
+      ownCode,
+      alreadyRedeemed,
+      windowClosed,
+    ];
+    expect(new Set(all).size).toBe(5);
+  });
+
+  it("promises no bonus before the sign-up (#3315)", () => {
+    expect(en.referrals.login.notice).toBe(
+      "Your referral code is applied after you sign up, if it can still be used.",
+    );
+    expect(ja.referrals.login.notice).toBe(
+      "紹介コードは、まだ使える場合、登録後に適用されます。",
+    );
+    expect(en.referrals.login.notice).not.toMatch(/bonus|memory limit/i);
+    expect(ja.referrals.login.notice).not.toMatch(/特典|上限/);
   });
 });
