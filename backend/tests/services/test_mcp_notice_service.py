@@ -41,7 +41,7 @@ def test_documented_contract() -> None:
     assert svc.MCP_NOTICE_MAX_SCHEDULE_DAYS == 90
     assert svc.MCP_NOTICE_MAX_CREATED_PER_DAY == 5
     assert svc.MCP_NOTICE_BUDGET_SHARE == 4
-    assert svc.MCP_NOTICES_WORDING_VERSION == "2026-11"
+    assert svc.MCP_NOTICES_WORDING_VERSION == "2026-12"
 
 
 def test_off_by_default() -> None:

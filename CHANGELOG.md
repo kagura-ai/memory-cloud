@@ -6,13 +6,14 @@ release train and preserves selected historical development notes.
 
 ## [v0.219.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.219.0) — 2026-12-24
 
-A command finds memories whose vector point is missing, users hear about a removed referral bonus, and Qdrant is pinned to v1.19.2.
+A command finds memories whose vector point is missing, users hear about a removed referral bonus, consent to notices in AI tools is per wording, and Qdrant is pinned to v1.19.2.
 
 ### Added
 - **Requeue memories without a vector point** ([#3317](https://github.com/kagura-ai/memory-cloud/issues/3317)). `python -m src.cli.requeue_missing_points` compares the memories recorded as embedded with the points in the vector store (Qdrant or LanceDB) and reports those without one, which recall never returns. It only reports by default; `--apply --yes` puts them back in the embedding queue. It refuses to write when the store looks empty or wrong unless `--store-was-lost` is given, and leaves contexts under an embedding migration or an erasure alone. `rebuild_keyword_vectors` names the command when it counts a missing point.
-- **A mail when a referral bonus is removed** ([#3316](https://github.com/kagura-ai/memory-cloud/issues/3316)). When an administrator revokes a referral grant, both users of the grant get an email that says the bonus was removed and gives the workspace's memory limit now. The administrator's reason is not in it. A mail that fails does not affect the revoke, and a second revoke of the same grant sends nothing.
+- **A mail when a referral bonus is removed** ([#3316](https://github.com/kagura-ai/memory-cloud/issues/3316)). When an administrator revokes a referral grant, both users of the grant get an email, where they have a verified address, that says the bonus was removed and gives the memory limit of the workspace now, if it is still theirs. The administrator's reason is not in it. A mail that fails does not affect the revoke, and a second revoke of the same grant sends nothing.
 
 ### Changed
+- **Consent to notices in AI tools** ([#3322](https://github.com/kagura-ai/memory-cloud/issues/3322)). The text of the setting names new features next to maintenance windows, and a "yes" counts only for the wording it was given to. A person who had turned the notices on sees the setting off after the upgrade and gets no notice until they turn it on again.
 - **Qdrant v1.19.2** ([#3313](https://github.com/kagura-ai/memory-cloud/issues/3313)). The compose files and the CI pin the patch release.
 
 ### Fixed

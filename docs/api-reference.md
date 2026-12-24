@@ -2742,13 +2742,13 @@ Session cookie only.
 }
 ```
 
-`offered` is `false` while `MCP_NOTICES_ENABLED` is off. `answered` is `false` (and `source` / `recorded_at` `null`) when the user never answered; `source` is otherwise `settings`. `wording_version` is the current consent wording to send back when turning notices on (`null` while not offered).
+`offered` is `false` while `MCP_NOTICES_ENABLED` is off. `answered` is `false` (and `source` / `recorded_at` `null`) when the user never answered; `source` is otherwise `settings`. `mcp_notices` is `false` also after a "yes" to an earlier wording: it counts again once the user turns notices on with the current one. `wording_version` is the current consent wording to send back when turning notices on (`null` while not offered).
 
 ### PUT /api/v1/me/mcp-notices
 
 Session cookie only. Records a new answer with source `settings`; an unchanged answer writes nothing.
 
-**Request:** `{"mcp_notices": true, "wording_version": "2026-11"}` (`wording_version` is needed only to turn them on; no other key is accepted)
+**Request:** `{"mcp_notices": true, "wording_version": "2026-12"}` (`wording_version` is needed only to turn them on; no other key is accepted)
 
 **Response (200):** the body of `GET` plus `"recorded": true|false`.
 

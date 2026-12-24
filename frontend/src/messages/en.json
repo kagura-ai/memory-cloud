@@ -1310,7 +1310,7 @@
     },
     "mcpNotices": {
       "title": "Notices in AI tools",
-      "description": "Short notices from the operator of this service, such as a maintenance window, shown once at the start of a session in AI tools connected over MCP. Account and security notices are still sent by email.",
+      "description": "Short notices from the operator of this service, such as a maintenance window or a new feature, shown once at the start of a session in AI tools connected over MCP. Account and security notices are still sent by email.",
       "toggle": "Show operator notices in my AI tools",
       "notOffered": "Notices in AI tools are not shown at the moment. You can still turn this off.",
       "notOfferedNow": "Notices in AI tools are no longer offered on this service, so the setting was not turned on.",

@@ -136,6 +136,21 @@ class TestGet:
         assert body["recorded_at"] == "2026-11-13T09:00:00Z"
         assert body["wording_version"] is None
 
+    def test_a_yes_to_an_earlier_wording_shows_as_off(self, client, enabled, monkeypatch) -> None:
+        _current(
+            monkeypatch,
+            McpNoticeConsentState(
+                value=True, source="settings", wording_version="2026-11", recorded_at=WHEN
+            ),
+        )
+
+        body = client.get(URL).json()
+
+        assert body["mcp_notices"] is False
+        assert body["answered"] is True
+        assert body["recorded_at"] == "2026-11-13T09:00:00Z"
+        assert body["wording_version"] == V
+
 
 class TestPut:
     def test_on_records_with_the_version(self, client, db, enabled, counter, record) -> None:

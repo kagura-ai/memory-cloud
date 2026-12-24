@@ -1275,7 +1275,7 @@ for them. The server records every answer; it sends no announcement itself.
 ## Service notices over MCP (Issue #2762)
 
 A deployment's administrators can put a short notice (a maintenance window, a
-change that needs action) in front of the people who asked for it, once, at
+new feature, a change that needs action) in front of the people who asked for it, once, at
 the start of their next AI session over MCP. Anything everyone must be told
 still goes by email as a service notice.
 
@@ -1285,7 +1285,7 @@ still goes by email as a service notice.
 
 - **Who receives a notice.** Only a person who turned notices on in account
   settings (session only: an API key or an OAuth token cannot opt anyone
-  in), whose newest answer is still "yes", and who has no erasure request
+  in), whose newest answer is still "yes" to the current wording, and who has no erasure request
   pending, cooling off or in progress. Only through a credential that speaks
   for that person: a browser session, an OAuth token, or the person's own API
   key. Never on an agent-bound key, a connector's shared key, the
@@ -1319,10 +1319,11 @@ still goes by email as a service notice.
   `plans` goes to everyone who opted in, as before. The plan-headroom notice
   is placed first, so a notice for a plan whose workspaces often show plan
   headroom (such as `free`) can wait longest for exactly the people it names.
-- **The wording version** of the toggle is part of the code. Bumping it does
-  not withdraw earlier answers: a broader purpose needs new consent, not a
-  copy change. The toggle's text is a placeholder until the owner approves it;
-  keep the variable `false` until then.
+- **The wording version** of the toggle is part of the code. A "yes" counts
+  only for the wording it was given to: after an upgrade that changes the
+  version, a person who had turned notices on gets none and sees the toggle
+  off until they turn it on again (Issue #3322). The text names maintenance
+  windows and new features; keep what you send within that.
 - **What is stored.** `mcp_notices` holds each notice's text, window and
   target plans (no author column; the author is in `audit_logs`). `mcp_notice_deliveries` holds
   one row per person and notice, `mcp_notice_consents` every answer (value,
@@ -6702,7 +6703,9 @@ The plan says so too. Check `KAGURA_VECTOR_BACKEND`, and `QDRANT_URL` or
 `KAGURA_LANCE_DB_PATH`. If the store really was lost, add `--store-was-lost`: the
 command queues the rows and, with Qdrant, creates the missing collection (on
 LanceDB the first write of the API creates the table). The check looks at one run,
-so start with a plan over `--all` before you go context by context.
+so start with a plan over `--all` before you go context by context. A context
+that lost all its points is refused on its own although the store is right: if the
+plan over `--all` found points of other contexts, pass `--store-was-lost` for it.
 
 `--limit N` stops after N contexts and prints `resume --after <context id>`. A
 run can be stopped and started again: a queued row is `pending` and no longer

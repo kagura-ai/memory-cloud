@@ -1203,3 +1203,50 @@ async def test_claim_notices_delivers_a_targeted_notice_in_a_matching_workspace(
     assert await _delivery_rows(db_session, view.id) == 0
     assert await claim_notices(db_session, uma.user_id, block, workspace_id=pro_ws) == block
     assert await _delivery_rows(db_session, view.id) == 1
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_yes_to_an_earlier_wording_gets_no_notice_until_it_is_given_again(
+    db_session: AsyncSession, make_users
+) -> None:
+    """#3322: consent is per wording version, in the read and in the claim."""
+    user = await make_users()
+    notice = await _create(db_session, "A new feature is here.")
+    await svc.record_mcp_notice_consent(
+        db_session, user_id=user.user_id, value=True, wording_version="2026-11"
+    )
+    await db_session.commit()
+
+    async def _claim() -> set[uuid.UUID]:
+        async with _maker(db_session)() as session:
+            return await svc.claim_notice_deliveries(
+                session, user_id=user.user_id, notice_ids=[notice.id], workspace_id=None
+            )
+
+    assert await svc.read_notice_candidates(db_session, user.user_id, workspace_id=None) == []
+    assert await _claim() == set()
+
+    again = await svc.record_mcp_notice_consent(
+        db_session, user_id=user.user_id, value=True, wording_version=V
+    )
+    await db_session.commit()
+    assert again.recorded is True
+    offered = await svc.read_notice_candidates(db_session, user.user_id, workspace_id=None)
+    assert [n.id for n in offered] == [notice.id]
+    assert await _claim() == {notice.id}
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_an_answer_to_an_earlier_wording_can_be_withdrawn(
+    db_session: AsyncSession, make_users
+) -> None:
+    user = await make_users()
+    await svc.record_mcp_notice_consent(
+        db_session, user_id=user.user_id, value=True, wording_version="2026-11"
+    )
+    off = await svc.record_mcp_notice_consent(
+        db_session, user_id=user.user_id, value=False, wording_version=None
+    )
+    await db_session.commit()
+    assert off.recorded is True
+    assert off.state.value is False
