@@ -1,0 +1,383 @@
+# Extra queries for the English stemming measurement (#3308): docs/eval/english-stemming.md
+meta:
+  version: 1
+  corpus: kagura_l.yaml
+  notes: 'Queries over the kagura_L documents for the English stemming measurement (#3308), written before
+    any result of it existed. Frozen: a new version gets a new file. population word-form: the query has
+    another inflection of a word than its document. population stem-risk: the query word shares a stem
+    with a different word of other_document, or the query is one identifier. The kagura_L queries are
+    not changed.'
+queries:
+- id: q_stem_form_01
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: are end-of-session notes debounced
+  relevant:
+  - d_t08_c03_r1
+  query_word: debounced
+  document_word: debounce
+- id: q_stem_form_02
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: which outside material ends up quarantined
+  relevant:
+  - d_t06_c09_r1
+  query_word: quarantined
+  document_word: quarantine
+- id: q_stem_form_03
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: tiebreakers when results score the same
+  relevant:
+  - d_t01_c07_m1
+  query_word: tiebreakers
+  document_word: tiebreaker
+- id: q_stem_form_04
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: can writes get interleaved during maintenance
+  relevant:
+  - d_t04_c03_r1
+  query_word: interleaved
+  document_word: interleave
+- id: q_stem_form_05
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: response attributes autocompleted while coding
+  relevant:
+  - d_t08_c01_r1
+  query_word: autocompleted
+  document_word: autocomplete
+- id: q_stem_form_06
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: an upsell that users did not understand
+  relevant:
+  - d_t09_c01_m1
+  query_word: upsell
+  document_word: upsells
+- id: q_stem_form_07
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: rate limit errors must not be swallowed
+  relevant:
+  - d_t08_c10_m1
+  query_word: swallowed
+  document_word: swallowing
+- id: q_stem_form_08
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: why are bare citations not enough to trace a saved note
+  relevant:
+  - d_t06_c07_m1
+  query_word: citations
+  document_word: citation
+- id: q_stem_form_09
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: where does a database password belong in a self-hosted install
+  relevant:
+  - d_t07_c05_r1
+  query_word: password
+  document_word: passwords
+- id: q_stem_form_10
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: prorating the bill after a mid-month plan switch
+  relevant:
+  - d_t09_c05_m2
+  - d_t09_c10_m1
+  query_word: prorating
+  document_word: prorated
+- id: q_stem_form_11
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: what happens in our records after subscription cancellations
+  relevant:
+  - d_t09_c07_r1
+  query_word: cancellations
+  document_word: cancellation
+- id: q_stem_form_12
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: how often are usage counters flushed
+  relevant:
+  - d_t09_c03_r1
+  query_word: flushed
+  document_word: flushes
+- id: q_stem_form_13
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: I upvoted a note and a neighbour moved too
+  relevant:
+  - d_t05_c07_m2
+  query_word: upvoted
+  document_word: upvoting
+- id: q_stem_form_14
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: lengthening how long links live for rare reviews
+  relevant:
+  - d_t02_c03_m2
+  query_word: lengthening
+  document_word: lengthened
+- id: q_stem_form_15
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: one noisy client starving everyone else of quota
+  relevant:
+  - d_t09_c02_m1
+  query_word: starving
+  document_word: starve
+- id: q_stem_form_16
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: what do invitees see after they join
+  relevant:
+  - d_t04_c04_r1
+  query_word: invitees
+  document_word: invitee
+- id: q_stem_form_17
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: heartbeatsが途切れたワーカーはどうなるか
+  relevant:
+  - d_t10_c02_r1
+  - d_t10_c02_m1
+  query_word: heartbeats
+  document_word: heartbeat
+- id: q_stem_form_18
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: 検索のレスポンスでsnippetsはどこに入るのか
+  relevant:
+  - d_t05_c09_r2
+  query_word: snippets
+  document_word: snippet
+- id: q_stem_form_19
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: 決済のwebhooksが遅れたときの画面表示
+  relevant:
+  - d_t09_c07_m2
+  query_word: webhooks
+  document_word: webhook
+- id: q_stem_form_20
+  bucket: english-stemming
+  population: word-form
+  split: heldout
+  text: Obsidianのwikilinkはグラフのエッジになるか
+  relevant:
+  - d_t06_c03_m2
+  - d_t06_c03_r1
+  query_word: wikilink
+  document_word: wikilinks
+- id: q_stem_risk_01
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: maintenance that would land in business hours
+  relevant:
+  - d_t03_c01_m2
+  query_word: business
+  other_word: busy
+  other_document: d_t04_c10_m1
+- id: q_stem_risk_02
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: calls sent without an authorization header
+  relevant:
+  - d_t05_c08_m2
+  query_word: authorization
+  other_word: author
+  other_document: d_t04_c08_r1
+- id: q_stem_risk_03
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: identifiers that depend on the locale
+  relevant:
+  - d_t06_c06_r1
+  query_word: locale
+  other_word: local
+  other_document: d_t07_c06_r1
+- id: q_stem_risk_04
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: which severity values may a log line have
+  relevant:
+  - d_t10_c05_r1
+  query_word: severity
+  other_word: several
+  other_document: d_t03_c10_r1
+- id: q_stem_risk_05
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: can I pass an importance for a new memory
+  relevant:
+  - d_t05_c01_r1
+  query_word: importance
+  other_word: importer
+  other_document: d_t05_c10_m1
+- id: q_stem_risk_06
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: checking integrity once a snapshot is back
+  relevant:
+  - d_t10_c07_m2
+  query_word: integrity
+  other_word: integration
+  other_document: d_t09_c02_m1
+- id: q_stem_risk_07
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: what does the engine compare to propose links
+  relevant:
+  - d_t03_c02_r1
+  query_word: engine
+  other_word: engineer
+  other_document: d_t03_c09_m1
+- id: q_stem_risk_08
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: which plan has custom retention
+  relevant:
+  - d_t09_c01_r1
+  - d_t09_c01_m2
+  query_word: custom
+  other_word: customer
+  other_document: d_t03_c01_m1
+- id: q_stem_risk_09
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: running the agent with no terminal
+  relevant:
+  - d_t08_c05_r1
+  - d_t08_c05_m1
+  query_word: terminal
+  other_word: terminates
+  other_document: d_t02_c07_r1
+- id: q_stem_risk_10
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: metrics to watch in production
+  relevant:
+  - d_t10_c06_r1
+  query_word: production
+  other_word: product
+  other_document: d_t04_c07_m1
+- id: q_stem_risk_11
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: is a personal key fine for scripts
+  relevant:
+  - d_t08_c07_r1
+  query_word: personal
+  other_word: person
+  other_document: d_t10_c10_m1
+- id: q_stem_risk_12
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: what is kept in the relational schema
+  relevant:
+  - d_t07_c02_r1
+  query_word: relational
+  other_word: related
+  other_document: d_t05_c03_m1
+- id: q_stem_risk_13
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: complete_file_upload
+  relevant:
+  - d_t06_c04_m1
+  - d_t06_c04_r1
+  identifier: complete_file_upload
+- id: q_stem_risk_14
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: merge_contexts
+  relevant:
+  - d_t04_c08_r1
+  identifier: merge_contexts
+- id: q_stem_risk_15
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: list_contexts
+  relevant:
+  - d_t08_c08_m2
+  identifier: list_contexts
+- id: q_stem_risk_16
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: edge_types
+  relevant:
+  - d_t05_c03_m2
+  - d_t05_c03_r1
+  identifier: edge_types
+- id: q_stem_risk_17
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: depends_on
+  relevant:
+  - d_t07_c01_m2
+  identifier: depends_on
+- id: q_stem_risk_18
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: field_errors
+  relevant:
+  - d_t05_c10_r1
+  identifier: field_errors
+- id: q_stem_risk_19
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: pin_priority
+  relevant:
+  - d_t05_c05_r1
+  identifier: pin_priority
+- id: q_stem_risk_20
+  bucket: english-stemming
+  population: stem-risk
+  split: heldout
+  text: recall_upcoming
+  relevant:
+  - d_t05_c06_m1
+  - d_t05_c06_m2
+  - d_t05_c06_r1
+  identifier: recall_upcoming
