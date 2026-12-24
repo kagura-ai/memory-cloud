@@ -169,8 +169,10 @@ on two queries.
   got better and 46 worse.
 - The feared harm is small: 2 of 20 `stem-risk` queries got worse on hybrid
   (`engine` / `engineer`, `custom` / `customer`), and no identifier lookup did.
-- The hiragana queries have the same tokens in T1 and T2. What changed is the
-  rest of the index. The two that got worse carry an English synonym (`search`,
+- The hiragana queries have the same tokens in T1 and T2: with the `-both`
+  candidates only the words of the query are stemmed, and the synonyms added to
+  it keep their original form (with `porter2` and `plural` they are stemmed
+  too). What changed is the rest of the index. The two that got worse carry an English synonym (`search`,
   `finish`), which now also matches the inflected words of English documents,
   and keeping token and stem makes English documents about a third longer, which
   moves the average length that every document is weighted with.
@@ -203,8 +205,8 @@ The router thresholds were not re-measured.
   queries, not much else.
 - T2 was picked on 40 queries, none of them in hiragana.
 - The held-out set is used up for this question. Trying another candidate
-  (`porter2`, which does not lengthen documents, or a synonym form that is not
-  stemmed) needs new queries.
+  (`porter2`, which does not lengthen documents, or synonyms that match only the
+  original word and not a stem) needs new queries.
 
 ## Reproduce
 
