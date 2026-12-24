@@ -2701,7 +2701,7 @@ class MemoryService:
         the call wrote ``content`` (a too-long summary the MCP layer cut is
         prepended to it only then); only then is its length linted (#3306).
         """
-        from services.resource_indexer import owns_resource_point
+        from services.resource_indexer import owns_resource_point_by_details
 
         await self._audit_update(memory, user_id)
 
@@ -2738,8 +2738,9 @@ class MemoryService:
                 # A stored turn is not written for recall: no hints (#3091, #3229).
                 turn_kind="turn" if memory.source == TURN_SOURCE else "ordinary",
                 # #3306: not on a tag, pin or importance edit; and a resource
-                # point's keyword tokens come from the whole content.
-                check_content_length=content_sent and not owns_resource_point(memory),
+                # point's keyword tokens come from the whole content. Read
+                # from ``details``: the UPDATE expired the generated columns.
+                check_content_length=content_sent and not owns_resource_point_by_details(memory),
             ),
         )
 

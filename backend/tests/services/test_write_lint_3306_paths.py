@@ -149,9 +149,41 @@ class TestUpdate:
         tokens come from the whole content; the natural key alone (an API
         memory with an external id) does not say so."""
         memory = _row()
-        memory.resource_id, memory.resource_doc_id, memory.resource_version = "faq", "d1", 3
+        memory.details = {
+            **(memory.details or {}),
+            "resource_id": "faq",
+            "doc_id": "d1",
+            "version": 3,
+        }
         memory.summary_embedding_id = resource_point_id("faq", "d1", 3) if owns_point else memory.id
         assert _count(await _update_in_place(service, memory, content=OVER)) == hints
+
+    @pytest.mark.asyncio
+    async def test_the_generated_columns_are_not_read_after_the_write(self, service):  # noqa: F811
+        """The UPDATE expires ``resource_id`` / ``resource_doc_id`` /
+        ``resource_version``; reading one would start a lazy load in the
+        response path. Ownership is read from ``details``."""
+
+        class _Expired:
+            def __get__(self, obj, owner):
+                raise AssertionError("generated column read after the write")
+
+        memory = _row()
+        memory.details = {
+            **(memory.details or {}),
+            "resource_id": "faq",
+            "doc_id": "d1",
+            "version": "3",
+        }
+        memory.summary_embedding_id = resource_point_id("faq", "d1", 3)
+        cls = type(memory)
+        patched = type(
+            "_Row",
+            (cls,),
+            {name: _Expired() for name in ("resource_id", "resource_doc_id", "resource_version")},
+        )
+        memory.__class__ = patched
+        assert _count(await _update_in_place(service, memory, content=OVER)) == 0
 
 
 @pytest.mark.asyncio
