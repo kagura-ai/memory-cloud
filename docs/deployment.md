@@ -6464,10 +6464,11 @@ second run counts every row `unchanged`.
 without kana or kanji used to be lowercased and split at spaces only (`bikes.`
 and `deploy_target` were tokens); it now gets the tokens the same text has
 inside Japanese text (`bikes`; `deploy`, `target`). And in every language a word
-that mixes ASCII letters and digits is one token when it holds no word of two
-or more letters or it is an ordinal (`k8s`, `s3`, `21st`); any other keeps its
-parts and adds the whole word (`oauth2` is `oauth 2 oauth2`, `100MB` is
-`100 mb 100mb`, `iPhone6s` is `iphone 6 s iphone6s`). A `+` or `#` right after a word belongs to it (`c++`, `c#`).
+that mixes ASCII letters and digits follows one rule: a name with its number
+keeps its parts and adds the whole word (`oauth2` is `oauth 2 oauth2`, `100MB`
+is `100 mb 100mb`, `iPhone6s` is `iphone 6 s iphone6s`), and every other such
+word, an ordinal included, is one token (`k8s`, `s3`, `21st`, a commit hash).
+A `+` or `#` right after a word of letters belongs to it (`c++`, `c#`).
 Text with kana or kanji used to hold such words in pieces only (`k 8 s`,
 `oauth 2`, `c`), so its tokens change where it has one, and the keyword rebuild
 of step 3 below rewrites those rows too.
@@ -6499,7 +6500,7 @@ about 16,000 Japanese characters; only a resource document is indexed at that
 length) used to be indexed as lowercased text and is now split into words, in
 pieces of at most 12,000 characters, which the rebuild applies to stored
 documents too; and a synonym of several words adds each word to a query once,
-without its single letters and bare numbers. Other vectors of text with kana or
+without its single letters, bare numbers and short function words. Other vectors of text with kana or
 kanji are rewritten only where the context's averages moved. A feed-managed
 context is left by the rebuild (`managed_contexts`), and its documents get the
 new tokens when the feed writes them again.

@@ -152,7 +152,7 @@ def test_a_mixed_word_matches_as_a_word_not_by_its_letters_and_digits(query, doc
         ("python3", "python python3"),
         ("Python3, python3", "python python3 python3,"),
         ("100mb", "mb 100mb"),
-        ("abc123def", "abc def abc123def"),
+        ("abc123def", "abc123def"),
         ("python 3", "python 3"),
         ("yo2", "yo2"),
         ("21st 2nd", "21st 2nd"),

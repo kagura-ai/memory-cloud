@@ -93,14 +93,12 @@ PARTED = [
     ("100MB", "100 mb 100mb"),
     ("2FA", "2 fa 2fa"),
     ("1Docker", "1 docker 1docker"),
-    ("abc123def", "abc 123 def abc123def"),
-    ("utf8mb4", "utf 8 mb 4 utf8mb4"),
     ("python3 python3", "python 3 python3 python 3 python3"),
     ("(python3), oauth2.", "python 3 python3 oauth 2 oauth2"),
     ("python3-based", "python 3 python3 based"),
     ("#python3", "python 3 python3"),
     ("#9ab", "9 ab 9ab"),  # "#9" is one morpheme at the start of a text
-    ("python3+", "python 3 python3+"),
+    ("python3+", "python 3 python3"),  # "or later": the word is found by itself
     ("10th2", "10th2"),
     ("\uff30\uff59\uff54\uff48\uff4f\uff4e\uff13", "python 3 python3"),
     # A particle to the dictionary: only the whole word is kept, in any text.
@@ -166,7 +164,12 @@ JOINED = [
     ("C#", "c#"),
     ("F#", "f#"),
     ("g++", "g++"),
-    ("k8s+", "k8s+"),
+    ("k8s+", "k8s"),
+    ("5G+", "5g"),
+    ("abc123def", "abc123def"),  # an id: no name with its number
+    ("utf8mb4", "utf8mb4"),
+    ("f1a0bad3", "f1a0bad3"),
+    ("5abc8f67", "5abc8f67"),
     ("G+", "g+"),
     ("Disney+", "disney+"),  # a word of the dictionary
     ("(C++), C#.", "c++ c#"),
@@ -834,6 +837,27 @@ def test_marginal_pieces_of_a_multi_token_synonym_are_not_added(monkeypatch):
     assert expand_query_tokens("略号") == "略号 x1"
     # The query's own tokens are never dropped.
     assert expand_query_tokens("k 8 s") == "k 8 s"
+
+
+def test_function_words_of_a_multi_token_synonym_are_not_added(monkeypatch):
+    """ "on" and "in" match English text that has nothing to do with the synonym."""
+    import utils.synonyms as synonyms_module
+
+    groups = {"通販": ["on line shop", "sold out"], "演出": ["fade in"], "外": ["out"]}
+    monkeypatch.setattr(synonyms_module, "get_synonym_dict", lambda: groups)
+    assert expand_query_tokens("通販") == "通販 line shop sold"
+    assert expand_query_tokens("演出") == "演出 fade"
+    assert expand_query_tokens("外") == "外 out"  # one token: the synonym itself
+
+
+def test_a_long_run_of_digits_is_tokenized_quickly():
+    import time
+
+    from utils.tokenizer import build_fulltext_query
+
+    started = time.perf_counter()
+    build_fulltext_query("1" * 7999 + "a")
+    assert time.perf_counter() - started < 0.3
 
 
 @pytest.mark.parametrize(

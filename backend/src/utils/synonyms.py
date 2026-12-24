@@ -56,6 +56,11 @@ _EXPAND_NEVER = "2"
 # The file writes a comma, slash or quote inside a surface as an escape (\u002C)
 _ESCAPE = re.compile(r"\\u([0-9A-Fa-f]{4})")
 
+# Words of a synonym of several words that are not added to a query on their own
+_FUNCTION_WORDS = frozenset(
+    "a an and as at be by for in is it no of off on or out the to up".split()
+)
+
 # Default path: backend/src/data/sudachi_synonyms.txt (relative to this module)
 _DEFAULT_PATH = Path(__file__).parent.parent / "data" / "sudachi_synonyms.txt"
 
@@ -181,10 +186,12 @@ def expand_synonyms(token: str) -> list[str]:
 def _expansion_pieces(synonym: str) -> list[str]:
     """The tokens a synonym adds to a query.
 
-    Of several ("mitsui o s k lines", "jr h", "coronavirus 2"), a single ASCII
-    character or a bare number is left out (#3307): each token matches on its
-    own, and such a piece matches text that has nothing to do with the synonym.
-    Where nothing else is left ("m a c"), the pieces joined ("mac") stand for it.
+    Each token matches on its own, so one that matches text that has nothing
+    to do with the synonym is left out (#3307): a single ASCII character, a
+    bare number, and of several tokens ("on line shop", "fade in", "sold out",
+    "mitsui o s k lines", "coronavirus 2") the short function words too.
+    Where nothing else is left ("m a c"), the pieces joined ("mac") stand for
+    it. A synonym of one token is added as it is.
     """
     pieces = synonym.split()
     if len(pieces) < 2:
@@ -192,7 +199,9 @@ def _expansion_pieces(synonym: str) -> list[str]:
     telling = [
         piece
         for piece in pieces
-        if not (piece.isascii() and len(piece) == 1) and not piece.isdecimal()
+        if not (piece.isascii() and len(piece) == 1)
+        and not piece.isdecimal()
+        and piece not in _FUNCTION_WORDS
     ]
     return telling or ["".join(pieces)]
 

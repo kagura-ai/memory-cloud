@@ -188,28 +188,23 @@ def _marks_after(text: str, end: int) -> str:
 
 #: An ordinal. The dictionary cuts it by its neighbours, so its pieces are no tokens.
 _ORDINAL = re.compile("[0-9]+(?:st|nd|rd|th)", re.IGNORECASE)
+# A name with its number, and at most one letter after it (python3, oauth2,
+# iphone6s, log4j), or a number with its unit or name (100mb, 2fa, 1docker).
 # The word itself decides, not its pieces: the dictionary cuts the same word
-# differently by what stands next to it ("v21st" is v + 21 + st alone and
-# v + 21st after other text), and the ending of an ordinal is not a name.
-_ORDINAL_IN_WORD = re.compile("[0-9]+(?:st|nd|rd|th)(?![a-z])", re.IGNORECASE)
-_NAME = re.compile("[a-z]{2,}", re.IGNORECASE)
+# differently by what stands next to it. Anything else of letters and digits
+# is an id or a short form (k8s, a1b2c3, f1a0bad3) whose pieces say nothing.
+_NAMED = re.compile("[a-z]{2,}[0-9]+[a-z]?|[0-9]+[a-z]{2,}", re.IGNORECASE)
 
 
 def _own_parts(word: str, run: list[Any], names: list[str]) -> tuple[Any, ...]:
     """The pieces of ``run`` that are tokens next to the joined ``word``.
 
-    None for a single piece, a number, an ordinal, or where no piece is a word
-    of two or more letters (``k8s``, ``s3``, ``3d``, ``2k8s``): single letters
-    and numbers say little on their own. A run that holds such a word keeps all
-    its pieces (``iphone6s`` -> ``iphone 6 s``), as it always had inside
-    Japanese text, so the name still finds it.
+    Only a name with its number (``_NAMED``) has them: ``iphone6s`` keeps
+    ``iphone 6 s``, as it always had inside Japanese text, so the name still
+    finds it. A short form or an id (``k8s``, ``s3``, ``2k8s``, a commit hash)
+    has none: single letters and numbers say little on their own.
     """
-    if (
-        len(run) < 2
-        or word.isdecimal()
-        or _ORDINAL.fullmatch(word)
-        or not _NAME.search(_ORDINAL_IN_WORD.sub(" ", word))
-    ):
+    if len(run) < 2 or word.isdecimal() or _ORDINAL.fullmatch(word) or not _NAMED.fullmatch(word):
         return ()
     if _ascii_form(run[0].surface()).startswith("#"):  # "#9" + ab: the number is 9
         run = [_Joined(run[0].surface()[1:], names[0].lower(), (run[0],)), *run[1:]]
@@ -243,7 +238,10 @@ def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
         word = "".join(names)
         begin, held = run[0].begin(), run[-1].end() - stop
         # A number keeps none: "1000+" and "10+人" are found by their number.
-        marks = _marks_after(text, stop) if any(map(str.isalpha, word)) else ""
+        # Only a word of letters takes the marks (c++, c#, a+): after a number
+        # or a version they are "or more" (1000+, v2+, 5G+), and the word
+        # with them would not be found by the word itself.
+        marks = _marks_after(text, stop) if word.isalpha() else ""
         if marks:
             marked = stop + len(marks)
         # "#9" is one morpheme at the start of a text and two after a space.
