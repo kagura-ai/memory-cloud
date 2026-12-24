@@ -28,7 +28,7 @@ a ``resume`` line (``--after <context id>``). A memory another transaction
 holds is skipped (``skipped``) and taken by the next run; a run can be stopped
 and run again, and a run over a repaired deployment finds nothing.
 ``missing_points`` (a holder memory whose point is gone) are counted, not
-repaired.
+repaired: ``python -m src.cli.requeue_missing_points`` queues them again.
 
 Exit codes: 0 ok · 1 error · 2 usage.
 """
@@ -39,13 +39,19 @@ import argparse
 import asyncio
 import sys
 from pathlib import Path
-from uuid import UUID
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: E402
 
-from cli._oneshot import add_log_level_argument, configure_logging, run_plan_apply  # noqa: E402
+from cli._oneshot import (  # noqa: E402
+    add_context_walk_arguments,
+    add_log_level_argument,
+    configure_logging,
+    parse_context_walk,
+    print_progress,
+    run_plan_apply,
+)
 from tasks.resource_point_holders import HolderRepair, run_holder_repair  # noqa: E402
 
 
@@ -78,20 +84,6 @@ def _changes(result: HolderRepair) -> int:
     return result.found if result.dry_run else result.repaired
 
 
-def _positive(value: str) -> int:
-    try:
-        number = int(value)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from exc
-    if number < 1:
-        raise argparse.ArgumentTypeError("must be 1 or more")
-    return number
-
-
-def _progress(line: str) -> None:
-    print(line, file=sys.stderr, flush=True)
-
-
 async def _main(args: argparse.Namespace) -> int:
     configure_logging(args.log_level)
 
@@ -102,7 +94,7 @@ async def _main(args: argparse.Namespace) -> int:
             after=args.after,
             limit=args.limit,
             dry_run=dry_run,
-            progress=None if dry_run else _progress,
+            progress=None if dry_run else print_progress,
         )
 
     return await run_plan_apply(
@@ -123,27 +115,9 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    target = parser.add_mutually_exclusive_group(required=True)
-    target.add_argument("--context", type=UUID, help="one context")
-    target.add_argument("--all", action="store_true", help="every live context, by id")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--plan", action="store_true", help="count (default)")
-    mode.add_argument("--apply", action="store_true", help="repair")
-    parser.add_argument("--yes", action="store_true", help="no confirmation prompt")
-    parser.add_argument(
-        "--after",
-        type=UUID,
-        default=None,
-        help="with --all: only contexts with an id above this (the resume line of a run)",
-    )
-    parser.add_argument(
-        "--limit", type=_positive, default=None, help="with --all: at most this many contexts"
-    )
+    add_context_walk_arguments(parser, plan_help="count (default)", apply_help="repair")
     add_log_level_argument(parser)
-    args = parser.parse_args(argv)
-    if args.context is not None and (args.after is not None or args.limit is not None):
-        parser.error("--after and --limit go with --all")
-    return args
+    return parse_context_walk(parser, argv)
 
 
 if __name__ == "__main__":

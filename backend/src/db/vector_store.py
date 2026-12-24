@@ -150,6 +150,12 @@ class VectorStore(Protocol):
         self, collection_name: str, point_ids: Sequence[str]
     ) -> dict[str, dict[str, Any]]: ...
 
+    async def retrieve_point_contexts(
+        self, collection_name: str, point_ids: Sequence[str]
+    ) -> dict[str, str | None]: ...
+
+    async def has_context_points(self, collection_name: str, context_id: str) -> bool: ...
+
 
 # Cached resolution. ``None`` is a valid resolved value (default Qdrant path),
 # so a separate ``_resolved`` flag distinguishes "not yet resolved" from

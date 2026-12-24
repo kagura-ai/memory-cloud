@@ -1072,6 +1072,60 @@ class LanceVectorStore:
         except Exception as e:
             raise QdrantError(f"Failed to read payloads from LanceDB: {e}") from e
 
+    async def retrieve_point_contexts(
+        self, collection_name: str, point_ids: Sequence[str]
+    ) -> dict[str, str | None]:
+        """``{id: context_id}`` of the rows that exist, a chunk of ids per read (#3317).
+
+        The table handle is brought to the latest version first: an open handle
+        keeps reading the version it was opened at, so a command running next
+        to the API would take a point the API wrote meanwhile for a missing one.
+        """
+        ids = [str(pid) for pid in point_ids]
+        if not ids:
+            return {}
+
+        def _run() -> dict[str, str | None]:
+            out: dict[str, str | None] = {}
+            with self._lock:
+                tbl = self._open(collection_name)
+                if tbl is None:
+                    return out
+                tbl.checkout_latest()
+                for start in range(0, len(ids), 500):
+                    chunk = ids[start : start + 500]
+                    rows = (
+                        tbl.search()
+                        .where(f"id IN ({', '.join(_sql_str(pid) for pid in chunk)})")
+                        .select(["id", "context_id"])
+                        .limit(len(chunk))
+                        .to_list()
+                    )
+                    for row in rows:
+                        out[str(row["id"])] = row.get("context_id") or None
+            return out
+
+        try:
+            return await asyncio.to_thread(_run)
+        except Exception as e:
+            raise QdrantError(f"Failed to look up LanceDB points: {e}") from e
+
+    async def has_context_points(self, collection_name: str, context_id: str) -> bool:
+        """Whether the collection holds a row of the context (#3317)."""
+
+        def _run() -> bool:
+            with self._lock:
+                tbl = self._open(collection_name)
+                if tbl is None:
+                    return False
+                tbl.checkout_latest()
+                return bool(tbl.count_rows(f"context_id = {_sql_str(context_id)}"))
+
+        try:
+            return await asyncio.to_thread(_run)
+        except Exception as e:
+            raise QdrantError(f"Failed to look up LanceDB context points: {e}") from e
+
     async def erasure_point_identities(
         self, collection: str
     ) -> list[tuple[str, str, str | None, datetime | None]]:
