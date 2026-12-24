@@ -67,8 +67,9 @@ def _load_synonyms(path: str | Path | None = None) -> dict[str, list[str]]:
 
     Returns:
         Dict mapping each normalized form that triggers an expansion (flag 0),
-        and each lowercased Latin-script surface that differs from it, to the other normalized forms of its group(s) (flag 0 or 1), in file
-        order, without duplicates
+        and each lowercased Latin-script surface that differs from it, to the
+        other normalized forms of its group(s) (flag 0 or 1), in file order,
+        without duplicates
     """
     from utils.tokenizer import contains_cjk, normalize_term
 
@@ -85,6 +86,13 @@ def _load_synonyms(path: str | Path | None = None) -> dict[str, list[str]]:
     # As-written trigger -> its term, where the two differ (module docstring).
     written: dict[str, dict[str, str]] = defaultdict(dict)
     normalized: dict[str, str] = {}
+    # Per group: the flag-0 surfaces as written (lowercased), plus the terms of
+    # the flag-0 surfaces with kana or kanji, and the flag-1 surfaces without.
+    # A term that only a differently written Latin or symbol surface
+    # normalizes to (㎡ -> m2) is not a trigger when the group lists that
+    # spelling as a target only; a reading's term (ピーアール -> pr) still is.
+    literal: dict[str, set[str]] = defaultdict(set)
+    target_only: dict[str, set[str]] = defaultdict(set)
 
     with open(filepath, encoding="utf-8") as f:
         reader = csv.reader(f)
@@ -101,16 +109,23 @@ def _load_synonyms(path: str | Path | None = None) -> dict[str, list[str]]:
                 term = normalized[surface] = normalize_term(surface)
             if term and term not in groups[group_id]:
                 groups[group_id].append(term)
-            if flag != _EXPAND_TARGET_ONLY:
+            word = surface.lower()
+            if flag == _EXPAND_TARGET_ONLY:
+                if not contains_cjk(word):
+                    target_only[group_id].add(word)
+            else:
                 triggers[group_id].add(term)
-                word = surface.lower()
+                literal[group_id].add(term if contains_cjk(surface) else word)
                 if word != term and len(word.split()) == 1 and not contains_cjk(word):
                     written[group_id][word] = term
 
     # Build reverse lookup: trigger term → the other terms of its group(s)
     synonym_dict: dict[str, list[str]] = {}
     for group_id, surfaces in groups.items():
-        keys = {term: term for term in surfaces if term in triggers[group_id]}
+        withheld = target_only[group_id] - literal[group_id]
+        keys = {
+            term: term for term in surfaces if term in triggers[group_id] and term not in withheld
+        }
         for surface, term in (keys | written[group_id]).items():
             # Include all group members except self
             others = [s for s in surfaces if s not in (surface, term)]

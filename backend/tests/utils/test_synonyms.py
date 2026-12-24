@@ -153,6 +153,36 @@ class TestExpansionControlFlag:
         assert loaded["alpha"] == ["beta", "gamma"]
         assert loaded["gamma"] == ["alpha", "beta"]
 
+    def test_a_target_only_spelling_stays_one_when_a_trigger_normalizes_to_it(self, tmp_path):
+        """``㎡`` (flag 0) normalizes to ``m2``, which the group lists as a
+        target only: ``m2`` in a query does not expand, ``㎡`` does."""
+        path = _write(
+            tmp_path,
+            [
+                "000001,1,0,1,0,0,0,(),平方メートル,,",
+                "000001,1,0,2,0,0,0,(),㎡,,",
+                "000001,1,1,3,0,0,0,(),m2,,",
+            ],
+        )
+        loaded = _load_synonyms(path)
+        assert "m2" not in loaded
+        assert loaded["㎡"] == ["平方メートル"]
+        assert "m2" in loaded["平方メートル"]
+
+    def test_a_kana_surface_still_triggers_through_its_normalized_form(self, tmp_path):
+        """``ピーアール`` (flag 0) normalizes to ``pr``; the group also lists
+        ``PR`` as a target only, and ``pr`` keeps triggering."""
+        path = _write(
+            tmp_path,
+            [
+                "000001,1,0,1,0,0,0,(),ピーアール,,",
+                "000001,1,1,2,0,0,0,(),PR,,",
+                "000001,1,0,3,0,0,0,(),public relations,,",
+            ],
+        )
+        loaded = _load_synonyms(path)
+        assert loaded["pr"] == ["public relations"]
+
     def test_flag_2_is_never_used(self, tmp_path):
         path = _write(
             tmp_path,
