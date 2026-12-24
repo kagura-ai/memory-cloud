@@ -4,7 +4,7 @@ Does stemming the English tokens of keyword search improve retrieval when it is
 combined with semantic search? This file holds the decision rule, committed
 before any variant was run, and later the result.
 
-**Status: rule committed, not measured yet.**
+**Status: T2 chosen on the dev split; the held-out set is not measured yet.**
 
 ## What is compared
 
@@ -89,6 +89,18 @@ The candidate with the highest `hybrid` nDCG@10 becomes T2. Within 0.001 of the
 highest, the higher `keyword` nDCG@10 decides; if those are within 0.001 as
 well, the one listed first. The dev split has no `hiragana-only` and no
 `cross-source` query, so it cannot say anything about those.
+
+**Chosen on 2026-12-24: `porter2-both`** (`results/stemming-dev-2026-12-24.json`,
+nDCG@10 over the 40 dev queries):
+
+| | keyword | semantic | hybrid |
+|---|---|---|---|
+| T0 | 0.4788 | 0.8165 | 0.7458 |
+| T1 | 0.4694 | 0.8165 | 0.7395 |
+| `porter2` | 0.6633 | 0.8165 | 0.7637 |
+| **`porter2-both`** | 0.5955 | 0.8165 | **0.7741** |
+| `plural` | 0.5285 | 0.8165 | 0.7224 |
+| `plural-both` | 0.5090 | 0.8165 | 0.7013 |
 
 A token is English when it consists of three or more ASCII letters. Everything
 else (`k8s`, `python3`, `c#`, Japanese) stays as it is in T1.
