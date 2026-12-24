@@ -2078,6 +2078,7 @@
       "workDescription": "Keep decisions, procedures and problems you solved. Only you can see it.",
       "team": "Work with other people",
       "teamDescription": "Share knowledge as a team. Workspace members can see it.",
+      "planFrom": "{plan} plan and up",
       "skip": "Continue without choosing",
       "sets": "What this choice sets",
       "off": "Off",

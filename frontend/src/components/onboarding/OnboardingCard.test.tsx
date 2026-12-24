@@ -1103,7 +1103,7 @@ describe("OnboardingCard: what the first context is for (#3326)", () => {
     const team = await screen.findByRole("radio", { name: "use.team" });
     expect(team).toBeDisabled();
     const reason = team.getAttribute("aria-describedby")!.split(" ").map(id => document.getElementById(id)?.textContent);
-    expect(reason).toEqual(["use.teamDescription", expect.stringMatching(/^plan\./)]);
+    expect(reason).toEqual(["use.teamDescription", expect.stringMatching(/^use\.planFrom/)]);
     await choose("use.work");
     expect(screen.getByRole("button", { name: "context.createButton" })).toBeEnabled();
   });

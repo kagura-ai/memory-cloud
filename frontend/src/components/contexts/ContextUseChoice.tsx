@@ -123,6 +123,7 @@ export function ContextUseChoice({
     description: string | null,
     refusal: ReactNode = null,
     allowed = true,
+    planBadge: string | null = null,
   ) => {
     const key = option ?? "none";
     return (
@@ -147,7 +148,7 @@ export function ContextUseChoice({
           aria-describedby={
             [
               description ? `${id}-${key}-description` : null,
-              refusal ? `${id}-${key}-refusal` : null,
+              refusal || planBadge ? `${id}-${key}-refusal` : null,
             ]
               .filter(Boolean)
               .join(" ") || undefined
@@ -155,12 +156,23 @@ export function ContextUseChoice({
           className="mt-1 shrink-0"
         />
         <div className="min-w-0 flex-1 space-y-1">
-          <span
-            id={`${id}-${key}-title`}
-            className={cn("block text-sm font-medium", !allowed && "opacity-60")}
-          >
-            {title}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              id={`${id}-${key}-title`}
+              className={cn("text-sm font-medium", !allowed && "opacity-60")}
+            >
+              {title}
+            </span>
+            {planBadge && (
+              <Badge
+                id={`${id}-${key}-refusal`}
+                variant="outline"
+                className="text-xs"
+              >
+                {planBadge}
+              </Badge>
+            )}
+          </div>
           {description && (
             <span
               id={`${id}-${key}-description`}
@@ -175,6 +187,14 @@ export function ContextUseChoice({
     );
   };
 
+  /** The plan the choice starts from, next to its name. */
+  const planBadgeOf = (use: ContextUse): string | null =>
+    !CONTEXT_USE_PRESETS[use].is_private &&
+    shared.state === "plan" &&
+    shared.planLabel
+      ? t("use.planFrom", { plan: shared.planLabel })
+      : null;
+
   const refusalOf = (use: ContextUse): ReactNode => {
     if (CONTEXT_USE_PRESETS[use].is_private) {
       return mayCreatePrivate ? null : (
@@ -186,7 +206,7 @@ export function ContextUseChoice({
         </div>
       );
     }
-    return isBlocked(shared) ? (
+    return isBlocked(shared) && !planBadgeOf(use) ? (
       <p id={`${id}-${use}-refusal`} className="text-xs">
         {featureGateText(shared, tGate)?.hint}
       </p>
@@ -215,6 +235,7 @@ export function ContextUseChoice({
             text.description(use),
             refusalOf(use),
             contextUseAllowed(use, mayCreatePrivate, shared),
+            planBadgeOf(use),
           ),
         )}
       </fieldset>
