@@ -8302,6 +8302,49 @@
         ],
         "type": "object"
       },
+      "McpNoticesPromptRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "enum": [
+              "yes",
+              "no",
+              "dismissed"
+            ],
+            "type": "string"
+          },
+          "wording_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "type": "object"
+      },
+      "McpNoticesPromptResponse": {
+        "properties": {
+          "answered": {},
+          "mcp_notices": {},
+          "recorded": {},
+          "recorded_at": {},
+          "source": {}
+        },
+        "required": [
+          "answered",
+          "mcp_notices",
+          "recorded"
+        ],
+        "type": "object"
+      },
       "McpNoticesResponse": {
         "properties": {
           "answered": {},
@@ -33161,6 +33204,61 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/McpNoticesUpdateResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "mcp-notices"
+        ]
+      }
+    },
+    "/api/v1/me/mcp-notices/prompt": {
+      "post": {
+        "operationId": "close_mcp_notices_prompt_api_v1_me_mcp_notices_prompt_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpNoticesPromptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpNoticesPromptResponse"
                 }
               }
             }

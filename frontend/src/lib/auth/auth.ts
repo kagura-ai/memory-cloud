@@ -90,6 +90,10 @@ export interface User {
   // answered and has not closed the prompt); the version to send back with
   // the answer. Absent on an older backend: no prompt.
   announcement_prompt_version?: string | null;
+  // Issue #3324: non-null when this account is to be asked once about notices
+  // in AI tools (they are offered and the current wording has no answer); the
+  // current wording version. Absent on an older backend: no question.
+  mcp_notice_prompt_version?: string | null;
 }
 
 /**

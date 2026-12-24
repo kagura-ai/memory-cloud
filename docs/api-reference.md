@@ -2723,7 +2723,9 @@ No authentication. What the unsubscribe page posts: `{"token": "<token>"}`. Same
 
 ## Service notices over MCP
 
-Issue #2762. Whether the person wants short service notices from this deployment's operator (a maintenance window, a change that needs action) in the MCP `bootstrap` reply of their AI tools. Off by default; kept in its own history, apart from the announcement-email answers. See [Service notices over MCP](deployment.md#service-notices-over-mcp-issue-2762) for the operator view and [`bootstrap` → `notices`](mcp-tools.md#service-notices--notices) for what the tools receive.
+Issue #2762. Whether the person wants short service notices from this deployment's operator (a maintenance window, a new feature, a promotion) in the MCP `bootstrap` reply of their AI tools. Off by default; kept in its own history, apart from the announcement-email answers. See [Service notices over MCP](deployment.md#service-notices-over-mcp-issue-2762) for the operator view and [`bootstrap` → `notices`](mcp-tools.md#service-notices--notices) for what the tools receive.
+
+- `GET /api/v1/auth/me` → `user.mcp_notice_prompt_version` (Issue #3324): the current consent wording version when the web UI should ask this account (`MCP_NOTICES_ENABLED` is on, the account was not asked about this wording yet, and its newest answer is absent or a "yes" to an earlier wording), `null` otherwise. Never set for an account whose newest answer is "no". See [POST /api/v1/me/mcp-notices/prompt](#post-apiv1memcp-noticesprompt).
 
 ### GET /api/v1/me/mcp-notices
 
@@ -2738,17 +2740,17 @@ Session cookie only.
   "answered": false,
   "source": null,
   "recorded_at": null,
-  "wording_version": "2026-12""
+  "wording_version": "2026-12-25"
 }
 ```
 
-`offered` is `false` while `MCP_NOTICES_ENABLED` is off. `answered` is `false` (and `source` / `recorded_at` `null`) when the user never answered; `source` is otherwise `settings`. `mcp_notices` is `false` also after a "yes" to an earlier wording: it counts again once the user turns notices on with the current one. `wording_version` is the current consent wording to send back when turning notices on (`null` while not offered).
+`offered` is `false` while `MCP_NOTICES_ENABLED` is off. `answered` is `false` (and `source` / `recorded_at` `null`) when the user never answered; `source` is otherwise `settings` or `prompt` (the one-time question, below). `mcp_notices` is `false` also after a "yes" to an earlier wording: it counts again once the user turns notices on with the current one. `wording_version` is the current consent wording to send back when turning notices on (`null` while not offered).
 
 ### PUT /api/v1/me/mcp-notices
 
 Session cookie only. Records a new answer with source `settings`; an unchanged answer writes nothing.
 
-**Request:** `{"mcp_notices": true, "wording_version": "2026-12"}` (`wording_version` is needed only to turn them on; no other key is accepted)
+**Request:** `{"mcp_notices": true, "wording_version": "2026-12-25"}` (`wording_version` is needed only to turn them on; no other key is accepted)
 
 **Response (200):** the body of `GET` plus `"recorded": true|false`.
 
@@ -2758,6 +2760,35 @@ Session cookie only. Records a new answer with source `settings`; an unchanged a
 | `409 MCPNOTICE-006` | turning them on with a `wording_version` other than the current one (the page loaded before the wording changed) |
 | `429` | more than 20 `PUT` requests that turn them on in an hour (an unchanged answer counts too); a request that turns them off is not counted and never refused |
 | `401` / `403` | no session / an API key or bearer token instead of a session |
+
+### POST /api/v1/me/mcp-notices/prompt
+
+Issue #3324. Session cookie only. How the one-time question was closed. `yes` records an answer with source `prompt` when there is none or only a "yes" to an earlier wording; after a "no" given elsewhere it writes nothing. `no` records one when there is none or the current answer is a "yes" to any wording; it stores no wording version. `dismissed` (closed without choosing) records no answer. When the request names the current wording version, each of these marks it as asked (`users.mcp_notice_prompt_seen_version`), so `/auth/me` reports `mcp_notice_prompt_version: null` until the wording changes; a request that names another version or none does not.
+
+**Request:** `{"answer": "yes" | "no" | "dismissed", "wording_version": "2026-12-25"}` (`wording_version` is the version of the wording on screen, sent with every answer and needed for `yes`; no other key is accepted)
+
+**Response (200):**
+
+```json
+{
+  "recorded": true,
+  "mcp_notices": true,
+  "answered": true,
+  "source": "prompt",
+  "recorded_at": "2026-12-25T10:00:00Z"
+}
+```
+
+`recorded` is `false` for `dismissed` and for a late answer that changes nothing. The other fields are the current answer, as in `GET`.
+
+| Status | When |
+|---|---|
+| `409 MCPNOTICE-005` | `yes` while `MCP_NOTICES_ENABLED` is off; `no` and `dismissed` always work |
+| `409 MCPNOTICE-006` | `yes` with a `wording_version` other than the current one (the page loaded before the wording changed) |
+| `422` | an `answer` other than `yes`, `no`, `dismissed`, or an unknown key |
+| `429` | `yes` past the limit shared with `PUT` (20 requests that turn them on in an hour); `no` and `dismissed` are not counted and never refused |
+| `401` / `403` | no session / an API key or bearer token instead of a session |
+| `404` | the account no longer exists |
 
 ---
 

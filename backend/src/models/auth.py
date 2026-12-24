@@ -183,6 +183,10 @@ class User(Base):
     # announcement emails, with an answer or without one (naive UTC). Set
     # once; while it is set the prompt is not shown again.
     announcement_prompt_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Issue #3324: the wording version this account was last asked about in the
+    # one-time question on service notices, answered or not. While it is the
+    # current version the question is not shown again.
+    mcp_notice_prompt_seen_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     # Timestamps
     created_at: Mapped[datetime] = mapped_column(

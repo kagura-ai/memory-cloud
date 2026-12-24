@@ -41,7 +41,7 @@ def test_documented_contract() -> None:
     assert svc.MCP_NOTICE_MAX_SCHEDULE_DAYS == 90
     assert svc.MCP_NOTICE_MAX_CREATED_PER_DAY == 5
     assert svc.MCP_NOTICE_BUDGET_SHARE == 4
-    assert svc.MCP_NOTICES_WORDING_VERSION == "2026-12"
+    assert svc.MCP_NOTICES_WORDING_VERSION == "2026-12-25"
 
 
 def test_off_by_default() -> None:
@@ -70,6 +70,42 @@ async def test_an_opt_in_without_a_version_is_refused_before_any_query() -> None
             db,  # type: ignore[arg-type]
             user_id="u1",
             value=True,
+            wording_version=None,
+        )
+    assert db.used == []
+
+
+class _Account:
+    """The two ``users`` attributes the prompt check reads (#3324)."""
+
+    user_id = "u1"
+
+    def __init__(self, seen: str | None = None) -> None:
+        self.mcp_notice_prompt_seen_version = seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("offered", "seen"), [(False, None), (True, svc.MCP_NOTICES_WORDING_VERSION)]
+)
+async def test_the_prompt_check_runs_no_statement_when_off_or_already_asked(
+    monkeypatch, offered, seen
+) -> None:
+    monkeypatch.setattr(get_settings(), "mcp_notices_enabled", offered)
+    db = _NoDb()
+    assert await svc.mcp_notice_prompt_version(db, _Account(seen)) is None  # type: ignore[arg-type]
+    assert db.used == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["yes", "later"])
+async def test_a_prompt_yes_without_a_version_or_an_unknown_answer_is_refused(answer) -> None:
+    db = _NoDb()
+    with pytest.raises(ValueError):
+        await svc.record_mcp_notice_prompt_outcome(
+            db,  # type: ignore[arg-type]
+            user_id="u1",
+            answer=answer,
             wording_version=None,
         )
     assert db.used == []

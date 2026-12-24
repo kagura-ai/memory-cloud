@@ -49,7 +49,7 @@ export function McpNoticeSettings({
   const tCommon = useTranslations("common");
   const { toast } = useToast();
   const { locale } = useLocale();
-  const { user } = useAuth();
+  const { user, refetchUser } = useAuth();
   const [setting, setSetting] = useState<McpNoticesSetting | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -96,6 +96,10 @@ export function McpNoticeSettings({
       const updated = await setMcpNotices(value);
       setSetting(updated);
       toast({ title: value ? t("saved") : t("savedOff") });
+      // #3324: the signed-in user read before this answer still offers the
+      // one-time question; reload it so it does not open on the next page of
+      // this tab.
+      if (user?.mcp_notice_prompt_version) void refetchUser();
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         // The wording changed (MCPNOTICE-006): this page still shows the old

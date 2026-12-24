@@ -351,6 +351,11 @@ async def test_the_database_clock_is_used_without_a_test_clock(env) -> None:
 # ----------------------------------------------------------------------------
 
 
+# The bound that must not decide is 60 s in each test here, so a wait that ends
+# within 10 s ended on the short one, on a slow runner too.
+FAR_BELOW_THE_OTHER_BOUND = 10.0
+
+
 def _lock_not_available(exc: BaseException) -> bool:
     """The charge failed on the transaction-local ``lock_timeout`` (SQLSTATE 55P03)."""
     cause = exc.__cause__
@@ -383,7 +388,7 @@ async def test_lock_timeout_fails_closed_and_changes_nothing(env, monkeypatch) -
             await env.charge(wid, 10, now=T0 + timedelta(hours=1))
         elapsed = time.monotonic() - started
         await holder.rollback()
-    assert elapsed < 1.5
+    assert elapsed < FAR_BELOW_THE_OTHER_BOUND
     assert _lock_not_available(excinfo.value), repr(excinfo.value.__cause__)
     assert await env.row(wid) == before
 
@@ -404,7 +409,7 @@ async def test_overall_bound_fails_closed(env, monkeypatch) -> None:
             await env.charge(wid, 10, now=T0 + timedelta(hours=1))
         elapsed = time.monotonic() - started
         await holder.rollback()
-    assert elapsed < 1.5
+    assert elapsed < FAR_BELOW_THE_OTHER_BOUND
     assert isinstance(excinfo.value.__cause__, TimeoutError)
     assert (await env.row(wid)).calls_used == 1
 
@@ -426,7 +431,7 @@ async def test_a_locked_workspace_row_blocks_only_a_first_charge(env, monkeypatc
             await env.charge(fresh, 10, now=T0)
         elapsed = time.monotonic() - started
         await holder.rollback()
-    assert elapsed < 1.5
+    assert elapsed < FAR_BELOW_THE_OTHER_BOUND
     assert _lock_not_available(excinfo.value), repr(excinfo.value.__cause__)
     assert await env.row(fresh) is None
 

@@ -11,7 +11,11 @@ frontend run):
   current wording (409 ``MCPNOTICE-006``); turning it off always works and is
   never refused by the rate limit; 20 requests that turn it on an hour per
   user, unchanged answers included (429, fails open); session only (an API
-  key or an OAuth bearer is refused, 401 without a session).
+  key or an OAuth bearer is refused, 401 without a session);
+- POST ``/prompt`` ``{answer, wording_version}`` (#3324) -> ``{recorded,
+  mcp_notices, answered, source, recorded_at}``; ``yes`` has the PUT's rules
+  and shares its per-user counter, ``no`` and ``dismissed`` are never refused
+  or counted; session only.
 """
 
 from __future__ import annotations
@@ -36,10 +40,12 @@ from services.mcp_notice_service import (
 from services.mcp_notice_service import (
     McpNoticeConsentRecordResult,
     McpNoticeConsentState,
+    McpNoticePromptOutcome,
 )
 from utils.exceptions import RedisError
 
 URL = "/api/v1/me/mcp-notices"
+PROMPT_URL = f"{URL}/prompt"
 USER = {"user_id": "u1", "email": "u@example.test"}
 WHEN = datetime(2026, 11, 13, 9, 0, tzinfo=UTC)
 GET_KEYS = {"offered", "mcp_notices", "answered", "source", "recorded_at", "wording_version"}
@@ -96,6 +102,29 @@ def record(monkeypatch) -> AsyncMock:
 
     stub = AsyncMock(side_effect=_record)
     monkeypatch.setattr(routes, "record_mcp_notice_consent", stub)
+    return stub
+
+
+@pytest.fixture
+def close(monkeypatch) -> AsyncMock:
+    """The prompt's service call: records any answer but ``dismissed``."""
+
+    async def _close(db, *, user_id, answer, wording_version):
+        if answer == "dismissed":
+            return McpNoticePromptOutcome(state=None, recorded=False)
+        value = answer == "yes"
+        return McpNoticePromptOutcome(
+            state=McpNoticeConsentState(
+                value=value,
+                source="prompt",
+                wording_version=wording_version if value else None,
+                recorded_at=WHEN,
+            ),
+            recorded=True,
+        )
+
+    stub = AsyncMock(side_effect=_close)
+    monkeypatch.setattr(routes, "record_mcp_notice_prompt_outcome", stub)
     return stub
 
 
@@ -261,6 +290,107 @@ class TestPut:
         record.assert_not_awaited()
 
 
+class TestPrompt:
+    """``POST /prompt`` (#3324)."""
+
+    def test_yes(self, client, db, enabled, counter, close) -> None:
+        response = client.post(PROMPT_URL, json={"answer": "yes", "wording_version": V})
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "recorded": True,
+            "mcp_notices": True,
+            "answered": True,
+            "source": "prompt",
+            "recorded_at": "2026-11-13T09:00:00Z",
+        }
+        assert close.await_args.kwargs == {
+            "user_id": "u1",
+            "answer": "yes",
+            "wording_version": V,
+        }
+        db.commit.assert_awaited_once()
+        assert counter.await_args.args[0] == "mcp_notice_pref_user:u1"
+
+    @pytest.mark.parametrize("version", [V, "2020-01", None])
+    @pytest.mark.parametrize("answer", ["no", "dismissed"])
+    @pytest.mark.parametrize("offered", [True, False])
+    def test_no_and_dismissed_are_never_refused_or_counted(
+        self, client, db, monkeypatch, close, offered, answer, version
+    ) -> None:
+        monkeypatch.setattr(get_settings(), "mcp_notices_enabled", offered)
+        stub = AsyncMock(return_value=10_000)
+        monkeypatch.setattr(routes, "increment_counter", stub)
+
+        response = client.post(PROMPT_URL, json={"answer": answer, "wording_version": version})
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["recorded"] is (answer == "no") and body["answered"] is (answer == "no")
+        assert body["mcp_notices"] is False
+        # The version on screen goes to the service, which decides whether
+        # the current wording counts as asked.
+        assert close.await_args.kwargs["wording_version"] == version
+        stub.assert_not_awaited()
+        db.commit.assert_awaited_once()
+
+    def test_a_kept_yes_to_an_earlier_wording_is_reported_as_off(
+        self, client, enabled, monkeypatch
+    ) -> None:
+        state = McpNoticeConsentState(
+            value=True, source="settings", wording_version="2026-12", recorded_at=WHEN
+        )
+        monkeypatch.setattr(
+            routes,
+            "record_mcp_notice_prompt_outcome",
+            AsyncMock(return_value=McpNoticePromptOutcome(state=state, recorded=False)),
+        )
+
+        body = client.post(PROMPT_URL, json={"answer": "dismissed", "wording_version": V}).json()
+
+        assert body["mcp_notices"] is False
+        assert body["answered"] is True and body["source"] == "settings"
+
+    def test_yes_while_not_offered_is_409(self, client, db, disabled, counter, close) -> None:
+        response = client.post(PROMPT_URL, json={"answer": "yes", "wording_version": V})
+
+        assert response.status_code == 409
+        assert response.json()["error"] == "MCPNOTICE-005"
+        close.assert_not_awaited()
+        db.commit.assert_not_awaited()
+
+    @pytest.mark.parametrize("version", [None, "", "2026-12", V + "x"])
+    def test_yes_with_stale_wording_is_409(self, client, enabled, counter, close, version) -> None:
+        response = client.post(PROMPT_URL, json={"answer": "yes", "wording_version": version})
+
+        assert response.status_code == 409
+        assert response.json()["error"] == "MCPNOTICE-006"
+        close.assert_not_awaited()
+        counter.assert_not_awaited()
+
+    def test_yes_shares_the_per_user_limit(self, client, enabled, close, monkeypatch) -> None:
+        monkeypatch.setattr(routes, "increment_counter", AsyncMock(return_value=21))
+
+        response = client.post(PROMPT_URL, json={"answer": "yes", "wording_version": V})
+
+        assert response.status_code == 429
+        close.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"answer": "later", "wording_version": V},
+            {"answer": True, "wording_version": V},
+            {"wording_version": V},
+            {"answer": "no", "wording_version": "x" * 65},
+            {"answer": "no", "wording_version": V, "extra": 1},
+        ],
+    )
+    def test_strict_body(self, client, enabled, counter, close, body) -> None:
+        assert client.post(PROMPT_URL, json=body).status_code == 422
+        close.assert_not_awaited()
+
+
 class TestSessionOnly:
     @pytest.mark.parametrize("token", ["kagura_not_a_real_key", "oauth-access-token-value"])
     def test_bearer_credentials_are_refused(self, token) -> None:
@@ -274,6 +404,12 @@ class TestSessionOnly:
                 ),
             )
             assert response.status_code in (401, 403), (method, token)
+        prompt = client.post(
+            PROMPT_URL,
+            headers={"Authorization": f"Bearer {token}"},
+            json={"answer": "no", "wording_version": V},
+        )
+        assert prompt.status_code in (401, 403), token
 
     @pytest.mark.parametrize(
         "token",
@@ -281,12 +417,12 @@ class TestSessionOnly:
         ids=["api_key", "oauth"],
     )
     def test_a_valid_bearer_credential_is_still_refused(
-        self, token, db, enabled, counter, record, monkeypatch
+        self, token, db, enabled, counter, record, close, monkeypatch
     ) -> None:
         """The test above sends tokens that fail verification, which a route on
         ``APIKeyOrSessionUser`` refuses too. Here the credential VERIFIES: the
         key and OAuth verifiers are patched to return a real principal (the
-        probe route on ``APIKeyOrSessionUser`` accepts it), and both
+        probe route on ``APIKeyOrSessionUser`` accepts it), and the
         ``/me/mcp-notices`` routes still refuse it and record nothing."""
         _current(monkeypatch, None)
         monkeypatch.setattr(
@@ -341,12 +477,17 @@ class TestSessionOnly:
             client = TestClient(app, raise_server_exceptions=False)
             got = client.get(URL, headers=headers)
             put = client.put(URL, headers=headers, json=put_body)
+            prompt = client.post(
+                PROMPT_URL, headers=headers, json={"answer": "yes", "wording_version": V}
+            )
         finally:
             app.dependency_overrides.pop(get_db, None)
 
         assert got.status_code in (401, 403), got.text
         assert put.status_code in (401, 403), put.text
+        assert prompt.status_code in (401, 403), prompt.text
         record.assert_not_awaited()
+        close.assert_not_awaited()
         db.commit.assert_not_awaited()
 
     def test_the_routes_depend_on_the_session_dependency_only(self) -> None:
@@ -366,7 +507,7 @@ class TestSessionOnly:
             return found
 
         routes_here = [r for r in routes.router.routes if isinstance(r, APIRoute)]
-        assert {m for r in routes_here for m in r.methods} == {"GET", "PUT"}
+        assert {m for r in routes_here for m in r.methods} == {"GET", "PUT", "POST"}
         for route in routes_here:
             direct = {d.call for d in route.dependant.dependencies}
             assert require_session_auth in direct, route.methods
@@ -376,3 +517,4 @@ class TestSessionOnly:
         client = TestClient(app, raise_server_exceptions=False)
         assert client.get(URL).status_code == 401
         assert client.put(URL, json={"mcp_notices": False}).status_code == 401
+        assert client.post(PROMPT_URL, json={"answer": "no"}).status_code == 401

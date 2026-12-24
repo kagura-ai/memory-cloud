@@ -1310,7 +1310,7 @@
     },
     "mcpNotices": {
       "title": "Notices in AI tools",
-      "description": "Short notices from the operator of this service, such as a maintenance window or a new feature, shown once at the start of a session in AI tools connected over MCP. Account and security notices are still sent by email.",
+      "description": "Short notices from the operator of this service, such as a maintenance window, a new feature or a promotion, shown once at the start of a session in AI tools connected over MCP. Account and security notices are still sent by email.",
       "toggle": "Show operator notices in my AI tools",
       "notOffered": "Notices in AI tools are not shown at the moment. You can still turn this off.",
       "notOfferedNow": "Notices in AI tools are no longer offered on this service, so the setting was not turned on.",
@@ -1319,7 +1319,14 @@
       "savedOff": "Operator notices will no longer be shown in your AI tools.",
       "failed": "The setting could not be saved. Please try again.",
       "stale": "The wording of this setting has changed. Reload the page to see the current wording.",
-      "loadFailed": "Could not load your notice settings."
+      "loadFailed": "Could not load your notice settings.",
+      "prompt": {
+        "question": "Get notices in your AI tools?",
+        "yes": "Yes, show them",
+        "no": "No, thanks",
+        "closeNote": "If you close this without choosing, no answer is recorded and this question is not shown again unless its wording changes.",
+        "savedNo": "Operator notices will not be shown in your AI tools."
+      }
     },
     "passwordSecurity": "Password & Security",
     "passwordSecurityDesc": "Update your password and security settings",
@@ -5388,7 +5395,10 @@
       "failed": "Your answer could not be saved. Please try again.",
       "stale": "The wording of this question has changed. Reload the page to see the current wording.",
       "notOffered": "Announcement emails are not sent at the moment, so no answer was recorded.",
-      "reload": "Reload"
+      "reload": "Reload",
+      "bothTitle": "Announcements and notices",
+      "bothNote": "Answers are recorded only when you save them. A question you leave unanswered, or close without saving, is not shown again (the question about notices in AI tools may be shown again if its wording changes).",
+      "save": "Save answers"
     },
     "unsubscribe": {
       "title": "Unsubscribe from announcement emails",
