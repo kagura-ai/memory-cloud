@@ -6464,10 +6464,10 @@ second run counts every row `unchanged`.
 without kana or kanji used to be lowercased and split at spaces only (`bikes.`
 and `deploy_target` were tokens); it now gets the tokens the same text has
 inside Japanese text (`bikes`; `deploy`, `target`). And in every language a word
-that mixes ASCII letters and digits is one token when one of its parts is a
-single letter or it is an ordinal (`k8s`, `s3`, `21st`); any other keeps its
+that mixes ASCII letters and digits is one token when it holds no word of two
+or more letters or it is an ordinal (`k8s`, `s3`, `21st`); any other keeps its
 parts and adds the whole word (`oauth2` is `oauth 2 oauth2`, `100MB` is
-`100 mb 100mb`). A `+` or `#` right after a word belongs to it (`c++`, `c#`).
+`100 mb 100mb`, `iPhone6s` is `iphone 6 s iphone6s`). A `+` or `#` right after a word belongs to it (`c++`, `c#`).
 Text with kana or kanji used to hold such words in pieces only (`k 8 s`,
 `oauth 2`, `c`), so its tokens change where it has one, and the keyword rebuild
 of step 3 below rewrites those rows too.
