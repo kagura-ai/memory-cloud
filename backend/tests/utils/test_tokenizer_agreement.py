@@ -5,6 +5,11 @@ one token in English text and two in Japanese text. Both now go through the
 same tokenizer. Tokens of Japanese and mixed text did not change, except
 ordinals (``ORDINALS``) and texts over the analyzer's input limit.
 
+Two declared differences: only text without kana or kanji also indexes a word
+whole that was split into letters or digits (``SPLIT_WORDS``: ``k8s`` ->
+``k 8 s k8s``), and keeps words the dictionary files under a part of speech
+that is dropped from Japanese text (``STOP_CLASS_WORDS``: ``ToT``, ``Yo``).
+
 A few words still depend on their neighbours, in either language
 (``CONTEXT_DEPENDENT``): the dictionary segments the whole text, not word by
 word. ``tests/utils/test_query_surface_words.py`` covers what a query does
@@ -12,6 +17,9 @@ about them.
 """
 
 from __future__ import annotations
+
+import re
+from pathlib import Path
 
 import pytest
 
@@ -42,22 +50,15 @@ CASES = [
     ("state-of-the-art", "state of the art"),
     ("--flag", "flag"),
     ("user@example.com", "user @ example com"),
-    ("a:b", "a b"),
-    ("v0.217.1", "v 0 217 1"),
     ("3.14", "3.14"),
     ("1,000", "1,000"),
     ("12345", "12345"),
-    ("2026-12-24", "2026 12 24"),
-    ("OAuth2", "oauth 2"),
-    ("100MB", "100 mb"),
-    ("https://example.com/a/b?q=1&x=2#frag", "https example com a b q 1 x 2 frag"),
     ("CamelCase getUserById", "camelcase getuserbyid"),
     ("don't", "don't"),
     ("AT&T", "at&t"),
     ("Connection pooling, bikes.", "connection pooling bikes"),
     ("async def get_user(user_id: str)", "async def get user user id str"),
     ('"quoted" `code` *bold*', "quoted code bold"),
-    ("\uff21\uff22\uff23\uff11\uff12\uff13", "abc 123"),
     ("\uff46\uff49\uff4c\uff45\uff0e\uff50\uff59", "file py"),
     ("🚀 ship it 🎉", "ship it"),
     ("привет, мир!", "привет мир"),
@@ -67,6 +68,59 @@ CASES = [
     ("...", ""),
     ("", ""),
     (" \t\n ", ""),
+]
+
+#: ``(text, its tokens alone, its tokens inside Japanese text)``: a word split
+#: into fragments of which one is a single letter or digits only is indexed
+#: whole as well, right after them.
+SPLIT_WORDS = [
+    ("k8s", "k 8 s k8s", "k 8 s"),
+    ("deploy to K8s, now", "deploy to k 8 s k8s now", "deploy to k 8 s now"),
+    ("OAuth2", "oauth 2 oauth2", "oauth 2"),
+    ("v0.217.1", "v 0 217 1 v0.217.1", "v 0 217 1"),
+    ("(v0.210.0)", "v 0 210 0 v0.210.0", "v 0 210 0"),
+    ("C++", "c c++", "c"),
+    ("C#", "c c#", "c"),
+    ("(C++), C#.", "c c++ c c#", "c c"),
+    ("C++)", "c c++", "c"),
+    ("a:b", "a b a:b", "a b"),
+    ("2026-12-24", "2026 12 24 2026-12-24", "2026 12 24"),
+    ("100MB", "100 mb 100mb", "100 mb"),
+    ("user's", "user s user's", "user s"),
+    (
+        "https://example.com/a/b?q=1&x=2#frag",
+        "https example com a b q 1 x 2 frag https://example.com/a/b?q=1&x=2#frag",
+        "https example com a b q 1 x 2 frag",
+    ),
+    # Full-width characters in the form their fragments have.
+    ("\uff21\uff22\uff23\uff11\uff12\uff13", "abc 123 abc123", "abc 123"),
+    # Once per occurrence.
+    ("k8s k8s", "k 8 s k8s k 8 s k8s", "k 8 s k 8 s"),
+    # A dictionary word with a space next to a split word.
+    ("New York2 hotels", "new york 2 york2 hotels", "new york 2 hotels"),
+]
+
+#: Text none of whose words is indexed whole on top of its tokens.
+NOT_WHOLE = [
+    ("deploy_target", "deploy target"),
+    ("2", "2"),
+    ("(2),", "2"),
+    ("$5", "5"),
+    ("x", "x"),
+    ("'c'", "c"),
+    ("3rd", "3rd"),
+    ("(21st)", "21st"),
+    ("- + #", ""),
+]
+
+#: Words of the classes dropped from Japanese text: a sentence-final particle
+#: and "emoticons" of letters.
+STOP_CLASS_WORDS = [
+    ("Use ToT prompting", "use tot prompting"),
+    ("Yo quiero agua", "yo quiero agua"),
+    ("orz", "orz"),
+    ("OTL", "otl"),
+    ("TOT", "tot"),
 ]
 
 #: Japanese and mixed text: ``(text, tokens, readings, normalize_term)``,
@@ -201,6 +255,46 @@ def test_tokens_of_text_without_kana_or_kanji(text, expected):
     assert tokenize_and_reading(text) == (expected, "", None)
 
 
+@pytest.mark.parametrize(("text", "expected", "_embedded"), SPLIT_WORDS)
+def test_a_word_split_into_letters_or_digits_is_also_indexed_whole(text, expected, _embedded):
+    assert tokenize_for_search(text) == expected
+    assert tokenize_and_reading(text) == (expected, "", None)
+
+
+@pytest.mark.parametrize(("text", "_alone", "embedded"), SPLIT_WORDS)
+def test_inside_japanese_text_only_the_fragments_are_indexed(text, _alone, embedded):
+    assert tokenize_for_search(f"設定 {text}") == f"設定 {embedded}"
+    assert tokenize_and_reading(f"設定 {text}")[0] == f"設定 {embedded}"
+
+
+def test_japanese_text_with_a_mixed_word_is_unchanged():
+    text = "設定 k8s を使う"
+    assert tokenize_for_search(text) == "設定 k 8 s 使う"
+    assert tokenize_and_reading(text)[:2] == ("設定 k 8 s 使う", "セッテイ キロ ハチ s ツカウ")
+
+
+@pytest.mark.parametrize(("text", "expected"), NOT_WHOLE)
+def test_other_words_get_no_extra_token(text, expected):
+    assert tokenize_for_search(text) == expected
+
+
+@pytest.mark.parametrize(("text", "expected"), STOP_CLASS_WORDS)
+def test_a_word_is_kept_whatever_its_part_of_speech(text, expected):
+    assert tokenize_for_search(text) == expected
+
+
+@pytest.mark.parametrize("path", ["docs/concepts.md", "backend/src/utils/tokenizer.py"])
+def test_no_letter_or_digit_of_ascii_text_is_dropped(path):
+    """Each word's tokens hold all of its letters and digits, in order."""
+    text = (Path(__file__).parents[3] / path).read_text(encoding="utf-8")
+    words = {word for word in text.split() if word.isascii() and re.search("[A-Za-z0-9]", word)}
+    assert len(words) > 300
+    for word in words:
+        wanted = re.sub("[^a-z0-9]", "", word.lower())
+        kept = re.sub("[^a-z0-9]", "", tokenize_for_search(word))
+        assert kept in (wanted, wanted * 2), word
+
+
 @pytest.mark.parametrize("text", [text for text, _ in CASES])
 def test_the_same_text_has_the_same_tokens_inside_japanese_text(text):
     prefix, *embedded = tokenize_for_search(f"設定 {text}").split()
@@ -215,28 +309,36 @@ def test_tokens_of_japanese_and_mixed_text_are_unchanged(text, tokens, readings,
     assert normalize_term(text) == term
 
 
-#: ``(alone, its tokens, a text around it, that text's tokens)``: the same word,
-#: segmented differently by its neighbours.
+#: ``(alone, its tokens, a text around it, that text's tokens, the same inside
+#: Japanese text)``: the same word, segmented differently by its neighbours.
 CONTEXT_DEPENDENT = [
     # Abbreviations with a final period.
-    ("Inc.", "inc", "Acme Inc. filed", "acme inc. filed"),
+    ("Inc.", "inc", "Acme Inc. filed", "acme inc. filed", "acme inc. filed"),
     # A decimal right before a sentence-final period.
-    ("3.14", "3.14", "pi is 3.14.", "pi is 3 14"),
+    ("3.14", "3.14", "pi is 3.14.", "pi is 3 14 3.14", "pi is 3 14"),
     # A symbol that opens the text, or stands next to a space.
-    ("^user", "^ user", "a ^user", "a user"),
-    ("me@example", "me @ example", "me @ example", "me example"),
+    ("^user", "^ user", "a ^user", "a user", "a user"),
+    ("me@example", "me @ example", "me @ example", "me example", "me example"),
     # An ordinal with a thousands separator.
-    ("1,001st", "1,001 st", "the 1,001st day", "the 1 001st day"),
+    (
+        "1,001st",
+        "1,001 st",
+        "the 1,001st day",
+        "the 1 001st 1,001st day",
+        "the 1 001st day",
+    ),
 ]
 
 
-@pytest.mark.parametrize(("alone", "tokens", "text", "text_tokens"), CONTEXT_DEPENDENT)
-def test_words_whose_tokens_depend_on_their_neighbours(alone, tokens, text, text_tokens):
+@pytest.mark.parametrize(("alone", "tokens", "text", "text_tokens", "embedded"), CONTEXT_DEPENDENT)
+def test_words_whose_tokens_depend_on_their_neighbours(alone, tokens, text, text_tokens, embedded):
     """Documented, not wanted: a change here is a change of the dictionary."""
     assert tokenize_for_search(alone) == tokens
     assert tokenize_for_search(text) == text_tokens
     # The neighbours decide, not the language: Japanese text around it agrees.
-    assert tokenize_for_search(f"設定 {text}") == f"設定 {text_tokens}"
+    assert tokenize_for_search(f"設定 {text}") == f"設定 {embedded}"
+    # A query for the word alone reaches the text.
+    assert set(build_fulltext_query(alone).split()) & set(text_tokens.split())
 
 
 #: ``(text, tokens)``. The dictionary cuts an ordinal by its neighbours ("3rd"
@@ -263,9 +365,15 @@ ORDINALS = [
 ]
 
 
+#: Of these, the words that are split (no ordinal, or one next to a letter)
+#: and so indexed whole as well.
+ORDINALS_WHOLE = {"x_21st": "x_21st", "v21st": "v21st", "21sts": "21sts"}
+
+
 @pytest.mark.parametrize(("text", "tokens"), ORDINALS)
 def test_an_ordinal_is_one_token_whatever_stands_next_to_it(text, tokens):
-    assert tokenize_for_search(text) == tokens
+    whole = ORDINALS_WHOLE.get(text)
+    assert tokenize_for_search(text) == (f"{tokens} {whole}" if whole else tokens)
     assert tokenize_for_search(f"設定 {text}") == f"設定 {tokens}"
     assert tokenize_and_reading(f"設定 {text}")[0] == f"設定 {tokens}"
 
@@ -307,6 +415,17 @@ def test_text_longer_than_one_tokenizer_call_is_split_at_whitespace():
     """The tokenizer refuses more than 49,149 bytes; a resource document is not cut."""
     words = 20_000
     assert tokenize_for_search("deploy_target, " * words).split() == ["deploy", "target"] * words
+
+
+def test_a_word_cut_at_a_piece_border_is_not_indexed_whole():
+    """Only the words the input limit did not cut are; a cut one has no whole form."""
+    tokens = tokenize_for_search("k8s " + "a_" * 40_000 + " k8s").split()
+    assert tokens == ["k", "8", "s", "k8s", *["a"] * 40_000, "k", "8", "s", "k8s"]
+
+
+def test_long_text_indexes_each_mixed_word_whole():
+    words = 20_000
+    assert tokenize_for_search("k8s, " * words).split() == ["k", "8", "s", "k8s"] * words
 
 
 def test_a_long_run_without_whitespace_is_tokenized():
@@ -503,6 +622,12 @@ def test_a_target_only_surface_is_no_trigger(tmp_path):
     assert "blu-ray" not in loaded
     assert loaded["sold-out"] == ["ディスク", "blu ray", "on line shop"]
     assert "on-line shop" not in loaded  # no query word is that
+
+
+def test_synonym_terms_hold_no_whole_words():
+    """The dictionary's terms stay the tokens; a whole word is a surface trigger."""
+    assert normalize_term("COVID-19") == "covid 19"
+    assert normalize_term("k8s") == "k 8 s"
 
 
 def test_a_synonym_term_keeps_its_accents():

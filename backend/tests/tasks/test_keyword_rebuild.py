@@ -278,13 +278,13 @@ async def test_points_with_lowercased_only_tokens_are_rebuilt():
     """#3307: a memory and a resource document of plain English, written before it."""
     context_id = uuid4()
     memory = _row(
-        context_id, summary="Set deploy_target.", context_summary=None, content="See file.py."
+        context_id, summary="Set deploy_target.", context_summary=None, content="Use k8s, file.py."
     )
     resource = _resource_row(context_id)
     text = "Run deploy_target, then stop."
     store = _Store()
     payload = {**build_memory_point(memory, None)[0], "context_id": str(context_id)}
-    payload |= {"summary_tokens": "set deploy_target.", "content_tokens": "see file.py."}
+    payload |= {"summary_tokens": "set deploy_target.", "content_tokens": "use k8s, file.py."}
     store.add(memory.point_id, payload, [1], [5.0])
     store.add(resource.point_id, {"content": text, "context_id": str(context_id)}, [1], [5.0])
 
@@ -293,11 +293,12 @@ async def test_points_with_lowercased_only_tokens_are_rebuilt():
 
     stored = store.points[str(memory.point_id)]["payload"]
     assert stored["summary_tokens"] == "set deploy target"
-    assert stored["content_tokens"] == "see file py"
+    assert stored["content_tokens"] == "use k 8 s k8s file py"
     assert (result.tokens_rewritten, result.vectors_written) == (1, 2)
     wanted = {hash_token("deploy"), hash_token("target")}
     assert wanted <= store.vector(memory.point_id).keys()
     assert wanted <= store.vector(resource.point_id).keys()
+    assert hash_token("k8s") in store.vector(memory.point_id)
 
 
 @pytest.mark.asyncio

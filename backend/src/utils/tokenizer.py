@@ -13,13 +13,18 @@ unchanged.
 
 #3307: text without kana or a CJK ideograph gets the tokens the same text has
 inside Japanese text (``deploy_target`` -> ``deploy target``, ``bikes.`` ->
-``bikes``), except that words of a script the dictionary does not know (Hangul,
-Arabic, ...) are kept (``_tokenize_non_cjk``). In either text a few words are
-segmented by their neighbours ("Inc." alone -> ``inc``, "Acme Inc. filed" keeps
-``inc.``); ``build_fulltext_query`` says how a query allows for them. Ordinals
-were such words; their fragments are joined again (``_join_ordinals``), the one
-change to the tokens of Japanese text under Sudachi's input limit (a longer one
-used to be lowercased only).
+``bikes``), with two differences (``_non_cjk_words``). No word is dropped for
+its part of speech: words of a script the dictionary does not know (Hangul,
+Arabic, ...) and the ASCII words it takes for a particle or an emoticon ("Yo",
+"ToT") are kept. And a word split into single letters or digits is indexed
+whole as well, after its fragments (``k8s`` -> ``k 8 s k8s``, ``C#`` -> ``c
+c#``); a query for it carries the whole word instead of those fragments
+(``build_fulltext_query``). In either text a few words are segmented by their
+neighbours ("Inc." alone -> ``inc``, "Acme Inc. filed" keeps ``inc.``);
+``build_fulltext_query`` says how a query allows for them. Ordinals were such
+words; their fragments are joined again (``_join_ordinals``), the one change to
+the tokens of Japanese text under Sudachi's input limit (a longer one used to
+be lowercased only).
 """
 
 import re
@@ -79,6 +84,10 @@ class _Ordinal:
 
     text: str
     word: str
+    start: int
+
+    def begin(self) -> int:
+        return self.start
 
     def surface(self) -> str:
         return self.text
@@ -119,7 +128,7 @@ def _join_ordinals(morphemes: list[Any]) -> list[Any]:
     def close() -> None:
         if len(run) > 1 and _ORDINAL.fullmatch(word):
             text = "".join(morpheme.surface() for morpheme in run)
-            result.append(_Ordinal(text, word.lower()))
+            result.append(_Ordinal(text, word.lower(), run[0].begin()))
         else:
             result.extend(run)
 
@@ -254,31 +263,120 @@ def _sudachi_extract(
     return " ".join(result)
 
 
-def _is_unknown_script_word(token: Any) -> bool:
-    """Whether Sudachi filed a word of a script it does not know under symbols."""
-    return token.part_of_speech()[:2] == ("補助記号", "一般") and any(
-        not char.isascii() and (char.isalpha() or char.isdecimal()) for char in token.surface()
+def _is_tiny(token: str) -> bool:
+    """A single ASCII letter or digit, or digits only: no evidence of the word it is from."""
+    return (len(token) == 1 and token.isascii() and token.isalnum()) or token.isdecimal()
+
+
+def is_noise_fragment(token: str) -> bool:
+    """Whether a query leaves ``token`` out when it is a fragment of a longer word.
+
+    The tiny ones but for numbers of three or more digits: the 210 of
+    ``v0.210.0`` tells something, its zeros match any text with a 0 (#3307).
+    """
+    return _is_tiny(token) and len(token) < 3
+
+
+def _is_word_char(char: str) -> bool:
+    """A letter, a digit or other number, or a mark (the vowel signs of some scripts)."""
+    return unicodedata.category(char)[0] in "LNM"
+
+
+def whole_word(word: str) -> str:
+    """The form in which a split word is indexed whole (#3307).
+
+    Lowercased and in the width of its fragments (NFKC), without the
+    punctuation around it, except that a run of + or # right after it stays:
+    ``(v0.210.0)`` -> ``v0.210.0``, ``C++,`` -> ``c++``.
+    """
+    form = "".join(unicodedata.normalize("NFKC", word).lower().split())
+    held = [index for index, char in enumerate(form) if _is_word_char(char)]
+    if not held:
+        return ""
+    end = held[-1] + 1
+    while end < len(form) and form[end] in "+#":
+        end += 1
+    return form[held[0] : end]
+
+
+#: Everything between two spaces: the words of a text before #3307.
+_SPACED_WORD = re.compile(r"\S+")
+
+
+def _is_kept(morpheme: Any) -> bool:
+    """Whether a morpheme of text without kana or a CJK ideograph is a token.
+
+    The parts of speech dropped from Japanese text are its functional words and
+    symbols. Here a word can be filed under them too: "Yo" and "ToT" (a
+    particle, an emoticon), and any word of a script the dictionary does not
+    know. Only what holds no letter or digit is dropped.
+    """
+    return morpheme.part_of_speech()[0] not in _STOP_POS or any(
+        map(str.isalnum, morpheme.surface())
     )
 
 
-def _tokenize_non_cjk(text: str) -> str:
-    """The keyword tokens of text without kana or a CJK ideograph (#3307).
-
-    The tokens the same text gets inside Japanese text, except that words of a
-    script the dictionary does not know (Hangul, Arabic, Thai, ...) are kept.
-    Japanese text drops them as symbols; here they can be all the text has.
-    """
-    tokens: list[str] = []
-    for piece, morphemes in _analyze(text):
-        if morphemes is None:
-            tokens.append(piece.lower())
+def _located_tokens(morphemes: list[Any]) -> Iterator[tuple[int, str]]:
+    """Each keyword token with the place in the text of a character of its word."""
+    for morpheme in morphemes:
+        if not _is_kept(morpheme):
             continue
-        tokens += [
-            _lemma(m)
-            for m in morphemes
-            if m.part_of_speech()[0] not in _STOP_POS or _is_unknown_script_word(m)
-        ]
-    return " ".join(tokens)
+        begin, tokens = morpheme.begin(), _lemma(morpheme).split()
+        if len(tokens) == 1:
+            yield begin, tokens[0]
+            continue
+        # A name the dictionary holds with its space ("New York").
+        places = [begin + match.start() for match in _SPACED_WORD.finditer(morpheme.surface())]
+        for index, token in enumerate(tokens):
+            yield places[min(index, len(places) - 1)], token
+
+
+def _non_cjk_words(text: str) -> Iterator[tuple[list[str], str]]:
+    """The tokens of text without kana or a CJK ideograph, with whole split words (#3307).
+
+    Yields ``(tokens, whole)``. ``tokens`` are those the same text has inside
+    Japanese text (and the words ``_is_kept`` adds). Where they are the
+    fragments of one space-separated word and one of them is tiny, ``whole`` is
+    that word (``whole_word``); else it is empty: for a word that is not
+    split, or only into real words (``deploy_target``), and for one that the
+    input limit cut in two (only text without spaces is).
+    """
+    position = 0
+    for piece, morphemes in _analyze(text):
+        start, position = position, position + len(piece)
+        if morphemes is None:
+            yield piece.lower().split(), ""
+            continue
+        located = list(_located_tokens(morphemes))
+        if not any(_is_tiny(token) for _, token in located):
+            yield [token for _, token in located], ""
+            continue
+        index = 0
+        for match in _SPACED_WORD.finditer(piece):
+            first = index
+            while index < len(located) and located[index][0] < match.end():
+                index += 1
+            tokens = [token for _, token in located[first:index]]
+            if not tokens:
+                continue
+            whole = ""
+            if any(map(_is_tiny, tokens)):
+                before, after = start + match.start() - 1, start + match.end()
+                cut = (before >= 0 and not text[before].isspace()) or (
+                    after < len(text) and not text[after].isspace()
+                )
+                whole = "" if cut else whole_word(match.group())
+            yield tokens, "" if whole in tokens else whole
+
+
+def _tokenize_non_cjk(text: str) -> str:
+    """The keyword tokens of a document without kana or a CJK ideograph (#3307)."""
+    result: list[str] = []
+    for tokens, whole in _non_cjk_words(text):
+        result += tokens
+        if whole:
+            result.append(whole)
+    return " ".join(result)
 
 
 def tokenize_and_reading(text: str) -> tuple[str, str, Any | None]:
@@ -403,8 +501,10 @@ def tokenize_for_search(text: str) -> str:
     "引っ越し", #2986).
 
     For any other text: the tokens the same text has inside Japanese text,
-    lowercased ("Set deploy_target." → "set deploy target", #3307). Nothing
-    splits the result further than at its spaces.
+    lowercased ("Set deploy_target." → "set deploy target", #3307), and each
+    word that was split into single letters or digits once more as a whole
+    ("Use k8s." → "use k 8 s k8s"). Nothing splits the result further than at
+    its spaces.
 
     Args:
         text: Input text to tokenize
@@ -426,14 +526,15 @@ def normalize_term(text: str) -> str:
 
     The lemmas of all of its morphemes, joined without a space: a one-morpheme
     term becomes the token documents and queries carry for it. Non-CJK text
-    gives its keyword tokens, space-separated ("Blu-ray" -> "blu ray", #3307):
-    an expansion to it adds them to the query (``synonyms.expand_query_tokens``).
+    gives its keyword tokens, space-separated ("Blu-ray" -> "blu ray", #3307),
+    without the whole form of a split word ("COVID-19" -> "covid 19"): an
+    expansion to it adds them to the query (``synonyms.expand_query_tokens``).
     On a Sudachi failure the lowercased text.
     """
     if not text:
         return ""
     if not _CJK_PATTERN.search(text):
-        return _tokenize_non_cjk(text)
+        return " ".join(token for tokens, _ in _non_cjk_words(text) for token in tokens)
     try:
         return "".join(_lemma(token) for token in _morphemes(text))
     except Exception as e:
@@ -441,15 +542,25 @@ def normalize_term(text: str) -> str:
         return text.lower()
 
 
-#: The words of a text before #3307: everything between two spaces.
-_SPACED_WORD = re.compile(r"\S+")
-
-
 def _surface_words(query: str, tokens: str, pattern: re.Pattern[str]) -> list[str]:
     """The lowercased words of ``query`` that are not among ``tokens``, each once."""
     held = set(tokens.split())
     words = dict.fromkeys(pattern.findall(query.lower()))
     return [word for word in words if word not in held]
+
+
+def _fragments_left_out(query: str) -> set[str]:
+    """The tokens of a query without kana or kanji that only fragments of split words are.
+
+    Their whole word stands for them. "c" and "2" stay when the query also has
+    them as words of their own ("C C#").
+    """
+    dropped: set[str] = set()
+    held: set[str] = set()
+    for tokens, whole in _non_cjk_words(query):
+        for token in tokens:
+            (dropped if whole and is_noise_fragment(token) else held).add(token)
+    return dropped - held
 
 
 def build_fulltext_query(
@@ -468,8 +579,14 @@ def build_fulltext_query(
     LanceDB FTS path (``db.lance_store``) so both backends tokenize queries
     identically — extracted to keep the two in lockstep.
 
-    #3307: a query without kana or kanji also carries the previous form of its
-    words, the lowercased text split at spaces, where the new tokens lack it.
+    #3307: of a word that is split into single letters or digits, a query
+    without kana or kanji carries the whole word and the fragments that tell
+    something (``oauth2`` -> ``oauth oauth2``, ``v0.210.0`` -> ``210 v0.210.0``,
+    ``C#`` -> ``c#``), not the others: each term matches on its own, and a "2"
+    or a "c" matches text that has nothing to do with the word. A query with
+    kana or kanji keeps all fragments, the only form Japanese documents hold.
+
+    Such a query also carries the previous form of its words, the lowercased text split at spaces, where the new tokens lack it.
     Only the query does, never a document:
 
     - documents indexed before the keyword rebuild, and those of feed-managed
@@ -477,10 +594,10 @@ def build_fulltext_query(
       and still have to match a query for it;
     - the dictionary segments some words by their neighbours: "Inc." alone is
       ``inc`` but "Acme Inc. filed" keeps ``inc.``. The surface form covers
-      those. (A decimal before a final period is cut in a third way, "pi is
-      3.14." -> ``pi is 3 14``, which a query for "3.14" misses.)
+      those.
 
-    They are added after the synonyms. A word the synonym dictionary holds as
+    They are added after the synonyms, which are those of all tokens, the
+    fragments left out included. A word the synonym dictionary holds as
     written ("blu-ray", whose tokens ``blu ray`` are two) is expanded too.
 
     Args:
@@ -505,11 +622,15 @@ def build_fulltext_query(
         combined = f"{combined} {augmented}"
     if contains_cjk(query):
         return expand(combined)
+    left_out: set[str] = set()
+    if any(map(is_noise_fragment, combined.split())):
+        left_out = _fragments_left_out(query)
     from utils.synonyms import get_synonym_dict
 
     synonyms = get_synonym_dict()
     triggers = [w for w in _surface_words(query, combined, _SPACED_WORD) if w in synonyms]
+    left_out.update(triggers)
     expanded = " ".join(
-        token for token in expand(" ".join([combined, *triggers])).split() if token not in triggers
+        token for token in expand(" ".join([combined, *triggers])).split() if token not in left_out
     )
     return " ".join([*expanded.split(), *_surface_words(query, expanded, surface_word)])

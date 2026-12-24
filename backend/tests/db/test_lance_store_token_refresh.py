@@ -10,14 +10,20 @@ extra.
 
 from __future__ import annotations
 
+import re
 from uuid import uuid4
 
 import pytest
 
 pytest.importorskip("lancedb")
 
-from db.lance_store import DEFAULT_COLLECTION, LanceVectorStore  # noqa: E402
-from utils.tokenizer import tokenize_for_search  # noqa: E402
+from db.lance_store import (  # noqa: E402
+    DEFAULT_COLLECTION,
+    LanceVectorStore,
+    _build_search_text,
+    _fts_query,
+)
+from utils.tokenizer import build_fulltext_query, tokenize_for_search  # noqa: E402
 
 WS = "11111111-1111-4111-8111-111111111111"
 CTX = "22222222-2222-4222-8222-222222222222"
@@ -102,9 +108,8 @@ async def test_retrieve_keyword_points_reads_the_lance_store(monkeypatch, tmp_pa
 
 
 async def test_a_query_reaches_identifiers_of_rows_not_rebuilt_yet(tmp_path):
-    """#3307: the store's own tokenizer splits at punctuation, so only a word of
-    letters and digits (k8s) needs its previous form in the query. A whole
-    ``deploy_target`` there would count ``deploy`` and ``target`` twice."""
+    """#3307: the store's own tokenizer splits at punctuation, so a whole
+    ``deploy_target`` in the query would count ``deploy`` and ``target`` twice."""
     store = LanceVectorStore(str(tmp_path / "lance"))
     await store.ensure_collection(4, DEFAULT_COLLECTION)
     ids = {}
@@ -139,3 +144,117 @@ async def test_a_query_reaches_identifiers_of_rows_not_rebuilt_yet(tmp_path):
         assert {str(ids[text, "old"]), str(ids[text, "new"])} <= found.keys(), query
 
     assert await scores("deploy_target") == await scores("deploy target")
+
+
+async def _table(tmp_path, rows: list[tuple[str, str]]) -> tuple[LanceVectorStore, dict[str, str]]:
+    """A store holding ``(text, token field)`` rows, and the text of each row's id."""
+    store = LanceVectorStore(str(tmp_path / "lance"))
+    await store.ensure_collection(4, DEFAULT_COLLECTION)
+    texts = {}
+    for text, tokens in rows:
+        memory_id = uuid4()
+        texts[str(memory_id)] = text
+        await store.add_memory(
+            user_id=USER,
+            memory_id=memory_id,
+            vector=[0.1, 0.2, 0.3, 0.4],
+            payload={"summary": text, "summary_tokens": tokens, "type": "note"},
+            workspace_id=WS,
+            context_id=CTX,
+        )
+    return store, texts
+
+
+MIXED_TEXTS = [
+    "oauth2 login flow",
+    "oauth token refresh",
+    "Top 2 priorities for Q2: 2 hires",
+    "deploy to k8s today",
+    "keep 8 versions in S3",
+    "written in C# and Go",
+    "written in C++",
+    "the C language",
+    "released v0.210.0",
+    "returns 0 on success",
+    "set deploy_target first",
+    "pi is 3.14.",
+    "call AT&T support",
+]
+
+#: Query -> the texts it finds.
+MIXED_HITS = [
+    ("oauth2", {"oauth2 login flow", "oauth token refresh"}),
+    ("k8s", {"deploy to k8s today"}),
+    ("C#", {"written in C# and Go"}),
+    ("C++", {"written in C++"}),
+    ("v0.210.0", {"released v0.210.0"}),
+    ("210", {"released v0.210.0"}),
+    ("deploy_target", {"set deploy_target first", "deploy to k8s today"}),
+    ("target", {"set deploy_target first"}),
+    ("3.14", {"pi is 3.14."}),
+    ("AT&T", {"call AT&T support"}),
+    ("2", {"Top 2 priorities for Q2: 2 hires", "oauth2 login flow"}),
+]
+
+
+async def test_mixed_words_match_whole_in_the_full_text_index(tmp_path):
+    """The index would cut ``c#`` to ``c`` and ``v0.210.0`` to its parts again."""
+    store, texts = await _table(tmp_path, [(t, tokenize_for_search(t)) for t in MIXED_TEXTS])
+    for query, wanted in MIXED_HITS:
+        results = await store.search_fulltext(USER, query, WS, CTX, limit=50)
+        assert {texts[str(r["id"])] for r in results} == wanted, query
+
+
+@pytest.mark.parametrize("touched", [False, True])
+async def test_mixed_words_find_rows_not_rebuilt_yet(tmp_path, touched):
+    """As they were written, and after an update of another payload field (it
+    builds the full-text column again from the old token fields)."""
+    store, texts = await _table(tmp_path, [(t, t.lower()) for t in MIXED_TEXTS])
+    if not touched:
+        for row_id, text in texts.items():
+            store._open(DEFAULT_COLLECTION).update(
+                where=f"id = '{row_id}'", values={"search_text": text.lower()}
+            )
+    for query, text in (
+        ("oauth2", "oauth2 login flow"),
+        ("k8s", "deploy to k8s today"),
+        ("C#", "written in C# and Go"),
+        ("C++", "written in C++"),
+        ("v0.210.0", "released v0.210.0"),
+        ("deploy_target", "set deploy_target first"),
+        ("3.14", "pi is 3.14."),
+        ("2", "Top 2 priorities for Q2: 2 hires"),
+    ):
+        results = await store.search_fulltext(USER, query, WS, CTX, limit=50)
+        assert text in {texts[str(r["id"])] for r in results}, query
+
+
+async def test_japanese_rows_match_before_and_after_a_rewrite(tmp_path):
+    """Rows written before keep the tokens as they are; the query has both forms."""
+    old, new = "旧 k8s 3.14 の設定", "新 k8s 3.14 の設定"
+    store, texts = await _table(tmp_path, [(t, tokenize_for_search(t)) for t in (old, new)])
+    old_id = next(i for i, t in texts.items() if t == old)
+    table = store._open(DEFAULT_COLLECTION)
+    table.update(where=f"id = '{old_id}'", values={"search_text": tokenize_for_search(old)})
+    for query in ("k8s を使う", "3.14 とは", "8"):
+        results = await store.search_fulltext(USER, query, WS, CTX, limit=50)
+        assert {texts[str(r["id"])] for r in results} == {old, new}, query
+
+
+def test_a_whole_word_is_one_index_term_and_counts_its_fragments_once():
+    text = _build_search_text({"content_tokens": tokenize_for_search("released v0.210.0 to k8s")})
+    words = re.findall(r"[^\W_]+", text)
+    assert text.split() == words  # nothing the index would cut further
+    assert (words.count("210"), words.count("v0")) == (1, 0)
+    assert len(words) == len(set(words)) + 1  # 0 twice, as in the text
+    assert all(len(word) <= 40 for word in words)  # the index drops longer ones
+
+
+@pytest.mark.parametrize("query", ["Set deploy_target first", "hello world", "引越しの手続き"])
+def test_a_query_without_such_words_is_the_shared_one(query):
+    assert _fts_query(query) == build_fulltext_query(query, surface_word=re.compile(r"[^\W_]{2,}"))
+
+
+def test_a_query_repeats_no_term():
+    terms = _fts_query("k8s 2 C# c v0.2.1 (k8s)").split()
+    assert len(terms) == len(set(terms))

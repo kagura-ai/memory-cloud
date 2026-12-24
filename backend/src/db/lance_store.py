@@ -17,7 +17,9 @@ Design (mirrors the Qdrant data path so no higher layer changes):
   (lemmas + readings + augmentation + synonym expansion; the previous form of
   a non-Japanese query's words in this store's own units, #3307), so Japanese recall
   behavior matches the Qdrant path without relying on LanceDB's native CJK
-  tokenizer.
+  tokenizer. That tokenizer splits at punctuation, so a token it would cut
+  apart (``c#``, ``v0.210.0``) is indexed and searched as one encoded term
+  (``_index_term``).
 * **Hybrid fusion stays in services/search_service.py.** This store returns
   semantic-only and BM25-only results in the same shape as the Qdrant
   functions; the 60/40 fusion is unchanged at the call layer.
@@ -41,6 +43,7 @@ PREVIEW limitations (documented, not silently dropped):
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import re
 import threading
@@ -63,7 +66,13 @@ from utils.geo_location import (
 from utils.logger import get_logger
 from utils.observed_at import parse_observed_bound
 from utils.resource_field_filter import RESOURCE_FIELDS_FILTER_KEY, extract_resource_scope
-from utils.tokenizer import build_fulltext_query, tokenize_for_search
+from utils.tokenizer import (
+    build_fulltext_query,
+    contains_cjk,
+    is_noise_fragment,
+    tokenize_for_search,
+    whole_word,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import lancedb
@@ -475,11 +484,63 @@ def build_lance_filter(
     return " AND ".join(parts)
 
 
-#: A word as this store's own full-text tokenizer cuts it: at punctuation too.
-#: The previous form of a query's words (#3307) is added in these units, so
-#: ``k8s`` finds the rows that hold it whole, while ``deploy_target`` adds
-#: nothing: whole, it would count ``deploy`` and ``target`` twice.
-_FTS_WORD = re.compile(r"[^\W_]+")
+#: A term as this store's own full-text tokenizer cuts it: at punctuation too.
+_FTS_TERM = re.compile(r"[^\W_]+")
+
+#: The previous form of a query's words (#3307) is added in these units (the
+#: noise ones apart, see ``_fts_query``), so ``k8s`` finds the rows that hold it
+#: whole, while ``deploy_target`` adds nothing: whole, it would count
+#: ``deploy`` and ``target`` twice.
+_FTS_WORD = re.compile(r"(?![0-9]{2}(?![^\W_]))[^\W_]{2,}")
+
+_DIGIT = re.compile(r"[0-9]")
+
+
+def _index_term(token: str) -> str:
+    """``token`` as one term of this store's full-text index (#3307).
+
+    The index would cut ``c#`` and ``c++`` to ``c``, and count the parts of
+    ``v0.210.0`` a second time next to its fragments. A token it would cut at
+    punctuation with a digit or a single letter among the parts (every such
+    whole word, ``3.14``, ``don't``) is therefore indexed as a digest: one term
+    of letters and digits, short enough for the index. So is a token that is a
+    noise fragment itself: a query for ``C#`` can then carry a plain ``c`` for
+    the rows written before (which hold nothing else of it) without matching
+    each row that has a C. The digest is of ``whole_word``, so the ``3.14.`` of
+    a token field written before gives the term of ``3.14``.
+    """
+    parts = _FTS_TERM.findall(token)
+    if len(parts) == 1 and not is_noise_fragment(parts[0]):
+        return token
+    if any((len(part) == 1 and part.isascii()) or _DIGIT.search(part) for part in parts):
+        form = whole_word(token).encode("utf-8", "surrogatepass")
+        return f"kw{hashlib.blake2b(form, digest_size=8).hexdigest()}0"
+    return token
+
+
+def _index_terms(tokens: str) -> str:
+    return " ".join(map(_index_term, tokens.split()))
+
+
+def _fts_query(query: str) -> str:
+    """The shared expanded query (``build_fulltext_query``) in this store's index terms.
+
+    Next to them the plain form of the terms ``_index_term`` changes, for rows
+    written before: every one for a query with kana or kanji (the tokens of
+    such rows did not change, so the keyword rebuild leaves them), else only
+    where a word has no other part to be found by (``C#``, ``3.14``, ``2``).
+    Rows written since do not hold the plain form.
+    """
+    tokens = build_fulltext_query(query, surface_word=_FTS_WORD).split()
+    terms = dict.fromkeys(map(_index_term, tokens))
+    if contains_cjk(query):
+        terms |= dict.fromkeys(tokens)
+    else:
+        for word in query.lower().split():
+            parts = _FTS_TERM.findall(word)
+            if all(map(is_noise_fragment, parts)):
+                terms |= dict.fromkeys(parts)
+    return " ".join(terms)
 
 
 def _build_search_text(payload: dict[str, Any]) -> str:
@@ -493,10 +554,10 @@ def _build_search_text(payload: dict[str, Any]) -> str:
         # a list-valued field can never raise TypeError in the join below.
         if not isinstance(tokens, str):
             tokens = " ".join(map(str, tokens)) if isinstance(tokens, list | tuple) else str(tokens)
-        chunks.extend([tokens] * repeat)
+        chunks.extend([_index_terms(tokens)] * repeat)
     reading = payload.get("summary_reading") or ""
     if reading:
-        chunks.append(str(reading))
+        chunks.append(_index_terms(str(reading)))
     return " ".join(chunks)
 
 
@@ -821,7 +882,7 @@ class LanceVectorStore:
 
         # Shared expanded-query pipeline (the one db.qdrant.search_memories_fulltext
         # uses) so both backends tokenize the same.
-        expanded = build_fulltext_query(query, surface_word=_FTS_WORD).strip()
+        expanded = _fts_query(query)
         if not expanded:
             logger.debug("lance_bm25_query_empty_after_tokenization", query=query[:50])
             return []
