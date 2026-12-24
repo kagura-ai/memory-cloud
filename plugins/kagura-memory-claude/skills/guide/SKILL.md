@@ -106,7 +106,7 @@ The tool descriptions your client lists are deliberately short. This is the dept
 - Write with `tags_normalize=true`: the server stores each tag under the context's established spelling and reports the mapping in `lint` as `tag_normalized`, so no `list_tags` call before a write. Add category tags (`category:auth`) and, for Japanese, the kanji form plus one kana form (`["鯖", "サバ"]`) — hiragana and katakana fold together, so a filter in the other script needs `tags_normalize: true`.
 - Importance: critical 0.9-1.0, useful 0.6-0.8, reference 0.3-0.5.
 - Replacing a fact: `remember(..., supersedes=<old_memory_id>)` instead of a near-duplicate. If a later `recall` / `reference` shows a `supersede_candidate`, accept it with `update_memory(memory_id=<result>, accept_supersede_candidate=true, context_id=...)` or reject it with `update_memory(memory_id=<result>, dismiss_supersede_candidate=true, context_id=...)`.
-- A `lint` key in the response means the write will recall badly (short / long / narrative summary, no tags, near-duplicate tag) — fix it with `update_memory`. The memory is already saved either way: `scope="working"` describes the consolidation lifecycle, not whether the write landed.
+- A `lint` key in the response means the write will recall badly (short / long / narrative summary, content past the length keyword search indexes, no tags, near-duplicate tag) — fix it with `update_memory`. The memory is already saved either way: `scope="working"` describes the consolidation lifecycle, not whether the write landed.
 - Never store secrets, credentials or PII. Coordinates go in `details.location` only.
 
 ### 5. Tool guardrails (plugin hooks)

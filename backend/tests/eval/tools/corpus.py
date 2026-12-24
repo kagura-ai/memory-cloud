@@ -164,7 +164,9 @@ def _dictionary_form_tokens(text: str) -> str:
     hiragana spelling to the kanji one (そろえる -> 揃える): a query written in
     hiragana on purpose would read as reusing its document's words. So the
     gate keeps the dictionary form (the lemma before #2986): same stop
-    parts of speech, non-CJK text lowercased, lowercase text on a Sudachi error.
+    parts of speech, non-CJK text lowercased (also since #3307, which splits it
+    in the keyword leg: the frozen strata were computed without that),
+    lowercase text on a Sudachi error.
     """
     from utils.tokenizer import _CJK_PATTERN, _STOP_POS, _get_sudachi
 

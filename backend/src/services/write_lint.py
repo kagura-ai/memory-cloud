@@ -34,6 +34,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config.constants import CONTENT_KEYWORD_INDEX_CHARS
 from models.schemas import WriteLintHint
 from utils.event_dates import event_dates_from_details
 from utils.logger import get_logger
@@ -439,6 +440,27 @@ def _summary_hints(summary: str) -> list[WriteLintHint]:
     return hints
 
 
+def _content_hints(content: str | None) -> list[WriteLintHint]:
+    """``content_long`` (#3306): content past what keyword search indexes.
+
+    Compared with the indexer's own cutoff, in characters as it cuts (each CJK
+    character is one here, unlike the summary thresholds). True with content
+    chunks on as well: they add meaning search over the rest, not keywords.
+    """
+    if not isinstance(content, str) or len(content) <= CONTENT_KEYWORD_INDEX_CHARS:
+        return []
+    return [
+        WriteLintHint(
+            code="content_long",
+            hint=(
+                f"content is {len(content)} chars; keyword search indexes only the first "
+                f"{CONTENT_KEYWORD_INDEX_CHARS}. Split it into several memories by topic, or "
+                "put the key terms of the rest in the summary."
+            ),
+        )
+    ]
+
+
 def _tag_hints(
     tags: list[str], vocabulary: dict[str, int], checked: list[str] | None = None
 ) -> list[WriteLintHint]:
@@ -511,6 +533,7 @@ async def lint_write(
     details: Any = None,
     memory_type: str | None = None,
     turn_kind: str = "ordinary",
+    check_content_length: bool = True,
 ) -> list[WriteLintHint]:
     """Advisory recall-ability hints for a just-written memory.
 
@@ -527,7 +550,8 @@ async def lint_write(
             ``tags`` (#2585: the ones an ``add_tags`` call added; the stored
             ones were judged when they were written). ``tags`` still decides
             ``no_tags``.
-        content: The content as stored, for ``event_date_mismatch`` (#2752).
+        content: The content as stored, for ``event_date_mismatch`` (#2752) and
+            ``content_long`` (#3306).
         details: The details as stored (``event_phrase``, ``observed_at``,
             ``event_direction``), for ``event_date_mismatch`` and
             ``event_unresolved`` (#3229); and
@@ -539,6 +563,9 @@ async def lint_write(
             ``services.turn_store.item_turn_kind``): ``turn`` gets no hints.
             A ``conversation`` write to a context that does not store turns
             is refused, not linted (#3104).
+        check_content_length: ``False`` = no ``content_long`` (#3306): the call
+            did not write the content, or the row owns a resource point, whose
+            keyword tokens come from the whole content.
 
     Returns:
         Up to ``MAX_HINTS`` hints, or an empty list when the write looks fine —
@@ -550,7 +577,9 @@ async def lint_write(
         return []
     try:
         hints = _summary_hints(summary)
-        # Ahead of the tag hints, so MAX_HINTS cannot cut it.
+        # Ahead of the tag hints, so MAX_HINTS cannot cut them.
+        if check_content_length:
+            hints.extend(_content_hints(content))
         hints.extend(_user_fact_type_hints(summary, memory_type, details))
         hints.extend(_event_date_hints(summary, content, details))
         hints.extend(_event_unresolved_hints(details))  # #3229

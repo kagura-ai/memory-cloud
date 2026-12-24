@@ -14,7 +14,8 @@ Design (mirrors the Qdrant data path so no higher layer changes):
   ``content_tokens`` ×1, plus ``summary_reading`` for the hiragana fallback).
   Field weighting is expressed as token repetition (higher TF). Queries are
   tokenized through the exact same pipeline as ``search_memories_fulltext``
-  (lemmas + readings + augmentation + synonym expansion), so Japanese recall
+  (lemmas + readings + augmentation + synonym expansion; the previous form of
+  a non-Japanese query's words in this store's own units, #3307), so Japanese recall
   behavior matches the Qdrant path without relying on LanceDB's native CJK
   tokenizer.
 * **Hybrid fusion stays in services/search_service.py.** This store returns
@@ -41,6 +42,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import threading
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -473,6 +475,13 @@ def build_lance_filter(
     return " AND ".join(parts)
 
 
+#: A word as this store's own full-text tokenizer cuts it: at punctuation too.
+#: The previous form of a query's words (#3307) is added in these units, so
+#: ``deploy_target`` adds nothing: whole, it would count ``deploy`` and
+#: ``target`` twice.
+_FTS_WORD = re.compile(r"[^\W_]+")
+
+
 def _build_search_text(payload: dict[str, Any]) -> str:
     """Build the weighted, Sudachi-tokenized FTS text for a document."""
     chunks: list[str] = []
@@ -810,9 +819,9 @@ class LanceVectorStore:
             near or within or observed or event or _scope_needs_overfetch(resource_scope)
         )
 
-        # Shared expanded-query pipeline (identical to
-        # db.qdrant.search_memories_fulltext) so both backends tokenize the same.
-        expanded = build_fulltext_query(query).strip()
+        # Shared expanded-query pipeline (the one db.qdrant.search_memories_fulltext
+        # uses) so both backends tokenize the same.
+        expanded = build_fulltext_query(query, surface_word=_FTS_WORD).strip()
         if not expanded:
             logger.debug("lance_bm25_query_empty_after_tokenization", query=query[:50])
             return []

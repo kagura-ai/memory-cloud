@@ -70,3 +70,13 @@ def test_the_guide_says_an_already_current_memory_ignores_its_suggestion():
         "it is the current version, so ignore the suggestion or dismiss it"
         in (GUIDE_TOPICS["recall.reading-results"])
     )
+
+
+def test_remember_guide_names_the_content_long_lint_and_the_indexed_length():
+    """#3306: the number in the guide is the indexer's own."""
+    from config.constants import CONTENT_KEYWORD_INDEX_CHARS
+
+    assert "content_long" in GUIDE_TOPICS["remember.returns"]
+    layers = GUIDE_TOPICS["remember.layers"]
+    assert f"first {CONTENT_KEYWORD_INDEX_CHARS:,} characters of content" in layers
+    assert "content_long" in layers

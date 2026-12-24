@@ -486,6 +486,31 @@ def owns_resource_point(memory: Memory) -> bool:
     )
 
 
+def owns_resource_point_by_details(memory: Any) -> bool:
+    """``owns_resource_point`` read from ``details`` instead of the generated columns.
+
+    For code that runs after an UPDATE in the same session: the generated
+    columns (``resource_id``, ``resource_doc_id``, ``resource_version``) are
+    expired by it, and reading one there would start a lazy load. Mirrors
+    their SQL: the strings as stored, the version only when it is all digits.
+    """
+    details = memory.details if isinstance(memory.details, dict) else {}
+    resource_id = details.get("resource_id")
+    doc_id = details.get("doc_id")
+    raw_version = details.get("version")
+    version: int | None = None
+    if isinstance(raw_version, (int, str)) and not isinstance(raw_version, bool):
+        text = str(raw_version)
+        if text.isascii() and text.isdigit():
+            version = int(text)
+    return names_own_resource_point(
+        memory.summary_embedding_id,
+        resource_id if isinstance(resource_id, str) else None,
+        doc_id if isinstance(doc_id, str) else None,
+        version,
+    )
+
+
 def names_own_resource_point(
     point_id: UUID | None,
     resource_id: str | None,
@@ -1941,8 +1966,9 @@ class ResourceIndexer:
         }
 
         # #2984: the fulltext is tokenized once, for the point's BM25 vector
-        # and for the length the row keeps (the context's average).
-        fulltext_tokens = tokenize_for_search(content)
+        # and for the length the row keeps (the context's average). In a thread:
+        # a document is not cut, and a long one takes seconds (#3307).
+        fulltext_tokens = await asyncio.to_thread(tokenize_for_search, content)
         keyword_lengths = resource_keyword_lengths(fulltext_tokens)
         point = build_resource_point(
             context=context,
@@ -2531,7 +2557,7 @@ class ResourceIndexer:
             )
         ).scalar_one_or_none()
 
-        fulltext_tokens = tokenize_for_search(content)
+        fulltext_tokens = await asyncio.to_thread(tokenize_for_search, content)
         point = build_resource_point(
             context=context,
             resource_id=resource_id,

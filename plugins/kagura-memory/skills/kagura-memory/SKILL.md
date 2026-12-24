@@ -198,7 +198,7 @@ When the user asks to save new knowledge, decisions, bug fixes, troubleshooting 
 
 Use `remember(context_id=..., summary=..., content=..., type=..., importance=..., tags=..., tags_normalize=true, context_summary=..., source_uri=..., source_type=..., linked_source_uris=..., delivery_mode=...)`.
 
-When a memory replaces an earlier one, pass `supersedes=<old_memory_id>` instead of storing a near-duplicate. A `lint` key in the response means the write will recall badly (short / long / narrative summary, no tags, near-duplicate tag) — fix it with `update_memory`; the memory is already saved either way (`scope="working"` is a consolidation lifecycle, not "not saved yet").
+When a memory replaces an earlier one, pass `supersedes=<old_memory_id>` instead of storing a near-duplicate. A `lint` key in the response means the write will recall badly (short / long / narrative summary, content past the length keyword search indexes, no tags, near-duplicate tag) — fix it with `update_memory`; the memory is already saved either way (`scope="working"` is a consolidation lifecycle, not "not saved yet").
 
 Never store passwords, API keys, bearer tokens, private customer data, or unnecessary PII. Coordinates belong in `details.location` only.
 

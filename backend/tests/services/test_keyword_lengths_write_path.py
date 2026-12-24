@@ -12,6 +12,7 @@ and stores the lengths it indexed on the row.
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -353,6 +354,21 @@ class TestResourceIndexerRow:
         assert existing.keyword_fulltext_len == len(tokenize_for_search(content).split())
         assert existing.keyword_summary_len is None
         assert existing.keyword_content_len is None
+
+    @pytest.mark.asyncio
+    async def test_the_document_is_tokenized_off_the_event_loop(self, monkeypatch):
+        """#3307: it is not cut, and a long one would hold up everything else."""
+        threads: list[int] = []
+
+        def recording(text: str) -> str:
+            threads.append(threading.get_ident())
+            return tokenize_for_search(text)
+
+        monkeypatch.setattr("services.resource_indexer.tokenize_for_search", recording)
+        await self._upsert(self._indexer(None), 40.0)
+
+        assert len(threads) == 1
+        assert threading.get_ident() not in threads
 
 
 def test_no_metadata_only_path_changes_a_context_summary():
