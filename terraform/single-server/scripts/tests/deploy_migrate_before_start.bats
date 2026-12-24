@@ -57,7 +57,7 @@ setup() {
     # its dependencies' (as real compose does for a service with depends_on).
     RESOLVED_IMAGES="redis:7-alpine
 single-server-api-green
-qdrant/qdrant:v1.19.1"
+qdrant/qdrant:v1.19.2"
 
     # Record every compose call; the migration exits with $MIGRATE_RC, or, when
     # $MIGRATE_SEQ lists outcomes (lock | fail | ok, one per line), with the

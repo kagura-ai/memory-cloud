@@ -38,7 +38,7 @@ dependencies = [
     "alembic>=1.13.0",
 
     # Vector Database (Qdrant)
-    # Both bounds track the pinned server image (qdrant/qdrant:v1.19.1 in
+    # Both bounds track the pinned server image (qdrant/qdrant:v1.19.2 in
     # docker-compose.yml, .github/workflows/ci.yml and eval-nightly.yml, and
     # terraform/single-server/docker-compose.*.yml): the client warns unless
     # major matches and minor differs by <= 1. A 1.18 client is inside the
