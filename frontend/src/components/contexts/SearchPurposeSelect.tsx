@@ -1,8 +1,8 @@
 "use client";
 
 /**
- * SearchPurposeSelect (#2983) — the Purpose select of a context's search
- * settings and of the advanced create dialog, with a line per purpose on
+ * SearchPurposeSelect (#2983) — the "Content to store" select of a context's
+ * search settings and of the advanced create dialog, with a line per purpose on
  * which content it suits. The caller owns the value and what a choice does.
  *
  * Only the purposes that carry values can be chosen. Custom is a state, not

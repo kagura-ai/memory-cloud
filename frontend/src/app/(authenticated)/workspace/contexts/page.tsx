@@ -24,9 +24,18 @@ import { SearchPurposeSelect } from "@/components/contexts/SearchPurposeSelect";
 import {
   DEFAULT_SEARCH_PURPOSE,
   PRESET_SEARCH_PURPOSES,
-  searchPurposeUpdate,
   type PresetSearchPurpose,
 } from "@/lib/searchPurposes";
+import {
+  ContextUseChoice,
+  useContextUseText,
+} from "@/components/contexts/ContextUseChoice";
+import {
+  applyContextSetup,
+  CONTEXT_USE_PRESETS,
+  CONTEXT_USES,
+  type ContextUse,
+} from "@/lib/contextUses";
 import {
   MemoryHealthReport,
   MemoryHealthStatusBadge,
@@ -93,8 +102,6 @@ import {
   getContexts,
   createContext,
   getContextStats,
-  getContextSearchConfig,
-  updateContextSearchConfig,
   getEmbeddingModels,
   type EmbeddingModel,
 } from "@/lib/api/contexts";
@@ -234,6 +241,40 @@ export default function ContextsPage() {
   const [newSearchPurpose, setNewSearchPurpose] = useState<PresetSearchPurpose>(
     DEFAULT_SEARCH_PURPOSE,
   );
+  // #3326: what the context is for; fills in values, stored nowhere.
+  const contextUseText = useContextUseText();
+  const [contextUse, setContextUse] = useState<ContextUse | null>(null);
+  const [newAboutYou, setNewAboutYou] = useState(true);
+  const isPresetGuide = (guide: string) =>
+    CONTEXT_USES.some((preset) => contextUseText.guide(preset) === guide);
+  const guideNote =
+    !contextUse || !newContextUsageGuide.trim()
+      ? ""
+      : isPresetGuide(newContextUsageGuide)
+        ? t("use.guideFilled")
+        : t("use.guideKept");
+  const chooseContextUse = (use: ContextUse | null) => {
+    setContextUse(use);
+    setNewAboutYou(true);
+    if (use) setIsPrivate(CONTEXT_USE_PRESETS[use].is_private);
+    // Only an empty field or an unedited preset text is replaced.
+    setNewContextUsageGuide((guide) =>
+      !guide.trim() || isPresetGuide(guide)
+        ? use
+          ? contextUseText.guide(use)
+          : ""
+        : guide,
+    );
+  };
+  // Left without creating: both create dialogs share `isPrivate`, so a use
+  // must not stay behind with the visibility and the guide it set.
+  const handleCreateDialogOpenChange = (open: boolean) => {
+    setCreateDialogOpen(open);
+    if (!open && contextUse) {
+      chooseContextUse(null);
+      setIsPrivate(true);
+    }
+  };
   const [createError, setCreateError] = useState<string | null>(null);
   // #1646 (Q2): the refusal behind `createError`, so a quota refusal renders
   // as the gate notice (CreateErrorNotice). Cleared with every new attempt.
@@ -516,7 +557,14 @@ export default function ContextsPage() {
         embedding_model: newEmbeddingModel || undefined,
         is_private: isPrivate, // Issue #165
       });
-      const purpose = newSearchPurpose;
+      const purpose =
+        newSearchPurpose === DEFAULT_SEARCH_PURPOSE
+          ? undefined
+          : newSearchPurpose;
+      const aboutYou =
+        contextUse && CONTEXT_USE_PRESETS[contextUse].offers_about_you
+          ? newAboutYou
+          : undefined;
       setCreateDialogOpen(false);
       setNewContextName("");
       setNewContextDisplayName("");
@@ -526,28 +574,40 @@ export default function ContextsPage() {
       setIsPrivate(true);
       setNewEmbeddingModel("");
       setNewSearchPurpose(DEFAULT_SEARCH_PURPOSE);
+      setContextUse(null);
+      setNewAboutYou(true);
       // The create is done: the follow-up below does not hold the dialog's
       // busy state.
       setCreating(false);
       fetchContexts();
       // #2983: the default purpose is the create's own defaults, so only
-      // another purpose needs the search-config update. The context exists
+      // another purpose needs the search-config update, and #3326 the
+      // personal use, in the same request. The context exists
       // either way: a failed update is reported, not rolled back.
-      if (purpose !== DEFAULT_SEARCH_PURPOSE) {
+      if (purpose !== undefined || aboutYou !== undefined) {
         try {
-          const stored = await getContextSearchConfig(created.id);
-          await updateContextSearchConfig(
-            created.id,
-            searchPurposeUpdate(purpose, stored),
-          );
+          await applyContextSetup(created.id, { purpose, aboutYou });
         } catch (err: unknown) {
           const reason = err instanceof Error ? err.message : "";
+          const purposeText = reason
+            ? t("searchPurposeNotAppliedReason", { reason })
+            : t("searchPurposeNotApplied");
           toast({
             title: tCommon("error"),
-            description: reason
-              ? t("searchPurposeNotAppliedReason", { reason })
-              : t("searchPurposeNotApplied"),
+            description:
+              aboutYou === undefined
+                ? purposeText
+                : [
+                    purpose === undefined ? t("use.created") : purposeText,
+                    t("use.aboutYouNotApplied"),
+                    ...(purpose === undefined && reason
+                      ? [t("use.reason", { reason })]
+                      : []),
+                  ].join(" "),
             variant: "destructive",
+            // Too much to read in the default five seconds: it stays until
+            // it is closed.
+            ...(aboutYou === undefined ? {} : { duration: Infinity }),
           });
         }
       }
@@ -831,7 +891,10 @@ export default function ContextsPage() {
       </Dialog>
 
       {/* Advanced Create Dialog */}
-      <Dialog open={createDialogOpen} onOpenChange={setCreateDialogOpen}>
+      <Dialog
+        open={createDialogOpen}
+        onOpenChange={handleCreateDialogOpenChange}
+      >
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>{t("createDialogTitle")}</DialogTitle>
@@ -1000,6 +1063,22 @@ export default function ContextsPage() {
               </div>
             )}
 
+            {/* What the context is for - #3326 */}
+            <ContextUseChoice
+              question={t("use.question")}
+              value={contextUse}
+              onChange={chooseContextUse}
+              aboutYou={newAboutYou}
+              onAboutYouChange={setNewAboutYou}
+              mayCreatePrivate={
+                currentWorkspace?.current_user_role === WorkspaceRole.Owner
+              }
+              shared={shared}
+              withNone
+              guideNote={guideNote}
+              disabled={creating}
+            />
+
             {/* Search purpose - #2983 */}
             <SearchPurposeSelect
               id="new_context_search_purpose"
@@ -1017,7 +1096,16 @@ export default function ContextsPage() {
               </label>
               <ContextPrivacyChoice
                 isPrivate={isPrivate}
-                onChange={setIsPrivate}
+                onChange={(next) => {
+                  // Another visibility than the use sets: no longer that use.
+                  if (
+                    contextUse &&
+                    CONTEXT_USE_PRESETS[contextUse].is_private !== next
+                  ) {
+                    chooseContextUse(null);
+                  }
+                  setIsPrivate(next);
+                }}
                 isAdmin={currentWorkspace?.current_user_role === "admin"}
                 shared={shared}
                 dialog="advanced"
@@ -1029,7 +1117,7 @@ export default function ContextsPage() {
           <DialogFooter>
             <Button
               variant="outline"
-              onClick={() => setCreateDialogOpen(false)}
+              onClick={() => handleCreateDialogOpenChange(false)}
             >
               {tCommon("cancel")}
             </Button>
