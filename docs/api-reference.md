@@ -2738,7 +2738,7 @@ Session cookie only.
   "answered": false,
   "source": null,
   "recorded_at": null,
-  "wording_version": "2026-11"
+  "wording_version": "2026-12""
 }
 ```
 

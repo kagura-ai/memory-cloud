@@ -1323,7 +1323,11 @@ still goes by email as a service notice.
   only for the wording it was given to: after an upgrade that changes the
   version, a person who had turned notices on gets none and sees the toggle
   off until they turn it on again (Issue #3322). The text names maintenance
-  windows and new features; keep what you send within that.
+  windows and new features; keep to short notices of that kind. A release
+  before v0.219.0 counts a "yes" to any wording: write a notice about a new
+  feature only once every API process runs v0.219.0, and before an application
+  rollback withdraw it or set `MCP_NOTICES_ENABLED=false` on the colour that
+  comes back.
 - **What is stored.** `mcp_notices` holds each notice's text, window and
   target plans (no author column; the author is in `audit_logs`). `mcp_notice_deliveries` holds
   one row per person and notice, `mcp_notice_consents` every answer (value,

@@ -47,7 +47,7 @@ const OFF = {
   answered: false,
   source: null,
   recorded_at: null,
-  wording_version: "2026-11",
+  wording_version: "2026-12",
 };
 
 beforeEach(() => {
@@ -99,7 +99,7 @@ describe("McpNoticeSettings", () => {
     render(<McpNoticeSettings />);
     fireEvent.click(await screen.findByRole("switch", { name: "toggle" }));
 
-    await waitFor(() => expect(mockSet).toHaveBeenCalledWith(true, "2026-11"));
+    await waitFor(() => expect(mockSet).toHaveBeenCalledWith(true));
     await waitFor(() =>
       expect(screen.getByRole("switch")).toHaveAttribute(
         "aria-checked",
@@ -135,7 +135,7 @@ describe("McpNoticeSettings", () => {
     render(<McpNoticeSettings />);
     fireEvent.click(await screen.findByRole("switch", { name: "toggle" }));
 
-    await waitFor(() => expect(mockSet).toHaveBeenCalledWith(false, "2026-11"));
+    await waitFor(() => expect(mockSet).toHaveBeenCalledWith(false));
     expect(mockToast).toHaveBeenCalledWith({ title: "savedOff" });
   });
 
@@ -228,6 +228,6 @@ describe("McpNoticeSettings", () => {
     expect(toggle).not.toBeDisabled();
     expect(screen.getByText("notOffered")).toBeInTheDocument();
     fireEvent.click(toggle);
-    await waitFor(() => expect(mockSet).toHaveBeenCalledWith(false, null));
+    await waitFor(() => expect(mockSet).toHaveBeenCalledWith(false));
   });
 });

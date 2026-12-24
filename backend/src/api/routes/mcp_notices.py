@@ -8,7 +8,7 @@ cookie is ``SameSite=Lax``.
 - ``GET`` — the current answer and whether the deployment offers notices.
 - ``PUT`` — record a new answer (source ``settings``). Turning it ON needs
   ``MCP_NOTICES_ENABLED`` (409 ``MCPNOTICE-005``) and the current wording
-  version (409 ``MCPNOTICE-006``; the page reloads); turning it OFF always
+  version (409 ``MCPNOTICE-006``; the page asks for a reload); turning it OFF always
   works. An unchanged answer writes nothing. Requests that turn it ON are
   limited per user (429); a request that turns it OFF is neither counted nor
   ever refused, so withdrawing consent cannot be blocked by the limit.

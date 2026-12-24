@@ -96,7 +96,8 @@ __all__ = [
 ]
 
 # The version of the consent copy (``profile.mcpNotices.*`` in the message
-# catalogs). Bump it in the same change as the copy; a "yes" records the
+# catalogs). Bump it in the same change as the copy and the constant of the
+# same name in frontend/src/lib/api/mcpNotices.ts; a "yes" records the
 # version the person saw. After a bump an earlier "yes" no longer counts, so
 # bump it for a change of what the notices are for, not for a typo.
 MCP_NOTICES_WORDING_VERSION: Final = "2026-12"

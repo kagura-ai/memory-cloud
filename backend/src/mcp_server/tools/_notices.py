@@ -12,7 +12,8 @@
    a connector key, and the user id is not an ``operator:`` / ``public:``
    principal. False: no notice query runs and the reply is unchanged.
 2. :func:`read_notice_items` — the candidates (live, never delivered to this
-   person, whose newest answer is "yes", no erasure under way, and either
+   person, whose newest answer is "yes" to the current wording, no erasure under
+   way, and either
    without plans or for the plan of the workspace of the context the call
    opens, #2800), each passed through the notice sanitiser again; a row it
    refuses is skipped and logged without its text. Advisory: a failure or a

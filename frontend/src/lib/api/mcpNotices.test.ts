@@ -6,6 +6,9 @@
  * stale version on an off request must never be able to make "turn off" fail).
  */
 
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
 const mockGet = vi.fn();
@@ -18,7 +21,11 @@ vi.mock("./base", () => ({
   },
 }));
 
-import { getMcpNotices, setMcpNotices } from "./mcpNotices";
+import {
+  getMcpNotices,
+  MCP_NOTICES_WORDING_VERSION,
+  setMcpNotices,
+} from "./mcpNotices";
 
 const PATH = "/api/v1/me/mcp-notices";
 
@@ -35,7 +42,7 @@ describe("getMcpNotices", () => {
       answered: false,
       source: null,
       recorded_at: null,
-      wording_version: "2026-11",
+      wording_version: MCP_NOTICES_WORDING_VERSION,
     };
     mockGet.mockResolvedValue(body);
 
@@ -47,10 +54,10 @@ describe("getMcpNotices", () => {
 });
 
 describe("setMcpNotices", () => {
-  it("turning it off PUTs wording_version null even when a version is known", async () => {
+  it("turning it off PUTs wording_version null", async () => {
     mockPut.mockResolvedValue({ recorded: true });
 
-    await setMcpNotices(false, "2026-11");
+    await setMcpNotices(false);
 
     expect(mockPut).toHaveBeenCalledTimes(1);
     expect(mockPut).toHaveBeenCalledWith(PATH, {
@@ -60,34 +67,23 @@ describe("setMcpNotices", () => {
     expect(mockGet).not.toHaveBeenCalled();
   });
 
-  it("turning it off with no known version still PUTs wording_version null", async () => {
-    mockPut.mockResolvedValue({ recorded: true });
-
-    await setMcpNotices(false, null);
-
-    expect(mockPut).toHaveBeenCalledWith(PATH, {
-      mcp_notices: false,
-      wording_version: null,
-    });
-  });
-
-  it("turning it on PUTs the current wording version", async () => {
+  it("turning it on PUTs the version of the copy in this bundle", async () => {
     const reply = {
       offered: true,
       mcp_notices: true,
       answered: true,
       source: "settings",
       recorded_at: "2026-11-13T00:00:00Z",
-      wording_version: "2026-11",
+      wording_version: MCP_NOTICES_WORDING_VERSION,
       recorded: true,
     };
     mockPut.mockResolvedValue(reply);
 
-    await expect(setMcpNotices(true, "2026-11")).resolves.toEqual(reply);
+    await expect(setMcpNotices(true)).resolves.toEqual(reply);
     expect(mockPut).toHaveBeenCalledTimes(1);
     expect(mockPut).toHaveBeenCalledWith(PATH, {
       mcp_notices: true,
-      wording_version: "2026-11",
+      wording_version: MCP_NOTICES_WORDING_VERSION,
     });
   });
 
@@ -95,6 +91,20 @@ describe("setMcpNotices", () => {
     const err = Object.assign(new Error("stale"), { status: 409 });
     mockPut.mockRejectedValue(err);
 
-    await expect(setMcpNotices(true, "2026-10")).rejects.toBe(err);
+    await expect(setMcpNotices(true)).rejects.toBe(err);
+  });
+});
+
+describe("MCP_NOTICES_WORDING_VERSION", () => {
+  it("is the version the backend records (#3322)", () => {
+    const service = readFileSync(
+      resolve(process.cwd(), "../backend/src/services/mcp_notice_service.py"),
+      "utf-8",
+    );
+    const version = /^MCP_NOTICES_WORDING_VERSION: Final = "([^"]+)"$/m.exec(
+      service,
+    )?.[1];
+
+    expect(version).toBe(MCP_NOTICES_WORDING_VERSION);
   });
 });

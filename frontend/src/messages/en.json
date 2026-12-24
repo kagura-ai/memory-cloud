@@ -1318,7 +1318,7 @@
       "saved": "Operator notices will be shown in your AI tools.",
       "savedOff": "Operator notices will no longer be shown in your AI tools.",
       "failed": "The setting could not be saved. Please try again.",
-      "stale": "This setting has changed since the page was loaded. Review it and try again.",
+      "stale": "The wording of this setting has changed. Reload the page to see the current wording.",
       "loadFailed": "Could not load your notice settings."
     },
     "passwordSecurity": "Password & Security",
