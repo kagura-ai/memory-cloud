@@ -99,6 +99,31 @@ def test_the_lancedb_store_holds_no_resource_points():
     assert _verdict(_row(), {}, lance=True) == "missing"
 
 
+def _plan(**values: Any) -> task.MissingPoints:
+    return task.MissingPoints(dry_run=True, **values)
+
+
+def test_a_run_that_found_no_point_at_all_is_refused_above_the_threshold():
+    most = task.MAX_MISSING_WITHOUT_ANY_POINT
+    assert most == 20
+    assert task.store_refusal(_plan(rows=most, missing=most)) is None
+    refusal = task.store_refusal(_plan(rows=most + 1, missing=most + 1))
+    assert refusal is not None and "QDRANT_URL" in refusal and "--store-was-lost" in refusal
+    # Rows that are not compared (resource rows left) do not hide an empty store.
+    assert task.store_refusal(_plan(rows=30, missing=21, resource_rows_left=9))
+
+
+def test_a_store_that_holds_some_point_is_not_refused():
+    assert task.store_refusal(_plan(rows=500, missing=499, points_found=1)) is None
+
+
+def test_one_absent_collection_is_refused_whatever_the_counts():
+    report = task.ContextReport(CONTEXT, rows=1, missing=1, absent_collection="kagura_memories_x")
+    refusal = task.store_refusal(_plan(rows=90, missing=1, points_found=89, reports=[report]))
+    assert refusal is not None
+    assert "kagura_memories_x" in refusal and "KAGURA_LANCE_DB_PATH" in refusal
+
+
 def _db() -> MagicMock:
     db = MagicMock()
     db.rollback = AsyncMock()

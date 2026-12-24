@@ -7,8 +7,12 @@ passes it over. This command compares the embedded rows of one context or of
 every context with the points that exist, and with ``--apply`` puts the rows
 without one back in the embedding queue. The API's embedding sweep then writes
 the whole point again (dense and keyword vector) and the content chunks: one
-embedding call per memory, plus its chunks. Runs where the API runs (same env),
-e.g. inside the API container, from ``backend/``::
+embedding call per memory, plus its chunks, on the workspace's embedding spend
+cap. Where the user-fact mark or the supersede judge is on, a memory never
+judged for its current text can also cost judge calls on the daily live caps;
+take a large re-queue context by context (``--limit`` counts contexts, not
+rows). Runs where the API runs (same env), e.g. inside the API container, from
+``backend/``::
 
     python -m src.cli.requeue_missing_points --all                  # plan
     python -m src.cli.requeue_missing_points --all --show-ids
@@ -34,9 +38,11 @@ The plan writes nothing. The report has a line per context with missing rows
                           takes them too, for a switch that is done and whose
                           source is kept on purpose
 
-"The collection does not exist" on a context's line means that none of its
-points can be there: check the vector store settings before ``--apply``, which
-creates the collection.
+``--apply`` refuses (exit 1, nothing written or created) when the store does not
+look like the deployment's own: a collection (LanceDB: table) that does not
+exist, or no point of any row in the whole run and more than 20 rows missing.
+Check the vector store settings. If the store really was lost, pass
+``--store-was-lost``; with Qdrant the command then creates the collection.
 
 Contexts are taken by id. ``--limit N`` stops after N contexts and the report
 ends with a ``resume`` line (``--after <context id>``). A run can be stopped
@@ -44,7 +50,7 @@ and started again: a re-queued row is ``pending``, no longer counted here. A
 row whose embedding then fails becomes ``failed`` with the reason (a resource
 document that can no longer be rebuilt, for instance).
 
-Exit codes: 0 ok · 1 error · 2 usage.
+Exit codes: 0 ok · 1 error or refused · 2 usage.
 """
 
 from __future__ import annotations
@@ -66,7 +72,7 @@ from cli._oneshot import (  # noqa: E402
     print_progress,
     run_plan_apply,
 )
-from tasks.missing_points import MissingPoints, run_missing_points  # noqa: E402
+from tasks.missing_points import MissingPoints, run_missing_points, store_refusal  # noqa: E402
 
 _LEFT = {
     "managed": "left: feed-managed",
@@ -124,6 +130,7 @@ async def _main(args: argparse.Namespace) -> int:
             limit=args.limit,
             dry_run=dry_run,
             include_migrating=args.include_migrating,
+            store_was_lost=args.store_was_lost,
             with_ids=args.show_ids,
             progress=None if dry_run else print_progress,
         )
@@ -136,6 +143,7 @@ async def _main(args: argparse.Namespace) -> int:
         verb="re-queue",
         past_tense="re-queued",
         print_applied=_print_report,
+        refuse=None if args.store_was_lost else store_refusal,
         apply=args.apply,
         assume_yes=args.yes,
     )
@@ -157,6 +165,11 @@ def _parse(argv: list[str] | None = None) -> argparse.Namespace:
         "--include-migrating",
         action="store_true",
         help="also take contexts that have points in a second collection",
+    )
+    parser.add_argument(
+        "--store-was-lost",
+        action="store_true",
+        help="apply although the collection does not exist or holds none of the points",
     )
     add_log_level_argument(parser)
     return parse_context_walk(parser, argv)

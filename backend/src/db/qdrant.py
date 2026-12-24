@@ -2357,9 +2357,8 @@ async def retrieve_point_contexts(
 
     Returns:
         ``{str(point_id): context_id}``; a point that does not exist is
-        absent. ``None`` when the collection itself does not exist (Qdrant
-        answers 404 to a retrieve only then). The LanceDB store answers ``{}``
-        for a table that does not exist: its first write creates it.
+        absent. ``None`` when the collection itself (the table, on LanceDB)
+        does not exist; Qdrant answers 404 to a retrieve only then.
 
     Raises:
         QdrantError: The read failed. Never reported as "no point".

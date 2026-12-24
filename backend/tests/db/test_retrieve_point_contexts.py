@@ -85,8 +85,9 @@ async def test_the_lance_store_answers_and_sees_what_another_handle_wrote(monkey
     first, later = uuid4(), uuid4()
     ids = [str(first), str(later)]
 
-    # No table yet: no points, and the first write creates it.
-    assert await qdrant.retrieve_point_contexts(DEFAULT_COLLECTION, ids) == {}
+    # No table yet: absent, as a Qdrant collection, and the read creates none.
+    assert await qdrant.retrieve_point_contexts(DEFAULT_COLLECTION, ids) is None
+    assert await reader.list_collections() == []
     assert await qdrant.collection_has_context_points(DEFAULT_COLLECTION, CTX) is False
 
     await write(writer, first)

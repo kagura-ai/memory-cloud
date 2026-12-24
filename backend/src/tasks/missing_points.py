@@ -49,6 +49,11 @@ Contexts left alone, counted and named:
   the collection the context routes to). A context whose routing changes during
   the run is always left.
 * ``managed``: feed-managed (``sync_managed_guard``), as every other pass.
+
+A store that is not the deployment's own (wrong settings) looks like one that
+lost every point. ``store_refusal`` tells from a plan that the store does not
+look like the right one; the caller must not start the write pass then unless
+the operator says the store was lost.
 """
 
 from __future__ import annotations
@@ -85,6 +90,9 @@ logger = get_logger(__name__)
 
 #: Rows per page (one point lookup, at most one lock window).
 PAGE_SIZE = 200
+#: A run that finds no point at all is taken for one against the wrong store
+#: above this many missing rows. A small context can lose all it has.
+MAX_MISSING_WITHOUT_ANY_POINT = 20
 
 Progress = Callable[[str], None]
 LeftReason = Literal["managed", "erasure", "migrating"]
@@ -119,6 +127,8 @@ class MissingPoints:
     rows: int = 0
     #: Rows whose point is missing; in apply mode these were re-queued.
     missing: int = 0
+    #: Points the store holds under the ids looked up, whatever context they name.
+    points_found: int = 0
     #: Rows without a point when listed that changed, were locked by another
     #: writer or got their point before they were confirmed.
     changed: int = 0
@@ -133,6 +143,40 @@ class MissingPoints:
     #: ``"limit"`` when ``--limit`` contexts were done and more remain.
     stopped: str | None = None
     seconds: float = 0.0
+
+
+class VectorStoreAbsent(Exception):
+    """The write pass met a collection that does not exist, and may not assume it was lost."""
+
+    def __init__(self, collection: str) -> None:
+        super().__init__(
+            f"the collection {collection} does not exist in the vector store: {_CHECK_STORE}"
+        )
+
+
+_CHECK_STORE = (
+    "check that the vector store settings are the API's own (KAGURA_VECTOR_BACKEND, and QDRANT_URL or "
+    "KAGURA_LANCE_DB_PATH, which is relative to the working directory by default). If the store "
+    "was really lost, pass --store-was-lost"
+)
+
+
+def store_refusal(plan: MissingPoints) -> str | None:
+    """Why ``plan`` must not be applied: its store does not look like the right one.
+
+    A collection that does not exist, or no point under any id looked up in the
+    whole run while more than ``MAX_MISSING_WITHOUT_ANY_POINT`` rows miss theirs.
+    """
+    absent = sorted({r.absent_collection for r in plan.reports if r.absent_collection})
+    if absent:
+        names = ", ".join(absent)
+        return f"no such collection in the vector store: {names}; {_CHECK_STORE}"
+    if plan.points_found == 0 and plan.missing > MAX_MISSING_WITHOUT_ANY_POINT:
+        return (
+            f"the vector store holds no point of any row compared, {plan.missing} are missing; "
+            f"{_CHECK_STORE}"
+        )
+    return None
 
 
 class _ContextLeft(Exception):
@@ -269,6 +313,7 @@ async def _confirm(
     *,
     dry_run: bool,
     lance: bool,
+    store_was_lost: bool,
 ) -> list[UUID]:
     """The rows of ``found`` that are still missing their point; re-queued in apply mode.
 
@@ -278,6 +323,7 @@ async def _confirm(
     Raises:
         _ContextLeft: The context became managed, came under an erasure or
             changed its routing since the page was read.
+        VectorStoreAbsent: The collection is gone, without ``store_was_lost``.
     """
     if not dry_run:
         await hold_point_writer_lock(db)
@@ -305,7 +351,11 @@ async def _confirm(
         return [row.id for row in same]
 
     slug = await _slug(db, context_id)
-    points = await _lookup(collection, same) or {}
+    points = await _lookup(collection, same)
+    if points is None:
+        if not store_was_lost:
+            raise VectorStoreAbsent(collection)
+        points = {}
     missing = [
         row.id for row in same if _verdict(row, points, context_id, slug, lance=lance) == "missing"
     ]
@@ -332,6 +382,7 @@ async def _scan_context(
     page_size: int,
     lance: bool,
     include_migrating: bool,
+    store_was_lost: bool,
     with_ids: bool,
     progress: Progress | None,
 ) -> None:
@@ -358,16 +409,27 @@ async def _scan_context(
         if points is None:
             points = {}
             report.absent_collection = collection
+        result.points_found += len(points)
         verdicts = {row.id: _verdict(row, points, context_id, slug, lance=lance) for row in rows}
         result.resource_rows_left += sum(v == "resource" for v in verdicts.values())
         found = [row for row in rows if verdicts[row.id] == "missing"]
         if found:
             if report.absent_collection is not None and not result.dry_run:
-                # The pipeline writes a summary point into an existing
-                # collection only. Idempotent, so once per page is fine.
-                await ensure_kagura_memories_collection(dimensions, collection)
+                if not store_was_lost:
+                    raise VectorStoreAbsent(collection)
+                # The pipeline writes a summary point into an existing Qdrant
+                # collection only; on LanceDB its first write creates the table.
+                # Idempotent, so once per page is fine.
+                if not lance:
+                    await ensure_kagura_memories_collection(dimensions, collection)
             missing = await _confirm(
-                db, context_id, collection, found, dry_run=result.dry_run, lance=lance
+                db,
+                context_id,
+                collection,
+                found,
+                dry_run=result.dry_run,
+                lance=lance,
+                store_was_lost=store_was_lost,
             )
             if result.dry_run:
                 await db.rollback()
@@ -397,6 +459,7 @@ async def run_missing_points(
     limit: int | None = None,
     dry_run: bool = True,
     include_migrating: bool = False,
+    store_was_lost: bool = False,
     with_ids: bool = False,
     page_size: int = PAGE_SIZE,
     progress: Progress | None = None,
@@ -410,6 +473,9 @@ async def run_missing_points(
         limit: Every context: at most this many contexts in this run.
         dry_run: Report only (no lock on a row, no write).
         include_migrating: Also take contexts another collection holds points of.
+        store_was_lost: Apply: a collection that does not exist was lost, so
+            create it (Qdrant) and re-queue its rows. Without it the run stops
+            there. Whether to apply at all is ``store_refusal`` on the plan.
         with_ids: Keep the row ids in the reports.
         page_size: Rows per page.
         progress: Called with a line after each page.
@@ -419,6 +485,8 @@ async def run_missing_points(
 
     Raises:
         NotFoundException: ``context_id`` names no live context.
+        VectorStoreAbsent: Apply without ``store_was_lost`` met a collection
+            that does not exist (dropped after the plan was checked).
         QdrantError: The vector store could not be read. What was re-queued
             before stays; a rerun goes on from there.
     """
@@ -442,6 +510,7 @@ async def run_missing_points(
                 page_size=page_size,
                 lance=lance,
                 include_migrating=include_migrating,
+                store_was_lost=store_was_lost,
                 with_ids=with_ids,
                 progress=progress,
             )

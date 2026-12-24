@@ -1074,8 +1074,10 @@ class LanceVectorStore:
 
     async def retrieve_point_contexts(
         self, collection_name: str, point_ids: Sequence[str]
-    ) -> dict[str, str | None]:
+    ) -> dict[str, str | None] | None:
         """``{id: context_id}`` of the rows that exist, a chunk of ids per read (#3317).
+
+        ``None`` when the table does not exist (the read does not create it).
 
         The table handle is brought to the latest version first: an open handle
         keeps reading the version it was opened at, so a command running next
@@ -1085,12 +1087,12 @@ class LanceVectorStore:
         if not ids:
             return {}
 
-        def _run() -> dict[str, str | None]:
+        def _run() -> dict[str, str | None] | None:
             out: dict[str, str | None] = {}
             with self._lock:
                 tbl = self._open(collection_name)
                 if tbl is None:
-                    return out
+                    return None
                 tbl.checkout_latest()
                 for start in range(0, len(ids), 500):
                     chunk = ids[start : start + 500]

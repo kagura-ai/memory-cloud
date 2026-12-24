@@ -30,6 +30,8 @@ from qdrant_client import AsyncQdrantClient
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from cli import _oneshot
+from cli import requeue_missing_points as command_module
 from db import qdrant as qdrant_module
 from db import vector_store
 from db.qdrant import (
@@ -54,7 +56,7 @@ from services.memory_service import write_memory_point
 from services.resource_indexer import resource_point_id
 from tasks import missing_points as task
 from tasks.embedding_tasks import sweep_pending_embeddings
-from tasks.missing_points import run_missing_points
+from tasks.missing_points import VectorStoreAbsent, run_missing_points
 from utils.datetime import utcnow
 from utils.exceptions import NotFoundException, QdrantError
 
@@ -703,11 +705,98 @@ async def test_a_collection_that_is_gone_is_created_again_on_apply(world, qdrant
     assert plan.reports[0].absent_collection == world.collection
     assert not await qdrant.collection_exists(world.collection)
 
-    await world.run(dry_run=False)
+    # The write pass itself neither creates the collection nor queues a row
+    # when it finds no collection (one dropped after the plan was accepted).
+    with pytest.raises(VectorStoreAbsent):
+        await world.run(dry_run=False)
+    assert not await qdrant.collection_exists(world.collection)
+    assert await world.status(memory) == ["success"]
+
+    await world.run(dry_run=False, store_was_lost=True)
     await world.sweep()
 
     assert await world.status(memory) == ["success"]
     assert (await world.run()).missing == 0
+
+
+async def _command(world: World, monkeypatch, *argv: str) -> int:
+    """``--context <the world's> --apply --yes`` through the command's own main."""
+
+    async def one_session() -> AsyncIterator[AsyncSession]:
+        async with world.other_session() as session:
+            yield session
+
+    monkeypatch.setattr(_oneshot, "get_db", one_session)
+    monkeypatch.setattr(_oneshot, "require_settings", lambda: None)
+    monkeypatch.setattr(command_module, "configure_logging", lambda level: None)
+    target = ["--context", str(world.context_id), "--apply", "--yes"]
+    return await command_module._main(command_module._parse([*target, *argv]))
+
+
+async def test_the_command_refuses_an_absent_collection(world, qdrant, monkeypatch, capsys):
+    memory = await world.memory()
+    await qdrant.delete_collection(world.collection)
+
+    assert await _command(world, monkeypatch) == 1
+
+    assert world.collection in capsys.readouterr().err
+    assert not await qdrant.collection_exists(world.collection)
+    assert await world.status(memory) == ["success"]
+
+    assert await _command(world, monkeypatch, "--store-was-lost") == 0
+    assert await qdrant.collection_exists(world.collection)
+    assert await world.status(memory) == ["pending"]
+
+
+async def test_the_command_refuses_a_store_without_any_of_the_points(
+    world, qdrant, monkeypatch, capsys
+):
+    memories = [await world.memory(f"メモ {n}") for n in range(21)]
+    count = (await qdrant.count(world.collection)).count
+
+    assert await _command(world, monkeypatch) == 1
+
+    assert "--store-was-lost" in capsys.readouterr().err
+    assert await world.status(*memories) == ["success"] * 21
+    assert (await qdrant.count(world.collection)).count == count
+
+    # One point in place: the store is the right one.
+    await world.write_point(memories[0])
+    assert await _command(world, monkeypatch) == 0
+    assert await world.status(*memories) == ["success"] + ["pending"] * 20
+
+
+async def test_twenty_rows_without_any_point_are_queued(world, monkeypatch):
+    memories = [await world.memory(f"メモ {n}") for n in range(20)]
+    assert await _command(world, monkeypatch) == 0
+    assert await world.status(*memories) == ["pending"] * 20
+
+
+async def test_the_command_refuses_an_absent_lancedb_table(
+    db_session, async_engine, tmp_path, monkeypatch, capsys
+):
+    pytest.importorskip("lancedb")
+    from db.lance_store import LanceVectorStore
+
+    store = LanceVectorStore(str(tmp_path / "elsewhere"))
+    monkeypatch.setattr(vector_store, "_resolved", True)
+    monkeypatch.setattr(vector_store, "_store_singleton", store)
+    async with _world(db_session, async_engine, model="it-missing", chunks=False) as world:
+        memory = await world.memory()
+
+        assert await _command(world, monkeypatch) == 1
+
+        assert "KAGURA_LANCE_DB_PATH" in capsys.readouterr().err
+        assert await world.status(memory) == ["success"]
+
+        assert await _command(world, monkeypatch, "--store-was-lost") == 0
+        # Queued; the table is the first write's to create.
+        assert await world.status(memory) == ["pending"]
+        assert await store.list_collections() == []
+
+        await world.sweep()
+        assert await world.status(memory) == ["success"]
+        assert (await world.run()).missing == 0
 
 
 async def test_a_store_that_cannot_be_read_flags_nothing(world, monkeypatch):

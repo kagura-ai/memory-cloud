@@ -6666,8 +6666,13 @@ fresh retry budget. The API's embedding sweep (every 30 seconds, 20 rows at a
 time, oldest memory first) then writes the whole point again, dense and keyword
 vector, and the content chunks where the context has them. Each re-queued memory
 costs one embedding call plus its chunks, and a large re-queue is worked off
-before the queued rows of newer memories. The rows of a suspended workspace wait
-until it is resumed. No migration; both vector stores (on LanceDB the command
+before the queued rows of newer memories. The calls count on the workspace's
+embedding spend cap, where it has one. Where the user-fact mark or the supersede
+judge is on, a memory never judged for its current text, or without a stored text
+digest (a merged copy), can also cost judge calls on the workspace's daily live
+caps. For a large re-queue, go context by context (`--context`, or `--limit` with
+`--after`); `--limit` counts contexts, not rows, so it does not split one large
+context. The rows of a suspended workspace wait until it is resumed. No migration; both vector stores (on LanceDB the command
 only reads the store, so it can run next to the API).
 
 The report has one line per context with missing rows, or that was left, then
@@ -6684,10 +6689,20 @@ the totals:
 | `erasure_contexts` | Contexts an account erasure is working on, left: its subject wrote one of the memories, created the context or owns the workspace, or its vector cleanup is not finished. Run the command again afterwards |
 | `migrating_contexts` | Contexts with points in a second collection, left: an [embedding migration](#embedding-model-migration--issue-1525) that has not switched yet, or whose source was not purged. `--include-migrating` takes them too; use it when the switch is done and the source is kept on purpose |
 
-A line `the collection ... does not exist` means that none of the context's
-points can be there. If you did not expect that, check the vector store settings
-before `--apply`, which creates the collection and queues every memory of the
-context.
+A vector store that is not the API's own (wrong settings, or a LanceDB path
+relative to another directory) looks like one that lost everything. `--apply`
+therefore refuses, with exit code 1 and before anything is written or created, when
+
+- the collection (LanceDB: the table) of a context with missing rows does not
+  exist: the report has a line `the collection ... does not exist`; or
+- the store holds none of the points looked up in the whole run and more than 20
+  rows are missing.
+
+The plan says so too. Check `KAGURA_VECTOR_BACKEND`, and `QDRANT_URL` or
+`KAGURA_LANCE_DB_PATH`. If the store really was lost, add `--store-was-lost`: the
+command queues the rows and, with Qdrant, creates the missing collection (on
+LanceDB the first write of the API creates the table). The check looks at one run,
+so start with a plan over `--all` before you go context by context.
 
 `--limit N` stops after N contexts and prints `resume --after <context id>`. A
 run can be stopped and started again: a queued row is `pending` and no longer

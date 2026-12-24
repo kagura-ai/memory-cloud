@@ -151,6 +151,7 @@ async def run_plan_apply(
     past_tense: str | None = None,
     print_applied: Callable[[R], None] | None = None,
     summary: Callable[[R], str] | None = None,
+    refuse: Callable[[R], str | None] | None = None,
 ) -> int:
     """Plan, print, confirm, apply — the body of every one-shot command's main.
 
@@ -174,6 +175,9 @@ async def run_plan_apply(
             more than one kind of row ("2 context(s), 5 memory row(s)"). It
             replaces "<changes> <noun>(s)" in the prompt and the report;
             ``changes`` still decides whether there is anything to do.
+        refuse: Why a plan must not be applied, or ``None``. Asked only for a
+            plan that would change something, before the prompt; ``--yes`` does
+            not get past it. The plan alone says so and stays exit 0.
 
     Returns:
         Process exit code: 0 ok, 1 error, 2 usage (``--yes`` without
@@ -201,12 +205,18 @@ async def run_plan_apply(
         async for db in get_db():
             plan = await run(db, True)
             print_plan(plan)
+            refusal = refuse(plan) if refuse is not None and changes(plan) else None
             if not apply:
-                if changes(plan):
+                if refusal is not None:
+                    print(f"dry run — --apply will refuse: {refusal}")
+                elif changes(plan):
                     print("dry run — pass --apply to write")
                 return 0
             if not changes(plan):
                 return 0
+            if refusal is not None:
+                print(f"error: nothing was changed: {refusal}", file=sys.stderr)
+                return 1
             if not confirm(f"{verb.capitalize()} {describe(plan)}?", assume_yes):
                 print("  skipped")
                 return 0
