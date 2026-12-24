@@ -1,6 +1,6 @@
 {
   "name": "kagura-memory",
-  "version": "0.219.0",
+  "version": "0.220.0",
   "description": "Kagura Memory Cloud plugin — restore session context, recall & save durable project knowledge, setup help, an MCP smoke test, and tool-guardrail hooks. The Kagura MCP server it works with can also delete and overwrite memories, contexts and files, publish a context or connect a chat platform, and change agent and secret access; the README lists which tools do what.",
   "author": {
     "name": "Kagura AI, Inc.",
