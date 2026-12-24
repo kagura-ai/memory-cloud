@@ -421,6 +421,8 @@ export interface WorkspacePlanInfo {
   };
   quotas: {
     memory_limit: number;
+    /** #3310: the part of `memory_limit` that referrals added. Absent on an older backend. */
+    referral_memory_bonus?: number;
     max_contexts: number;
     mcp_calls_per_day: number;
     mcp_calls_per_week: number;

@@ -7,9 +7,10 @@ import type { QuotaUsage } from "@/lib/api/usage";
 
 let canUpgrade: boolean | null = true;
 let planPage = true;
+let referrals = false;
 const push = vi.fn();
 vi.mock("@/hooks/useCanUpgrade", () => ({ useCanUpgrade: () => canUpgrade }));
-vi.mock("@/hooks/useSystemFeatures", () => ({ useSystemFeatures: () => ({plan_page: planPage}) }));
+vi.mock("@/hooks/useSystemFeatures", () => ({ useSystemFeatures: () => ({plan_page: planPage, referrals}) }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({push}) }));
 const meter = (override: Partial<QuotaUsage> = {}): QuotaUsage => ({
   id: "memories", used: 80, limit: 100, bonus: 0, unit: "count", scope: "workspace", period: "current", ...override
@@ -17,9 +18,31 @@ const meter = (override: Partial<QuotaUsage> = {}): QuotaUsage => ({
 function show(component: React.ReactNode) {
   return render(<NextIntlClientProvider locale="ja" messages={ja}>{component}</NextIntlClientProvider>);
 }
-beforeEach(() => { canUpgrade = true; planPage = true; push.mockClear(); });
+beforeEach(() => { canUpgrade = true; planPage = true; referrals = false; push.mockClear(); });
 
 describe("quota dashboard", () => {
+  it.each([
+    [500, 500, ["紹介特典 +500 を含む"], ["追加枠 +"]],
+    [700, 500, ["追加枠 +200", "紹介特典 +500 を含む"], []],
+    [200, 0, ["追加枠 +200"], ["紹介特典"]],
+  ])("names the referral part of an extra of %s (#3310)", (bonus, referral_bonus, shown, absent) => {
+    referrals = true;
+    show(<QuotaOverview meters={[meter({limit: 1000 + bonus, bonus, referral_bonus})]} />);
+    for (const text of shown) expect(document.body.textContent).toContain(text);
+    for (const text of absent) expect(document.body.textContent).not.toContain(text);
+  });
+  it("keeps the referral part in the plain extra while the program is off (#3310)", () => {
+    show(<QuotaOverview meters={[meter({limit: 1700, bonus: 700, referral_bonus: 500})]} />);
+    expect(document.body.textContent).toContain("追加枠 +700");
+    expect(document.body.textContent).not.toContain("紹介");
+  });
+  it("shows a stored count over the limit a revoked bonus left (#3310)", () => {
+    referrals = true;
+    show(<QuotaOverview meters={[meter({used: 1300, limit: 1000, bonus: 0, referral_bonus: 0})]} />);
+    expect(screen.getByText("1,300 / 1,000")).toBeInTheDocument();
+    expect(screen.getByText(ja.usageStats.quotaReached)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("紹介特典");
+  });
   it.each([79, 80, 100])("shows an owner CTA from 80 percent (%s)", used => {
     show(<QuotaNotice meters={[meter({used})]} />);
     const button = screen.queryByRole("button", {name: ja.usageStats.reviewPlan});

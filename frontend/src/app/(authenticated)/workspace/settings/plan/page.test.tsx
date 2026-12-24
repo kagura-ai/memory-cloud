@@ -535,3 +535,27 @@ describe("WorkspacePlanPage — stored turns meter (#3091)", () => {
     expect(screen.queryByText("planMeter")).toBeNull();
   });
 });
+
+describe("Plan page referral bonus (#3310)", () => {
+  const withBonus = (bonus?: number) => {
+    const info = planInfo();
+    return { ...info, quotas: { ...info.quotas, referral_memory_bonus: bonus } };
+  };
+
+  beforeEach(() => {
+    mockWorkspace = { id: "ws-1", current_user_role: "owner", plan_name: "basic" };
+  });
+
+  it.each([
+    ["named as a part of the memory limit", { plan_page: true, referrals: true }, 500, 1],
+    ["not named when there is none", { plan_page: true, referrals: true }, 0, 0],
+    ["not named for an older backend", { plan_page: true, referrals: true }, undefined, 0],
+    ["not named while the program is off", { plan_page: true }, 500, 0],
+  ])("is %s", async (_label, features, bonus, count) => {
+    mockFeatures = features as Record<string, boolean>;
+    mockGetWorkspacePlan.mockResolvedValue(withBonus(bonus));
+    render(<WorkspacePlanPage />);
+    await screen.findByText("planPage.memories");
+    expect(screen.queryAllByText(/quotaReferralBonus/)).toHaveLength(count);
+  });
+});

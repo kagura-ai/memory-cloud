@@ -73,6 +73,9 @@ export function QuotaNotice({ meters, onViewUsage }: { meters: QuotaUsage[]; onV
 export function QuotaOverview({ meters }: { meters: QuotaUsage[] }) {
   const t = useTranslations("usageStats");
   const locale = useLocale();
+  // #3310: `bonus` already holds the referral part; name it only where the
+  // program is on, else it stays in the plain extra.
+  const showReferral = useSystemFeatures()?.referrals === true;
   const format = (value: number, unit: QuotaUsage["unit"]) => {
     if (unit === "usd") return new Intl.NumberFormat(locale, { style: "currency", currency: "USD", maximumFractionDigits: 4 }).format(value);
     if (unit === "bytes") {
@@ -97,6 +100,8 @@ export function QuotaOverview({ meters }: { meters: QuotaUsage[] }) {
           <h3 className="mb-3 text-base font-semibold">{t(`quotaGroups.${group.key}`)}</h3>
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {group.rows.map(meter => {
+              const referral = showReferral ? (meter.referral_bonus ?? 0) : 0;
+              const extra = meter.bonus - referral;
               const percentage = meter.used !== null && meter.limit !== null && meter.limit > 0 ? meter.used / meter.limit * 100 : null;
               return (
                 <div key={meter.id} className="space-y-2 rounded-lg border border-slate-200 bg-white p-4 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
@@ -108,7 +113,8 @@ export function QuotaOverview({ meters }: { meters: QuotaUsage[] }) {
                   {percentage !== null && <Progress aria-label={t(`quotaLabels.${meter.id}`)} value={Math.min(percentage, 100)} className={percentage >= 100 ? "h-2 [&>div]:bg-red-500" : percentage >= 80 ? "h-2 [&>div]:bg-amber-500" : "h-2"} />}
                   <p className="text-xs text-muted-foreground">
                     {meter.limit === 0 ? t("quotaNotIncluded") : percentage === null ? t("quotaNoPercentage") : t("percentUsed", { percent: percentage.toFixed(1) })}
-                    {meter.bonus > 0 && " · " + t("quotaBonus", { amount: format(meter.bonus, meter.unit) })}
+                    {extra > 0 && " · " + t("quotaBonus", { amount: format(extra, meter.unit) })}
+                    {referral > 0 && " · " + t("quotaReferralBonus", { amount: format(referral, meter.unit) })}
                   </p>
                   {meter.creation_included === false && <p className="text-xs text-muted-foreground">{t("quotaCreationNotIncluded")}</p>}
                   {meter.id === "members" && <p className="text-xs text-muted-foreground">{t("includesInvitations")}</p>}
