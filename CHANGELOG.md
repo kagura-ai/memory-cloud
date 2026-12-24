@@ -4,6 +4,26 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.218.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.218.0) — 2026-12-24
+
+Keyword search splits text with and without kana or kanji by the same rules, and the web UI has screens for the referral program.
+
+### Added
+- **Referral screens** ([#3310](https://github.com/kagura-ai/memory-cloud/issues/3310)). With `ENABLE_REFERRALS` on, the dashboard shows a card and a dialog with the user's referral link and how many invitations are left, account settings take a referral code, the login page keeps a code from a `/login?ref=<code>` link or one typed there, and usage shows the bonus as its own line. A kept code is redeemed by itself for an account created after the code was entered, for 24 hours; an existing account enters it in account settings. `GET /api/v1/referrals/me` adds `can_redeem` and `redeem_window_ends_at`, `GET /api/v1/auth/me` adds `user.created_at` and `user.server_time`, and `GET /api/v1/system/info` adds `referral_help_url`. With the program off nothing is shown and nothing is stored in the browser.
+- **A hint for long content** ([#3306](https://github.com/kagura-ai/memory-cloud/issues/3306)). `remember`, `remember_batch` and `update_memory` answer with the lint `content_long` when the content is longer than the 2,000 characters keyword search indexes: a term that appears only after that part is not matched by keyword. Content chunks, where a context turns them on, make more of it findable by meaning.
+
+### Changed
+- **Keyword tokens of text without kana or kanji** ([#3307](https://github.com/kagura-ai/memory-cloud/issues/3307)). Such text was lowercased and cut at spaces only; it is now split into words like Japanese text, so `deploy_target` is found by `target` and `k8s-based` by `k8s`. In every language a word of ASCII letters and digits with a name in it keeps its parts next to the whole word (`Python3` is `python 3 python3`), and a short form, an ordinal or a hexadecimal id is one token (`k8s`, `21st`, a commit hash). `C#` and `C++` are words of their own. A word of signs only (an emoji, `=>`) is no longer a token in such text, and a date, an address or a version is found by its numbers, not as one word.
+- **Redeeming a referral code** ([#3310](https://github.com/kagura-ai/memory-cloud/issues/3310)). A caller who was already referred gets `REFERRAL-003` whatever code is sent.
+
+### Fixed
+- **Resource documents** ([#3307](https://github.com/kagura-ai/memory-cloud/issues/3307)). Long documents are split into words in pieces of 12,000 characters and off the event loop, so a large numeric file no longer pauses other requests while it is indexed.
+
+### Notes
+- No migration.
+- One new optional setting, `REFERRAL_HELP_URL` (empty: no link). The referral program stays off unless `ENABLE_REFERRALS` is set.
+- Queries use the new tokens at once; stored rows keep their old tokens until they are written again. Run the keyword rebuild after the upgrade (`python -m src.cli.rebuild_keyword_vectors --all` for the plan, then `--apply --yes`); it also rewrites rows with kana or kanji that hold a word of letters and digits. Until then a query still carries the old forms, so nothing found before is lost. See "Keyword scoring (BM25)" in `docs/deployment.md`.
+
 ## [v0.217.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.217.1) — 2026-12-23
 
 Two corrections to the user activity endpoints.
