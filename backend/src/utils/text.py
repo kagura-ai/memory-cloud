@@ -16,6 +16,26 @@ logger = logging.getLogger(__name__)
 MAX_NORMALIZE_SIZE = int(os.getenv("MAX_NORMALIZE_SIZE", "102400"))  # 100KB in bytes
 
 
+#: Compatibility forms that stand next to a word without being part of it: a
+#: circled list number, a superscript or subscript mark, a squared unit sign.
+_SIGN_FORMS = ("<circle>", "<super>", "<sub>", "<square>")
+
+
+def space_out_signs(text: str) -> str:
+    """Put spaces around circled, superscript, subscript and squared-unit characters.
+
+    NFKC turns "\u2460Docker" into "1Docker", which reads as one word. Text
+    that is normalized before it is split into keyword tokens goes through this
+    first, so the word next to such a sign stays a word of its own (#3307).
+    """
+    if text.isascii():
+        return text
+    return "".join(
+        f" {char} " if unicodedata.decomposition(char).startswith(_SIGN_FORMS) else char
+        for char in text
+    )
+
+
 def normalize_for_search(text: str | None) -> str | None:
     """Normalize text for search operations.
 

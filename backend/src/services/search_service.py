@@ -438,9 +438,9 @@ class SearchService:
         # Issue #163: Normalize query for consistent search
         # NFKC: "ｶﾀｶﾅ" (half-width) → "カタカナ" (full-width)
         # NFC: か + ゛ → が (composed form)
-        from utils.text import detect_symbol_density, normalize_for_search
+        from utils.text import detect_symbol_density, normalize_for_search, space_out_signs
 
-        normalized_query = normalize_for_search(query) or query
+        normalized_query = normalize_for_search(space_out_signs(query)) or query
 
         # Log symbol-heavy queries for potential weight tuning
         if detect_symbol_density(normalized_query):

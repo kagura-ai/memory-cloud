@@ -12538,15 +12538,21 @@ def memory_keyword_tokens(memory: Memory) -> MemoryKeywordTokens:
     keyword vector rebuild (``tasks.keyword_rebuild``, #2984) both use it, so
     a rebuilt point carries what a written one does.
     """
-    from utils.text import normalize_for_search
+    from utils.text import normalize_for_search, space_out_signs
     from utils.tokenizer import tokenize_and_reading, tokenize_for_search
 
     normalized_summary = normalize_for_search(memory.summary) or memory.summary
     normalized_ctx = normalize_for_search(memory.context_summary)
     content_text = (memory.content or "")[:CONTENT_KEYWORD_INDEX_CHARS]
 
-    summary_tokens, summary_reading, _ = tokenize_and_reading(normalized_summary)
-    ctx_tokens = tokenize_for_search(normalized_ctx or "")
+    # The tokens come from the text with its list numbers and footnote marks
+    # set apart; the stored normalized text is unchanged.
+    summary_tokens, summary_reading, _ = tokenize_and_reading(
+        normalize_for_search(space_out_signs(memory.summary)) or memory.summary
+    )
+    ctx_tokens = tokenize_for_search(
+        normalize_for_search(space_out_signs(memory.context_summary or "")) or ""
+    )
     content_tokens = tokenize_for_search(content_text) if content_text else ""
     return MemoryKeywordTokens(
         normalized_summary=normalized_summary,

@@ -179,7 +179,9 @@ def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
         marks = _marks_after(text, stop) if any(map(str.isalpha, word)) else ""
         if marks:
             marked = stop + len(marks)
-        if len(run) > 1 or len(marks) != held:
+        # "#9" is one morpheme at the start of a text and two after a space.
+        hashed = _ascii_form(run[0].surface()).startswith("#")
+        if len(run) > 1 or len(marks) != held or hashed:
             form = (word + unicodedata.normalize("NFKC", marks)).lower()
             result.append(_Joined(text[begin : stop + len(marks)], form, tuple(run)))
         else:
@@ -511,7 +513,9 @@ _SPACED_WORD = re.compile(r"\S+")
 
 def _surface_words(query: str, tokens: str, pattern: re.Pattern[str]) -> list[str]:
     """The lowercased words of ``query`` that are not among ``tokens``, each once."""
-    held = set(tokens.split())
+    # Also what ``pattern`` makes of the tokens: a store that cuts ``usb-c`` at
+    # the hyphen already holds ``usb`` and ``c`` through that token.
+    held = {*tokens.split(), *pattern.findall(tokens)}
     words = dict.fromkeys(pattern.findall(query.lower()))
     return [word for word in words if word not in held]
 

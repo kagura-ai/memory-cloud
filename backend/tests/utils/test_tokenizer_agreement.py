@@ -799,3 +799,73 @@ def test_a_sign_next_to_a_word_does_not_hide_the_word(text: str, tokens: str) ->
     from utils.tokenizer import tokenize_for_search
 
     assert tokenize_for_search(text) == tokens
+
+
+class TestSignsInNormalizedText:
+    """Summaries and queries are NFKC-normalized before they are split (#3307)."""
+
+    @pytest.mark.parametrize(
+        ("text", "tokens"),
+        [
+            (
+                "\u2460Docker \u306e\u8a2d\u5b9a \u2461k8s \u306e\u8a2d\u5b9a",
+                "1 docker \u8a2d\u5b9a 2 k8s \u8a2d\u5b9a",
+            ),
+            ("Docker\u00b2 \u306e\u811a\u6ce8", "docker 2 \u811a\u6ce8"),
+            ("100\u338f", "100 kg"),
+            (
+                "\uff4b\uff18\uff53 \u3092\u4f7f\u3046",
+                "k8s \u4f7f\u3046",
+            ),  # full-width letters still join
+        ],
+    )
+    def test_a_sign_is_set_apart_before_normalizing(self, text: str, tokens: str) -> None:
+        from utils.text import normalize_for_search, space_out_signs
+        from utils.tokenizer import tokenize_for_search
+
+        assert tokenize_for_search(normalize_for_search(space_out_signs(text)) or "") == tokens
+
+    def test_ascii_text_is_returned_as_it_is(self) -> None:
+        from utils.text import space_out_signs
+
+        text = "plain k8s text"
+        assert space_out_signs(text) is text
+
+    def test_a_memory_summary_keeps_the_word_next_to_a_list_number(self) -> None:
+        from types import SimpleNamespace
+
+        from services.memory_service import memory_keyword_tokens
+
+        memory = SimpleNamespace(
+            summary="\u2460Docker \u306e\u8a2d\u5b9a",
+            context_summary="\u2461k8s \u306e\u8a2d\u5b9a",
+            content="",
+        )
+        tokens = memory_keyword_tokens(memory)  # type: ignore[arg-type]
+        assert "docker" in tokens.summary_tokens.split()
+        assert "k8s" in tokens.context_summary_tokens.split()
+        assert tokens.normalized_summary == "1Docker \u306e\u8a2d\u5b9a"
+
+
+class TestIssueNumbers:
+    @pytest.mark.parametrize("text", ["#9", "#9 broke the build", "fix for #9 today", "see (#9)"])
+    def test_a_number_after_a_hash_is_the_number_wherever_it_stands(self, text: str) -> None:
+        from utils.tokenizer import tokenize_for_search
+
+        assert "9" in tokenize_for_search(text).split()
+        assert "#9" not in tokenize_for_search(text).split()
+
+
+class TestSurfaceWordsOfAStoreThatCutsAtPunctuation:
+    @pytest.mark.parametrize("query", ["3.14 points", "USB-C cable", "t-shirt tie", "e-mail"])
+    def test_a_part_a_kept_token_already_gives_is_not_added(self, query: str) -> None:
+        import re
+
+        from utils.tokenizer import build_fulltext_query
+
+        pattern = re.compile(r"[^\W_]+")
+        # Without synonyms: an expansion may repeat a word on its own ("usb type-c").
+        terms = build_fulltext_query(query, surface_word=pattern, expand=lambda t: t).split()
+        units = [unit for term in terms for unit in pattern.findall(term)]
+        for word in pattern.findall(query.lower()):
+            assert units.count(word) == 1, (word, terms)
