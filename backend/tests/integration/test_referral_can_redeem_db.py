@@ -79,3 +79,21 @@ async def test_a_grant_ends_it_even_once_revoked(db_session, referral_world):
     assert (await service.get_summary(referral.referee)).can_redeem is False
     with pytest.raises(ReferralAlreadyRedeemedError):
         await service.redeem(referred_user_id=referral.referee, code=referral.code)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["unknown", "exhausted", "live"])
+async def test_a_referred_caller_gets_one_answer_for_every_code(
+    db_session, referral_world, monkeypatch, state
+):
+    """The caller's own state is checked before the code is looked up, so the
+    answer does not depend on the code."""
+    referral = await _referral(referral_world)
+    service = ReferralService(db_session)
+    await service.redeem(referred_user_id=referral.referee, code=referral.code)
+    if state == "exhausted":
+        monkeypatch.setattr(service.settings, "referral_max_grants_per_referrer", 1)
+    code = "no-such-code" if state == "unknown" else referral.code
+
+    with pytest.raises(ReferralAlreadyRedeemedError):
+        await service.redeem(referred_user_id=referral.referee, code=code)

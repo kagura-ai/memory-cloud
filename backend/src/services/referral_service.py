@@ -308,11 +308,12 @@ class ReferralService:
             # about the code — it is a fact about the caller.
             raise NotFoundException("User", referred_user_id)
 
-        # Caller-state checks FIRST, before the code is ever looked up. Ordering
-        # is load-bearing for the enumeration story: if the window check ran
-        # after code resolution, receiving REFERRAL-004 rather than -001 would
-        # itself prove the submitted code exists.
+        # Caller-state checks FIRST, before the code is ever looked up: the
+        # answer to such a caller must not depend on the submitted code. The
+        # INSERT below still settles two redeems of one user racing each other.
         self._assert_within_redeem_window(referee)
+        if await self._was_referred(referred_user_id):
+            raise ReferralAlreadyRedeemedError()
 
         normalized = (code or "").strip()
         if not normalized:
@@ -402,8 +403,8 @@ class ReferralService:
         )
         grant_id = await self.db.scalar(stmt)
         if grant_id is None:
-            # Zero rows inserted => this user already has a grant. Nothing was
-            # paid, so there is nothing to roll back.
+            # Zero rows inserted => this user got a grant since the check above.
+            # Nothing was paid, so there is nothing to roll back.
             raise ReferralAlreadyRedeemedError()
 
         await self._recompute_workspace_bonuses(referrer_workspace_id, referred_workspace_id)
@@ -423,6 +424,22 @@ class ReferralService:
         if grant is None:  # pragma: no cover - just inserted in this transaction
             raise ReferralAlreadyRedeemedError()
         return grant
+
+    async def _was_referred(self, user_id: str) -> bool:
+        """Whether the user ever redeemed a code (REFERRAL-003).
+
+        The ledger is unique on ``referred_user_id``, revoked rows included, so
+        a revoked grant counts too.
+        """
+        return bool(
+            await self.db.scalar(
+                select(
+                    select(ReferralGrant.id)
+                    .where(ReferralGrant.referred_user_id == user_id)
+                    .exists()
+                )
+            )
+        )
 
     def _assert_within_redeem_window(self, referee: User) -> None:
         """Reject redemption by an account older than the configured window.
@@ -773,15 +790,9 @@ class ReferralService:
             )
             or 0
         )
-        # The two refusals of ``redeem`` that depend on the caller alone. The
-        # ledger is unique on ``referred_user_id``, revoked rows included, so a
-        # revoked grant still answers REFERRAL-003: any grant ends it.
+        # The two refusals of ``redeem`` that depend on the caller alone.
         created_at = await self.db.scalar(select(User.created_at).where(User.user_id == user_id))
-        already_referred = await self.db.scalar(
-            select(
-                select(ReferralGrant.id).where(ReferralGrant.referred_user_id == user_id).exists()
-            )
-        )
+        already_referred = await self._was_referred(user_id)
         window_ends_at = self._redeem_window_ends_at(created_at)
         return ReferralSummary(
             code=code,

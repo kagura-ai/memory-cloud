@@ -2509,8 +2509,8 @@ The referral program: a user shares a code, a new user redeems it, and both get 
 |---|---|---|
 | `400` | `REFERRAL-001` | Unknown code, or its owner has no referral left. The two are not told apart on purpose |
 | `400` | `REFERRAL-002` | The caller's own code |
-| `400` | `REFERRAL-003` | The caller already redeemed a code (also after that grant was revoked) |
-| `400` | `REFERRAL-004` | The redeem window is over (`details.window_hours`) |
+| `400` | `REFERRAL-003` | The caller already redeemed a code (also after that grant was revoked), whatever the submitted code |
+| `400` | `REFERRAL-004` | The redeem window is over (`details.window_hours`), whatever the submitted code |
 | `409` | `RES-002` | A workspace to credit was busy. Nothing was paid; the call may be sent again |
 | `404` | `HTTP-404` | Program disabled (both routes) |
 
