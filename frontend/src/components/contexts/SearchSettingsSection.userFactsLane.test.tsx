@@ -536,13 +536,53 @@ describe("user-fact mark catalog copy (#3100)", () => {
     );
   });
 
-  it("the lane description says the memories go to the judge model", () => {
-    expect(en.searchSettings.userFactsLane.description).toContain(
-      "the text of this context's memories is sent to that model",
-    );
-    expect(ja.searchSettings.userFactsLane.description).toContain(
-      "このコンテキストのメモリの本文がそのモデルに送られます",
-    );
+  it("the texts about sending name the text and the check (#3323)", () => {
+    for (const key of ["markSendsText", "markDescription"] as const) {
+      expect(en.searchSettings.userFactsLane[key]).toContain(
+        "the text of this context's memories is sent to the AI",
+      );
+      expect(ja.searchSettings.userFactsLane[key]).toContain(
+        "このコンテキストの記憶の本文を判定用の AI に送ります",
+      );
+    }
+  });
+
+  it.each([
+    ["en", en, /user facts lane|user-fact mark/i],
+    ["ja", ja, /ユーザー事実/],
+  ])("%s has no message with the former name (#3323)", (_l, catalog, former) => {
+    expect(JSON.stringify(catalog)).not.toMatch(former);
+  });
+});
+
+describe("the note about sending text before the switch is on (#3323)", () => {
+  const SENDS = "userFactsLane.markSendsText";
+
+  it("is shown while the switch is off and saving it on would send text", async () => {
+    await renderWith({
+      ...OFF,
+      user_fact_mark: "auto",
+      user_fact_mark_state: "on",
+    });
+    expect(screen.getByText(SENDS)).toBeTruthy();
+    fireEvent.click(laneSwitch());
+    expect(screen.queryByText(SENDS)).toBeNull();
+    expect(screen.getByText("userFactsLane.markDescription")).toBeTruthy();
+  });
+
+  it.each([
+    ["off", "context_off"],
+    ["auto", "plan"],
+    ["auto", "off"],
+    ["auto", null],
+  ])("is not shown for %s / %s", async (stored, state) => {
+    await renderWith({
+      ...OFF,
+      user_fact_mark: stored,
+      user_fact_mark_state: state,
+    });
+    expect(screen.getByText("userFactsLane.example")).toBeTruthy();
+    expect(screen.queryByText(SENDS)).toBeNull();
   });
 });
 

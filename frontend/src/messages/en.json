@@ -1597,7 +1597,7 @@
       "row_operationHistory": "Operation history",
       "row_storedTurns": "Stored turns",
       "row_turnsPerDay": "Stored turns / day",
-      "row_userFactMark": "User-fact mark",
+      "row_userFactMark": "Check for memories about you",
       "row_contentChunks": "Content chunk vectors"
     },
     "secretStore": {
@@ -2091,8 +2091,8 @@
       "unjudgedCount": "Turns not judged yet: {count}",
       "disabled": {
         "deployment": "This deployment does not store conversation turns.",
-        "plan": "Storing turns needs the user-fact mark, which this plan does not include.",
-        "mark_off": "This context has the user-fact mark turned off. In the search settings, turn on the user facts lane first: the user-fact mark checkbox appears only then. Check it and save.",
+        "plan": "Storing turns needs the check for memories about you, which this plan does not include.",
+        "mark_off": "\"Use AI to find memories about you among the others\" is off in this context. In the search settings, turn on \"Add memories about you\" first: the checkbox appears only then. Check it and save.",
         "not_private": "Only a private context that is not public and not a connector target can store turns.",
         "share_key": "Revoke this context's share keys first.",
         "permission": "Only the context owner can change this.",
@@ -2101,10 +2101,10 @@
       "paused": "Turned on, but paused: {reason}. No turns are stored now.",
       "pausedReason": {
         "deployment": "turn storage is switched off on this deployment",
-        "plan": "the workspace's plan no longer includes the user-fact mark"
+        "plan": "the workspace's plan no longer includes the check for memories about you"
       },
       "enabledToast": "Conversation turns are stored in this context.",
-      "alsoChangedLane": "The user facts lane was turned on as well.",
+      "alsoChangedLane": "\"Add memories about you\" was turned on as well.",
       "disabledToast": "New conversation turns are refused in this context.",
       "retentionSavedToast": "Retention period saved.",
       "saveFailed": "Could not change the setting",
@@ -2872,24 +2872,26 @@
     "unsavedFieldFetchFactor": "fetch factor",
     "unsavedFieldReranker": "reranker",
     "unsavedFieldFusion": "fusion",
-    "unsavedFieldUserFacts": "user facts lane",
-    "unsavedFieldUserFactMark": "user-fact mark",
+    "unsavedFieldUserFacts": "add memories about you",
+    "unsavedFieldUserFactMark": "check for memories about you",
     "userFactsLane": {
-      "label": "User facts lane",
-      "description": "Each recall also returns up to the context's row cap (two by default) of facts about the user that the search left out: memories of type fact and, where the deployment enables the user-fact mark, your own memories of any type that its judge model found to be about you. With the mark enabled, the text of this context's memories is sent to that model.",
-      "markNotInPlan": "This workspace's current plan does not include the user-fact mark. The lane returns fact memories only, and no memory text is sent to the judge model.",
-      "markLabel": "Judge this context's memories for the user-fact mark",
-      "markDescription": "When checked, the text of this context's memories is sent to the deployment's judge model, and the lane also returns your own memories it found to be about you. When unchecked, no memory text is sent for the mark and the lane returns fact memories only. Marks already stored are kept.",
-      "markNotStored": "The user-fact mark setting was not stored. Reload the page and save it again.",
-      "rowsLabel": "Rows per recall",
+      "label": "Add memories about you",
+      "description": "When the AI searches your memories, it also gets a few about you, such as your health, circumstances or likes, that may help the answer even when they do not match the question (up to two by default).",
+      "example": "Example: with a knee injury remembered, the AI can take it into account when you ask how to carry bags upstairs.",
+      "markNotInPlan": "On the current plan, only memories saved as facts are used. No memory text is sent to the AI that does the check.",
+      "markSendsText": "Once this is on and saved, the text of this context's memories is sent to the AI that does the check. If you do not want that, turn this on and clear the checkbox that appears below before you save.",
+      "markLabel": "Use AI to find memories about you among the others",
+      "markDescription": "When checked, the text of this context's memories is sent to the AI that does the check. When unchecked, no text is sent and only memories saved as facts are used. Results already stored are kept.",
+      "markNotStored": "The setting for the check was not stored. Reload the page and save it again.",
+      "rowsLabel": "Memories added per search",
       "rowsHelp": "1 to 20. Leave empty for the default, two.",
       "rowsPlaceholder": "2 (default)",
       "rowsInvalid": "Enter a whole number from 1 to 20, or leave it empty.",
-      "charsLabel": "Characters per recall",
+      "charsLabel": "Characters added per search",
       "charsHelp": "500 to 20,000 characters of memory text. Leave empty for no limit.",
       "charsPlaceholder": "No limit",
       "charsInvalid": "Enter a whole number from 500 to 20,000, or leave it empty.",
-      "capsInvalid": "Cannot save: the lane rows must be 1 to 20 and the characters 500 to 20,000.",
+      "capsInvalid": "Cannot save: the memories added per search must be 1 to 20 and the characters 500 to 20,000.",
       "capsOwnerOnly": "Only the context owner or a workspace owner/admin can change these limits."
     },
     "fusion": {
@@ -2966,8 +2968,8 @@
       "customGuidance": "for mixed content, or values you tuned yourself: set the weights and the fusion below.",
       "settingsHint": "Choosing a purpose fills the weights and the fusion below as unsaved changes. Every value stays editable."
     },
-    "unsavedFieldLaneRows": "lane rows",
-    "unsavedFieldLaneChars": "lane characters"
+    "unsavedFieldLaneRows": "memories added per search",
+    "unsavedFieldLaneChars": "characters added per search"
   },
   "externalKeys": {
     "title": "External API Keys",
@@ -3625,7 +3627,7 @@
         "analysis": "Memory Analysis",
         "supersede_verify": "Supersede check (on write)",
         "llm_selector": "LLM result selection (recall)",
-        "user_fact_mark": "User-fact check (on write)"
+        "user_fact_mark": "Check for memories about the user (on write)"
       },
       "table": {
         "title": "Per-Period Breakdown",
@@ -6240,9 +6242,9 @@
       "token_endpoint_auth_method": "Token authentication method",
       "store_turns": "Stored conversation turns",
       "turn_retention_days": "Turn retention period",
-      "user_facts_lane_rows": "User facts lane rows",
-      "user_facts_lane_chars": "User facts lane characters",
-      "sleep_lane_picker": "Sleep: select for the user facts lane",
+      "user_facts_lane_rows": "Memories added per search",
+      "user_facts_lane_chars": "Characters added per search",
+      "sleep_lane_picker": "Sleep: select memories about you",
       "sleep_lane_questions": "Sleep: questions when unsure",
       "sleep_topic_bundles": "Sleep: topic bundles"
     },
@@ -6408,17 +6410,17 @@
     "ownerOnly": "Only the context owner or a workspace owner/admin can turn these jobs on or off.",
     "unsavedBadge": "Unsaved",
     "unsaved": {
-      "picker": "Sleep selects lane memories",
-      "questions": "Sleep asks about lane memories",
+      "picker": "Sleep selects memories about you",
+      "questions": "Sleep asks about memories about you",
       "bundles": "topic bundles"
     },
     "picker": {
-      "label": "Let Sleep select memories for the user facts lane",
-      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Sleep changes the type of the memories it selects to fact, within the lane's limits; their text stays as it is, and you can revert the picks below."
+      "label": "Let Sleep select memories about you",
+      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Sleep changes the type of the memories it selects to fact, within the limits above; their text stays as it is, and you can revert the picks below."
     },
     "questions": {
-      "label": "Let Sleep ask about memories for the user facts lane",
-      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Sleep asks you about memories that may belong in the lane, at the start of a session and below: the ones it is unsure of, or every likely one while it does not select memories itself. A yes changes the memory's type to fact; a memory you answer no for is not asked about again."
+      "label": "Let Sleep ask which memories are about you",
+      "helper": "The summary and the start of the content of this context's memories are sent to the Sleep model. Sleep asks you about memories that may be about you, at the start of a session and below: the ones it is unsure of, or every likely one while it does not select memories itself. A yes changes the memory's type to fact; a memory you answer no for is not asked about again."
     },
     "bundles": {
       "label": "Topic bundles",
@@ -6432,21 +6434,21 @@
       "afterSave": "Whether this job runs is shown after you save.",
       "deployment_off": "This deployment does not run the experimental Sleep jobs, so this setting has no effect.",
       "sleep_off": "Sleep does not reach this job here: the context's Sleep mode is not Full, Sleep is paused for the workspace, or the context is managed by a sync.",
-      "lane_off": "Needs the user facts lane. Turn it on in the search settings above.",
+      "lane_off": "Needs \"Add memories about you\". Turn it on in the search settings above.",
       "not_private": "Runs only in a context that only its creator reads: not shared, not public and without an active share key. To use it, stop sharing the context and revoke its share keys.",
       "not_writable": "The context's creator cannot write to this context now, so Sleep changes nothing here.",
       "unknown": "Whether this job runs could not be determined. Reload the page."
     },
     "lane": {
-      "title": "User facts lane",
-      "caps": "The lane returns up to {rows, plural, one {# row} other {# rows}} per recall.",
+      "title": "Memories about you",
+      "caps": "Up to {rows, plural, one {# memory is} other {# memories are}} added per search.",
       "capsChars": "At most {chars, number} characters of memory text.",
       "noCharsCap": "No character limit.",
       "capsLine": "{caps} {chars}",
       "counts": "Picked by Sleep: {picked} · Confirmed: {confirmed} · Open questions: {asked}",
       "truncated": "Only the first {count} of each are shown.",
       "emptyTitle": "No picks yet",
-      "empty": "Memories Sleep picks for the lane, and the ones you confirm, are listed here after a Sleep run."
+      "empty": "Memories Sleep picks, and the ones you confirm, are listed here after a Sleep run."
     },
     "picked": {
       "title": "Picked by Sleep",
@@ -6505,7 +6507,7 @@
       "notRecorded": "Answer not recorded",
       "busy": "Sleep is working on this memory. Try again shortly.",
       "not_open": "This question is no longer open.",
-      "no_room": "The lane is full, so a yes cannot be added. Raise the lane's row or character limit, then answer again.",
+      "no_room": "The limit for added memories is reached, so a yes cannot be added. Raise the memory or character limit, then answer again.",
       "binding_type_filter": "An agent's type filter would read this memory differently as fact.",
       "not_private": "The context is no longer read by its creator only. Questions can be answered only while it is not shared, not public and has no active share key.",
       "not_writable": "You cannot write to this context now.",
