@@ -922,3 +922,106 @@ async def test_send_capacity_purge_mails_raise_when_delivery_is_uncertain() -> N
                 files_deleted=0,
                 cleanup_url=_PLAN_URL,
             )
+
+
+# ---------------------------------------------------------------------------
+# #3316: a referral bonus was removed
+# ---------------------------------------------------------------------------
+
+
+async def _referral_bonus_removed(
+    locale: str, name: str | None, limit: int | None, *, locked: bool = False
+) -> dict:
+    svc = ResendEmailService(api_key="re_test", from_email="noreply@example.com")
+    with patch.object(resend_module.resend.Emails, "send", return_value={"id": "x"}) as m:
+        ok = await svc.send_referral_bonus_removed(
+            to_email="owner@example.test",
+            locale=locale,
+            workspace_name=name,
+            memory_limit=limit,
+            capacity_locked=locked,
+            plan_url=_PLAN_URL,
+        )
+    assert ok is True
+    (params,), _ = m.call_args
+    assert params["to"] == ["owner@example.test"]
+    assert "html" not in params
+    assert _PLAN_URL in params["text"]
+    return params
+
+
+@pytest.mark.asyncio
+async def test_send_referral_bonus_removed_payload_en() -> None:
+    params = await _referral_bonus_removed("en", "Research", 1000)
+    assert params["subject"] == "A referral bonus was removed from Research"
+    assert 'removed from your workspace "Research"' in params["text"]
+    assert "memory limit of this workspace is now 1,000." in params["text"]
+
+
+@pytest.mark.asyncio
+async def test_send_referral_bonus_removed_payload_ja() -> None:
+    params = await _referral_bonus_removed("ja", "Research", 1000)
+    assert params["subject"] == "Research の紹介特典がなくなりました"
+    assert "紹介特典が取り消されました" in params["text"]
+    assert "記憶の上限は、現在 1,000 件" in params["text"]
+    assert "招待" not in params["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("locale", "saving_only", "locked"),
+    [
+        ("en", "new ones cannot be", "search and saving are paused"),
+        ("ja", "新しい記憶を保存できません", "検索と保存は"),
+    ],
+)
+async def test_send_referral_bonus_removed_says_what_follows(
+    locale: str, saving_only: str, locked: str
+) -> None:
+    """A capacity-locked workspace cannot be searched either (#1941)."""
+    text = (await _referral_bonus_removed(locale, "Research", 1000))["text"]
+    assert saving_only in text and locked not in text
+    text = (await _referral_bonus_removed(locale, "Research", 1000, locked=True))["text"]
+    assert locked in text and saving_only not in text
+
+
+@pytest.mark.asyncio
+async def test_send_referral_bonus_removed_names_a_limit_of_zero() -> None:
+    assert "is now 0." in (await _referral_bonus_removed("en", "Research", 0))["text"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("locale", "subject"),
+    [("en", "A referral bonus was removed"), ("ja", "紹介特典がなくなりました")],
+)
+async def test_send_referral_bonus_removed_without_a_workspace(locale: str, subject: str) -> None:
+    params = await _referral_bonus_removed(locale, None, None)
+    assert params["subject"] == subject
+    assert "None" not in params["text"]
+    assert "limit" not in params["text"] and "上限" not in params["text"]
+
+
+@pytest.mark.asyncio
+async def test_referral_bonus_removed_subject_is_header_safe() -> None:
+    params = await _referral_bonus_removed("en", "Team\r\nBcc: x@example.test " + "x" * 200, 1000)
+    assert "\r" not in params["subject"] and "\n" not in params["subject"]
+    assert len(params["subject"]) < 130
+
+
+@pytest.mark.asyncio
+async def test_referral_bonus_removed_raises_when_delivery_is_uncertain() -> None:
+    svc = ResendEmailService(api_key="re_test", from_email="noreply@example.com")
+    with (
+        patch.object(resend_module, "_may_have_been_delivered", return_value=True),
+        patch.object(resend_module.resend.Emails, "send", side_effect=RuntimeError("timeout")),
+        pytest.raises(TimeoutError),
+    ):
+        await svc.send_referral_bonus_removed(
+            to_email="owner@example.test",
+            locale="en",
+            workspace_name="Research",
+            memory_limit=1000,
+            capacity_locked=False,
+            plan_url=_PLAN_URL,
+        )

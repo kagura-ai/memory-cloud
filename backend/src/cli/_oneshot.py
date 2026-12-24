@@ -16,6 +16,7 @@ import sys
 import warnings
 from collections.abc import Awaitable, Callable
 from typing import TypeVar
+from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -43,6 +44,58 @@ def add_log_level_argument(parser: argparse.ArgumentParser) -> None:
         help="diagnostics go to stderr at this level (default INFO; DEBUG also prints "
         "one vector-store line per memory)",
     )
+
+
+def positive_int(value: str) -> int:
+    """An argparse ``type`` for a count of 1 or more."""
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"not an integer: {value!r}") from exc
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
+def print_progress(line: str) -> None:
+    """A progress line on stderr: stdout stays the report."""
+    print(line, file=sys.stderr, flush=True)
+
+
+def add_context_walk_arguments(
+    parser: argparse.ArgumentParser, *, plan_help: str, apply_help: str
+) -> None:
+    """The arguments of a command that walks one context or every context by id.
+
+    ``--context`` / ``--all``, ``--plan`` / ``--apply``, ``--yes``, ``--after``
+    and ``--limit``; parse with :func:`parse_context_walk`.
+    """
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--context", type=UUID, help="one context")
+    target.add_argument("--all", action="store_true", help="every live context, by id")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--plan", action="store_true", help=plan_help)
+    mode.add_argument("--apply", action="store_true", help=apply_help)
+    parser.add_argument("--yes", action="store_true", help="no confirmation prompt")
+    parser.add_argument(
+        "--after",
+        type=UUID,
+        default=None,
+        help="with --all: only contexts with an id above this (the resume line of a run)",
+    )
+    parser.add_argument(
+        "--limit", type=positive_int, default=None, help="with --all: at most this many contexts"
+    )
+
+
+def parse_context_walk(
+    parser: argparse.ArgumentParser, argv: list[str] | None
+) -> argparse.Namespace:
+    """Parse, refusing ``--after`` / ``--limit`` without ``--all``."""
+    args = parser.parse_args(argv)
+    if args.context is not None and (args.after is not None or args.limit is not None):
+        parser.error("--after and --limit go with --all")
+    return args
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -98,6 +151,7 @@ async def run_plan_apply(
     past_tense: str | None = None,
     print_applied: Callable[[R], None] | None = None,
     summary: Callable[[R], str] | None = None,
+    refuse: Callable[[R], str | None] | None = None,
 ) -> int:
     """Plan, print, confirm, apply — the body of every one-shot command's main.
 
@@ -121,6 +175,9 @@ async def run_plan_apply(
             more than one kind of row ("2 context(s), 5 memory row(s)"). It
             replaces "<changes> <noun>(s)" in the prompt and the report;
             ``changes`` still decides whether there is anything to do.
+        refuse: Why a plan must not be applied, or ``None``. Asked only for a
+            plan that would change something, before the prompt; ``--yes`` does
+            not get past it. The plan alone says so and stays exit 0.
 
     Returns:
         Process exit code: 0 ok, 1 error, 2 usage (``--yes`` without
@@ -148,12 +205,18 @@ async def run_plan_apply(
         async for db in get_db():
             plan = await run(db, True)
             print_plan(plan)
+            refusal = refuse(plan) if refuse is not None and changes(plan) else None
             if not apply:
-                if changes(plan):
+                if refusal is not None:
+                    print(f"dry run — --apply will refuse: {refusal}")
+                elif changes(plan):
                     print("dry run — pass --apply to write")
                 return 0
             if not changes(plan):
                 return 0
+            if refusal is not None:
+                print(f"error: nothing was changed: {refusal}", file=sys.stderr)
+                return 1
             if not confirm(f"{verb.capitalize()} {describe(plan)}?", assume_yes):
                 print("  skipped")
                 return 0

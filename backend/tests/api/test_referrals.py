@@ -812,6 +812,10 @@ class TestAdminRevoke:
             AsyncMock(return_value=(grant, changed)),
         )
         monkeypatch.setattr("api.routes.admin_referrals.AuditLog", capture)
+        # What is mailed is tested on a real database
+        # (tests/integration/test_referral_revoke_notices_db.py, #3316).
+        self.scheduled = MagicMock()
+        monkeypatch.setattr("api.routes.admin_referrals.schedule_revoke_notices", self.scheduled)
         app.dependency_overrides[require_admin] = mock_admin
         app.dependency_overrides[get_db] = mock_db
         return TestClient(app, raise_server_exceptions=False), added
@@ -826,6 +830,8 @@ class TestAdminRevoke:
             assert response.status_code == 200
             assert len(added) == 1
             assert added[0]["user_metadata"]["reason"] == "farming"
+            self.scheduled.assert_called_once()
+            assert self.scheduled.call_args.args[1] is grant
         finally:
             app.dependency_overrides.clear()
 
@@ -849,6 +855,7 @@ class TestAdminRevoke:
             assert added == []
             # The row is still returned, so the retry looks successful to the admin.
             assert response.json()["revoked_reason"] == "farming"
+            self.scheduled.assert_not_called()
         finally:
             app.dependency_overrides.clear()
 
@@ -876,6 +883,8 @@ class TestAdminRevoke:
             ),
         )
         monkeypatch.setattr("api.routes.admin_referrals.AuditLog", audited)
+        scheduled = MagicMock()
+        monkeypatch.setattr("api.routes.admin_referrals.schedule_revoke_notices", scheduled)
         app.dependency_overrides[require_admin] = mock_admin
         app.dependency_overrides[get_db] = mock_db
         try:
@@ -893,6 +902,7 @@ class TestAdminRevoke:
             db.rollback.assert_awaited()
             db.commit.assert_not_awaited()
             audited.assert_not_called()
+            scheduled.assert_not_called()
         finally:
             app.dependency_overrides.clear()
 

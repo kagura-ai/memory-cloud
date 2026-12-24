@@ -11,9 +11,9 @@ asked for it, at the start of their next AI session:
   notice can be prepared before delivery starts.
 - Each person decides for themselves (off by default). Every answer is a row
   in ``mcp_notice_consents`` (append-only, newest row wins), the #2761 shape in
-  a table of its own. Bumping :data:`MCP_NOTICES_WORDING_VERSION` does not
-  withdraw earlier answers: a broader purpose needs new consent, not a copy
-  change.
+  a table of its own. A "yes" counts for the wording it was given to (#3322):
+  after a bump of :data:`MCP_NOTICES_WORDING_VERSION` an earlier "yes" gets no
+  notice and shows as off until the person turns the setting on again.
 - A notice is written by whoever passes ``require_admin`` (a system admin in
   ``session`` mode, an operator console in ``service`` mode). Its text passes
   ``services.mcp_notice_text.normalize_notice_text`` and is immutable; every
@@ -50,7 +50,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Final, Literal
 
-from sqlalchemy import String, any_, case, exists, func, literal, or_, select, text, update
+from sqlalchemy import String, and_, any_, case, exists, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -96,9 +96,11 @@ __all__ = [
 ]
 
 # The version of the consent copy (``profile.mcpNotices.*`` in the message
-# catalogs). Bump it in the same change as the copy; a "yes" records the
-# version the person saw. A bump does not withdraw earlier answers.
-MCP_NOTICES_WORDING_VERSION: Final = "2026-11"
+# catalogs). Bump it in the same change as the copy and the constant of the
+# same name in frontend/src/lib/api/mcpNotices.ts; a "yes" records the
+# version the person saw. After a bump an earlier "yes" no longer counts, so
+# bump it for a change of what the notices are for, not for a typo.
+MCP_NOTICES_WORDING_VERSION: Final = "2026-12"
 
 # Documented caps (docs/deployment.md, "Service notices over MCP").
 MCP_NOTICE_MAX_ACTIVE: Final = 3
@@ -152,6 +154,11 @@ class McpNoticeConsentState:
     source: str
     wording_version: str | None
     recorded_at: datetime
+
+    @property
+    def in_effect(self) -> bool:
+        """A "yes" to the current wording; one to an earlier wording is not (#3322)."""
+        return self.value and self.wording_version == MCP_NOTICES_WORDING_VERSION
 
 
 @dataclass(frozen=True)
@@ -573,11 +580,16 @@ def _plan_matches(workspace_id: uuid.UUID | None) -> Any:
 
 
 def _deliverable_to(user_id: str, workspace_id: uuid.UUID | None) -> list[Any]:
-    """Live now, the person's newest answer is "yes", no erasure under way,
-    and for the plan of ``workspace_id`` (:func:`_plan_matches`)."""
+    """Live now, the person's newest answer is "yes" to the current wording, no
+    erasure under way, and for the plan of ``workspace_id`` (:func:`_plan_matches`)."""
     now = func.now()
     newest_answer = (
-        select(McpNoticeConsent.value)
+        select(
+            and_(
+                McpNoticeConsent.value.is_(True),
+                McpNoticeConsent.wording_version == MCP_NOTICES_WORDING_VERSION,
+            )
+        )
         .where(McpNoticeConsent.user_id == user_id)
         .order_by(McpNoticeConsent.id.desc())
         .limit(1)
@@ -603,8 +615,8 @@ async def read_notice_candidates(
     """Notices to offer this person now, in delivery order. Read only.
 
     Order: ``expires_at``, then ``starts_at``, then ``id``. Nothing when the
-    person never turned notices on, turned them off, has an erasure request
-    under way, or already got every live notice. ``workspace_id`` is the
+    person never turned notices on for the current wording, turned them off,
+    has an erasure request under way, or already got every live notice. ``workspace_id`` is the
     workspace of the context the ``bootstrap`` call opens: a notice with
     plans is offered only when that workspace is on one of them; ``None``
     offers only notices without plans (#2800).

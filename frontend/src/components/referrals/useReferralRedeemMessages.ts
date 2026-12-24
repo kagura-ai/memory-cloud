@@ -39,7 +39,11 @@ export function useReferralRedeemMessages(retryIn: "here" | "settings") {
       const describe = () => {
         switch (error instanceof ApiError ? error.error : undefined) {
           case "REFERRAL-001":
-            return t("redeem.invalid");
+            // After a sign-up the user has not typed the code just now: the
+            // message names it and says what follows (#3315).
+            return retryIn === "settings"
+              ? t("redeem.invalidAfterSignUp")
+              : t("redeem.invalid");
           case "REFERRAL-002":
             return t("redeem.ownCode");
           case "REFERRAL-003":

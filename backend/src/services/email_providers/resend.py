@@ -944,3 +944,73 @@ class ResendEmailService:
             },
             raise_if_uncertain=True,
         )
+
+    async def send_referral_bonus_removed(
+        self,
+        *,
+        to_email: str,
+        locale: str,
+        workspace_name: str | None,
+        memory_limit: int | None,
+        capacity_locked: bool,
+        plan_url: str,
+    ) -> bool:
+        in_workspace = workspace_name is not None and memory_limit is not None
+        # The name is user-chosen: no CR/LF into a header, and a bounded length.
+        name = _header_safe(workspace_name or "")
+        if locale == "ja":
+            follows = (
+                "このワークスペースは Free プランの上限を超えています。上限内に収まるまで、検索と保存は\n"
+                "できません。一覧、削除、エクスポートは引き続き使えます。\n"
+                if capacity_locked
+                else "記憶の件数がこの上限に達している間は、新しい記憶を保存できません。\n"
+            )
+            subject = (
+                f"{name} の紹介特典がなくなりました" if in_workspace else "紹介特典がなくなりました"
+            )
+            text = (
+                (
+                    f"ワークスペース「{name}」に付いていた紹介特典が取り消されました。\n"
+                    f"このワークスペースの記憶の上限は、現在 {memory_limit:,} 件です。\n"
+                    "\n"
+                    f"{follows}"
+                )
+                if in_workspace
+                else "アカウントの紹介特典が取り消されました。\n"
+            ) + f"\n現在のプランと使用量: {plan_url}\n"
+        else:
+            follows = (
+                "The workspace is over the Free plan's capacity: search and saving are paused\n"
+                "until it is back within its limits. Listing, deleting and export still work.\n"
+                if capacity_locked
+                else "While the workspace holds that many memories or more, new ones cannot be\n"
+                "saved.\n"
+            )
+            subject = (
+                f"A referral bonus was removed from {name}"
+                if in_workspace
+                else "A referral bonus was removed"
+            )
+            text = (
+                (
+                    f'A referral bonus was removed from your workspace "{name}".\n'
+                    f"The memory limit of this workspace is now {memory_limit:,}.\n"
+                    "\n"
+                    f"{follows}"
+                )
+                if in_workspace
+                else "A referral bonus on your account was removed.\n"
+            ) + f"\nYour plan and usage: {plan_url}\n"
+        return await self._send(
+            to_email=to_email,
+            subject=subject,
+            text=text,
+            log_event="referral_bonus_removed_email",
+            log_context={
+                "recipient_hash": redact_recipient(to_email),
+                "memory_limit": memory_limit,
+                "locale": locale,
+                "template": "referral_bonus_removed",
+            },
+            raise_if_uncertain=True,
+        )

@@ -1310,7 +1310,7 @@
     },
     "mcpNotices": {
       "title": "Notices in AI tools",
-      "description": "Short notices from the operator of this service, such as a maintenance window, shown once at the start of a session in AI tools connected over MCP. Account and security notices are still sent by email.",
+      "description": "Short notices from the operator of this service, such as a maintenance window or a new feature, shown once at the start of a session in AI tools connected over MCP. Account and security notices are still sent by email.",
       "toggle": "Show operator notices in my AI tools",
       "notOffered": "Notices in AI tools are not shown at the moment. You can still turn this off.",
       "notOfferedNow": "Notices in AI tools are no longer offered on this service, so the setting was not turned on.",
@@ -1318,7 +1318,7 @@
       "saved": "Operator notices will be shown in your AI tools.",
       "savedOff": "Operator notices will no longer be shown in your AI tools.",
       "failed": "The setting could not be saved. Please try again.",
-      "stale": "This setting has changed since the page was loaded. Review it and try again.",
+      "stale": "The wording of this setting has changed. Reload the page to see the current wording.",
       "loadFailed": "Could not load your notice settings."
     },
     "passwordSecurity": "Password & Security",
@@ -4899,7 +4899,7 @@
       "learnMore": "Learn more about referrals"
     },
     "login": {
-      "notice": "After you sign up, the referral bonus for your referral code is added to your memory limit.",
+      "notice": "Your referral code is applied after you sign up, if it can still be used.",
       "toggle": "Have a referral code?",
       "label": "Referral code",
       "placeholder": "Enter the code you received",
@@ -4913,6 +4913,7 @@
       "successNoBonus": "The referral code was applied.",
       "refusedTitle": "Referral code not applied",
       "invalid": "This referral code isn't valid or can no longer be used.",
+      "invalidAfterSignUp": "The referral code you signed up with isn't valid or can no longer be used, so no referral bonus was added. If you have another code, you can enter it in your account settings.",
       "ownCode": "You can't use your own referral code.",
       "alreadyRedeemed": "You have already used a referral code.",
       "windowClosed": "A referral code can only be used shortly after signing up, and that time is over.",

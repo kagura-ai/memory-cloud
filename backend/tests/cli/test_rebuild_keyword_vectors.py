@@ -77,3 +77,12 @@ def test_the_applied_report_names_every_count_once(capsys):
     assert "not_embedded      2" in out
     assert "missing_point     3" in out
     assert "managed_contexts  4" in out
+
+
+def test_missing_points_name_the_command_that_queues_them_again(capsys):
+    command = "python -m src.cli.requeue_missing_points"
+    cli._print_applied(KeywordRebuild(dry_run=False, missing_point=1))
+    assert command in capsys.readouterr().out
+    cli._print_applied(KeywordRebuild(dry_run=False))
+    assert command not in capsys.readouterr().out
+    assert command in (cli.__doc__ or "")

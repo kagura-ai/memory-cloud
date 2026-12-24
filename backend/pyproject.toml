@@ -1,6 +1,6 @@
 [project]
 name = "kagura-memory-cloud"
-version = "0.218.0"
+version = "0.219.0"
 description = "Universal AI Memory Platform - Remote MCP Server + Web Management UI"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -188,6 +188,7 @@ dev = [
     "playwright>=1.44.0",
     "pytest-playwright>=0.5.0",
     "packaging>=22.0",  # tests/test_dependency_bounds.py parses requirements
+    "snowballstemmer>=3.0.0",  # tests/eval/stemming_variants.py (#3308), BSD-3-Clause
 
     # Type Checking
     "pyright>=1.1.0",

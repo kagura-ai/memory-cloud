@@ -37,6 +37,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy import Text, cast, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.background import BackgroundTasks
 from starlette.requests import Request
 
 from api.routes.admin import (
@@ -323,7 +324,7 @@ HELD_WRITES: dict[str, Write] = {
         uuid4(), _request(), w.admin, db
     ),
     "referral_revoke": lambda db, w: revoke_referral_grant(
-        uuid4(), RevokeRequest(reason="test"), w.admin, db
+        uuid4(), RevokeRequest(reason="test"), w.admin, BackgroundTasks(), db
     ),
     "signup_gate_config": _signup_gate_config,
     "worker_app_create": lambda db, w: create_worker_app(

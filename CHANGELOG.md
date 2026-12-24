@@ -4,6 +4,30 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.219.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.219.0) — 2026-12-24
+
+A command finds memories whose vector point is missing, users hear about a removed referral bonus, consent to notices in AI tools is per wording, and Qdrant is pinned to v1.19.2.
+
+### Added
+- **Requeue memories without a vector point** ([#3317](https://github.com/kagura-ai/memory-cloud/issues/3317)). `python -m src.cli.requeue_missing_points` compares the memories recorded as embedded with the points in the vector store (Qdrant or LanceDB) and reports those without one, which recall never returns. It only reports by default; `--apply --yes` puts them back in the embedding queue. It refuses to write when the store looks empty or wrong unless `--store-was-lost` is given, and leaves contexts under an embedding migration or an erasure alone. `rebuild_keyword_vectors` names the command when it counts a missing point.
+- **A mail when a referral bonus is removed** ([#3316](https://github.com/kagura-ai/memory-cloud/issues/3316)). When an administrator revokes a referral grant, both users of the grant get an email, where they have a verified address, that says the bonus was removed and gives the memory limit of the workspace now, if it is still theirs. The administrator's reason is not in it. A mail that fails does not affect the revoke, and a second revoke of the same grant sends nothing.
+
+### Changed
+- **Consent to notices in AI tools** ([#3322](https://github.com/kagura-ai/memory-cloud/issues/3322)). The text of the setting names new features next to maintenance windows, and a "yes" counts only for the wording it was given to. A person who had turned the notices on sees the setting off after the upgrade and gets no notice until they turn it on again.
+- **Qdrant v1.19.2** ([#3313](https://github.com/kagura-ai/memory-cloud/issues/3313)). The compose files and the CI pin the patch release.
+
+### Fixed
+- **The referral notice on the login page** ([#3315](https://github.com/kagura-ai/memory-cloud/issues/3315)). It no longer promises the bonus: the code is applied after sign-up if it can still be used. When it cannot, the message says that no bonus was added and where to enter another code.
+- **Two revokes of one referral grant at the same time** ([#3316](https://github.com/kagura-ai/memory-cloud/issues/3316)) are recorded once.
+
+### Documentation
+- English stemming in keyword search was measured with hybrid recall and is not adopted ([#3308](https://github.com/kagura-ai/memory-cloud/issues/3308)); the rule and the results are in `docs/eval/english-stemming.md`.
+- The Qdrant upgrade runbook uses placeholders for addresses ([#3311](https://github.com/kagura-ai/memory-cloud/issues/3311)) and has a section on a patch upgrade.
+
+### Notes
+- No migration, no new environment variables.
+- Qdrant 1.19.1 to 1.19.2 needs no data migration: recreate the container on the new image. See "Patch upgrade within 1.19" in `docs/ops/qdrant-upgrade-runbook.md`.
+
 ## [v0.218.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.218.0) — 2026-12-24
 
 Keyword search splits text with and without kana or kanji by the same rules, and the web UI has screens for the referral program.

@@ -8,7 +8,7 @@ cookie is ``SameSite=Lax``.
 - ``GET`` — the current answer and whether the deployment offers notices.
 - ``PUT`` — record a new answer (source ``settings``). Turning it ON needs
   ``MCP_NOTICES_ENABLED`` (409 ``MCPNOTICE-005``) and the current wording
-  version (409 ``MCPNOTICE-006``; the page reloads); turning it OFF always
+  version (409 ``MCPNOTICE-006``; the page asks for a reload); turning it OFF always
   works. An unchanged answer writes nothing. Requests that turn it ON are
   limited per user (429); a request that turns it OFF is neither counted nor
   ever refused, so withdrawing consent cannot be blocked by the limit.
@@ -59,7 +59,8 @@ class McpNoticesResponse(TZAwareBaseModel):
     Attributes:
         offered: Whether the deployment offers notices (``MCP_NOTICES_ENABLED``).
             Turning the setting off works either way.
-        mcp_notices: The current answer (false when never answered).
+        mcp_notices: The current answer (false when never answered, or when
+            the "yes" was given to an earlier wording).
         answered: Whether the user ever answered.
         source: Where the current answer came from (``settings``), null when
             never answered.
@@ -116,7 +117,7 @@ async def get_mcp_notices(
     current = await current_mcp_notice_consent(db, user["user_id"])
     return McpNoticesResponse(
         offered=version is not None,
-        mcp_notices=bool(current and current.value),
+        mcp_notices=bool(current and current.in_effect),
         answered=current is not None,
         source=current.source if current else None,
         recorded_at=current.recorded_at if current else None,

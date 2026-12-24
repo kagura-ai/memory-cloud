@@ -551,6 +551,41 @@ class EmailService(Protocol):
         """
         ...
 
+    async def send_referral_bonus_removed(
+        self,
+        *,
+        to_email: str,
+        locale: str,
+        workspace_name: str | None,
+        memory_limit: int | None,
+        capacity_locked: bool,
+        plan_url: str,
+    ) -> bool:
+        """A referral bonus of the user was removed (#3316).
+
+        Sent to each user of a referral grant an administrator revoked, after
+        the revoke committed. Never carries the administrator's reason or
+        anything about the other user of the grant.
+
+        Args:
+            to_email: The user's deliverable address.
+            locale: ``User.locale``; ``"ja"`` → Japanese, anything else → English.
+            workspace_name: The workspace the bonus counted for, or ``None``
+                when it counted for no workspace the user owns now.
+            memory_limit: That workspace's memory limit now; ``None`` with it.
+            capacity_locked: The workspace is locked over its Free capacity
+                now, so search is paused too, not only saving (#1941).
+            plan_url: The plan / usage page.
+
+        Returns:
+            True on delivery (or logging fallback), False on hard failure.
+
+        Raises:
+            TimeoutError: The provider may have accepted the email but its
+                answer never came.
+        """
+        ...
+
 
 class LoggingEmailService:
     """Default stub implementation: structured logs only, no SMTP.
@@ -903,6 +938,29 @@ class LoggingEmailService:
             files_deleted=files_deleted,
             email_dispatch_required=True,
             template="capacity_purge_complete",
+        )
+        return True
+
+    async def send_referral_bonus_removed(
+        self,
+        *,
+        to_email: str,
+        locale: str,
+        workspace_name: str | None,
+        memory_limit: int | None,
+        capacity_locked: bool,
+        plan_url: str,
+    ) -> bool:
+        del plan_url
+        logger.info(
+            "referral_bonus_removed_email",
+            recipient_hash=redact_recipient(to_email),
+            workspace_name=workspace_name,
+            locale=locale,
+            memory_limit=memory_limit,
+            capacity_locked=capacity_locked,
+            email_dispatch_required=True,
+            template="referral_bonus_removed",
         )
         return True
 

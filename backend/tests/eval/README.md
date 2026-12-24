@@ -24,6 +24,7 @@ An **offline harness** for detecting hybrid-search (dense + BM25) retrieval-qual
 | `test_retrieval_quality.py` + `runner.py` | **Live** multi-arm P@5/MRR/nDCG measurement → `results/<date>.json` | 🌙 nightly (`eval-nightly.yml`) |
 | `test_compounding_live.py` + `replay_runner.py` | **Live** cold→replay→warm compounding experiment (#969) → `results/compounding-<date>.json` | ❌ skip-guarded |
 | `update_runner.py` | **Live** H4 update-correctness experiment (update-slice) → `results/<label>-<date>.json` | 🌙 nightly (`eval-nightly.yml`) |
+| `stemming_runner.py` + `stemming_variants.py` | **Live** English stemming in keyword search, T0 / T1 / T2 on the same stored points (#3308, [write-up](../../../docs/eval/english-stemming.md)) → `results/stemming-<split>-<date>.json` | ❌ manual, needs a Qdrant of its own |
 | `ci_gates.py` + `fixtures/ci_baseline.json` | #1210 contract gates over live results (claims → contracts) | ✅ (`test_ci_gates.py`) + 🌙 nightly |
 
 The deterministic layer (everything but the live rows) is pure token analysis and

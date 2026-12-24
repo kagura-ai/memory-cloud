@@ -930,8 +930,12 @@ ignored.
   user's link, both rewards, the referrals used and the bonus earned so far.
   Shown on every plan. While the program is on, the card takes the place of the
   "Invite a friend" card; the account menu keeps the entries of both.
-- **`/login?ref=<code>`**: one line says that the sign-up carries a referral
-  bonus. "Have a referral code?" on the same page takes a code typed or pasted
+- **`/login?ref=<code>`**: one line says that the referral code is applied
+  after the sign-up if it can still be used. It is the same line for every
+  code: the page does not ask the server about the code, so it cannot say that
+  a code is unknown or that its owner has no referral left
+  ([#3315](https://github.com/kagura-ai/memory-cloud/issues/3315)). "Have a
+  referral code?" on the same page takes a code typed or pasted
   (or a whole link). The code is kept in the browser's `localStorage` for 24
   hours after the link was last opened, so a sign-up link opened from the mail
   in another tab finds it. `ref` is then taken out of the address bar, and the
@@ -967,7 +971,9 @@ ignored.
   drops; memories above it are kept, the usage page shows the count over the
   limit, and new memories are refused until the count is below it. A Free
   workspace whose plan comes from the billing service is locked over capacity
-  until then, like after a downgrade, and shows the capacity banner.
+  until then, like after a downgrade, and shows the capacity banner. Both users
+  of the grant are emailed:
+  [Notices of a revoked referral grant](#notices-of-a-revoked-referral-grant).
 
 ## Workspace invitation links
 
@@ -1269,7 +1275,7 @@ for them. The server records every answer; it sends no announcement itself.
 ## Service notices over MCP (Issue #2762)
 
 A deployment's administrators can put a short notice (a maintenance window, a
-change that needs action) in front of the people who asked for it, once, at
+new feature, a change that needs action) in front of the people who asked for it, once, at
 the start of their next AI session over MCP. Anything everyone must be told
 still goes by email as a service notice.
 
@@ -1279,7 +1285,7 @@ still goes by email as a service notice.
 
 - **Who receives a notice.** Only a person who turned notices on in account
   settings (session only: an API key or an OAuth token cannot opt anyone
-  in), whose newest answer is still "yes", and who has no erasure request
+  in), whose newest answer is still "yes" to the current wording, and who has no erasure request
   pending, cooling off or in progress. Only through a credential that speaks
   for that person: a browser session, an OAuth token, or the person's own API
   key. Never on an agent-bound key, a connector's shared key, the
@@ -1313,10 +1319,15 @@ still goes by email as a service notice.
   `plans` goes to everyone who opted in, as before. The plan-headroom notice
   is placed first, so a notice for a plan whose workspaces often show plan
   headroom (such as `free`) can wait longest for exactly the people it names.
-- **The wording version** of the toggle is part of the code. Bumping it does
-  not withdraw earlier answers: a broader purpose needs new consent, not a
-  copy change. The toggle's text is a placeholder until the owner approves it;
-  keep the variable `false` until then.
+- **The wording version** of the toggle is part of the code. A "yes" counts
+  only for the wording it was given to: after an upgrade that changes the
+  version, a person who had turned notices on gets none and sees the toggle
+  off until they turn it on again (Issue #3322). The text names maintenance
+  windows and new features; keep to short notices of that kind. A release
+  before v0.219.0 counts a "yes" to any wording: write a notice about a new
+  feature only once every API process runs v0.219.0, and before an application
+  rollback withdraw it or set `MCP_NOTICES_ENABLED=false` on the colour that
+  comes back.
 - **What is stored.** `mcp_notices` holds each notice's text, window and
   target plans (no author column; the author is in `audit_logs`). `mcp_notice_deliveries` holds
   one row per person and notice, `mcp_notice_consents` every answer (value,
@@ -4142,8 +4153,10 @@ lock that keeps the orphan sweep's delete pass out while a point is written); a
 memory another transaction holds is counted `skipped` and taken by a later run.
 Each memory commits on its own, so a run can be stopped (`--limit N` prints a `resume --after <id>`
 line) and run again; once everything is repaired the plan counts nothing.
-`missing_points` (a holder memory whose point is gone) are counted only; the
-orphan sweep's and the embedding pipeline's own repairs are unchanged.
+`missing_points` (a holder memory whose point is gone) are counted only
+([`requeue_missing_points`](#memories-whose-vector-point-is-missing--issue-3317)
+queues them for embedding again); the orphan sweep's
+and the embedding pipeline's own repairs are unchanged.
 
 ## Supersede catch-up pass — Issue #2256
 
@@ -6603,9 +6616,13 @@ new tokens when the feed writes them again.
    once: `skipped` = another writer holds it (locked, or changed between the
    two passes), `not_embedded` = a live row that is not embedded (pending,
    being embedded, failed), `missing_point` = its point is not in the vector
-   store (or was removed during the run); none of these is an error, the
-   row's writer weights it. A feed-managed context (a sync feed, or one
-   stopping) is left untouched and counted in `managed_contexts`. A second run
+   store (or was removed during the run); none of these is an error. The
+   writer of a `skipped` or `not_embedded` row weights it; a `missing_point` row
+   has no writer coming, and the rebuild does not repair it:
+   [`requeue_missing_points`](#memories-whose-vector-point-is-missing--issue-3317)
+   lists such rows and queues them for embedding again. A feed-managed context
+   (a sync feed, or one stopping) is left untouched and counted in
+   `managed_contexts`. A second run
    over unchanged rows writes nothing (`unchanged`). `--context <uuid>`
    rebuilds one context; `--limit N` stops after N contexts and prints
    `resume --after <context id>` to go on from; an interrupted run is safe to
@@ -6631,6 +6648,77 @@ themselves; their spread is narrower than with raw term frequencies, so the
 `confidence` level computed from it (when the semantic leg returns no rows) can
 differ from before for the same query. Hybrid recall normalises each leg and is
 not affected by the scale.
+
+### Memories whose vector point is missing — Issue #3317
+
+A memory can be recorded as embedded while its point is not in the vector
+store: the store was restored from an older backup than Postgres, or a write was
+lost after the row was marked. Such a memory is in `list`, recall never returns
+it, and the embedding sweep passes it over. The keyword rebuild above counts
+these rows (`missing_point`). This command finds them and puts them back in the
+embedding queue, where the API runs, from `backend/`:
+
+```bash
+python -m src.cli.requeue_missing_points --all                  # plan: counts per context
+python -m src.cli.requeue_missing_points --all --show-ids       # and the row ids
+python -m src.cli.requeue_missing_points --all --apply --yes
+python -m src.cli.requeue_missing_points --context <uuid> --apply --yes
+```
+
+The plan compares the embedded rows with the points that exist, 200 at a time,
+and writes nothing. `--apply` sets the rows without a point to `pending` with a
+fresh retry budget. The API's embedding sweep (every 30 seconds, 20 rows at a
+time, oldest memory first) then writes the whole point again, dense and keyword
+vector, and the content chunks where the context has them. Each re-queued memory
+costs one embedding call plus its chunks, and a large re-queue is worked off
+before the queued rows of newer memories. The calls count on the workspace's
+embedding spend cap, where it has one. Where the user-fact mark or the supersede
+judge is on, a memory never judged for its current text, or without a stored text
+digest (a merged copy), can also cost judge calls on the workspace's daily live
+caps. For a large re-queue, go context by context (`--context`, or `--limit` with
+`--after`); `--limit` counts contexts, not rows, so it does not split one large
+context. The rows of a suspended workspace wait until it is resumed. No migration; both vector stores (on LanceDB the command
+only reads the store, so it can run next to the API).
+
+The report has one line per context with missing rows, or that was left, then
+the totals:
+
+| Count | Meaning |
+|---|---|
+| `embedded_rows` | Rows compared with the vector store. A superseded memory is one of them, a forgotten one is not |
+| `missing` / `requeued` | Rows without a point, found by the plan / queued by `--apply` |
+| `changed` | Had no point when listed, but another writer changed or holds the row, or wrote its point, before it was confirmed. Left alone; run the command again to be sure |
+| `not_embedded` | Pending, being embedded or failed: never touched |
+| `resource_rows_left` | Resource memories that are not supposed to own the point they name (the context released the slug, or the point holds another context's document): `repair_resource_point_holders` has them ([Resource points follow the slug holder](#resource-points-follow-the-slug-holder)). With LanceDB, which holds no resource points, every resource memory |
+| `managed_contexts` | Feed-managed contexts, left |
+| `erasure_contexts` | Contexts an account erasure is working on, left: its subject wrote one of the memories, created the context or owns the workspace, or its vector cleanup is not finished. Run the command again afterwards |
+| `migrating_contexts` | Contexts with points in a second collection, left: an [embedding migration](#embedding-model-migration--issue-1525) that has not switched yet, or whose source was not purged. `--include-migrating` takes them too; use it when the switch is done and the source is kept on purpose |
+
+A vector store that is not the API's own (wrong settings, or a LanceDB path
+relative to another directory) looks like one that lost everything. `--apply`
+therefore refuses, with exit code 1 and before anything is written or created, when
+
+- the collection (LanceDB: the table) of a context with missing rows does not
+  exist: the report has a line `the collection ... does not exist`; or
+- the store holds none of the points looked up in the whole run and more than 20
+  rows are missing.
+
+The plan says so too. Check `KAGURA_VECTOR_BACKEND`, and `QDRANT_URL` or
+`KAGURA_LANCE_DB_PATH`. If the store really was lost, add `--store-was-lost`: the
+command queues the rows and, with Qdrant, creates the missing collection (on
+LanceDB the first write of the API creates the table). The check looks at one run,
+so start with a plan over `--all` before you go context by context. A context
+that lost all its points is refused on its own although the store is right: if the
+plan over `--all` found points of other contexts, pass `--store-was-lost` for it.
+
+`--limit N` stops after N contexts and prints `resume --after <context id>`. A
+run can be stopped and started again: a queued row is `pending` and no longer
+counted as missing. A row whose embedding then fails becomes `failed` with the
+reason, as any other; a resource document that can no longer be rebuilt (its
+schema is gone) ends there and needs a newer version of the document. A vector
+store that cannot be read ends the run with exit code 1 and flags nothing.
+The command checks summary and resource points, not content chunks: chunks lost
+on their own are not reported.
 
 ### Self-hosted recipe (keyless reranking as standard equipment)
 
@@ -7745,6 +7833,38 @@ are `referral_pending_grant_sweep_done` (with `candidates`, `users_applied`,
 user's workspace was still busy; the next run retries),
 `referral_pending_grant_sweep_user_failed` and
 `referral_pending_grant_sweep_failed` (the run itself raised).
+
+### Notices of a revoked referral grant
+
+When an administrator revokes a grant
+(`POST /api/v1/admin/referrals/{grant_id}/revoke`), both users of the grant are
+emailed that the referral bonus was removed and what the memory limit of their
+workspace is now ([#3316](https://github.com/kagura-ai/memory-cloud/issues/3316)),
+in Japanese for an account whose language is Japanese and in English otherwise.
+For a workspace that is then locked over the Free capacity it says that search
+and saving are paused, for any other that new memories are refused at the limit.
+The administrator's reason is not in the mail. The workspace and its limit are
+left out when the bonus counted for no workspace the user owns now (a pending
+grant, a deleted workspace, or one handed to another owner). Like the security
+notices these mails cannot be turned off and go only to a verified address.
+
+They are sent once, after the revoke is committed; a failed mail is not tried
+again and never undoes the revoke. Revoking the grant again sends nothing. Each
+revoke writes one `referral_revoke_notices` log line with `grant_id` and, for
+each side, `referrer_notice` and `referred_notice`, without addresses:
+
+| Value | Meaning |
+|-------|---------|
+| `sent` | The provider accepted the mail. |
+| `logged_only` | `EMAIL_PROVIDER=logging`: nobody was mailed; the mail is one `referral_bonus_removed_email` line. |
+| `uncertain` | The provider's answer never came; the mail may have gone out. |
+| `failed` | The mail was not sent; the line before it says why. |
+| `no_account` | The user's account no longer exists. |
+| `no_address` | The account has no verified address. |
+| `no_bonus` | The grant gave this side nothing. |
+
+Tell a user with `failed`, `logged_only` or `no_address` another way if they
+need to know.
 
 ## LLM & Embedding Pricing (cost tracking and spend caps)
 

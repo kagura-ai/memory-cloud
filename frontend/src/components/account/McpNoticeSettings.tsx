@@ -93,14 +93,14 @@ export function McpNoticeSettings({
     if (!setting || saving) return;
     setSaving(true);
     try {
-      const updated = await setMcpNotices(value, setting.wording_version);
+      const updated = await setMcpNotices(value);
       setSetting(updated);
       toast({ title: value ? t("saved") : t("savedOff") });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
-        // The wording changed (MCPNOTICE-006) or the deployment stopped
-        // offering the notices (MCPNOTICE-005): show the current state
-        // before the person tries again. After MCPNOTICE-005 the reload hides
+        // The wording changed (MCPNOTICE-006): this page still shows the old
+        // copy, so the toast asks for a page reload. Or the deployment stopped
+        // offering the notices (MCPNOTICE-005): show the current state. After MCPNOTICE-005 the reload hides
         // the card, so the toast says why instead of asking for a retry.
         await load();
         toast({
