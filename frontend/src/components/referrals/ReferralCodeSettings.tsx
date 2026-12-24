@@ -34,7 +34,10 @@ import {
   redeemReferral,
   type ReferralSummary,
 } from "@/lib/api/referrals";
-import { parseReferralCodeInput } from "@/lib/auth/referralCode";
+import {
+  dropKeptReferralCode,
+  parseReferralCodeInput,
+} from "@/lib/auth/referralCode";
 import { loadUsageCurrent } from "@/lib/usageCurrentStore";
 import { formatDateTime } from "@/lib/utils/datetime";
 import { useReferralRedeemMessages } from "./useReferralRedeemMessages";
@@ -95,6 +98,8 @@ export function ReferralCodeSettings({
     setSaving(true);
     try {
       toast(messages.success(await redeemReferral(code)));
+      // One that waits for another automatic attempt would only be refused.
+      dropKeptReferralCode();
       setSummary((prev) => prev && { ...prev, can_redeem: false });
       if (currentWorkspaceId) {
         // The memory limit on screen is out of date.

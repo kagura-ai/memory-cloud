@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api/base";
 import type { ReferralSummary } from "@/lib/api/referrals";
+import { hasReferralCode, rememberReferralCode } from "@/lib/auth/referralCode";
 import en from "@/messages/en.json";
 
 const mockGetMine = vi.fn();
@@ -113,6 +114,19 @@ describe("ReferralCodeSettings (#3310)", () => {
     });
     expect(field()).toBeNull();
     expect(onVisibilityChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("drops a code still waiting for another automatic attempt", async () => {
+    window.localStorage.clear();
+    await show();
+    rememberReferralCode("Waiting_1");
+    mockRedeem.mockRejectedValueOnce(
+      new ApiError({ error: "REFERRAL-001", status: 400, message: "x" }),
+    );
+    await submit("Wrong");
+    expect(hasReferralCode()).toBe(true);
+    await submit("Friend_1");
+    expect(hasReferralCode()).toBe(false);
   });
 
   it("re-reads the usage after a redeem, even when that read fails", async () => {

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AuthProvider } from "@/contexts/AuthContext";
 import { hasReferralCode, rememberReferralCode } from "@/lib/auth/referralCode";
+import { stubInstantDigest } from "@/test/instantDigest";
 import { ReferralRedeemer } from "./ReferralRedeemer";
 
 const { get, redeem, features } = vi.hoisted(() => ({
@@ -57,6 +58,7 @@ async function visit(clockError: number, user: Record<string, unknown>) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  stubInstantDigest();
   vi.useFakeTimers({ toFake: ["Date"] });
   window.localStorage.clear();
   features.current = { referrals: true };

@@ -3,16 +3,18 @@
  *
  * A code reaches the app before its holder has a session: from
  * `/login?ref=<code>` or typed on the login page. It is kept in localStorage
- * for 24 hours after it was last entered, so any tab of the browser finds it (the emailed link of
- * an email sign-up opens in a new one), and redeemed once after the sign-in
- * (`ReferralRedeemer`). It is sent to the redeem endpoint only: never put in
+ * for 24 hours after it was last entered, so any tab of the browser finds it
+ * (the emailed link of an email sign-up opens in a new one), and redeemed once
+ * after the sign-in (`ReferralRedeemer`). It is sent to the redeem endpoint only: never put in
  * the sign-in provider's URL or in `return_to`.
  *
  * It belongs to the sign-up that follows it: only an account created after the
- * code was first entered redeems it. On a shared computer the next person to sign in
- * may be somebody else, whose older account must not be referred by a stranger.
+ * code was first entered redeems it. On a shared computer the next person to
+ * sign in may be somebody else, whose older account must not be referred by a
+ * stranger.
  *
- * It leaves storage before the redeem call, on expiry, when an older account
+ * It leaves storage before the redeem call (and goes back when the call failed
+ * without a decision), on expiry, when an older account
  * signs in, and when the login page finds out late that its visitor was signed
  * in. A sign-out does not remove it: a new account may have to sign in again
  * before its first page. The callers run nothing here unless
@@ -36,10 +38,15 @@ const REFERRAL_CODE_TTL_MS = 24 * 60 * 60 * 1000;
 const TOLERANCE_MS = 5 * 60 * 1000;
 
 /**
- * localStorage key of the last redeem sent from here:
- * `<user id> <code> <outcome>`. When the same user opens the same link again,
- * an `answered` one (paid or refused) is not sent again, and a `failed` one is,
- * although the account is older than the code by then.
+ * localStorage key of how the last redeems sent from here ended, by a digest of
+ * user and code (`RedeemRecord`): it outlives a sign-out, so it names neither.
+ * When the same user opens the same link again, an `answered` one (paid or
+ * refused) is not sent again, and a `failed` one is, although the account may
+ * be older than the code by then.
+ *
+ * A browser without `crypto.subtle` (a page not served over HTTPS) keeps no
+ * record: a repeat right after the sign-up gets the server's answer, "already
+ * used"; a later one finds the account older than the code.
  */
 export const REFERRAL_CLAIM_KEY = "kagura:referral-claim";
 
@@ -79,16 +86,58 @@ export function parseReferralCodeInput(value: string): string | null {
 /** Whether the server decided, or nothing was (busy, server, network). */
 export type RedeemOutcome = "answered" | "failed";
 
-function lastRedeem(
-  userId: string,
-  code: string,
-  outcome: RedeemOutcome,
-): string {
-  return `${userId} ${code} ${outcome}`;
+interface RedeemRecord {
+  outcome: RedeemOutcome;
+  /** `Date.now()`: the oldest record leaves first. */
+  at: number;
+}
+
+const MAX_RECORDS = 5;
+
+/** The key of a user's redeem of a code; null when it cannot be computed. */
+async function recordKey(userId: string, code: string): Promise<string | null> {
+  try {
+    const digest = await globalThis.crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(`${userId}\n${code}`),
+    );
+    return Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    )
+      .join("")
+      .slice(0, 32);
+  } catch {
+    return null;
+  }
+}
+
+/** The stored records that are well-formed. */
+function readRecords(): Map<string, RedeemRecord> {
+  const records = new Map<string, RedeemRecord>();
+  let stored: unknown;
+  try {
+    stored = JSON.parse(
+      window.localStorage.getItem(REFERRAL_CLAIM_KEY) ?? "null",
+    );
+  } catch {
+    return records;
+  }
+  if (typeof stored !== "object" || stored === null) return records;
+  for (const [key, value] of Object.entries(stored)) {
+    const { outcome, at } = (value ?? {}) as Partial<RedeemRecord>;
+    if (
+      /^[0-9a-f]{32}$/.test(key) &&
+      (outcome === "answered" || outcome === "failed") &&
+      typeof at === "number"
+    ) {
+      records.set(key, { outcome, at });
+    }
+  }
+  return records;
 }
 
 /** Times are `Date.now()` of this browser. */
-interface KeptCode {
+export interface KeptCode {
   code: string;
   /** First entered: an older account does not redeem it. */
   keptAt: number;
@@ -161,48 +210,90 @@ export function dropKeptReferralCode(): void {
   }
 }
 
+/** A code taken for one series of redeem calls. */
+export interface TakenCode {
+  kept: KeptCode;
+  /** Where `recordReferralRedeem` notes the end; null: nowhere. */
+  record: string | null;
+  /** This user's last redeem of it ended without a decision. */
+  failedBefore: boolean;
+}
+
 /**
- * Take the kept code for one redeem call of `account`. It is removed here,
- * before the call, so a second effect run, a second tab or a reload never sends
- * it again. `null` when there is none, when it cannot be removed, when the
- * account is older than the code (unless its earlier redeem of it failed), or
- * when its redeem of it was answered already. An account whose creation time
- * is unknown takes nothing, and the code stays.
+ * Take the kept code for one series of redeem calls of `account`. It is removed
+ * here, before the first call, so a second effect run, a second tab or a reload
+ * does not send it too. `null` when there is none, when it cannot be removed,
+ * when the account is older than the code (unless its earlier redeem of it
+ * failed), or when its redeem of it was answered already. An account whose
+ * creation time is unknown takes nothing, and the code stays; it also stays
+ * when `signal` is aborted by the time it would be removed.
  *
  * `createdAtLocal` is on this browser's clock, like the code's times.
  */
-export function takeReferralCode(account: {
-  id: string;
-  createdAtLocal?: number;
-}): string | null {
-  const { createdAtLocal } = account;
+export async function takeReferralCode(
+  account: { id: string; createdAtLocal?: number },
+  signal?: AbortSignal,
+): Promise<TakenCode | null> {
+  const { id, createdAtLocal } = account;
   if (createdAtLocal === undefined || Number.isNaN(createdAtLocal)) return null;
   try {
     const { localStorage } = window;
-    const raw = localStorage.getItem(REFERRAL_CODE_STORAGE_KEY);
-    if (raw === null) return null;
-    localStorage.removeItem(REFERRAL_CODE_STORAGE_KEY);
-    const kept = parseKept(raw);
+    const waiting = parseKept(localStorage.getItem(REFERRAL_CODE_STORAGE_KEY));
+    if (!waiting) {
+      dropKeptReferralCode();
+      return null;
+    }
+    const record = await recordKey(id, waiting.code);
+    if (signal?.aborted) return null;
+    // Nothing is awaited from here on: of two callers one finds the code.
+    const kept = parseKept(localStorage.getItem(REFERRAL_CODE_STORAGE_KEY));
     if (!kept) return null;
-    const last = localStorage.getItem(REFERRAL_CLAIM_KEY);
-    if (last === lastRedeem(account.id, kept.code, "answered")) return null;
-    if (last === lastRedeem(account.id, kept.code, "failed")) return kept.code;
-    return createdAtLocal >= kept.keptAt - TOLERANCE_MS ? kept.code : null;
+    // Another code was entered meanwhile: its record is another one.
+    if (kept.code !== waiting.code) return takeReferralCode(account, signal);
+    localStorage.removeItem(REFERRAL_CODE_STORAGE_KEY);
+    const last = record === null ? undefined : readRecords().get(record);
+    if (last?.outcome === "answered") return null;
+    const failedBefore = last?.outcome === "failed";
+    if (!failedBefore && createdAtLocal < kept.keptAt - TOLERANCE_MS) {
+      return null;
+    }
+    return { kept, record, failedBefore };
   } catch {
     return null;
   }
 }
 
-/** Note how this user's redeem of `code` ended. Never throws. */
+/**
+ * Put a taken code back for a later attempt, with the times it had: neither its
+ * 24 hours nor the accounts that may redeem it change. A code entered meanwhile
+ * stays instead. Never throws.
+ */
+export function putBackReferralCode(kept: KeptCode): void {
+  try {
+    const { localStorage } = window;
+    if (parseKept(localStorage.getItem(REFERRAL_CODE_STORAGE_KEY))) return;
+    localStorage.setItem(REFERRAL_CODE_STORAGE_KEY, JSON.stringify(kept));
+  } catch {
+    // Storage blocked: the account settings still take the code.
+  }
+}
+
+/** Note how the redeem of a taken code ended (`TakenCode.record`). Never throws. */
 export function recordReferralRedeem(
-  userId: string,
-  code: string,
+  record: string | null,
   outcome: RedeemOutcome,
 ): void {
+  if (record === null) return;
   try {
+    const records = readRecords();
+    records.delete(record);
+    records.set(record, { outcome, at: Date.now() });
+    const newest = [...records]
+      .sort(([, a], [, b]) => a.at - b.at)
+      .slice(-MAX_RECORDS);
     window.localStorage.setItem(
       REFERRAL_CLAIM_KEY,
-      lastRedeem(userId, code, outcome),
+      JSON.stringify(Object.fromEntries(newest)),
     );
   } catch {
     // Without the record the server still pays a user at most once.

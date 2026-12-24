@@ -15,6 +15,7 @@ import {
 } from "@/lib/auth/referralCode";
 import en from "@/messages/en.json";
 import ja from "@/messages/ja.json";
+import { stubInstantDigest } from "@/test/instantDigest";
 
 const mockRedeem = vi.fn();
 vi.mock("@/lib/api/referrals", () => ({
@@ -73,6 +74,7 @@ async function show(ui = tree()) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  stubInstantDigest();
   window.sessionStorage.clear();
   window.localStorage.clear();
   mockFeatures = { referrals: true };
@@ -114,8 +116,6 @@ describe("ReferralRedeemer (#3310)", () => {
     ["REFERRAL-002", 400, "ownCode"],
     ["REFERRAL-003", 400, "alreadyRedeemed"],
     ["REFERRAL-004", 400, "windowClosed"],
-    ["RES-002", 409, "tryInSettings"],
-    [undefined, 500, "tryInSettings"],
   ] as const)(
     "shows the message for %s (%s) once and does not retry",
     async (code, status, key) => {
@@ -183,29 +183,175 @@ describe("ReferralRedeemer (#3310)", () => {
     }
   });
 
-  it.each([
+  describe.each([
     ["a busy workspace", refusal("RES-002", 409)],
-    ["a server error", refusal(undefined, 500)],
-    ["a network error", new TypeError("Failed to fetch")],
-  ])("tries again when the same user opens the link after %s", async (_l, error) => {
-    mockRedeem.mockRejectedValueOnce(error);
-    rememberReferralCode(CODE);
-    await show();
-    cleanup();
-    await show(); // a reload alone does not retry
-    expect(mockRedeem).toHaveBeenCalledTimes(1);
-    cleanup();
-    vi.useFakeTimers({ toFake: ["Date"] });
-    try {
-      // The next day the account is older than the code entered again.
-      vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+    ["a server error", refusal(undefined, 503)],
+    ["a network error", refusal(undefined, 0)],
+  ])("after %s", (_label, error) => {
+    const KEY = "kagura:referral-code";
+    const RECORDS = "kagura:referral-claim";
+    const outcomes = () =>
+      Object.values(
+        JSON.parse(window.localStorage.getItem(RECORDS) ?? "{}") as Record<
+          string,
+          { outcome: string }
+        >,
+      ).map((record) => record.outcome);
+    const pass = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      mockUser = newUser();
+    });
+    afterEach(() => {
+      cleanup();
+      vi.useRealTimers();
+    });
+
+    it("tries again in place and tells the result once", async () => {
+      mockRedeem.mockRejectedValueOnce(error).mockRejectedValueOnce(error);
       rememberReferralCode(CODE);
       await show();
-    } finally {
-      vi.useRealTimers();
-    }
-    expect(mockRedeem).toHaveBeenCalledTimes(2);
-    expect(mockToast.mock.lastCall![0].variant).toBeUndefined();
+      await pass(999);
+      expect(mockRedeem).toHaveBeenCalledTimes(1);
+      await pass(1);
+      expect(mockRedeem).toHaveBeenCalledTimes(2);
+      await pass(2_999);
+      expect(mockRedeem).toHaveBeenCalledTimes(2);
+      expect(mockToast).not.toHaveBeenCalled();
+      await pass(1);
+      expect(mockRedeem).toHaveBeenCalledTimes(3);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(mockToast.mock.calls[0][0].variant).toBeUndefined();
+      expect(outcomes()).toEqual(["answered"]);
+      expect(hasReferralCode()).toBe(false);
+    });
+
+    it("puts the code back after three attempts, for the next page load", async () => {
+      mockRedeem.mockRejectedValue(error);
+      rememberReferralCode(CODE);
+      const before = window.localStorage.getItem(KEY);
+      const view = await show();
+      await pass(4_000);
+      expect(mockRedeem).toHaveBeenCalledTimes(3);
+      expect(mockToast).toHaveBeenCalledExactlyOnceWith({
+        title: en.referrals.redeem.refusedTitle,
+        description: en.referrals.redeem.tryInSettings,
+        variant: "destructive",
+      });
+      expect(window.localStorage.getItem(KEY)).toBe(before);
+      expect(outcomes()).toEqual(["failed"]);
+
+      // Nothing more from this mount, also when the user is read again.
+      mockUser = newUser({ createdAtLocal: Date.now() });
+      await act(async () => view.rerender(tree()));
+      await pass(60_000);
+      expect(mockRedeem).toHaveBeenCalledTimes(3);
+      view.unmount();
+
+      mockRedeem.mockResolvedValue(grant());
+      await show();
+      expect(mockRedeem).toHaveBeenCalledTimes(4);
+      expect(mockToast).toHaveBeenCalledTimes(2);
+      expect(outcomes()).toEqual(["answered"]);
+      expect(hasReferralCode()).toBe(false);
+    });
+
+    it("tries for the same user when the link is opened a day later", async () => {
+      mockRedeem.mockRejectedValue(error);
+      rememberReferralCode(CODE);
+      const view = await show();
+      await pass(4_000);
+      view.unmount();
+      const { createdAtLocal } = mockUser as { createdAtLocal: number };
+      // The code put back has expired: the account is older than this one.
+      vi.setSystemTime(Date.now() + 25 * 60 * 60 * 1000);
+      expect(rememberReferralCode(CODE)).toBe("kept");
+      expect(createdAtLocal).toBeLessThan(Date.now() - 24 * 60 * 60 * 1000);
+      mockRedeem.mockClear().mockResolvedValue(grant());
+      await show();
+      expect(mockRedeem).toHaveBeenCalledTimes(1);
+    });
+
+    it("stops when it unmounts while waiting; the next mount goes on", async () => {
+      mockRedeem.mockRejectedValueOnce(error);
+      rememberReferralCode(CODE);
+      const before = window.localStorage.getItem(KEY);
+      const view = await show();
+      view.unmount();
+      expect(window.localStorage.getItem(KEY)).toBe(before);
+      await pass(10_000);
+      expect(mockRedeem).toHaveBeenCalledTimes(1);
+      expect(mockToast).not.toHaveBeenCalled();
+      await show();
+      expect(mockRedeem).toHaveBeenCalledTimes(2);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the code when the page goes away while waiting", async () => {
+      mockRedeem.mockRejectedValueOnce(error);
+      rememberReferralCode(CODE);
+      await show();
+      expect(hasReferralCode()).toBe(false);
+      window.dispatchEvent(new Event("pagehide"));
+      expect(hasReferralCode()).toBe(true);
+      await pass(10_000);
+      expect(mockRedeem).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends one series from two tabs", async () => {
+      mockRedeem.mockRejectedValue(error);
+      rememberReferralCode(CODE);
+      await show(
+        <>
+          {tree()}
+          {tree()}
+        </>,
+      );
+      await pass(10_000);
+      expect(mockRedeem).toHaveBeenCalledTimes(3);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not call a redeem that went through refused", async () => {
+      // The first call paid, but its answer was lost.
+      mockRedeem
+        .mockRejectedValueOnce(error)
+        .mockRejectedValueOnce(refusal("REFERRAL-003"));
+      rememberReferralCode(CODE);
+      await show();
+      await pass(1_000);
+      expect(mockRedeem).toHaveBeenCalledTimes(2);
+      expect(mockToast).not.toHaveBeenCalled();
+      expect(mockLoadUsage).toHaveBeenCalledWith("ws-1", { force: true });
+      expect(outcomes()).toEqual(["answered"]);
+      expect(hasReferralCode()).toBe(false);
+    });
+  });
+
+  it.each([401, 403, 429])(
+    "keeps the code without another attempt after a %s",
+    async (status) => {
+      mockRedeem.mockRejectedValue(refusal(undefined, status));
+      rememberReferralCode(CODE);
+      await show();
+      expect(mockRedeem).toHaveBeenCalledTimes(1);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(hasReferralCode()).toBe(true);
+    },
+  );
+
+  it("leaves neither the user id nor the code in storage", async () => {
+    mockUser = newUser({ id: "user-1234" });
+    rememberReferralCode(CODE);
+    await show();
+    const all = JSON.stringify({ ...window.localStorage });
+    expect(all).toContain("answered");
+    expect(all).not.toContain("user-1234");
+    expect(all).not.toContain(CODE);
   });
 
   it.each(["REFERRAL-001", "REFERRAL-002", "REFERRAL-003", "REFERRAL-004"])(

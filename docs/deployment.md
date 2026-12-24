@@ -945,10 +945,15 @@ ignored.
   way. When an older account signs in, the code is dropped without a message, so
   on a shared computer nobody is referred by a link somebody else opened; its
   user can enter a code in the account settings while the redeem window is open.
-  The browser remembers
-  the last redeem the server answered (user id and code), so the same user is
-  not refused for opening the same link again; after a busy workspace, a server
-  error or a network error, the same user opening the link again retries. The app's
+  After a busy workspace, a server error or a network error the redeem is tried
+  again by itself, three attempts within a few seconds; then the code goes back
+  into storage with its times unchanged, and the next page load within its 24
+  hours tries again. The browser remembers how the last five redeems ended, under
+  a digest of user id and code, so the same user is not refused for opening the
+  same link again. Without HTTPS the browser offers no digest and nothing is
+  remembered: opening the link again within 5 minutes of the sign-up shows that a
+  code was already used, later the code is dropped like for any older account.
+  The app's
   pages and the device authorization page (`/device`) redeem; a sign-up that
   ends anywhere else is redeemed on the next of those pages opened within the 24
   hours. Signing out does not drop a waiting code: a new account that must sign
