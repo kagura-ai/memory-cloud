@@ -229,7 +229,10 @@ and run on the **app VM**. Disable whatever runs a whole-stack `up -d` at boot
 on both VMs for the window.
 
 On the data VM, in the directory with `docker-compose.data.yml` and its
-`.env.prod` (`DATA_BIND_ADDR` as in README "Optional: split-host layout"):
+`.env.prod`. Replace `<data-vm-private-address>` here and in step 5 with the
+`DATA_BIND_ADDR` the data VM was started with, its private address (README
+"Optional: split-host layout"); it is also the `QDRANT_HOST` in the app VM's
+`.env.prod`:
 
 ```bash
 W="$(mktemp -d)"
@@ -239,7 +242,7 @@ services:
     image: qdrant/qdrant:${QDRANT_STEP_TAG:?set QDRANT_STEP_TAG}
 EOF
 data_step() {  # $1 = version, e.g. 1.16.3
-  DATA_BIND_ADDR=192.168.10.20 QDRANT_STEP_TAG="v$1" docker compose \
+  DATA_BIND_ADDR="<data-vm-private-address>" QDRANT_STEP_TAG="v$1" docker compose \
     -f docker-compose.data.yml -f docker-compose.data-expose.yml -f "$W/qdrant-step.yml" \
     --env-file .env.prod up -d --no-deps qdrant
 }
@@ -254,7 +257,7 @@ and `wait_qdrant` defined there as above) before the next:
 | 2 | `data_step 1.17.1` | `wait_qdrant 1.17.1` |
 | 3 | — | deploy v0.87.0 as README "Optional: split-host layout" describes |
 | 4 | `data_step 1.18.3` | `wait_qdrant 1.18.3` |
-| 5 | update the data VM's compose files to the release (e.g. `git fetch && git reset --hard origin/main` in its checkout), then `DATA_BIND_ADDR=192.168.10.20 docker compose -f docker-compose.data.yml -f docker-compose.data-expose.yml --env-file .env.prod up -d --no-deps qdrant` | `wait_qdrant 1.19.2` |
+| 5 | update the data VM's compose files to the release (e.g. `git fetch && git reset --hard origin/main` in its checkout), then `DATA_BIND_ADDR="<data-vm-private-address>" docker compose -f docker-compose.data.yml -f docker-compose.data-expose.yml --env-file .env.prod up -d --no-deps qdrant` | `wait_qdrant 1.19.2` |
 
 Step 5 needs the updated files: with the old ones, that command would start
 Qdrant 1.15.0 on a volume that 1.18 has already written.
