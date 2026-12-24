@@ -20,6 +20,8 @@
  * Issue #1734: "Create an account with email" when the deployment has email
  * sign-up on and registration open (`features.email_signup` and
  * `features.open_registration`); the `email_in_use` copy names no method.
+ * Issue #3310: `?ref=<code>` or "Have a referral code?" keeps a referral code
+ * in this tab for after the sign-in, where the referral program is on.
  * Issue #2786: where the deployment can mail a provider link confirmation
  * (`features.provider_link_confirmation`), the `email_in_use` hint says a
  * confirmation link may have been emailed.
@@ -54,10 +56,17 @@ import { safeReturnTo } from "@/lib/auth/safeReturnTo";
 import { buildOAuthRedirect } from "@/lib/auth/buildOAuthRedirect";
 import { resolveForwardTarget } from "@/lib/auth/resolveForwardTarget";
 import { parseBetaInviteInput } from "@/lib/auth/betaInviteToken";
+import {
+  REFERRAL_PARAM,
+  hasReferralCode,
+  isReferralCode,
+  rememberReferralCode,
+} from "@/lib/auth/referralCode";
 import { useSystemFeatures, useSystemInfo } from "@/hooks/useSystemFeatures";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   ArrowRight,
+  Gift,
   Info,
   KeyRound,
   MailPlus,
@@ -74,6 +83,7 @@ import { isCompleteMfaCode, normalizeMfaCode } from "@/lib/auth/mfaCode";
 import PasskeyLogin from "@/components/auth/PasskeyLogin";
 import { TermsAgreement } from "@/components/auth/TermsAgreement";
 import { AnnouncementEmailsOptIn } from "@/components/auth/AnnouncementEmailsOptIn";
+import { ReferralLoginEntry } from "@/components/referrals/ReferralLoginEntry";
 import { EmailSignupForm } from "@/components/auth/EmailSignupForm";
 import {
   TURNSTILE_ERROR_CODE,
@@ -88,6 +98,7 @@ const SESSION_CHECK_TIMEOUT_MS = 3_000;
 function LoginContent() {
   const t = useTranslations("login");
   const tTurnstile = useTranslations("turnstile");
+  const tReferral = useTranslations("referrals");
   const router = useRouter();
   const searchParams = useSearchParams();
   // #1594: the session comes from the AuthProvider (root layout — one
@@ -208,6 +219,21 @@ function LoginContent() {
     );
     return () => clearTimeout(timer);
   }, [skipForward, authLoading]);
+
+  // #3310: keep the code of `/login?ref=<code>`. Waits for the flag, and for
+  // the session check: a visitor who is signed in already is forwarded, and
+  // may enter a code in the account settings instead. The line depends on the
+  // kept code, not on the parameter, so it is still there after a cancelled
+  // provider sign-in came back without it.
+  const referralsEnabled = features?.referrals === true;
+  const signedOut = user === null && (!authLoading || sessionCheckTimedOut);
+  const referralParam = searchParams.get(REFERRAL_PARAM);
+  const [referralKept, setReferralKept] = useState(false);
+  useEffect(() => {
+    if (!referralsEnabled || !signedOut) return;
+    if (isReferralCode(referralParam)) rememberReferralCode(referralParam);
+    setReferralKept(hasReferralCode());
+  }, [referralsEnabled, signedOut, referralParam]);
 
   useEffect(() => {
     const errorParam = searchParams.get("error");
@@ -593,6 +619,22 @@ function LoginContent() {
               </p>
             </div>
 
+            {/* #3310: a live region from the start, so a code entered below is
+                announced when the line appears */}
+            {referralsEnabled && !mfaRequired && (
+              <div role="status">
+                {referralKept && (
+                  <p className="mb-6 flex items-start gap-2 rounded-lg bg-[#e6f0ec] px-4 py-3 text-sm text-[#174f40]">
+                    <Gift
+                      className="mt-0.5 h-4 w-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    {tReferral("login.notice")}
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Cancellation notice (Issue #727) and the email_in_use link
                 hint (#517, #2786) — neutral, not an error */}
             {shownNotice && (
@@ -975,6 +1017,13 @@ function LoginContent() {
                         )}
                       </form>
                     )}
+                  </div>
+                )}
+
+                {/* #3310: beside the invite entry, in the same form */}
+                {referralsEnabled && (
+                  <div className="mt-4 border-t border-gray-200 pt-4">
+                    <ReferralLoginEntry onKept={() => setReferralKept(true)} />
                   </div>
                 )}
 

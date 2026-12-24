@@ -27,6 +27,7 @@
  * belongs to, so both must clear it.
  */
 
+import { clearReferralCode } from "@/lib/auth/referralCode";
 import { clearSelectionPrompts } from "@/lib/navigation/workspaceManagement";
 import { resetUsageCurrentStore } from "@/lib/usageCurrentStore";
 
@@ -40,6 +41,9 @@ const IDENTITY_SCOPED_KEYS = [
   // not hide the card for B. Mirrors BETA_INVITE_CARD_DISMISS_KEY in
   // components/beta-invites/InviteFriendCard.tsx (the test pins the two).
   "kagura:beta-invite-card-dismissed",
+  // The same for the referral card (#3310): REFERRAL_CARD_DISMISS_KEY in
+  // components/referrals/ReferralCard.tsx (the test pins the two).
+  "kagura:referral-card-dismissed",
 ];
 
 /** Prefixes whose every key is per-user progress. */
@@ -54,6 +58,9 @@ export function clearIdentityScopedClientState(): void {
   // #3260: the shared workspace usage answer (in memory; it carries the
   // account's own figures) and any read still in flight.
   resetUsageCurrentStore();
+  // #3310: a referral code still waiting belongs to the sign-in that brought
+  // it: it must not be redeemed for the next account in this tab.
+  clearReferralCode();
 
   try {
     for (const key of IDENTITY_SCOPED_KEYS) {

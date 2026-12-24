@@ -52,11 +52,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 import { apiClient } from "@/lib/api/base";
-import { LogOut, UserCircle, Menu, ChevronDown, AlertTriangle, Info, ExternalLink, UserPlus, MailPlus, Check, Building2 } from "lucide-react";
+import { LogOut, UserCircle, Menu, ChevronDown, AlertTriangle, Info, ExternalLink, UserPlus, MailPlus, Gift, Check, Building2 } from "lucide-react";
 // Issue #246: ContextSelector removed - use /contexts link instead
 import { WorkspaceSwitcher } from "@/components/workspaces/WorkspaceSwitcher";
 import { InviteFriendCard } from "@/components/beta-invites/InviteFriendCard";
 import { BetaInviteDialog } from "@/components/beta-invites/BetaInviteDialog";
+import { ReferralCard } from "@/components/referrals/ReferralCard";
+import { ReferralDialog } from "@/components/referrals/ReferralDialog";
 import { useDailyLimitResets } from "@/hooks/useDailyLimitResets";
 import { DailyLimitResetSidebarCard } from "./DailyLimitResetSidebarCard";
 import { useDailyLimitResetAction } from "./DailyLimitResetDialog";
@@ -84,6 +86,7 @@ export function Sidebar() {
   const t = useTranslations("sidebar");
   const tNav = useTranslations("navigation");
   const tInvite = useTranslations("betaInvites");
+  const tReferral = useTranslations("referrals");
   const tSlots = useTranslations("workspaceSlots");
 
   const [collapsedSections, setCollapsedSections] = useState<
@@ -206,6 +209,16 @@ export function Sidebar() {
   const openInviteDialog = () => {
     setInviteDialogOpen(true);
     // The mobile drawer (z-[70]) would sit on top of the dialog (z-50).
+    setIsOpen(false);
+  };
+
+  // Issue #3310: the referral program. While it is on, its card takes the
+  // place of the beta-invite card; the account menu keeps both entries. The
+  // dialog reads the summary when it opens, nothing is asked before that.
+  const referralsEnabled = systemFeatures?.referrals === true;
+  const [referralDialogOpen, setReferralDialogOpen] = useState(false);
+  const openReferralDialog = () => {
+    setReferralDialogOpen(true);
     setIsOpen(false);
   };
 
@@ -661,8 +674,10 @@ export function Sidebar() {
         onNavigate={() => setIsOpen(false)}
       />
 
-      {/* Invite a friend (#1582) — renders nothing until the summary is known */}
-      {betaInvitesEnabled && (
+      {/* Refer a friend (#3310), or else
+          Invite a friend (#1582) — renders nothing until the summary is known */}
+      {referralsEnabled && <ReferralCard onOpen={openReferralDialog} />}
+      {betaInvitesEnabled && !referralsEnabled && (
         <InviteFriendCard
           summary={betaInvites.summary}
           onOpen={openInviteDialog}
@@ -835,6 +850,14 @@ export function Sidebar() {
                 </DropdownMenuItem>
               )}
 
+              {/* Refer a friend (#3310) — permanent, for after the card was dismissed */}
+              {referralsEnabled && (
+                <DropdownMenuItem onClick={openReferralDialog}>
+                  <Gift className="mr-2 h-4 w-4" />
+                  <span>{tReferral("menuEntry")}</span>
+                </DropdownMenuItem>
+              )}
+
               {/* Invite a friend (#1582) — permanent, so the dialog stays
                   reachable at the cap and after the card was dismissed. No
                   counter while the summary loads, no denominator for an
@@ -989,6 +1012,13 @@ export function Sidebar() {
       )}
 
       {dailyResetAction.dialog}
+
+      {referralsEnabled && (
+        <ReferralDialog
+          open={referralDialogOpen}
+          onOpenChange={setReferralDialogOpen}
+        />
+      )}
 
       {betaInvitesEnabled && (
         <BetaInviteDialog

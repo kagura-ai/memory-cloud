@@ -52,6 +52,7 @@ import { DeleteAccountSection } from "@/components/account/DeleteAccountSection"
 import { AnnouncementEmailSettings } from "@/components/account/AnnouncementEmailSettings";
 import { McpNoticeSettings } from "@/components/account/McpNoticeSettings";
 import { WorkspaceManagementLink } from "@/components/account/WorkspaceManagementLink";
+import { ReferralCodeSettings } from "@/components/referrals/ReferralCodeSettings";
 import {
   getSignInMethodLabel,
   getProviderName,
@@ -74,6 +75,7 @@ const sections = [
   ["profile-emails", "emails"],
   ["profile-mcp-notices", "mcpNotices"],
   ["profile-workspaces", "workspaces"],
+  ["profile-referral", "referral"],
   // Account deletion stays at the bottom of the page (#profile-deletion) but has no
   // entry here: the section links are for settings people come back to.
 ] as const;
@@ -85,6 +87,7 @@ export default function ProfilePage() {
   // #2767: the System Administrator field only where the role grants something.
   const systemFeatures = useSystemFeatures();
   const showWorkspaces = systemFeatures?.workspace_slots === true;
+  const referralsEnabled = systemFeatures?.referrals === true;
   const passwordSetup = usePasswordSetup(user?.id);
   const { toast } = useToast();
   const [isEditMode, setIsEditMode] = useState(false);
@@ -98,6 +101,8 @@ export default function ProfilePage() {
   const [showEmails, setShowEmails] = useState(false);
   // #2762: the same for the Notices in AI tools card (its own offer flag).
   const [showMcpNotices, setShowMcpNotices] = useState(false);
+  // #3310: likewise while the user can still enter a referral code.
+  const [showReferral, setShowReferral] = useState(false);
   const [providersVersion, setProvidersVersion] = useState(0);
   // #1751: the linked OAuth providers, for the Sign-in method field and the
   // refresh-from-IdP block, tagged with the user they were read for. Until
@@ -323,6 +328,7 @@ export default function ProfilePage() {
           .filter(([id]) => id !== "profile-emails" || showEmails)
           .filter(([id]) => id !== "profile-mcp-notices" || showMcpNotices)
           .filter(([id]) => id !== "profile-workspaces" || showWorkspaces)
+          .filter(([id]) => id !== "profile-referral" || (referralsEnabled && showReferral))
           .map(([id, key]) => ({ id, label: t(`sections.${key}`) }))}
       />
 
@@ -599,6 +605,12 @@ export default function ProfilePage() {
       {/* Workspace management (Issue #2919): only where the deployment serves it. */}
       {showWorkspaces && (
         <section id="profile-workspaces" tabIndex={-1} aria-label={t("sections.workspaces")} className="scroll-mt-24"><WorkspaceManagementLink /></section>
+      )}
+
+      {/* Referral code (Issue #3310): asks the server only while the program is
+          on, and is hidden once the user can no longer redeem. */}
+      {referralsEnabled && (
+        <section id="profile-referral" tabIndex={-1} aria-label={t("sections.referral")} hidden={!showReferral} className="scroll-mt-24"><ReferralCodeSettings key={`referral-${user?.id}`} onVisibilityChange={setShowReferral} /></section>
       )}
 
       {/* Danger zone: self-serve account & data deletion (Issue #953) */}

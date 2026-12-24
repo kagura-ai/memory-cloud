@@ -1206,7 +1206,8 @@
       "recentSignIns": "Recent sign-ins",
       "mcpNotices": "Notices in AI tools",
       "deletion": "Account deletion",
-      "workspaces": "Workspace management"
+      "workspaces": "Workspace management",
+      "referral": "Referral code"
     },
     "title": "Account settings",
     "subtitle": "Manage your user profile, preferences, and security settings.",
@@ -2626,6 +2627,7 @@
     "quotaCreationNotIncluded": "Creation is not included in your plan",
     "quotaNoPercentage": "Usage percentage does not apply",
     "quotaBonus": "Includes +{amount} extra",
+    "quotaReferralBonus": "Includes +{amount} referral bonus",
     "includesInvitations": "Includes unexpired invitations.",
     "perKeyHelp": "This limit applies separately to each key.",
     "dailyLimitResets": {
@@ -4869,6 +4871,61 @@
         "message": "Something went wrong on the server or the network. Your invite link may still be valid — try again in a moment.",
         "retry": "Try again"
       }
+    }
+  },
+  "referrals": {
+    "menuEntry": "Refer a friend",
+    "card": {
+      "title": "Refer a friend",
+      "body": "Share your referral link. The referral bonus raises the memory limit.",
+      "dismiss": "Dismiss the referral card"
+    },
+    "dialog": {
+      "title": "Refer a friend",
+      "description": "Share your link with someone who does not have an account yet. The referral bonus is added after they sign up with it.",
+      "linkLabel": "Referral link",
+      "copy": "Copy",
+      "copied": "Copied",
+      "copyFailed": "Couldn't copy automatically. Select the link above and copy it manually.",
+      "rewardsHeading": "Referral bonus",
+      "rewardFriend": "Added to your friend's memory limit",
+      "rewardYou": "Added to your memory limit for each friend",
+      "standingHeading": "Your referrals",
+      "used": "Referrals used",
+      "usedValue": "{used} of {max}",
+      "earned": "Referral bonus earned so far",
+      "capReached": "You have used all your referrals, so this link gives no further bonus.",
+      "loadFailed": "Couldn't load your referral link. Close this dialog and open it again.",
+      "learnMore": "Learn more about referrals"
+    },
+    "login": {
+      "notice": "After you sign up, the referral bonus for your referral code is added to your memory limit.",
+      "toggle": "Have a referral code?",
+      "label": "Referral code",
+      "placeholder": "Enter the code you received",
+      "submit": "Use this code",
+      "invalid": "That doesn't look like a referral code. A code has up to 24 letters, digits, hyphens or underscores.",
+      "notKept": "Your browser doesn't let this page keep the referral code. Sign up first, then enter it in your account settings."
+    },
+    "redeem": {
+      "successTitle": "Referral bonus added",
+      "successBody": "Your memory limit is {amount} higher.",
+      "successNoBonus": "The referral code was applied.",
+      "refusedTitle": "Referral code not applied",
+      "invalid": "This referral code isn't valid or can no longer be used.",
+      "ownCode": "You can't use your own referral code.",
+      "alreadyRedeemed": "You have already used a referral code.",
+      "windowClosed": "A referral code can only be used shortly after signing up, and that time is over.",
+      "tryInSettings": "Something went wrong. You can enter the code again in your account settings.",
+      "tryAgain": "Something went wrong. Please try again."
+    },
+    "settings": {
+      "title": "Referral code",
+      "description": "Did a friend give you a referral code? Enter it here to add the referral bonus to your memory limit. You can do this once.",
+      "label": "Referral code",
+      "placeholder": "Enter the code you received",
+      "submit": "Apply",
+      "until": "You can enter a code until {date}."
     }
   },
   "analyses": {

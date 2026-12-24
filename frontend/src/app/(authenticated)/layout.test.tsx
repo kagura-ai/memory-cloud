@@ -47,6 +47,7 @@ vi.mock("@/i18n", () => ({
 
 vi.mock("next-intl", () => ({
   useTranslations: () => (k: string) => k,
+  useLocale: () => "en",
 }));
 
 let mockPathname = "/workspace/dashboard";
@@ -92,7 +93,13 @@ vi.mock("@/components/account/AnnouncementEmailsPrompt", () => ({
   AnnouncementEmailsPrompt: () => <div data-testid="announcement-prompt" />,
 }));
 
+const mockRedeemReferral = vi.fn();
+vi.mock("@/lib/api/referrals", () => ({
+  redeemReferral: (...args: unknown[]) => mockRedeemReferral(...args),
+}));
+
 import DashboardLayout from "./layout";
+import { rememberReferralCode } from "@/lib/auth/referralCode";
 import { resetSelectionPromptFallback } from "@/lib/navigation/workspaceManagement";
 import { APPLICATION_RETURN_LOGIN_PATH } from "@/lib/navigation/applicationReturn";
 
@@ -115,6 +122,40 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+});
+
+describe("(authenticated) layout — referral code kept across the sign-in (#3310)", () => {
+  const show = () =>
+    render(<DashboardLayout><p>page</p></DashboardLayout>);
+
+  beforeEach(() => {
+    window.localStorage.clear();
+    mockRedeemReferral.mockReset().mockReturnValue(new Promise(() => {}));
+    mockSystemInfo = { features: { referrals: true } };
+    mockUser = { id: "u1", email: "u@example.test", name: "U" };
+    rememberReferralCode("Friend_1");
+  });
+
+  it("is redeemed in the full layout", async () => {
+    show();
+    await waitFor(() => expect(mockRedeemReferral).toHaveBeenCalledWith("Friend_1"));
+  });
+
+  it("is redeemed for a new user who has no workspace yet", async () => {
+    mockWorkspaces = [];
+    mockHasSelection = false;
+    mockPathname = "/workspace/settings/general";
+    mockSearchParams = new URLSearchParams("create=true");
+    show();
+    await waitFor(() => expect(mockRedeemReferral).toHaveBeenCalledTimes(1));
+  });
+
+  it("waits behind the terms step", async () => {
+    mockUser = { ...mockUser, terms_acceptance_required: true, terms_version: "v" };
+    show();
+    await screen.findByRole("dialog");
+    expect(mockRedeemReferral).not.toHaveBeenCalled();
+  });
 });
 
 describe("(authenticated) layout — terms re-acceptance gate (#1665)", () => {

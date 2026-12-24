@@ -11,6 +11,8 @@
  * Issue #2919: Workspace management stays reachable without a usable
  * workspace, and an owner who must choose is sent there once per session
  * Issue #3264: the one-time announcement-email question, in the full layout
+ * Issue #3310: a referral code kept across the sign-in is redeemed here, after
+ * the terms step
  */
 
 import { Fragment, Suspense, useEffect, useRef, useState } from "react";
@@ -30,6 +32,7 @@ import { TermsReacceptanceDialog } from "@/components/auth/TermsReacceptanceDial
 import { CapacityLockBanner } from "@/components/common/CapacityLockBanner";
 import { WorkspaceSuspensionNotice } from "@/components/plan/WorkspaceSuspensionNotice";
 import { AnnouncementEmailsPrompt } from "@/components/account/AnnouncementEmailsPrompt";
+import { ReferralRedeemer } from "@/components/referrals/ReferralRedeemer";
 import {
   WORKSPACE_MANAGEMENT_PATH,
   takeSelectionPrompt,
@@ -279,6 +282,7 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
   if (isWorkspaceCreationPage) {
     return (
       <WorkspaceProvider>
+        <ReferralRedeemer />
         <MemoryContextProvider>
           <div className="min-h-screen bg-slate-50 dark:bg-slate-900">
             {/* Development Warning Banner */}
@@ -301,6 +305,7 @@ function DashboardContent({ children }: { children: React.ReactNode }) {
   // Full dashboard layout with workspace guard
   return (
     <WorkspaceProvider>
+      <ReferralRedeemer />
       <WorkspaceGuard>
         <MemoryContextProvider>
           {/* #3138: a column on mobile so the Sidebar's top bar takes its own

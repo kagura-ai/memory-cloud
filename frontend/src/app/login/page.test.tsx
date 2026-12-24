@@ -1146,6 +1146,121 @@ describe("LoginPage invite entry (#1655)", () => {
   });
 });
 
+// ---------- #3310: referral codes ---------------------------------------------
+
+describe("LoginPage referral code (#3310)", () => {
+  const CODE = "Friend_Code-0001";
+  const kept = () => window.sessionStorage.getItem("kagura:referral-code");
+  const heading = () => screen.findByRole("heading", { name: "signInToAccount" });
+
+  async function submitCode(value: string) {
+    renderLogin();
+    fireEvent.click(await screen.findByRole("button", { name: "login.toggle" }));
+    const input = screen.getByLabelText("login.label");
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "login.submit" }));
+  }
+
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    window.localStorage.clear();
+    mockFeatures = { referrals: true };
+  });
+
+  it.each([
+    ["the flag is off", { referrals: false }],
+    ["the flag is missing", {}],
+    ["the flags are not known yet", null],
+  ])("shows and keeps nothing when %s", async (_label, features) => {
+    mockFeatures = features;
+    mockSearchParams.set("ref", CODE);
+    renderLogin();
+    await heading();
+    expect(screen.queryByText("login.notice")).toBeNull();
+    expect(screen.queryByRole("button", { name: "login.toggle" })).toBeNull();
+    expect(kept()).toBeNull();
+  });
+
+  it("keeps ?ref= and says the sign-up carries the bonus", async () => {
+    mockSearchParams.set("ref", CODE);
+    renderLogin();
+    expect(await screen.findByText("login.notice")).toBeVisible();
+    expect(kept()).toBe(CODE);
+  });
+
+  it("says so again after a cancelled provider sign-in came back without ref", async () => {
+    window.sessionStorage.setItem("kagura:referral-code", CODE);
+    mockSearchParams.set("cancelled", "1");
+    renderLogin();
+    expect(await screen.findByText("login.notice")).toBeVisible();
+  });
+
+  it.each(["", "x".repeat(25), "bad code", "<script>", "a/b"])(
+    "ignores a malformed ref (%s)",
+    async (value) => {
+      mockSearchParams.set("ref", value);
+      renderLogin();
+      await heading();
+      await screen.findByRole("button", { name: "login.toggle" });
+      expect(screen.queryByText("login.notice")).toBeNull();
+      expect(kept()).toBeNull();
+    },
+  );
+
+  it("keeps nothing for a visitor who is signed in already", async () => {
+    mockGetCurrentUser.mockResolvedValue(SIGNED_IN_USER);
+    mockSearchParams.set("ref", CODE);
+    renderLogin();
+    await waitFor(() => expect(mockReplace).toHaveBeenCalled());
+    expect(kept()).toBeNull();
+  });
+
+  it("keeps a code typed in, says so and gives the focus back", async () => {
+    await submitCode(` ${CODE} `);
+    expect(kept()).toBe(CODE);
+    expect(screen.getByRole("status")).toHaveTextContent("login.notice");
+    expect(screen.queryByLabelText("login.label")).toBeNull();
+    expect(screen.getByRole("button", { name: "login.toggle" })).toHaveFocus();
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("refuses a malformed code beside the field", async () => {
+    await submitCode("not a code!");
+    const input = screen.getByLabelText("login.label");
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAccessibleDescription("login.invalid");
+    expect(kept()).toBeNull();
+    fireEvent.change(input, { target: { value: "ok" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says when the browser cannot keep the code", async () => {
+    vi.spyOn(window, "sessionStorage", "get").mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    await submitCode(CODE);
+    expect(screen.getByRole("alert")).toHaveTextContent("login.notKept");
+    expect(screen.queryByText("login.notice")).toBeNull();
+  });
+
+  it("puts the code in no sign-in request", async () => {
+    mockGetAuthConfig.mockResolvedValue({
+      password_login_enabled: true,
+      google_oauth_enabled: true,
+      github_oauth_enabled: false,
+    });
+    mockGetAuthUrl.mockReturnValue(new Promise(() => {}));
+    mockSearchParams.set("ref", CODE);
+    renderLogin();
+    await screen.findByText("login.notice");
+    fireEvent.click(await screen.findByRole("checkbox", { name: /agreeToTerms/i }));
+    fireEvent.click(screen.getByRole("button", { name: /continueWithGoogle/ }));
+    await waitFor(() => expect(mockGetAuthUrl).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(mockGetAuthUrl.mock.calls)).not.toContain(CODE);
+  });
+});
+
 // ---------- Server-side terms acceptance (#1665) -----------------------------
 
 describe("LoginPage sends the accepted terms version (#1665)", () => {
