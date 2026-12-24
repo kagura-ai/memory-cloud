@@ -14,7 +14,8 @@ entries as a deletion record).
 normalized once at load (``utils.tokenizer.normalize_term``) and the dictionary
 is keyed by, and expands to, normalized forms: spelling variants in one group
 collapse to one entry, and a token never expands to a variant of itself. A
-Latin-script surface becomes its keyword tokens (#3307): one of several tokens
+Latin-script surface becomes its keyword tokens (#3307; a word with a number in
+it the whole word only, "sk2"): one of several tokens
 ("blu ray") is an expansion of its group, but no single token equals it. Such a
 surface, and one whose tokens differ from it otherwise ("€" has none), triggers
 its group as written, lowercased ("blu-ray"), when it has no space: that is a

@@ -1,7 +1,8 @@
 """#3307: a keyword query also carries the previous form of its words.
 
 A query without kana or kanji: its words as typed. One with them: the pieces
-its mixed letter-digit words used to be cut to.
+its mixed letter-digit words used to be cut to. Of a name with its number
+(``python3``) every query has the name and the whole word, not the number.
 
 Documents written before the change keep the lowercased, space-separated words
 as their tokens until the keyword rebuild; a few words are segmented by their
@@ -90,10 +91,28 @@ MIXED_WORDS = [
     ("oauth2", "oauth2 login flow", True),
     ("oauth2", "OAuth2 認証の設定", True),
     ("oauth2", "Top 2 priorities for Q2: 2 hires", False),
-    # One token: a part of it is no match.
-    ("oauth2", "oauth token refresh", False),
-    ("oauth", "oauth2 login flow", False),
-    ("oauth", "OAuth2 認証の設定", False),
+    # A name with its number: the name matches, the number alone does not.
+    ("oauth2", "oauth token refresh", True),
+    ("oauth", "oauth2 login flow", True),
+    ("oauth", "OAuth2 認証の設定", True),
+    ("oauth", "oauth2認証", True),
+    ("oauth2 の設定", "Top 2 priorities for Q2: 2 hires", False),
+    ("Python", "Python3で書く", True),
+    ("Python", "install python3 today", True),
+    ("python3", "Python3で書く", True),
+    ("python3", "install python3 today", True),
+    ("python3", "the 3 rules", False),
+    ("iPhone", "iPhone15を購入した", True),
+    ("iPhoneの価格", "iPhone15を購入した", True),
+    ("iPhone15の価格", "iPhone15を購入した", True),
+    ("Windows", "Windows11にアップグレード", True),
+    ("100mb", "paid 100 yen", False),
+    ("100", "100MBのファイル", True),
+    ("100", "a 100mb file", True),
+    ("100mb", "100MBのファイル", True),
+    ("docker", "1Docker の設定 2k8s の設定", True),
+    # Known miss: a digit in front of a run with single letters (one token).
+    ("k8s", "1Docker の設定 2k8s の設定", False),
     ("k8s", "deploy to k8s today", True),
     ("k8s", "k8s-based deploy pipeline", True),
     ("k8s", "[k8s](docs/k8s.md)", True),
@@ -128,7 +147,16 @@ def test_a_mixed_word_matches_as_a_word_not_by_its_letters_and_digits(query, doc
 @pytest.mark.parametrize(
     ("query", "tokens"),
     [
-        ("oauth2", "oauth2"),
+        # Of a name with its number, the name and the whole word.
+        ("oauth2", "oauth oauth2"),
+        ("python3", "python python3"),
+        ("Python3, python3", "python python3 python3,"),
+        ("100mb", "mb 100mb"),
+        ("abc123def", "abc def abc123def"),
+        ("python 3", "python 3"),
+        ("yo2", "yo2"),
+        ("21st 2nd", "21st 2nd"),
+        ("#12", "12 #12"),
         ("k8s", "k8s"),
         ("k8s,", "k8s k8s,"),
         ("C#", "c#"),
@@ -150,7 +178,7 @@ JAPANESE_QUERIES = [
     ("k8sの設定", "k8s 設定", "k 8 s"),
     ("C#で書く", "c# 書く", "c"),
     ("C++ と C#", "c++ c#", "c"),
-    ("oauth2 のログイン", "oauth2 ログイン", "oauth 2"),
+    ("oauth2 のログイン", "oauth2 ログイン", "oauth"),
     ("v0.210.0 を確認", "v0 210 0 確認", "v"),
     ("第21st回", "21st 回", "21 st"),
     ("k8s と k 8 s の違い", "k8s k 8 s 違い", ""),
@@ -164,6 +192,38 @@ def test_a_japanese_query_also_carries_the_pieces(monkeypatch, query, terms, pie
     tokens = build_fulltext_query(query).split()
     assert set(terms.split()) | set(pieces.split()) <= set(tokens)
     assert len(tokens) == len(set(tokens))
+
+
+@pytest.mark.parametrize(
+    ("query", "tokens"),
+    [
+        ("iPhone15の価格", "iphone iphone15 価格 アイフォーン カカク"),
+        ("oauth2 の設定", "oauth oauth2 設定 oauth セッテイ"),
+        ("100MB の設定", "mb 100mb 設定 メガバイト セッテイ"),
+    ],
+)
+def test_the_number_of_a_name_is_no_term_of_a_query(monkeypatch, query, tokens):
+    """Neither as written nor by its reading (15 is read イチゴ, as is 苺)."""
+    monkeypatch.setattr(synonyms_module, "get_synonym_dict", dict)
+    terms = build_fulltext_query(query).split()
+    assert terms[: len(set(tokens.split()))] == list(dict.fromkeys(tokens.split()))
+    assert not {"15", "2", "100"} & set(terms)
+
+
+@pytest.mark.parametrize(
+    ("query", "before", "shared"),
+    [
+        ("Python", "python 3 書く", True),
+        ("python3", "python 3 書く", True),
+        ("Python3 の本", "python 3 書く", True),
+        # The row of a text without kana or kanji holds its words as written.
+        ("python", "install python3 today", False),
+        ("python3", "install python3 today", True),
+        ("oauth2", "oauth 2 認証", True),
+    ],
+)
+def test_a_name_with_its_number_and_rows_not_rebuilt_yet(query, before, shared):
+    assert bool(set(build_fulltext_query(query).split()) & set(before.split())) is shared
 
 
 @pytest.mark.parametrize(
@@ -195,10 +255,21 @@ def test_synonyms_of_the_joined_word_and_of_the_pieces(monkeypatch):
         "get_synonym_dict",
         lambda: {"8": ["eight"], "k8s": ["cluster"], "oauth": ["authorization"]},
     )
-    assert build_fulltext_query("k8s oauth2").split() == ["k8s", "oauth2", "cluster"]
-    assert build_fulltext_query("k8s oauth2 の").split() == (
-        ["k8s", "oauth2", "k", "8", "s", "oauth", "2", "cluster", "eight", "authorization"]
+    assert build_fulltext_query("k8s oauth2").split() == (
+        ["k8s", "oauth", "oauth2", "cluster", "authorization"]
     )
+    assert build_fulltext_query("k8s oauth2 の").split() == (
+        ["k8s", "oauth", "oauth2", "k", "8", "s", "cluster", "authorization", "eight"]
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "query"), [("python", "python3"), ("python", "Python3 の本"), ("usb", "USB3 hub")]
+)
+def test_the_name_in_a_name_with_its_number_expands_its_synonyms(name, query):
+    synonyms = synonyms_module.expand_query_tokens(name).split()[1:]
+    assert synonyms
+    assert set(synonyms) <= set(build_fulltext_query(query).split())
 
 
 def test_a_query_with_kana_or_kanji_gets_no_words_as_typed():

@@ -614,7 +614,7 @@ class TestSearchMemoriesFulltext:
 
     async def test_happy_path_maps_points(self, mock_client, monkeypatch):
         """A non-empty tokenized query runs a sparse query and maps results."""
-        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q: ("tok", "", []))
+        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q, **_: ("tok", "", []))
         monkeypatch.setattr(qmod, "augment_reading_tokens", lambda q, sudachi_tokens=None: "")
         monkeypatch.setattr(qmod, "expand_query_tokens", lambda q: q)
         monkeypatch.setattr(qmod, "build_query_sparse_vector", lambda q: ([1, 2], [0.5, 0.6]))
@@ -636,7 +636,7 @@ class TestSearchMemoriesFulltext:
             seen["expanded"] = q
             return q
 
-        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q: ("lemma", "yomi", ["t"]))
+        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q, **_: ("lemma", "yomi", ["t"]))
         monkeypatch.setattr(qmod, "augment_reading_tokens", lambda q, sudachi_tokens=None: "aug")
         monkeypatch.setattr(qmod, "expand_query_tokens", fake_expand)
         monkeypatch.setattr(qmod, "build_query_sparse_vector", lambda q: ([1], [0.5]))
@@ -647,7 +647,7 @@ class TestSearchMemoriesFulltext:
 
     async def test_empty_after_tokenization_returns_empty(self, mock_client, monkeypatch):
         """When tokenization yields no indices, returns [] without querying."""
-        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q: ("", "", []))
+        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q, **_: ("", "", []))
         monkeypatch.setattr(qmod, "augment_reading_tokens", lambda q, sudachi_tokens=None: "")
         monkeypatch.setattr(qmod, "expand_query_tokens", lambda q: q)
         monkeypatch.setattr(qmod, "build_query_sparse_vector", lambda q: ([], []))
@@ -668,7 +668,7 @@ class TestSearchMemoriesFulltext:
 
     async def test_list_context_happy_path(self, mock_client, monkeypatch):
         """A valid context_id list flows through to a sparse query."""
-        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q: ("tok", "", []))
+        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q, **_: ("tok", "", []))
         monkeypatch.setattr(qmod, "augment_reading_tokens", lambda q, sudachi_tokens=None: "")
         monkeypatch.setattr(qmod, "expand_query_tokens", lambda q: q)
         monkeypatch.setattr(qmod, "build_query_sparse_vector", lambda q: ([1], [0.5]))
@@ -678,7 +678,7 @@ class TestSearchMemoriesFulltext:
 
     async def test_query_exception_wrapped(self, mock_client, monkeypatch):
         """A failure during search surfaces as QdrantError (BM25)."""
-        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q: ("tok", "", []))
+        monkeypatch.setattr(qmod, "tokenize_and_reading", lambda q, **_: ("tok", "", []))
         monkeypatch.setattr(qmod, "augment_reading_tokens", lambda q, sudachi_tokens=None: "")
         monkeypatch.setattr(qmod, "expand_query_tokens", lambda q: q)
         monkeypatch.setattr(qmod, "build_query_sparse_vector", lambda q: ([1], [0.5]))

@@ -19,9 +19,13 @@ takes for a particle or an emoticon ("Yo", "ToT") are kept (``_is_kept``).
 
 The dictionary cuts at every border of a letter and a digit (``k8s`` -> k + 8 +
 s) and before a symbol (``C#`` -> C + #). In either text those are joined again
-(``_join_runs``): a run of ASCII letters and digits is one token, with the + or
-# right after it. Such words and texts over the analyzer's input limit (they
-used to be lowercased only) are the changes to the tokens of Japanese text.
+(``_join_runs``): a run of ASCII letters and digits with a single letter among
+its pieces, or an ordinal, is one token (``k8s``, ``21st``), and the + or #
+right after a word belongs to it. Any other run is a name and a number, or the
+like: it keeps its pieces and adds the whole word after them (``python3`` ->
+``python 3 python3``), so that both ``python`` and ``python3`` find it. Such
+words and texts over the analyzer's input limit (they used to be lowercased
+only) are the changes to the tokens of Japanese text.
 
 In either text a few words are segmented by their neighbours ("Inc." alone ->
 ``inc``, "Acme Inc. filed" keeps ``inc.``); ``build_fulltext_query`` says how a
@@ -90,12 +94,15 @@ class _Joined:
     """Adjacent morphemes as a single one (the methods used here).
 
     Its reading is the word itself, as for any word the dictionary has no
-    reading for: those of the pieces (キロ + ハチ + s) are not its reading.
+    reading for: those of the pieces (キロ + ハチ + s) are not its reading. With
+    ``parts``, the pieces that are tokens next to the word (python + 3), the
+    readings are theirs and the word has none (``_readings``).
     """
 
     text: str
     word: str
     pieces: tuple[Any, ...]
+    parts: tuple[Any, ...] = ()
 
     def begin(self) -> int:
         return self.pieces[0].begin()
@@ -117,6 +124,30 @@ class _Joined:
 
     def part_of_speech(self) -> tuple[str, ...]:
         return ("名詞", "普通名詞", "一般", "*", "*", "*")
+
+
+def _parts(morpheme: Any, in_query: bool = False) -> list[Any]:
+    """The morphemes ``morpheme`` stands for: itself, or the parts of a joined word.
+
+    A query leaves out the parts without a letter: the 3 of ``python3`` would
+    match every text with a 3 in it.
+    """
+    if not isinstance(morpheme, _Joined) or not morpheme.parts:
+        return [morpheme]
+    return [p for p in morpheme.parts if not in_query or any(map(str.isalpha, p.surface()))]
+
+
+def _lemmas(morpheme: Any, in_query: bool = False) -> list[str]:
+    """The keyword tokens of one morpheme: of a joined word with parts, theirs and its own."""
+    lemmas = [_lemma(part) for part in _parts(morpheme, in_query)]
+    if isinstance(morpheme, _Joined) and morpheme.parts:
+        lemmas.append(_lemma(morpheme))
+    return lemmas
+
+
+def _readings(morpheme: Any, in_query: bool = False) -> list[str]:
+    """The readings of one morpheme: of a joined word with parts, theirs only."""
+    return [part.reading_form() for part in _parts(morpheme, in_query)]
 
 
 #: A run of + or # (in either width), which belongs to the word right before it.
@@ -151,11 +182,34 @@ def _marks_after(text: str, end: int) -> str:
     return "" if after[:1].isalnum() and not contains_cjk(after) else match.group()
 
 
+#: An ordinal. The dictionary cuts it by its neighbours, so its pieces are no tokens.
+_ORDINAL = re.compile("[0-9]+(?:st|nd|rd|th)", re.IGNORECASE)
+
+
+def _own_parts(word: str, run: list[Any], names: list[str]) -> tuple[Any, ...]:
+    """The pieces of ``run`` that are tokens next to the joined ``word``.
+
+    None for a single piece, a number, an ordinal, or where one piece is a
+    single letter (``k8s``, ``s3``, ``3d``): such pieces say little on their own.
+    """
+    if (
+        len(run) < 2
+        or word.isdecimal()
+        or _ORDINAL.fullmatch(word)
+        or any(len(name) == 1 and name.isalpha() for name in names)
+    ):
+        return ()
+    if _ascii_form(run[0].surface()).startswith("#"):  # "#9" + ab: the number is 9
+        run = [_Joined(run[0].surface()[1:], names[0].lower(), (run[0],)), *run[1:]]
+    return tuple(piece for piece in run if piece.part_of_speech()[0] not in _STOP_POS)
+
+
 def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
     """``morphemes`` of ``text`` with the pieces of mixed words joined (#3307).
 
     Adjacent morphemes of ASCII letters and digits only become one (``k8s``,
     ``oauth2``, ``21st``), with a run of + or # after them (``_marks_after``).
+    It holds its pieces as ``parts`` where they are tokens too (``_own_parts``).
     Nothing is joined across a space or punctuation, and what the dictionary
     keeps whole (``USB-C``, ``3.14``) stays as it is. Without this the pieces
     say little, and an ordinal is cut by what stands next to it: "3rd" alone is
@@ -165,7 +219,7 @@ def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
     """
     result: list[Any] = []
     run: list[Any] = []
-    word = ""
+    names: list[str] = []  # the letters and digits of each piece of the run
     end = -1  # of the last morpheme
     stop = -1  # of the run, without the marks its last morpheme holds
     marked = -1  # of the last run with its marks
@@ -174,6 +228,7 @@ def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
         nonlocal marked
         if not run:
             return
+        word = "".join(names)
         begin, held = run[0].begin(), run[-1].end() - stop
         # A number keeps none: "1000+" and "10+人" are found by their number.
         marks = _marks_after(text, stop) if any(map(str.isalpha, word)) else ""
@@ -183,7 +238,8 @@ def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
         hashed = _ascii_form(run[0].surface()).startswith("#")
         if len(run) > 1 or len(marks) != held or hashed:
             form = (word + unicodedata.normalize("NFKC", marks)).lower()
-            result.append(_Joined(text[begin : stop + len(marks)], form, tuple(run)))
+            parts = _own_parts(word, run, names)
+            result.append(_Joined(text[begin : stop + len(marks)], form, tuple(run), parts))
         else:
             result.extend(run)
 
@@ -195,15 +251,15 @@ def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
         joins = name.isascii() and name.isalnum()
         if starts or not joins or morpheme.begin() != end:
             close()
-            run, word = [], ""
+            run, names = [], []
         end = morpheme.end()
         if joins:
             run.append(morpheme)
-            word += name
+            names.append(name)
             stop = end - (len(form) - len(name))
             if stop != end:
                 close()
-                run, word = [], ""
+                run, names = [], []
         elif end > marked:
             result.append(morpheme)
     close()
@@ -293,7 +349,7 @@ def _analyze(
 
 def _sudachi_extract(
     text: str,
-    extractor: Callable[[Any], str],
+    extractor: Callable[[Any], list[str]],
     error_label: str = "tokenization",
     fallback: str | None = None,
 ) -> str:
@@ -301,7 +357,7 @@ def _sudachi_extract(
 
     Args:
         text: Input CJK text
-        extractor: Function to call on each token (e.g., lambda t: t.dictionary_form())
+        extractor: The strings of one morpheme (``_lemmas`` or ``_readings``)
         error_label: Label for error logging
         fallback: What a piece Sudachi fails on contributes (default: the
             lowercased piece for search, "" for reading)
@@ -316,7 +372,9 @@ def _sudachi_extract(
             if failed:
                 result.append(failed)
             continue
-        result += [extractor(m) for m in morphemes if m.part_of_speech()[0] not in _STOP_POS]
+        for morpheme in morphemes:
+            if morpheme.part_of_speech()[0] not in _STOP_POS:
+                result += extractor(morpheme)
     return " ".join(result)
 
 
@@ -333,18 +391,18 @@ def _is_kept(morpheme: Any) -> bool:
     )
 
 
-def _tokenize_non_cjk(text: str) -> str:
+def _tokenize_non_cjk(text: str, lemmas: Callable[[Any], list[str]] = _lemmas) -> str:
     """The keyword tokens of text without kana or a CJK ideograph (#3307)."""
     tokens: list[str] = []
     for piece, morphemes in _analyze(text):
         if morphemes is None:
             tokens.append(piece.lower())
         else:
-            tokens += [_lemma(morpheme) for morpheme in morphemes if _is_kept(morpheme)]
+            tokens += [t for morpheme in morphemes if _is_kept(morpheme) for t in lemmas(morpheme)]
     return " ".join(tokens)
 
 
-def tokenize_and_reading(text: str) -> tuple[str, str, Any | None]:
+def tokenize_and_reading(text: str, *, in_query: bool = False) -> tuple[str, str, Any | None]:
     """Tokenize text and extract readings in a single Sudachi pass.
 
     Issue #73: Avoids double tokenization when both lemmas and readings
@@ -352,6 +410,8 @@ def tokenize_and_reading(text: str) -> tuple[str, str, Any | None]:
 
     Args:
         text: Input text
+        in_query: Whether the tokens are a query's: of a name with its number
+            (``python3``) without the number (``_parts``)
 
     Returns:
         (lemma_tokens, reading_tokens, raw_sudachi_tokens) tuple.
@@ -363,7 +423,7 @@ def tokenize_and_reading(text: str) -> tuple[str, str, Any | None]:
         return "", "", None
 
     if not _CJK_PATTERN.search(text):
-        return _tokenize_non_cjk(text), "", None
+        return _tokenize_non_cjk(text, lambda m: _lemmas(m, in_query)), "", None
 
     lemmas: list[str] = []
     readings: list[str] = []
@@ -378,8 +438,8 @@ def tokenize_and_reading(text: str) -> tuple[str, str, Any | None]:
         for token in morphemes:
             if token.part_of_speech()[0] in _STOP_POS:
                 continue
-            lemmas.append(_lemma(token))
-            readings.append(token.reading_form())
+            lemmas += _lemmas(token, in_query)
+            readings += _readings(token, in_query)
     return " ".join(lemmas), " ".join(readings), tokens if analyzed else None
 
 
@@ -397,7 +457,7 @@ def text_to_reading(text: str) -> str:
     if not text or not _CJK_PATTERN.search(text):
         return ""
 
-    return _sudachi_extract(text, lambda t: t.reading_form(), "reading", fallback="")
+    return _sudachi_extract(text, _readings, "reading", fallback="")
 
 
 _HIRAGANA_PATTERN = re.compile(r"[\u3041-\u3096]+")
@@ -444,7 +504,7 @@ def augment_reading_tokens(text: str, sudachi_tokens: Any | None = None) -> str:
                     extra.append("".join(group))
                 group = []
             else:
-                group.append(token.reading_form())
+                group += _readings(token, in_query=True)
         if len(group) >= 2:
             extra.append("".join(group))
     except Exception as e:
@@ -470,7 +530,8 @@ def tokenize_for_search(text: str) -> str:
     splits the result further than at its spaces.
 
     In both, a run of ASCII letters and digits is one token, with the + or #
-    after it ("k8s", "c#", ``_join_runs``).
+    after it ("k8s", "c#", ``_join_runs``), after its pieces where those are
+    words and numbers ("python3" → "python 3 python3").
 
     Args:
         text: Input text to tokenize
@@ -484,7 +545,7 @@ def tokenize_for_search(text: str) -> str:
     if not _CJK_PATTERN.search(text):
         return _tokenize_non_cjk(text)
 
-    return _sudachi_extract(text, _lemma, "tokenization")
+    return _sudachi_extract(text, _lemmas, "tokenization")
 
 
 def normalize_term(text: str) -> str:
@@ -494,12 +555,13 @@ def normalize_term(text: str) -> str:
     term becomes the token documents and queries carry for it. Non-CJK text
     gives its keyword tokens, space-separated ("Blu-ray" -> "blu ray", #3307):
     an expansion to it adds them to the query (``synonyms.expand_query_tokens``).
+    A mixed word is the whole word only ("html5"), a token of every text with it.
     On a Sudachi failure the lowercased text.
     """
     if not text:
         return ""
     if not _CJK_PATTERN.search(text):
-        return _tokenize_non_cjk(text)
+        return _tokenize_non_cjk(text, lambda morpheme: [_lemma(morpheme)])
     try:
         return "".join(_lemma(token) for token in _morphemes(text))
     except Exception as e:
@@ -521,12 +583,15 @@ def _surface_words(query: str, tokens: str, pattern: re.Pattern[str]) -> list[st
 
 
 def _joined_pieces(morphemes: Any | None) -> list[str]:
-    """The tokens Japanese text held before #3307 for its joined words, each once."""
+    """The tokens Japanese text held before #3307 for its joined words, each once.
+
+    Not of a word with ``parts``: the query has those of them it searches.
+    """
     return list(
         dict.fromkeys(
             _lemma(piece)
             for morpheme in morphemes or ()
-            if isinstance(morpheme, _Joined)
+            if isinstance(morpheme, _Joined) and not morpheme.parts
             for piece in morpheme.pieces
             if piece.part_of_speech()[0] not in _STOP_POS
         )
@@ -537,7 +602,7 @@ def build_fulltext_query(
     query: str,
     *,
     surface_word: re.Pattern[str] = _SPACED_WORD,
-    tokenize: Callable[[str], tuple[str, str, Any | None]] = tokenize_and_reading,
+    tokenize: Callable[..., tuple[str, str, Any | None]] = tokenize_and_reading,
     augment: Callable[..., str] = augment_reading_tokens,
     expand: Callable[[str], str] | None = None,
 ) -> str:
@@ -549,7 +614,11 @@ def build_fulltext_query(
     LanceDB FTS path (``db.lance_store``) so both backends tokenize queries
     identically — extracted to keep the two in lockstep.
 
-    #3307: next to its tokens a query carries the previous form of its words,
+    #3307: of a name with its number a query searches the name and the whole
+    word (``python3`` -> ``python python3``), not the number, which matches any
+    text with that number.
+
+    Next to its tokens a query carries the previous form of its words,
     where the tokens lack it. Only the query does, never a document:
 
     - A query without kana or kanji carries its words as typed, the lowercased
@@ -566,7 +635,8 @@ def build_fulltext_query(
     - A query with kana or kanji carries the pieces of its mixed words
       ("k8s の設定" -> ``k8s 設定 ... k 8 s``), as it did before they were
       joined: documents with kana or kanji held only those. The pieces can go
-      once every row is rebuilt.
+      once every row is rebuilt. (A name with its number needs none: ``python``
+      is a token of the query anyway.)
 
     Args:
         query: Raw natural-language query.
@@ -583,7 +653,7 @@ def build_fulltext_query(
     if expand is None:
         from utils.synonyms import expand_query_tokens as expand
 
-    tokenized_query, query_reading, sudachi_tokens = tokenize(query)
+    tokenized_query, query_reading, sudachi_tokens = tokenize(query, in_query=True)
     combined = f"{tokenized_query} {query_reading}" if query_reading else tokenized_query
     augmented = augment(query, sudachi_tokens=sudachi_tokens)
     if augmented:

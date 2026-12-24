@@ -6463,11 +6463,14 @@ second run counts every row `unchanged`.
 **Tokens of mixed words and of text without kana or kanji** (#3307). Text
 without kana or kanji used to be lowercased and split at spaces only (`bikes.`
 and `deploy_target` were tokens); it now gets the tokens the same text has
-inside Japanese text (`bikes`; `deploy`, `target`). And a word that mixes ASCII
-letters and digits is one token in every language (`k8s`, `oauth2`, `21st`),
-with a `+` or `#` right after it (`c++`, `c#`). Text with kana or kanji used to
-hold such words in pieces (`k 8 s`, `oauth 2`, `c`), so its tokens change where
-it has one, and the keyword rebuild of step 3 below rewrites those rows too.
+inside Japanese text (`bikes`; `deploy`, `target`). And in every language a word
+that mixes ASCII letters and digits is one token when one of its parts is a
+single letter or it is an ordinal (`k8s`, `s3`, `21st`); any other keeps its
+parts and adds the whole word (`oauth2` is `oauth 2 oauth2`, `100MB` is
+`100 mb 100mb`). A `+` or `#` right after a word belongs to it (`c++`, `c#`).
+Text with kana or kanji used to hold such words in pieces only (`k 8 s`,
+`oauth 2`, `c`), so its tokens change where it has one, and the keyword rebuild
+of step 3 below rewrites those rows too.
 
 Queries use the new tokens as soon as the new code runs. Rows keep their old
 tokens until they are written again or the rebuild rewrites them, and until then:
@@ -6479,15 +6482,17 @@ tokens until they are written again or the rebuild rewrites them, and until then
   to punctuation in the text (`bikes` in `bikes.`), can miss them. (The embedded
   store cuts words at punctuation itself and finds these before the rebuild.)
 - A query with kana or kanji (`k8s の設定`) also carries the old pieces of its
-  mixed words and finds the rows with kana or kanji through them.
-- A query without kana or kanji for a mixed word (`k8s`) does not find a row
+  one-token mixed words and finds the rows with kana or kanji through them.
+- A query without kana or kanji for such a word (`k8s`) does not find a row
   with kana or kanji by keyword, as before this release.
+- A query for a name with its number (`oauth2`) carries the name and the whole
+  word, not the number. It finds rows of either kind. A query for the name alone
+  (`oauth`) finds `oauth2` in a row with kana or kanji, and in one without them
+  only after the rebuild.
 
-After the rebuild all of these match. A part of a mixed word does not match
-it: `oauth` no longer finds `oauth2` by keyword (inside Japanese text it did,
-and still does in a row not rebuilt yet; in text without kana or kanji it never
-did). Running the rebuild after the upgrade to this version is therefore
-recommended, with either vector store. There is no migration for it.
+After the rebuild all of these match. Running it after the upgrade to this
+version is therefore recommended, with either vector store. There is no
+migration for it.
 
 Two smaller changes: a text over the tokenizer's input limit (49,149 bytes,
 about 16,000 Japanese characters; only a resource document is indexed at that

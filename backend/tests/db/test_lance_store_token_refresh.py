@@ -183,7 +183,8 @@ MIXED_TEXTS = [
 
 #: Query -> the texts it finds.
 MIXED_HITS = [
-    ("oauth2", {"oauth2 login flow"}),
+    ("oauth2", {"oauth2 login flow", "oauth token refresh"}),
+    ("oauth", {"oauth2 login flow", "oauth token refresh"}),
     ("k8s", {"deploy to k8s today", "k8s-based deploy", "K8sの設定"}),
     (
         "k8s を使う",
@@ -248,3 +249,35 @@ async def test_a_query_with_a_mixed_word_counts_no_word_twice(tmp_path):
 
     assert await scores("v0.210.0") == await scores("v0 210 0")
     assert await scores("k8s-based") == await scores("k8s based")
+
+
+async def test_a_name_with_its_number_in_the_full_text_index(tmp_path):
+    """The index does not cut ``python3`` itself: the row holds ``python`` as well."""
+    japanese, english, rules = "Python3で書く", "install python3 today", "the 3 rules"
+    store, texts = await _table(
+        tmp_path, [(t, tokenize_for_search(t)) for t in (japanese, english, rules)]
+    )
+    for query in ("python", "Python", "python3", "Python3 の本"):
+        assert await _found(store, texts, query) == {japanese, english}, query
+    assert await _found(store, texts, "3") == {japanese, english, rules}
+
+
+@pytest.mark.parametrize(
+    ("query", "terms"),
+    [
+        ("python3", "python python3"),
+        ("python3, 100mb", "python python3 mb 100mb"),
+        ("Python3.", "python python3"),
+        ("x_python3", "x python python3"),
+    ],
+)
+def test_no_term_of_a_name_with_its_number_is_counted_twice(monkeypatch, query, terms):
+    import utils.synonyms as synonyms_module
+    from db.lance_store import _FTS_WORD
+    from utils.tokenizer import build_fulltext_query
+
+    monkeypatch.setattr(synonyms_module, "get_synonym_dict", dict)
+    expanded = build_fulltext_query(query, surface_word=_FTS_WORD)
+    assert expanded == terms
+    units = _FTS_WORD.findall(expanded)
+    assert len(units) == len(set(units))

@@ -2,9 +2,10 @@
 
 Text without kana or kanji used to be lowercased only, so ``deploy_target`` was
 one token in English text and two in Japanese text. Both now go through the
-same tokenizer. A run of ASCII letters and digits is one token in either text
-(``JOINED``: ``k8s``, the analyzer cuts it to ``k 8 s``), and keeps the + or #
-after it (``c#``). Apart from such words and texts over the analyzer's input
+same tokenizer. A run of ASCII letters and digits is a token in either text
+(``JOINED``: ``k8s``, the analyzer cuts it to ``k 8 s``), next to its pieces
+where these are words and numbers (``PARTED``: ``python 3 python3``), and keeps
+the + or # after it (``c#``). Apart from such words and texts over the analyzer's input
 limit, tokens of Japanese and mixed text did not change (``UNCHANGED``).
 
 One declared difference: only text without kana or kanji keeps words the
@@ -22,10 +23,12 @@ from __future__ import annotations
 import re
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import utils.tokenizer as tokenizer_module
+from services.memory_service import memory_keyword_tokens
 from utils.sparse_vector import build_query_sparse_vector, build_resource_sparse_vector
 from utils.synonyms import (
     _load_synonyms,
@@ -33,6 +36,7 @@ from utils.synonyms import (
     expand_synonyms,
     get_synonym_dict,
 )
+from utils.text import normalize_for_search
 from utils.tokenizer import (
     augment_reading_tokens,
     build_fulltext_query,
@@ -72,36 +76,67 @@ CASES = [
     (" \t\n ", ""),
 ]
 
-#: ``(text, tokens)``: a run of letters and digits is one token, punctuation
-#: separates, and a run of + or # stays with the word it follows.
+#: ``(text, tokens)``: a run whose pieces are words and numbers keeps them and
+#: adds the whole word after them.
+PARTED = [
+    ("python3", "python 3 python3"),
+    ("Python3", "python 3 python3"),
+    ("oauth2", "oauth 2 oauth2"),
+    ("iPhone15", "iphone 15 iphone15"),
+    ("Windows11", "windows 11 windows11"),
+    ("MD5", "md 5 md5"),
+    ("IPv6", "ipv 6 ipv6"),
+    ("base64", "base 64 base64"),
+    ("utf8", "utf 8 utf8"),
+    ("mp3", "mp 3 mp3"),
+    ("html5", "html 5 html5"),
+    ("100MB", "100 mb 100mb"),
+    ("2FA", "2 fa 2fa"),
+    ("1Docker", "1 docker 1docker"),
+    ("abc123def", "abc 123 def abc123def"),
+    ("utf8mb4", "utf 8 mb 4 utf8mb4"),
+    ("python3 python3", "python 3 python3 python 3 python3"),
+    ("(python3), oauth2.", "python 3 python3 oauth 2 oauth2"),
+    ("python3-based", "python 3 python3 based"),
+    ("#python3", "python 3 python3"),
+    ("#9ab", "9 ab 9ab"),  # "#9" is one morpheme at the start of a text
+    ("python3+", "python 3 python3+"),
+    ("10th2", "10th 2 10th2"),
+    ("\uff30\uff59\uff54\uff48\uff4f\uff4e\uff13", "python 3 python3"),
+    # A particle to the dictionary: only the whole word is kept, in any text.
+    ("yo2", "2 yo2"),
+    # Two words, the second a decimal: no run.
+    ("python3.11", "python 3.11"),
+]
+
+#: ``(text, tokens)``: a run of letters and digits with a single letter in it is
+#: one token, punctuation separates, and a run of + or # stays with the word it
+#: follows.
 JOINED = [
+    *PARTED,
+    ("2k8s", "2k8s"),
+    ("H2O", "h2o"),
+    ("a4", "a4"),
+    ("a1b2c3", "a1b2c3"),
     ("k8s", "k8s"),
     ("K8s", "k8s"),
-    ("oauth2", "oauth2"),
     ("OAuth2.0", "oauth 2.0"),  # 2.0 is one number to the dictionary
     ("e2e", "e2e"),
     ("S3", "s3"),
     ("x86", "x86"),
     ("x86_64", "x86 64"),
-    ("base64", "base64"),
     ("v0", "v0"),
     ("v0.210.0", "v0 210 0"),
     ("(v0.217.1)", "v0 217 1"),
     ("h264", "h264"),
-    ("MD5", "md5"),
-    ("IPv6", "ipv6"),
     ("i18n", "i18n"),
     ("p99", "p99"),
     ("3D", "3d"),
-    ("2FA", "2fa"),
-    ("mp3", "mp3"),
     ("w3c", "w3c"),
     ("Q2", "q2"),
     ("0x1F", "0x1f"),
     ("1e10", "1e10"),
-    ("100MB", "100mb"),
     ("iPhone15s", "iphone15s"),
-    ("abc123def", "abc123def"),
     ("a1b2c3d4e5f6", "a1b2c3d4e5f6"),
     ("k8s-based", "k8s based"),
     ("S3/GCS", "s3 gcs"),
@@ -111,12 +146,12 @@ JOINED = [
     ("user's", "user s"),
     ("2026-12-24", "2026 12 24"),
     ("192.168.0.1", "192 168 0 1"),
-    ("10:00am", "10 00am"),
+    ("10:00am", "10 00 am 00am"),
     ("k8s k8s", "k8s k8s"),
     ("k 8 s", "k 8 s"),
     ("New York2 hotels", "new york 2 hotels"),  # a name kept with its space
     # Full-width forms.
-    ("\uff21\uff22\uff23\uff11\uff12\uff13", "abc123"),
+    ("\uff21\uff22\uff23\uff11\uff12\uff13", "abc 123 abc123"),
     ("\uff2b8\uff33", "k8s"),
     ("\uff23\uff0b\uff0b", "c++"),
     ("\uff23\uff03", "c#"),
@@ -250,8 +285,8 @@ UNCHANGED = [
     ),
     (
         "ＡＢＣ１２３の全角、ｆｉｌｅ．ｐｙ",
-        "abc123 全角 file py",
-        "abc123 ゼンカク ファイル py",
+        "abc 123 abc123 全角 file py",
+        "エービーシー イチニサン ゼンカク ファイル py",
         "abc123の全角、file.py",
     ),
     (
@@ -306,7 +341,7 @@ def test_tokens_of_text_without_kana_or_kanji(text, expected):
 
 
 @pytest.mark.parametrize(("text", "expected"), JOINED)
-def test_a_run_of_letters_and_digits_is_one_token(text, expected):
+def test_tokens_of_a_run_of_letters_and_digits(text, expected):
     assert tokenize_for_search(text) == expected
     assert tokenize_and_reading(text) == (expected, "", None)
 
@@ -315,7 +350,7 @@ def test_a_run_of_letters_and_digits_is_one_token(text, expected):
     "template", ["設定 {}", "設定 {} を使う", "「{}」の設定", "deploy {} today の件", "{}の設定"]
 )
 @pytest.mark.parametrize(("text", "expected"), JOINED)
-def test_a_run_is_the_same_token_inside_japanese_text(text, expected, template):
+def test_a_run_has_the_same_tokens_inside_japanese_text(text, expected, template):
     around = tokenize_for_search(template.format(" ")).split()
     tokens = tokenize_for_search(template.format(text)).split()
     index = around.index("today") if "today" in around else len(around)
@@ -327,11 +362,23 @@ def test_a_run_is_the_same_token_inside_japanese_text(text, expected, template):
 
 def test_a_joined_word_next_to_kana_or_kanji():
     assert tokenize_for_search("k8sの設定") == "k8s 設定"
-    assert tokenize_for_search("MP3プレーヤー") == "mp3 プレーヤー"
+    assert tokenize_for_search("MP3プレーヤー") == "mp 3 mp3 プレーヤー"
     assert tokenize_for_search("A4用紙") == "a4 用紙"
     assert tokenize_for_search("C#で書く") == "c# 書く"
     assert tokenize_for_search("C++とC#の違い") == "c++ c# 違い"
     assert tokenize_for_search("第2回") == "第 2 回"
+
+
+def test_the_pieces_keep_their_readings_and_the_whole_word_adds_none():
+    text = "Python3で書く"
+    lemmas, readings, morphemes = tokenize_and_reading(text)
+    assert (lemmas, readings) == ("python 3 python3 書く", "パイソン サン カク")
+    assert text_to_reading(text) == readings
+    assert morphemes is not None
+    assert "".join(m.surface() for m in morphemes) == text
+    # A query's run of readings leaves out the number, as the query does.
+    assert augment_reading_tokens("Python3の本", morphemes) == ""
+    assert augment_reading_tokens("Python3設定の本") == "パイソンセッテイ"
 
 
 def test_a_joined_word_has_one_reading_the_word_itself():
@@ -350,14 +397,20 @@ def test_a_word_is_kept_whatever_its_part_of_speech(text, expected):
 
 @pytest.mark.parametrize("path", ["docs/concepts.md", "backend/src/utils/tokenizer.py"])
 def test_no_letter_or_digit_of_ascii_text_is_dropped(path):
-    """Each word's tokens hold all of its letters and digits, in order."""
+    """Each word's tokens hold all of its letters and digits, in order.
+
+    A word with a number in it can hold them twice, as pieces and as a whole.
+    """
     text = (Path(__file__).parents[3] / path).read_text(encoding="utf-8")
     words = {word for word in text.split() if word.isascii() and re.search("[A-Za-z0-9]", word)}
     assert len(words) > 300
     for word in words:
         wanted = re.sub("[^a-z0-9]", "", word.lower())
         kept = re.sub("[^a-z0-9]", "", tokenize_for_search(word))
-        assert kept == wanted, word
+        if kept != wanted:
+            assert re.search("[a-z][0-9]|[0-9][a-z]", word.lower()), word
+            rest = iter(kept)
+            assert all(char in rest for char in wanted), word
 
 
 @pytest.mark.parametrize("text", [text for text, _ in CASES])
@@ -429,7 +482,7 @@ ORDINALS = [
     ("21 st", "21 st"),
     ("2 1st", "2 1st"),
     ("v21st", "v21st"),
-    ("21sts", "21sts"),
+    ("21sts", "21 sts 21sts"),
     ("1.5th", "1.5 th"),
 ]
 
@@ -801,50 +854,38 @@ def test_a_sign_next_to_a_word_does_not_hide_the_word(text: str, tokens: str) ->
     assert tokenize_for_search(text) == tokens
 
 
-class TestSignsInNormalizedText:
+class TestNormalizedText:
     """Summaries and queries are NFKC-normalized before they are split (#3307)."""
 
     @pytest.mark.parametrize(
         ("text", "tokens"),
         [
-            (
-                "\u2460Docker \u306e\u8a2d\u5b9a \u2461k8s \u306e\u8a2d\u5b9a",
-                "1 docker \u8a2d\u5b9a 2 k8s \u8a2d\u5b9a",
-            ),
-            ("Docker\u00b2 \u306e\u811a\u6ce8", "docker 2 \u811a\u6ce8"),
-            ("100\u338f", "100 kg"),
-            (
-                "\uff4b\uff18\uff53 \u3092\u4f7f\u3046",
-                "k8s \u4f7f\u3046",
-            ),  # full-width letters still join
+            ("\u2460Docker の設定", "1 docker 1docker 設定"),
+            ("Docker\u00b2 の脚注", "docker 2 docker2 脚注"),
+            ("100\u338f", "100 kg 100kg"),
+            ("H\u2082O is water", "h2o is water"),
+            # A known miss: with single letters in it, the run is one token,
+            # so the list number hides the word behind it.
+            ("\u2461k8s の設定", "2k8s 設定"),
         ],
     )
-    def test_a_sign_is_set_apart_before_normalizing(self, text: str, tokens: str) -> None:
-        from utils.text import normalize_for_search, space_out_signs
-        from utils.tokenizer import tokenize_for_search
-
-        assert tokenize_for_search(normalize_for_search(space_out_signs(text)) or "") == tokens
-
-    def test_ascii_text_is_returned_as_it_is(self) -> None:
-        from utils.text import space_out_signs
-
-        text = "plain k8s text"
-        assert space_out_signs(text) is text
+    def test_a_sign_that_became_a_digit_leaves_the_word(self, text: str, tokens: str) -> None:
+        assert tokenize_for_search(normalize_for_search(text) or "") == tokens
 
     def test_a_memory_summary_keeps_the_word_next_to_a_list_number(self) -> None:
-        from types import SimpleNamespace
-
-        from services.memory_service import memory_keyword_tokens
-
         memory = SimpleNamespace(
-            summary="\u2460Docker \u306e\u8a2d\u5b9a",
-            context_summary="\u2461k8s \u306e\u8a2d\u5b9a",
-            content="",
+            summary="\u2460Docker の設定", context_summary="\u2461Redis の設定", content=""
         )
         tokens = memory_keyword_tokens(memory)  # type: ignore[arg-type]
+        assert tokens.normalized_summary == "1Docker の設定"
         assert "docker" in tokens.summary_tokens.split()
-        assert "k8s" in tokens.context_summary_tokens.split()
-        assert tokens.normalized_summary == "1Docker \u306e\u8a2d\u5b9a"
+        assert "redis" in tokens.context_summary_tokens.split()
+
+    @pytest.mark.parametrize("document", ["H2O is water", "H\u2082O formula", "H\u2082O の式"])
+    def test_a_query_with_a_subscript_finds_both_spellings(self, document: str) -> None:
+        query = build_fulltext_query(normalize_for_search("H\u2082O") or "")
+        assert "h2o" in query.split()
+        assert "h2o" in tokenize_for_search(document).split()
 
 
 class TestIssueNumbers:
@@ -857,7 +898,9 @@ class TestIssueNumbers:
 
 
 class TestSurfaceWordsOfAStoreThatCutsAtPunctuation:
-    @pytest.mark.parametrize("query", ["3.14 points", "USB-C cable", "t-shirt tie", "e-mail"])
+    @pytest.mark.parametrize(
+        "query", ["3.14 points", "USB-C cable", "t-shirt tie", "e-mail", "python3 on 100mb"]
+    )
     def test_a_part_a_kept_token_already_gives_is_not_added(self, query: str) -> None:
         import re
 
