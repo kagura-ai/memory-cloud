@@ -132,7 +132,12 @@ describe("(authenticated) layout — referral code kept across the sign-in (#331
     window.localStorage.clear();
     mockRedeemReferral.mockReset().mockReturnValue(new Promise(() => {}));
     mockSystemInfo = { features: { referrals: true } };
-    mockUser = { id: "u1", email: "u@example.test", name: "U" };
+    mockUser = {
+      id: "u1",
+      email: "u@example.test",
+      name: "U",
+      created_at: new Date().toISOString(),
+    };
     rememberReferralCode("Friend_1");
   });
 

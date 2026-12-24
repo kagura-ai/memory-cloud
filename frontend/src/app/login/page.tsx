@@ -202,7 +202,8 @@ function LoginContent() {
   const skipForward = hasBanner || isMockAuth;
   const shouldForward = !skipForward && !authLoading && user !== null;
   const [sessionCheckTimedOut, setSessionCheckTimedOut] = useState(false);
-  // #3310: this page kept a referral code before the session check answered.
+  // #3310: this page introduced a referral code before the session check
+  // answered (not one that was waiting already).
   const referralKeptUnchecked = useRef(false);
 
   useEffect(() => {
@@ -244,8 +245,11 @@ function LoginContent() {
   useEffect(() => {
     if (!referralsEnabled || !signedOut) return;
     if (!authLoading) referralKeptUnchecked.current = false;
-    if (isReferralCode(referralParam) && rememberReferralCode(referralParam)) {
-      referralKeptUnchecked.current = authLoading;
+    const outcome = isReferralCode(referralParam)
+      ? rememberReferralCode(referralParam)
+      : null;
+    if (outcome) {
+      if (outcome === "kept") referralKeptUnchecked.current = authLoading;
       const rest = new URLSearchParams(searchParams.toString());
       rest.delete(REFERRAL_PARAM);
       // Not `rest.size`: older browsers (Safari 16) do not have it.
@@ -1053,8 +1057,10 @@ function LoginContent() {
                 {referralsEnabled && (
                   <div className="mt-4 border-t border-gray-200 pt-4">
                     <ReferralLoginEntry
-                      onKept={() => {
-                        referralKeptUnchecked.current = authLoading;
+                      onKept={(introduced) => {
+                        if (introduced) {
+                          referralKeptUnchecked.current = authLoading;
+                        }
                         setReferralKept(true);
                       }}
                     />

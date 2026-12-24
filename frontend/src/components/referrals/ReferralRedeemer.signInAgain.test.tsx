@@ -53,7 +53,12 @@ it("redeems after the second sign-in", async () => {
   expect(hasReferralCode()).toBe(true);
   first.unmount();
 
-  getCurrentUser.mockResolvedValue({ id: "alice", email: "a@example.test", name: "A" });
+  getCurrentUser.mockResolvedValue({
+    id: "alice",
+    email: "a@example.test",
+    name: "A",
+    created_at: new Date().toISOString(),
+  });
   show();
   await waitFor(() => expect(redeem).toHaveBeenCalledExactlyOnceWith("Friend_1"));
 });

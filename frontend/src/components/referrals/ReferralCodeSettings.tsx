@@ -2,8 +2,8 @@
 
 /**
  * Manual referral code entry in the account settings (#3310), for a user who
- * signed up in another browser than the one that opened the link, or more than
- * 24 hours later.
+ * signed up in another browser than the one that opened the link, more than 24
+ * hours later, or before getting the code.
  *
  * The page mounts it only while `features.referrals` is on. It shows only
  * while the server says the user can still redeem, and hides itself after a

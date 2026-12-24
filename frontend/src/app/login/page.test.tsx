@@ -1262,6 +1262,29 @@ describe("LoginPage referral code (#3310)", () => {
       expect(kept()).toBeNull();
     });
 
+    it.each(["link", "typed"])(
+      "keeps a code that was waiting already, with its time (%s)",
+      async (how) => {
+        // Entered while signed out; the sign-up finished in another tab.
+        rememberReferralCode(CODE);
+        const before = window.localStorage.getItem("kagura:referral-code");
+        if (how === "link") mockSearchParams.set("ref", CODE);
+        const answer = await timedOut();
+        if (how === "typed") {
+          fireEvent.click(screen.getByRole("button", { name: "login.toggle" }));
+          fireEvent.change(screen.getByLabelText("login.label"), {
+            target: { value: CODE },
+          });
+          fireEvent.click(screen.getByRole("button", { name: "login.submit" }));
+        }
+        expect(screen.getByText("login.notice")).toBeVisible();
+        mockSearchParams.delete("ref");
+        await answer(SIGNED_IN_USER);
+        expect(mockReplace).toHaveBeenLastCalledWith("/workspace/dashboard");
+        expect(window.localStorage.getItem("kagura:referral-code")).toBe(before);
+      },
+    );
+
     it("keeps the code when the visitor is signed out", async () => {
       mockSearchParams.set("ref", CODE);
       const answer = await timedOut();

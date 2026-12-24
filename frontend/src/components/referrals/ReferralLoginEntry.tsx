@@ -18,7 +18,12 @@ import {
   rememberReferralCode,
 } from "@/lib/auth/referralCode";
 
-export function ReferralLoginEntry({ onKept }: { onKept: () => void }) {
+export function ReferralLoginEntry({
+  onKept,
+}: {
+  /** `introduced` is false when the same code was waiting already. */
+  onKept: (introduced: boolean) => void;
+}) {
   const t = useTranslations("referrals");
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("");
@@ -32,14 +37,15 @@ export function ReferralLoginEntry({ onKept }: { onKept: () => void }) {
       setError("invalid");
       return;
     }
-    if (!rememberReferralCode(code)) {
+    const outcome = rememberReferralCode(code);
+    if (!outcome) {
       setError("notKept");
       return;
     }
     setValue("");
     refocusToggle.current = true;
     setOpen(false);
-    onKept();
+    onKept(outcome === "kept");
   };
 
   if (!open) {

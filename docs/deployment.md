@@ -940,15 +940,22 @@ ignored.
 - **After the sign-in** (and the terms step, if any) the web UI redeems the
   kept code once and shows the bonus, or the reason it was refused. The code is
   removed before the call: a reload or another tab of the same browser does not
-  send it again. The browser also remembers the last redeem (user id and code),
-  so the same user is not refused for opening the same link again. The app's
+  send it again. Only an account created after the code was entered (5 minutes
+  of clock difference are allowed) redeems it this way. When an older account
+  signs in, the code is dropped without a message, so on a shared computer
+  nobody is referred by a link somebody else opened; its user can enter a code
+  in the account settings while the redeem window is open. The browser remembers
+  the last redeem the server answered (user id and code), so the same user is
+  not refused for opening the same link again; after a busy workspace, a server
+  error or a network error, the same user opening the link again retries. The app's
   pages and the device authorization page (`/device`) redeem; a sign-up that
   ends anywhere else is redeemed on the next of those pages opened within the 24
   hours. Signing out does not drop a waiting code: a new account that must sign
   in again before its first page keeps it.
 - **Account settings, "Referral code"**: the manual entry, for a user who
-  signed up in another browser than the one with the link, or more than 24 hours
-  after opening it. Shown only while the user can still redeem.
+  signed up in another browser than the one with the link, more than 24 hours
+  after opening it, or before getting the code. Shown only while the user can
+  still redeem.
 - **Usage and plan pages**: the memory limit names the referral bonus as a part
   of it. A plan change keeps the bonus. When an admin revokes a grant the limit
   drops; memories above it are kept, the usage page shows the count over the

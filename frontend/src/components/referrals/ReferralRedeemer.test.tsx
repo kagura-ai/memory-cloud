@@ -55,6 +55,13 @@ const tree = (locale: "en" | "ja" = "en") => (
     <ReferralRedeemer />
   </NextIntlClientProvider>
 );
+/** An account that signs up right after the code is kept. */
+const newUser = (override: Record<string, unknown> = {}) => ({
+  id: "a",
+  current_workspace_id: "ws-1",
+  created_at: new Date(Date.now() + 1000).toISOString(),
+  ...override,
+});
 /** Render and let the answer land. */
 async function show(ui = tree()) {
   let view!: ReturnType<typeof render>;
@@ -69,7 +76,7 @@ beforeEach(() => {
   window.sessionStorage.clear();
   window.localStorage.clear();
   mockFeatures = { referrals: true };
-  mockUser = { id: "a", current_workspace_id: "ws-1" };
+  mockUser = newUser();
   mockLoadUsage.mockResolvedValue({});
   mockRedeem.mockResolvedValue(grant());
 });
@@ -92,7 +99,7 @@ describe("ReferralRedeemer (#3310)", () => {
 
   it("names no amount when the deployment gives the new user none", async () => {
     mockRedeem.mockResolvedValue(grant(0));
-    mockUser = { id: "a", current_workspace_id: null };
+    mockUser = newUser({ current_workspace_id: null });
     rememberReferralCode(CODE);
     await show();
     expect(mockToast.mock.calls[0][0].description).toBe(
@@ -165,6 +172,7 @@ describe("ReferralRedeemer (#3310)", () => {
       await show();
       cleanup();
       vi.setSystemTime(Date.now() + 48 * 60 * 60 * 1000);
+      mockUser = newUser();
       rememberReferralCode(CODE);
       await show();
       expect(mockRedeem).toHaveBeenCalledTimes(1);
@@ -175,11 +183,72 @@ describe("ReferralRedeemer (#3310)", () => {
     }
   });
 
+  it.each([
+    ["a busy workspace", refusal("RES-002", 409)],
+    ["a server error", refusal(undefined, 500)],
+    ["a network error", new TypeError("Failed to fetch")],
+  ])("tries again when the same user opens the link after %s", async (_l, error) => {
+    mockRedeem.mockRejectedValueOnce(error);
+    rememberReferralCode(CODE);
+    await show();
+    cleanup();
+    await show(); // a reload alone does not retry
+    expect(mockRedeem).toHaveBeenCalledTimes(1);
+    cleanup();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // The next day the account is older than the code entered again.
+      vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
+      rememberReferralCode(CODE);
+      await show();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(mockRedeem).toHaveBeenCalledTimes(2);
+    expect(mockToast.mock.lastCall![0].variant).toBeUndefined();
+  });
+
+  it.each(["REFERRAL-001", "REFERRAL-002", "REFERRAL-003", "REFERRAL-004"])(
+    "does not ask again after %s",
+    async (code) => {
+      mockRedeem.mockRejectedValue(refusal(code));
+      for (let visit = 0; visit < 2; visit += 1) {
+        rememberReferralCode(CODE);
+        await show();
+        cleanup();
+      }
+      expect(mockRedeem).toHaveBeenCalledTimes(1);
+      expect(mockToast).toHaveBeenCalledTimes(1);
+      expect(hasReferralCode()).toBe(false);
+    },
+  );
+
+  it("drops the code silently for an account older than it", async () => {
+    // Somebody else opened the link in this browser and left.
+    mockUser = newUser({
+      created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    rememberReferralCode(CODE);
+    await show();
+    expect(mockRedeem).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(hasReferralCode()).toBe(false);
+  });
+
+  it("sends nothing and keeps the code without a creation time", async () => {
+    mockUser = newUser({ created_at: undefined }); // an older backend
+    rememberReferralCode(CODE);
+    await show();
+    expect(mockRedeem).not.toHaveBeenCalled();
+    expect(mockToast).not.toHaveBeenCalled();
+    expect(hasReferralCode()).toBe(true);
+  });
+
   it("redeems for the next user of the browser with the same code", async () => {
     rememberReferralCode(CODE);
     await show();
     cleanup(); // the session is lost without a sign-out
-    mockUser = { id: "b", current_workspace_id: null };
+    mockUser = newUser({ id: "b", current_workspace_id: null });
     rememberReferralCode(CODE);
     await show();
     expect(mockRedeem).toHaveBeenCalledTimes(2);
@@ -209,6 +278,7 @@ describe("ReferralRedeemer (#3310)", () => {
     try {
       rememberReferralCode(CODE);
       vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000 + 1);
+      mockUser = newUser();
       await show();
       expect(mockRedeem).not.toHaveBeenCalled();
       expect(mockToast).not.toHaveBeenCalled();
@@ -219,14 +289,14 @@ describe("ReferralRedeemer (#3310)", () => {
 
   it.each([
     ["nobody is signed in", null],
-    ["the terms step is open", { id: "a", terms_acceptance_required: true }],
+    ["the terms step is open", newUser({ terms_acceptance_required: true })],
   ])("waits and keeps the code while %s", async (_label, user) => {
     mockUser = user;
     rememberReferralCode(CODE);
     const view = await show();
     expect(mockRedeem).not.toHaveBeenCalled();
     expect(hasReferralCode()).toBe(true);
-    mockUser = { id: "a" };
+    mockUser = newUser();
     await act(async () => view.rerender(tree()));
     expect(mockRedeem).toHaveBeenCalledTimes(1);
   });

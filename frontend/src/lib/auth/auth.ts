@@ -46,6 +46,9 @@ export interface User {
   role?: string;
   timezone?: string; // Issue #175: User timezone
   locale?: string; // Issue #221: User locale
+  // Issue #3310: when the account was created (ISO 8601, UTC). Absent on an
+  // older backend: a kept referral code is then not redeemed automatically.
+  created_at?: string | null;
   current_workspace_id?: string | null;
   current_context_id?: string;
   // Issue #514: sign-in method display
