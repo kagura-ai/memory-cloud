@@ -1966,8 +1966,9 @@ class ResourceIndexer:
         }
 
         # #2984: the fulltext is tokenized once, for the point's BM25 vector
-        # and for the length the row keeps (the context's average).
-        fulltext_tokens = tokenize_for_search(content)
+        # and for the length the row keeps (the context's average). In a thread:
+        # a document is not cut, and a long one takes seconds (#3307).
+        fulltext_tokens = await asyncio.to_thread(tokenize_for_search, content)
         keyword_lengths = resource_keyword_lengths(fulltext_tokens)
         point = build_resource_point(
             context=context,
@@ -2556,7 +2557,7 @@ class ResourceIndexer:
             )
         ).scalar_one_or_none()
 
-        fulltext_tokens = tokenize_for_search(content)
+        fulltext_tokens = await asyncio.to_thread(tokenize_for_search, content)
         point = build_resource_point(
             context=context,
             resource_id=resource_id,

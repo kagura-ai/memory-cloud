@@ -55,6 +55,7 @@ Its resource points are not in the LanceDB store (``missing_point``).
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 from collections.abc import Callable, Sequence
@@ -347,7 +348,9 @@ async def _lengths_page(
             if text is None:
                 result.count_row(_MISSING, memory.id)
                 continue
-            lengths.append((memory, resource_keyword_lengths(tokenize_for_search(text))))
+            # In a thread: a document is not cut, and a long one takes seconds (#3307).
+            tokens = await asyncio.to_thread(tokenize_for_search, text)
+            lengths.append((memory, resource_keyword_lengths(tokens)))
         else:
             fields = memory_keyword_tokens(memory).payload_fields()
             if any(payload.get(key) != value for key, value in fields.items()):
@@ -414,7 +417,7 @@ async def _vectors_page(
             if text is None:
                 result.count_row(_MISSING, memory.id)
                 continue
-            tokens = tokenize_for_search(text)
+            tokens = await asyncio.to_thread(tokenize_for_search, text)
             if getattr(memory, RESOURCE_LENGTH_COLUMN) != token_count(tokens):
                 result.count_row(_SKIPPED, memory.id)
                 continue

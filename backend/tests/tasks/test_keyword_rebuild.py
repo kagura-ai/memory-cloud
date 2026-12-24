@@ -6,6 +6,7 @@ DB-backed run is in tests/integration/test_keyword_rebuild_db.py.
 
 from __future__ import annotations
 
+import threading
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
@@ -271,6 +272,26 @@ async def test_resource_rows_use_their_own_average():
     assert store.vector(resource.point_id) == pytest.approx(dict(zip(indices, values, strict=True)))
     assert result.tokens_rewritten == 0
     assert "summary_tokens" not in store.points[str(resource.point_id)]["payload"]
+
+
+@pytest.mark.asyncio
+async def test_resource_documents_are_tokenized_off_the_event_loop(monkeypatch):
+    """#3307: in both passes; a long document would hold up everything else."""
+    context_id = uuid4()
+    resource = _resource_row(context_id)
+    store = _Store()
+    store.add(resource.point_id, {"content": "a b", "context_id": str(context_id)}, [1], [5.0])
+    threads: list[int] = []
+
+    def recording(text: str) -> str:
+        threads.append(threading.get_ident())
+        return tokenize_for_search(text)
+
+    monkeypatch.setattr(task, "tokenize_for_search", recording)
+    await _run(store, context_id, [([resource.id], [resource])])
+
+    assert len(threads) == 2
+    assert threading.get_ident() not in threads
 
 
 @pytest.mark.asyncio
