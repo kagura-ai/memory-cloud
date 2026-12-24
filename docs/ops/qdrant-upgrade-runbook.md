@@ -1,10 +1,12 @@
 # Qdrant 1.15 → 1.19 Upgrade Runbook (#1793)
 
-From v0.87.0 the compose files pin `qdrant/qdrant:v1.19.1` and the backend
-ships `qdrant-client` 1.18. A Qdrant volume created by an earlier release
-(server 1.15) **cannot start on 1.19.1 directly**: it has to be upgraded one
-minor version at a time. This runbook is that procedure for the single-server
-stack (single-host and split-host layouts) and for a local development stack.
+From v0.87.0 the compose files pin a Qdrant 1.19 image (now
+`qdrant/qdrant:v1.19.2`) and the backend ships `qdrant-client` 1.18. A Qdrant
+volume created by an earlier release (server 1.15) **cannot start on 1.19
+directly**: it has to be upgraded one minor version at a time. This runbook is
+that procedure for the single-server stack (single-host and split-host layouts)
+and for a local development stack. Already on 1.19? Only
+[Patch upgrade within 1.19](#patch-upgrade-within-119) applies.
 
 A routine `./scripts/deploy.sh` never recreates Qdrant (`--no-deps`), so the
 deploy itself does not touch the volume. What does is any command that
@@ -61,11 +63,36 @@ errors — but each start logs the warning until the server reaches 1.17.
 | 2 | `v1.17.1` | your current release |
 | 3 | — deploy v0.87.0 — | v0.87.0 |
 | 4 | `v1.18.3` | v0.87.0 |
-| 5 | `v1.19.1` (the image the compose files pin) | v0.87.0 |
+| 5 | `v1.19.2` (the image the compose files pin) | v0.87.0 |
 
 Patch versions inside a minor may be skipped; the intermediate tags are the
 latest patch of each minor as of 2026-10-02. A server already on 1.17 starts at
 step 3, one on 1.16 at step 2.
+
+## Patch upgrade within 1.19
+
+A server already on 1.19 (for example `v1.19.1`) moves to the pinned
+`v1.19.2` with one recreate. It is a patch release of the same minor: it needs
+no data migration, no intermediate version and no client change. Checked on
+2026-12-24 with a 3,000-point volume of the app's schema: 1.19.1 → 1.19.2
+starts on the volume as it is, with the same points, payload indexes, and
+dense / tag / geo results.
+
+`./scripts/deploy.sh` does not recreate Qdrant, so do it once the checkout is
+on the new release. The restart interrupts recall and vector writes as any step
+in this runbook does; [back up the volume](#before-you-start) first.
+
+- **Single host** — with `wait_qdrant` from
+  [Procedure — single host](#procedure--single-host) defined:
+
+  ```bash
+  docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-deps qdrant \
+    && wait_qdrant 1.19.2
+  ```
+
+- **Split host** — step 5 of [Procedure — split host](#procedure--split-host)
+  alone.
+- **Local development** — `docker compose up -d --no-deps qdrant`.
 
 ## Before you start
 
@@ -161,7 +188,7 @@ exactly as the release defines it:
 ```bash
 qdrant_step 1.18.3 \
   && docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --no-deps qdrant \
-  && wait_qdrant 1.19.1 > "$W/after.txt" && cat "$W/after.txt" \
+  && wait_qdrant 1.19.2 > "$W/after.txt" && cat "$W/after.txt" \
   && diff <(tail -n +2 "$W/before.txt") <(tail -n +2 "$W/after.txt") && echo "collections unchanged"
 ```
 
@@ -227,7 +254,7 @@ and `wait_qdrant` defined there as above) before the next:
 | 2 | `data_step 1.17.1` | `wait_qdrant 1.17.1` |
 | 3 | — | deploy v0.87.0 as README "Optional: split-host layout" describes |
 | 4 | `data_step 1.18.3` | `wait_qdrant 1.18.3` |
-| 5 | update the data VM's compose files to the release (e.g. `git fetch && git reset --hard origin/main` in its checkout), then `DATA_BIND_ADDR=192.168.10.20 docker compose -f docker-compose.data.yml -f docker-compose.data-expose.yml --env-file .env.prod up -d --no-deps qdrant` | `wait_qdrant 1.19.1` |
+| 5 | update the data VM's compose files to the release (e.g. `git fetch && git reset --hard origin/main` in its checkout), then `DATA_BIND_ADDR=192.168.10.20 docker compose -f docker-compose.data.yml -f docker-compose.data-expose.yml --env-file .env.prod up -d --no-deps qdrant` | `wait_qdrant 1.19.2` |
 
 Step 5 needs the updated files: with the old ones, that command would start
 Qdrant 1.15.0 on a volume that 1.18 has already written.
@@ -256,7 +283,7 @@ for tag in 1.16.3 1.17.1 1.18.3; do
     && curl -fs http://127.0.0.1:6333/ | grep -q "\"version\":\"$tag\"" \
     || { ok=0; echo "stopped at $tag"; break; }
 done
-[ "$ok" = 1 ] && docker compose up -d --no-deps qdrant   # v1.19.1
+[ "$ok" = 1 ] && docker compose up -d --no-deps qdrant   # v1.19.2
 ```
 
 or, for disposable data, drop the volume and let the stack create a fresh one

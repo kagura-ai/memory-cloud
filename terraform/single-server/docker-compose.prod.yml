@@ -148,7 +148,7 @@ services:
     # Pinned together with qdrant-client in backend/pyproject.toml (#1535,
     # #1793). A volume from an older release cannot start on this image
     # directly: upgrade it one minor at a time — docs/ops/qdrant-upgrade-runbook.md
-    image: qdrant/qdrant:v1.19.1
+    image: qdrant/qdrant:v1.19.2
     container_name: kagura-qdrant
     restart: always
     logging: *default-logging
