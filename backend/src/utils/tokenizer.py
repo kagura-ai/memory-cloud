@@ -124,26 +124,28 @@ _MARKS = re.compile("[+#\uff0b\uff03]+")
 
 
 def _ascii_form(surface: str) -> str:
-    """``surface`` in NFKC form; "" for superscripts, which are no part of a word.
+    """``surface`` in ASCII when it is ASCII or its full-width form, else "".
 
-    A footnote mark or ™ next to a word would otherwise hide the word.
+    Only those are parts of a mixed word. A circled list number, a superscript
+    footnote mark or a unit sign next to a word is a token of its own, so that
+    the word is still found ("①Docker" holds ``docker``).
     """
     if surface.isascii():
         return surface
-    form = unicodedata.normalize("NFKC", surface)
-    if form.isascii() and all(unicodedata.decomposition(c).startswith("<super>") for c in surface):
-        return ""
-    return form
+    if all(c.isascii() or unicodedata.decomposition(c).startswith("<wide>") for c in surface):
+        return unicodedata.normalize("NFKC", surface)
+    return ""
 
 
 def _marks_after(text: str, end: int) -> str:
     """The run of + or # at ``end`` when it belongs to the word before it (``C++``, ``C#``).
 
-    It does not where a letter or digit follows (``a+b``, ``repo#12``). Kana and
-    kanji do not count as such: ``C#`` stands next to them without a space.
+    It does not where a letter or digit follows (``a+b``, ``repo#12``) nor
+    before "=" (``x+=1``). Kana and kanji do not count as such: ``C#`` stands
+    next to them without a space.
     """
     match = _MARKS.match(text, end)
-    if match is None:
+    if match is None or text[match.end() : match.end() + 1] in ("=", "\uff1d"):
         return ""
     after = unicodedata.normalize("NFKC", text[match.end() : match.end() + 1])
     return "" if after[:1].isalnum() and not contains_cjk(after) else match.group()
@@ -173,7 +175,8 @@ def _join_runs(text: str, morphemes: list[Any]) -> list[Any]:
         if not run:
             return
         begin, held = run[0].begin(), run[-1].end() - stop
-        marks = _marks_after(text, stop)
+        # A number keeps none: "1000+" and "10+人" are found by their number.
+        marks = _marks_after(text, stop) if any(map(str.isalpha, word)) else ""
         if marks:
             marked = stop + len(marks)
         if len(run) > 1 or len(marks) != held:

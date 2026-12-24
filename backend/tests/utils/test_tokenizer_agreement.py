@@ -100,7 +100,6 @@ JOINED = [
     ("0x1F", "0x1f"),
     ("1e10", "1e10"),
     ("100MB", "100mb"),
-    ("100\u338f", "100kg"),  # one character for kg
     ("iPhone15s", "iphone15s"),
     ("abc123def", "abc123def"),
     ("a1b2c3d4e5f6", "a1b2c3d4e5f6"),
@@ -782,3 +781,21 @@ def test_marginal_pieces_of_a_multi_token_synonym_are_not_added(monkeypatch):
     assert expand_query_tokens("略号") == "略号 x1"
     # The query's own tokens are never dropped.
     assert expand_query_tokens("k 8 s") == "k 8 s"
+
+
+@pytest.mark.parametrize(
+    ("text", "tokens"),
+    [
+        ("\u2460Docker\u3092\u8d77\u52d5", "1 docker \u8d77\u52d5"),  # a circled list number
+        ("step \u2460docker compose up", "step 1 docker compose up"),
+        ("100\u338f", "100 kg"),  # one character for kg
+        ("1000+ events", "1000 events"),
+        ("10+\u4eba", "10 \u4eba"),
+        ("x+=1", "x 1"),
+    ],
+)
+def test_a_sign_next_to_a_word_does_not_hide_the_word(text: str, tokens: str) -> None:
+    """Only ASCII and full-width letters and digits are joined; a number keeps no "+"."""
+    from utils.tokenizer import tokenize_for_search
+
+    assert tokenize_for_search(text) == tokens
