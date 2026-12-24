@@ -161,6 +161,9 @@ async def system_info():
         # UI leads the Claude tab to the listing and the guide links to the page.
         "claude_directory_url": settings.claude_directory_url or None,
         "connect_help_url": settings.connect_help_url or None,
+        # Issue #3310: the deployment's own page about its referral program, or
+        # null when REFERRAL_HELP_URL is empty (https only, checked at startup).
+        "referral_help_url": settings.referral_help_url or None,
         # Issue #2950: the address the plan page links back to after an arrival
         # from the application, or null when KAGURA_PUBLIC_RETURN_URL is empty
         # (https only, checked at startup). The web UI never takes the address

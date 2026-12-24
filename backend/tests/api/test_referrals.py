@@ -630,6 +630,29 @@ class TestSummary:
         )
         assert client.get("/api/v1/referrals/me").json()["remaining_grants"] == 0
 
+    def test_says_whether_the_caller_can_still_redeem(
+        self, client, referrals_enabled, monkeypatch
+    ) -> None:
+        """#3310: the naive-UTC end of the window goes out with a ``Z``."""
+        monkeypatch.setattr(
+            "services.referral_service.ReferralService.get_summary",
+            AsyncMock(
+                return_value=ReferralSummary(
+                    code="abc123",
+                    max_grants=3,
+                    used_grants=0,
+                    referee_reward_memories=500,
+                    referrer_reward_memories=500,
+                    earned_memories=0,
+                    can_redeem=True,
+                    redeem_window_ends_at=datetime(2026, 8, 4, 9, 30),
+                )
+            ),
+        )
+        body = client.get("/api/v1/referrals/me").json()
+        assert body["can_redeem"] is True
+        assert body["redeem_window_ends_at"] == "2026-08-04T09:30:00Z"
+
 
 class TestRedeem:
     def test_success_returns_the_grant(self, client, referrals_enabled, monkeypatch) -> None:

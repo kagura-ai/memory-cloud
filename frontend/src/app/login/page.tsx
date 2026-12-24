@@ -20,6 +20,9 @@
  * Issue #1734: "Create an account with email" when the deployment has email
  * sign-up on and registration open (`features.email_signup` and
  * `features.open_registration`); the `email_in_use` copy names no method.
+ * Issue #3310: `?ref=<code>` or "Have a referral code?" keeps a referral code
+ * in this browser, for up to 24 hours, for after the sign-in, where the
+ * referral program is on.
  * Issue #2786: where the deployment can mail a provider link confirmation
  * (`features.provider_link_confirmation`), the `email_in_use` hint says a
  * confirmation link may have been emailed.
@@ -54,10 +57,18 @@ import { safeReturnTo } from "@/lib/auth/safeReturnTo";
 import { buildOAuthRedirect } from "@/lib/auth/buildOAuthRedirect";
 import { resolveForwardTarget } from "@/lib/auth/resolveForwardTarget";
 import { parseBetaInviteInput } from "@/lib/auth/betaInviteToken";
+import {
+  REFERRAL_PARAM,
+  dropKeptReferralCode,
+  hasReferralCode,
+  isReferralCode,
+  rememberReferralCode,
+} from "@/lib/auth/referralCode";
 import { useSystemFeatures, useSystemInfo } from "@/hooks/useSystemFeatures";
 import { useAuth } from "@/contexts/AuthContext";
 import {
   ArrowRight,
+  Gift,
   Info,
   KeyRound,
   MailPlus,
@@ -74,6 +85,7 @@ import { isCompleteMfaCode, normalizeMfaCode } from "@/lib/auth/mfaCode";
 import PasskeyLogin from "@/components/auth/PasskeyLogin";
 import { TermsAgreement } from "@/components/auth/TermsAgreement";
 import { AnnouncementEmailsOptIn } from "@/components/auth/AnnouncementEmailsOptIn";
+import { ReferralLoginEntry } from "@/components/referrals/ReferralLoginEntry";
 import { EmailSignupForm } from "@/components/auth/EmailSignupForm";
 import {
   TURNSTILE_ERROR_CODE,
@@ -88,6 +100,7 @@ const SESSION_CHECK_TIMEOUT_MS = 3_000;
 function LoginContent() {
   const t = useTranslations("login");
   const tTurnstile = useTranslations("turnstile");
+  const tReferral = useTranslations("referrals");
   const router = useRouter();
   const searchParams = useSearchParams();
   // #1594: the session comes from the AuthProvider (root layout — one
@@ -189,9 +202,19 @@ function LoginContent() {
   const skipForward = hasBanner || isMockAuth;
   const shouldForward = !skipForward && !authLoading && user !== null;
   const [sessionCheckTimedOut, setSessionCheckTimedOut] = useState(false);
+  // #3310: this page introduced a referral code before the session check
+  // answered (not one that was waiting already).
+  const referralKeptUnchecked = useRef(false);
 
   useEffect(() => {
     if (!shouldForward) return;
+    // #3310: the late answer is "signed in": the code came with an established
+    // account, not with a sign-up. A code kept while signed out stays, for a
+    // visitor who signed up in another tab.
+    if (referralKeptUnchecked.current) {
+      referralKeptUnchecked.current = false;
+      dropKeptReferralCode();
+    }
     // The sanitized value only — never the raw parameter — and re-resolved
     // same-origin on top of that. replace, not push: Back must not land on a
     // page that bounces forward again.
@@ -208,6 +231,40 @@ function LoginContent() {
     );
     return () => clearTimeout(timer);
   }, [skipForward, authLoading]);
+
+  // #3310: keep the code of `/login?ref=<code>`. Waits for the flag, and for
+  // the session check: a visitor who is signed in already is forwarded, and
+  // may enter a code in the account settings instead. Once kept, the code
+  // leaves the address bar. The line depends on the kept code, not on the
+  // parameter, so it stays then, and is still there after a cancelled provider
+  // sign-in came back without it.
+  const referralsEnabled = features?.referrals === true;
+  const signedOut = user === null && (!authLoading || sessionCheckTimedOut);
+  const referralParam = searchParams.get(REFERRAL_PARAM);
+  const [referralKept, setReferralKept] = useState(false);
+  useEffect(() => {
+    if (!referralsEnabled || !signedOut) return;
+    if (!authLoading) referralKeptUnchecked.current = false;
+    const outcome = isReferralCode(referralParam)
+      ? rememberReferralCode(referralParam)
+      : null;
+    if (outcome) {
+      if (outcome === "kept") referralKeptUnchecked.current = authLoading;
+      const rest = new URLSearchParams(searchParams.toString());
+      rest.delete(REFERRAL_PARAM);
+      // Not `rest.size`: older browsers (Safari 16) do not have it.
+      const query = rest.toString();
+      router.replace(query ? `/login?${query}` : "/login", { scroll: false });
+    }
+    setReferralKept(hasReferralCode());
+  }, [
+    referralsEnabled,
+    signedOut,
+    authLoading,
+    referralParam,
+    searchParams,
+    router,
+  ]);
 
   useEffect(() => {
     const errorParam = searchParams.get("error");
@@ -269,11 +326,14 @@ function LoginContent() {
       setNotice(t("signinCancelled"));
     }
 
-    if (isMockAuth) {
-      router.push("/workspace/contexts");
-      return;
-    }
+    if (isMockAuth) router.push("/workspace/contexts");
+  }, [searchParams, isMockAuth, router, t]);
 
+  // Its own effect: a changed address (#3310 takes `ref` out of it) must not
+  // read the config again and close a password form the visitor opened.
+  const passwordRequested = searchParams.get("method") === "password";
+  useEffect(() => {
+    if (isMockAuth) return;
     getAuthConfig()
       .then((config) => {
         setAuthConfig(config);
@@ -282,7 +342,6 @@ function LoginContent() {
         // invitation page's "Sign in with email and password").
         const hasOAuth =
           config.google_oauth_enabled || config.github_oauth_enabled;
-        const passwordRequested = searchParams.get("method") === "password";
         if ((!hasOAuth || passwordRequested) && config.password_login_enabled) {
           setShowPasswordLogin(true);
         } else {
@@ -297,7 +356,7 @@ function LoginContent() {
         });
         setShowPasswordLogin(true);
       });
-  }, [searchParams, isMockAuth, router, t]);
+  }, [isMockAuth, passwordRequested]);
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -592,6 +651,22 @@ function LoginContent() {
                   : t("accessPlatform")}
               </p>
             </div>
+
+            {/* #3310: a live region from the start, so a code entered below is
+                announced when the line appears */}
+            {referralsEnabled && !mfaRequired && (
+              <div role="status">
+                {referralKept && (
+                  <p className="mb-6 flex items-start gap-2 rounded-lg bg-[#e6f0ec] px-4 py-3 text-sm text-[#174f40]">
+                    <Gift
+                      className="mt-0.5 h-4 w-4 shrink-0"
+                      aria-hidden="true"
+                    />
+                    {tReferral("login.notice")}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* Cancellation notice (Issue #727) and the email_in_use link
                 hint (#517, #2786) — neutral, not an error */}
@@ -975,6 +1050,20 @@ function LoginContent() {
                         )}
                       </form>
                     )}
+                  </div>
+                )}
+
+                {/* #3310: beside the invite entry, in the same form */}
+                {referralsEnabled && (
+                  <div className="mt-4 border-t border-gray-200 pt-4">
+                    <ReferralLoginEntry
+                      onKept={(introduced) => {
+                        if (introduced) {
+                          referralKeptUnchecked.current = authLoading;
+                        }
+                        setReferralKept(true);
+                      }}
+                    />
                   </div>
                 )}
 

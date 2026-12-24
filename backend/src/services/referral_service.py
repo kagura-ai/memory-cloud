@@ -25,7 +25,7 @@ import secrets
 import uuid
 from collections.abc import Collection
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, and_, func, or_, select, union_all, update
@@ -182,6 +182,9 @@ class ReferralSummary:
     referee_reward_memories: int
     referrer_reward_memories: int
     earned_memories: int
+    # The user as a possible invitee (#3310).
+    can_redeem: bool = False
+    redeem_window_ends_at: datetime | None = None
 
 
 class ReferralService:
@@ -305,11 +308,12 @@ class ReferralService:
             # about the code — it is a fact about the caller.
             raise NotFoundException("User", referred_user_id)
 
-        # Caller-state checks FIRST, before the code is ever looked up. Ordering
-        # is load-bearing for the enumeration story: if the window check ran
-        # after code resolution, receiving REFERRAL-004 rather than -001 would
-        # itself prove the submitted code exists.
+        # Caller-state checks FIRST, before the code is ever looked up: the
+        # answer to such a caller must not depend on the submitted code. The
+        # INSERT below still settles two redeems of one user racing each other.
         self._assert_within_redeem_window(referee)
+        if await self._was_referred(referred_user_id):
+            raise ReferralAlreadyRedeemedError()
 
         normalized = (code or "").strip()
         if not normalized:
@@ -399,8 +403,8 @@ class ReferralService:
         )
         grant_id = await self.db.scalar(stmt)
         if grant_id is None:
-            # Zero rows inserted => this user already has a grant. Nothing was
-            # paid, so there is nothing to roll back.
+            # Zero rows inserted => this user got a grant since the check above.
+            # Nothing was paid, so there is nothing to roll back.
             raise ReferralAlreadyRedeemedError()
 
         await self._recompute_workspace_bonuses(referrer_workspace_id, referred_workspace_id)
@@ -421,6 +425,22 @@ class ReferralService:
             raise ReferralAlreadyRedeemedError()
         return grant
 
+    async def _was_referred(self, user_id: str) -> bool:
+        """Whether the user ever redeemed a code (REFERRAL-003).
+
+        The ledger is unique on ``referred_user_id``, revoked rows included, so
+        a revoked grant counts too.
+        """
+        return bool(
+            await self.db.scalar(
+                select(
+                    select(ReferralGrant.id)
+                    .where(ReferralGrant.referred_user_id == user_id)
+                    .exists()
+                )
+            )
+        )
+
     def _assert_within_redeem_window(self, referee: User) -> None:
         """Reject redemption by an account older than the configured window.
 
@@ -429,11 +449,22 @@ class ReferralService:
         it is observable with no extra query, and it stops an established
         account from being farmed for a code long after signup.
         """
-        window_hours = self.settings.referral_redeem_window_hours
-        if referee.created_at is None:
-            return
-        if utcnow() - referee.created_at > timedelta(hours=window_hours):
-            raise ReferralWindowClosedError(window_hours=window_hours)
+        if self._redeem_window_closed(self._redeem_window_ends_at(referee.created_at)):
+            raise ReferralWindowClosedError(window_hours=self.settings.referral_redeem_window_hours)
+
+    def _redeem_window_ends_at(self, created_at: datetime | None) -> datetime | None:
+        """When an account created at ``created_at`` stops being able to redeem.
+
+        ``None`` for an account without a creation time: its window never ends.
+        """
+        if created_at is None:
+            return None
+        return created_at + timedelta(hours=self.settings.referral_redeem_window_hours)
+
+    @staticmethod
+    def _redeem_window_closed(ends_at: datetime | None) -> bool:
+        """Whether a window ending at ``ends_at`` is over (the end is inclusive)."""
+        return ends_at is not None and utcnow() > ends_at
 
     async def _count_active_grants(self, referrer_user_id: str) -> int:
         """Count non-revoked grants attributed to a referrer."""
@@ -759,6 +790,10 @@ class ReferralService:
             )
             or 0
         )
+        # The two refusals of ``redeem`` that depend on the caller alone.
+        created_at = await self.db.scalar(select(User.created_at).where(User.user_id == user_id))
+        already_referred = await self._was_referred(user_id)
+        window_ends_at = self._redeem_window_ends_at(created_at)
         return ReferralSummary(
             code=code,
             max_grants=self.settings.referral_max_grants_per_referrer,
@@ -766,6 +801,8 @@ class ReferralService:
             referee_reward_memories=self.settings.referral_referee_reward_memories,
             referrer_reward_memories=self.settings.referral_referrer_reward_memories,
             earned_memories=int(earned),
+            can_redeem=not already_referred and not self._redeem_window_closed(window_ends_at),
+            redeem_window_ends_at=window_ends_at,
         )
 
     async def list_grants(

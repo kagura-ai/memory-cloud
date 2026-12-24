@@ -2991,6 +2991,19 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Referral help page (Issue #3310)
+    referral_help_url: str = Field(
+        default="",
+        description=(
+            "Public URL of this deployment's own page about its referral program "
+            '(#3310). When set, the referral dialog shows a "Learn more" link to '
+            "it; empty (the default) shows no link. Needs the referral program "
+            "(ENABLE_REFERRALS) to do anything. Must be an absolute https:// URL "
+            "with a host (the CHATGPT_APP_URL rules) — anything else fails "
+            "startup. Surfaced via GET /api/v1/system/info referral_help_url."
+        ),
+    )
+
     # Link back to the application on the plan page (Issue #2950)
     kagura_public_return_url: str = Field(
         default="",
@@ -3011,6 +3024,7 @@ class Settings(BaseSettings):
         "chatgpt_app_url",
         "claude_directory_url",
         "connect_help_url",
+        "referral_help_url",
         "kagura_public_return_url",
         mode="before",
     )
@@ -3022,8 +3036,8 @@ class Settings(BaseSettings):
         absolute ``https://`` URL with a host passes (no ``http:``, no
         ``javascript:``, no relative or host-less value). Empty stays empty
         (= no link). Shared by CHATGPT_APP_URL, CLAUDE_DIRECTORY_URL,
-        CONNECT_HELP_URL and KAGURA_PUBLIC_RETURN_URL; the message names the
-        setting that failed.
+        CONNECT_HELP_URL, REFERRAL_HELP_URL and KAGURA_PUBLIC_RETURN_URL; the
+        message names the setting that failed.
         """
         if v is None:
             return ""

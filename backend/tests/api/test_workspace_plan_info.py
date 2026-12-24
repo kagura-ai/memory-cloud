@@ -34,6 +34,7 @@ ENDPOINT = f"/api/v1/workspaces/{WORKSPACE_ID}/plan"
 # Mirrors ``WorkspacePlanInfo.quotas`` in ``frontend/src/lib/api/workspaces.ts``.
 FRONTEND_QUOTA_KEYS = {
     "memory_limit",
+    "referral_memory_bonus",
     "max_contexts",
     "max_resource_tokens",
     "max_quota_capacity",
@@ -47,14 +48,15 @@ FRONTEND_QUOTA_KEYS = {
 }
 
 
-def _workspace(plan_name: str) -> SimpleNamespace:
+def _workspace(plan_name: str, *, referral: int = 0) -> SimpleNamespace:
     """Workspace row stub whose ``effective_*`` properties are the tier defaults."""
     tier = get_plan_tier(plan_name)
     return SimpleNamespace(
         id=WORKSPACE_ID,
         name="ws",
         plan_name=plan_name,
-        effective_memory_limit=tier.memory_limit,
+        effective_memory_limit=tier.memory_limit + referral,
+        effective_referral_memory_bonus=referral,
         effective_max_contexts=tier.max_contexts_per_workspace,
         effective_mcp_calls_per_day=tier.mcp_calls_per_day,
         effective_mcp_calls_per_week=tier.mcp_calls_per_week,
@@ -101,13 +103,13 @@ def make_client() -> Iterator[Callable[..., PlanClient]]:
     )
     turns_patcher.start()
 
-    def _make(plan_name: str, *, memories: int = 0) -> PlanClient:
+    def _make(plan_name: str, *, memories: int = 0, referral: int = 0) -> PlanClient:
         db = MagicMock()
         # Route order: workspace row → workspace-scoped memory count (#1946, no
         # member lookup any more) → context count.
         db.execute = AsyncMock(
             side_effect=[
-                _result(scalar_one_or_none=_workspace(plan_name)),
+                _result(scalar_one_or_none=_workspace(plan_name, referral=referral)),
                 _result(scalar=memories),
                 _result(scalar=0),
             ]
@@ -147,6 +149,13 @@ def test_quotas_shape_matches_the_frontend_type(make_client) -> None:
     resp = make_client("promax").http.get(ENDPOINT)
     assert resp.status_code == 200, resp.text
     assert set(resp.json()["quotas"]) == FRONTEND_QUOTA_KEYS
+
+
+def test_quotas_name_the_referral_part_of_the_memory_limit(make_client) -> None:
+    """#3310: already in ``memory_limit``; the plan page shows it as a part of it."""
+    quotas = make_client("basic", referral=500).http.get(ENDPOINT).json()["quotas"]
+    assert quotas["memory_limit"] == get_plan_tier("basic").memory_limit + 500
+    assert quotas["referral_memory_bonus"] == 500
 
 
 def test_plan_carries_no_price(make_client) -> None:

@@ -103,6 +103,8 @@ export interface QuotaUsage {
   used: number | null;
   limit: number | null;
   bonus: number;
+  /** #3310: the part of `bonus` that referrals added. Absent on an older backend. */
+  referral_bonus?: number;
   unit: "count" | "bytes" | "usd";
   scope: "workspace" | "account" | "api_key";
   period: "current" | "day" | "week" | "month" | "minute" | "hour";

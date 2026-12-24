@@ -898,6 +898,77 @@ split-origin deployment `/login` already drops the API-origin `return_to`, with
 or without an invite. The device flow is not affected: its `return_to` is a
 frontend path.
 
+## Referral program
+
+With `ENABLE_REFERRALS=true` a user can share a referral link; somebody who
+signs up with it gets a higher memory limit, and so does the user who shared
+it. Off by default: every `/api/v1/referrals*` route then answers 404,
+`features.referrals` is `false`, and the web UI shows nothing about it and asks
+nothing. Bonuses already granted stay. Unlike a
+[closed-beta invite link](#closed-beta-invite-links-issue-1581), a referral
+link admits nobody through the signup gate.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `ENABLE_REFERRALS` | `false` | Master switch and kill switch. |
+| `REFERRAL_REFEREE_REWARD_MEMORIES` | `500` | Added to the invited user's memory limit (0–2000). |
+| `REFERRAL_REFERRER_REWARD_MEMORIES` | `500` | Added to the inviter's memory limit per referral (0–2000). |
+| `REFERRAL_MAX_GRANTS_PER_REFERRER` | `3` | Referrals one user can be paid for (0–10). |
+| `REFERRAL_REDEEM_WINDOW_HOURS` | `72` | How long after signing up a user can redeem a code (1–720). |
+| `REFERRAL_HELP_URL` | *(empty)* | The deployment's own page about the program, e.g. `https://example.com/help/referrals`. **Empty shows no link.** When set, `GET /api/v1/system/info` returns it as `referral_help_url` (`null` when empty) and the referral dialog shows a "Learn more" link that opens it in a new tab. Checked at startup by the `CHATGPT_APP_URL` rules (an absolute `https://` URL). |
+
+The rewards must fit the [referral budget](#referral-budget), and a grant can
+wait for a workspace: [Pending referral grants](#pending-referral-grants).
+
+**The link** is `{FRONTEND_URL}/login?ref=<code>`. Another page may link to it
+too. A code is 1–24 letters, digits, `-` or `_`; any other `ref` value is
+ignored.
+
+**The screens** ([#3310](https://github.com/kagura-ai/memory-cloud/issues/3310)):
+
+- **Sidebar card and account menu, "Refer a friend"**: opens a dialog with the
+  user's link, both rewards, the referrals used and the bonus earned so far.
+  Shown on every plan. While the program is on, the card takes the place of the
+  "Invite a friend" card; the account menu keeps the entries of both.
+- **`/login?ref=<code>`**: one line says that the sign-up carries a referral
+  bonus. "Have a referral code?" on the same page takes a code typed or pasted
+  (or a whole link). The code is kept in the browser's `localStorage` for 24
+  hours after the link was last opened, so a sign-up link opened from the mail
+  in another tab finds it. `ref` is then taken out of the address bar, and the
+  code is not part of any sign-in provider's URL. A visitor who is signed in
+  already is forwarded, and the code is not kept.
+- **After the sign-in** (and the terms step, if any) the web UI redeems the
+  kept code once and shows the bonus, or the reason it was refused. The code is
+  removed before the call: a reload or another tab of the same browser does not
+  send it again. Only an account created after the code was first entered (5
+  minutes are allowed; a wrong browser clock does not matter) redeems it this
+  way. When an older account signs in, the code is dropped without a message, so
+  on a shared computer nobody is referred by a link somebody else opened; its
+  user can enter a code in the account settings while the redeem window is open.
+  After a busy workspace, a server error or a network error the redeem is tried
+  again by itself, three attempts within a few seconds; then the code goes back
+  into storage with its times unchanged, and the next page load within its 24
+  hours tries again. The browser remembers how the last five redeems ended, under
+  a digest of user id and code, so the same user is not refused for opening the
+  same link again. Without HTTPS the browser offers no digest and nothing is
+  remembered: opening the link again within 5 minutes of the sign-up shows that a
+  code was already used, later the code is dropped like for any older account.
+  The app's
+  pages and the device authorization page (`/device`) redeem; a sign-up that
+  ends anywhere else is redeemed on the next of those pages opened within the 24
+  hours. Signing out does not drop a waiting code: a new account that must sign
+  in again before its first page keeps it.
+- **Account settings, "Referral code"**: the manual entry, for a user who
+  signed up in another browser than the one with the link, more than 24 hours
+  after opening it, or before getting the code. Shown only while the user can
+  still redeem.
+- **Usage and plan pages**: the memory limit names the referral bonus as a part
+  of it. A plan change keeps the bonus. When an admin revokes a grant the limit
+  drops; memories above it are kept, the usage page shows the count over the
+  limit, and new memories are refused until the count is below it. A Free
+  workspace whose plan comes from the billing service is locked over capacity
+  until then, like after a downgrade, and shows the capacity banner.
+
 ## Workspace invitation links
 
 A workspace invitation (the `/workspace/members` page, or
@@ -7617,7 +7688,7 @@ until the user owns a live workspace again; creating one applies it. The
 workspace row is taken without waiting, so when it stays busy for a moment
 (a memory write holds it until its commit) the grant stays pending
 ([#2563](https://github.com/kagura-ai/memory-cloud/issues/2563)). It is then
-applied when the user next opens the referral card (`GET /api/v1/referrals/me`),
+applied when the user next opens the referral dialog (`GET /api/v1/referrals/me`),
 and by a scheduler job every `REFERRAL_PENDING_GRANT_SWEEP_INTERVAL_SECONDS`
 (default 300; 0 turns it off), which takes up to 100 users per run, oldest
 grant first. The job runs whether or not `ENABLE_REFERRALS` is set, like the

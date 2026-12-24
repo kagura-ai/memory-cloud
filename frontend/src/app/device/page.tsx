@@ -10,6 +10,9 @@
  * param that preserves the user_code so the code is NOT burned before the user
  * logs in. See issue #772.
  *
+ * Issue #3310: a sign-up started from the CLI ends here, outside the
+ * authenticated layout, so the page redeems a kept referral code itself.
+ *
  * Visual chrome (Issue #633): brought to parity with the /login (MFA) screen —
  * grid + blur-orb background, centered KaguraLogo, top-right LanguageSelector,
  * glassmorphism card, ping-ring Suspense fallback. The state machine, copy,
@@ -27,6 +30,7 @@ import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
 import { KaguraLogo } from "@/components/icons/KaguraLogo";
 import { LanguageSelector } from "@/components/LanguageSelector";
+import { ReferralRedeemer } from "@/components/referrals/ReferralRedeemer";
 import { ApiError } from "@/lib/api";
 import { apiClient } from "@/lib/api/base";
 import {
@@ -291,6 +295,7 @@ function DevicePageInner() {
 
   return (
     <div className="surface-light relative flex min-h-screen items-start justify-center overflow-hidden bg-white px-4 pt-[16vh]">
+      <ReferralRedeemer />
       <PageBackground />
 
       <div className="absolute top-4 right-4 z-10">

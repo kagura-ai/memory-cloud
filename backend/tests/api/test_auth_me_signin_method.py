@@ -15,12 +15,16 @@ are set at signup / OAuth callback is covered separately in
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from api.routes.auth import get_current_user_info
+from utils.datetime import utcnow
+
+CREATED_AT = datetime(2030, 1, 2, 3, 4, 5)  # naive UTC, like the column
 
 
 def _no_gate() -> SimpleNamespace:
@@ -57,6 +61,7 @@ def _db_user(
         password_hash=password_hash,
         totp_enabled=False,
         is_initial_admin=False,
+        created_at=CREATED_AT,
     )
 
 
@@ -153,6 +158,7 @@ class TestAuthMeSignInMethod:
                 password_hash=None,
                 totp_enabled=False,
                 is_initial_admin=False,
+                created_at=CREATED_AT,
             )
         )
         result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
@@ -173,6 +179,7 @@ class TestAuthMeSignInMethod:
             totp_enabled=True,
             totp_recovery_hashes=["stored-digest"],
             is_initial_admin=True,
+            created_at=CREATED_AT,
         )
         result = await get_current_user_info(
             request=_no_gate(), user=_session(), db=_mock_db(protected)
@@ -216,3 +223,29 @@ class TestAuthMeHasPassword:
         db = _mock_db(None)
         result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
         assert result["user"]["has_password"] is False
+
+
+class TestAuthMeCreatedAt:
+    """Issue #3310: the web UI redeems a kept referral code only for an account
+    created after the code was entered."""
+
+    @pytest.mark.asyncio
+    async def test_is_the_sign_up_time_in_utc(self):
+        db = _mock_db(_db_user(auth_method="oauth", auth_provider="google"))
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
+        assert result["user"]["created_at"] == "2030-01-02T03:04:05Z"
+
+    @pytest.mark.asyncio
+    async def test_comes_with_the_server_time(self):
+        """The account's age is the difference of the two: one clock."""
+        db = _mock_db(_db_user(auth_method="oauth", auth_provider="google"))
+        before = utcnow()
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=db)
+        server_time = result["user"]["server_time"]
+        assert server_time.endswith("Z")
+        assert before <= datetime.fromisoformat(server_time).replace(tzinfo=None) <= utcnow()
+
+    @pytest.mark.asyncio
+    async def test_missing_row(self):
+        result = await get_current_user_info(request=_no_gate(), user=_session(), db=_mock_db(None))
+        assert result["user"]["created_at"] is None

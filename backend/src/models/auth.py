@@ -2299,6 +2299,16 @@ class Workspace(Base):
         )
 
     @property
+    def effective_referral_memory_bonus(self) -> int:
+        """The part of :attr:`effective_memory_limit` that referrals add (#3310).
+
+        For display only. ``0`` on a tier with ``memory_limit == 0``, where the
+        zero floor drops every bonus.
+        """
+        added = max(0, self.effective_memory_limit - self._plan_tier.memory_limit)
+        return min(added, max(0, self.referral_memory_bonus or 0))
+
+    @property
     def effective_memories_per_day(self) -> int:
         """Memories that may be created per UTC day: plan tier base (#1549) +
         the ``extra_memories_per_day`` addon (#1975).

@@ -49,6 +49,7 @@ export default function WorkspacePlanPage() {
   const t = useTranslations("workspace");
   const tStoreTurns = useTranslations("contexts.storeTurns");
   const tCommon = useTranslations("common");
+  const tUsage = useTranslations("usageStats");
   const access = useTranslations("featureAccess");
   const { locale } = useLocale();
   const { currentWorkspaceId, currentWorkspace } = useWorkspace();
@@ -195,6 +196,12 @@ export default function WorkspacePlanPage() {
     turnLimit !== undefined &&
     (plan?.store_turns_available === true || turnCount > 0);
 
+  // #3310: already in `memory_limit`; named only where the program is on.
+  const referralBonus =
+    systemFeatures?.referrals === true
+      ? (plan?.quotas.referral_memory_bonus ?? 0)
+      : 0;
+
   return (
     <PageContainer>
       <PageHeader
@@ -282,9 +289,16 @@ export default function WorkspacePlanPage() {
               <dt className="text-gray-500 dark:text-gray-400">
                 {t("planPage.memories")}
               </dt>
-              <dd className="font-medium">
+              <dd className="text-right font-medium">
                 {plan.usage.memories.toLocaleString()} /{" "}
                 {plan.quotas.memory_limit.toLocaleString()}
+                {referralBonus > 0 && (
+                  <span className="block text-xs font-normal text-gray-500 dark:text-gray-400">
+                    {tUsage("quotaReferralBonus", {
+                      amount: referralBonus.toLocaleString(),
+                    })}
+                  </span>
+                )}
               </dd>
             </div>
             {showTurnPool && turnLimit !== undefined && (

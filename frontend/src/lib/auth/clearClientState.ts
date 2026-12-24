@@ -23,6 +23,11 @@
  * After a sign-out or an account switch in the same tab the plan page shows
  * its notice for the account then signed in, about that account's workspace.
  *
+ * A waiting referral code (#3310, `referralCode.ts`) is kept: a new account may
+ * have to sign in again before its first page, and signing it out must not lose
+ * its code. A signed-in visitor never stores one, it is removed when redeemed,
+ * and it expires after 24 hours. The record of the last redeem names its user.
+ *
  * Called on sign-out AND on account switch: both change who the cached data
  * belongs to, so both must clear it.
  */
@@ -40,6 +45,9 @@ const IDENTITY_SCOPED_KEYS = [
   // not hide the card for B. Mirrors BETA_INVITE_CARD_DISMISS_KEY in
   // components/beta-invites/InviteFriendCard.tsx (the test pins the two).
   "kagura:beta-invite-card-dismissed",
+  // The same for the referral card (#3310): REFERRAL_CARD_DISMISS_KEY in
+  // components/referrals/ReferralCard.tsx (the test pins the two).
+  "kagura:referral-card-dismissed",
 ];
 
 /** Prefixes whose every key is per-user progress. */
