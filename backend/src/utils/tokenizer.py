@@ -302,6 +302,14 @@ def whole_word(word: str) -> str:
 #: Everything between two spaces: the words of a text before #3307.
 _SPACED_WORD = re.compile(r"\S+")
 
+#: A run of printable ASCII: where a query with kana or kanji can hold a word
+#: that text without them indexes whole (``k8s`` in "k8s の設定").
+_ASCII_RUN = re.compile(r"[!-~]+")
+
+#: The longest word indexed whole next to its fragments. A longer one is an
+#: encoded blob or a hash, which nobody types as a query word.
+_WHOLE_WORD_MAX_CHARS = 64
+
 
 def _is_kept(morpheme: Any) -> bool:
     """Whether a morpheme of text without kana or a CJK ideograph is a token.
@@ -365,7 +373,8 @@ def _non_cjk_words(text: str) -> Iterator[tuple[list[str], str]]:
                 cut = (before >= 0 and not text[before].isspace()) or (
                     after < len(text) and not text[after].isspace()
                 )
-                whole = "" if cut else whole_word(match.group())
+                if not cut and len(match.group()) <= _WHOLE_WORD_MAX_CHARS:
+                    whole = whole_word(match.group())
             yield tokens, "" if whole in tokens else whole
 
 
@@ -584,10 +593,13 @@ def build_fulltext_query(
     something (``oauth2`` -> ``oauth oauth2``, ``v0.210.0`` -> ``210 v0.210.0``,
     ``C#`` -> ``c#``), not the others: each term matches on its own, and a "2"
     or a "c" matches text that has nothing to do with the word. A query with
-    kana or kanji keeps all fragments, the only form Japanese documents hold.
+    kana or kanji keeps all fragments, the only form Japanese documents hold,
+    and adds the whole word, the form that text without kana or kanji holds
+    ("k8s の設定" -> ``k 8 s ... k8s``).
 
-    Such a query also carries the previous form of its words, the lowercased text split at spaces, where the new tokens lack it.
-    Only the query does, never a document:
+    A query without kana or kanji also carries the previous form of its words,
+    the lowercased text split at spaces, where the new tokens lack it. Only the
+    query does, never a document:
 
     - documents indexed before the keyword rebuild, and those of feed-managed
       contexts the rebuild leaves alone, hold ``deploy_target`` as one token,
@@ -621,7 +633,15 @@ def build_fulltext_query(
     if augmented:
         combined = f"{combined} {augmented}"
     if contains_cjk(query):
-        return expand(combined)
+        expanded = expand(combined)
+        held = set(expanded.split())
+        wholes = dict.fromkeys(
+            whole
+            for run in _ASCII_RUN.findall(query)
+            for _, whole in _non_cjk_words(run)
+            if whole and whole not in held
+        )
+        return " ".join([expanded, *wholes]) if wholes else expanded
     left_out: set[str] = set()
     if any(map(is_noise_fragment, combined.split())):
         left_out = _fragments_left_out(query)

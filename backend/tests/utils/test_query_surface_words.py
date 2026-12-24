@@ -131,11 +131,11 @@ def test_query_terms_of_mixed_words(monkeypatch, query, tokens):
 
 
 def test_a_japanese_query_keeps_the_fragments(monkeypatch):
-    """Japanese documents hold only those."""
+    """Japanese documents hold only those; the whole word comes last."""
     monkeypatch.setattr(synonyms_module, "get_synonym_dict", dict)
     terms = build_fulltext_query("k8s の設定").split()
     assert terms[:4] == ["k", "8", "s", "設定"]
-    assert "k8s" not in terms
+    assert terms[-1] == "k8s"
 
 
 def test_synonyms_of_a_dropped_fragment_are_still_added(monkeypatch):
@@ -150,11 +150,13 @@ def test_synonyms_of_a_dropped_fragment_are_still_added(monkeypatch):
     )
 
 
-@pytest.mark.parametrize("query", ["deploy_target の変更", "v0.217.1 を確認"])
-def test_a_query_with_kana_or_kanji_gets_none(query):
+def test_a_query_with_kana_or_kanji_gets_no_previous_form():
     """Its tokens did not change with #3307, nor did those of such documents (but
-    for ordinals and texts over the analyzer's input limit)."""
-    assert not {"deploy_target", "v0.217.1"} & set(build_fulltext_query(query).split())
+    for ordinals and texts over the analyzer's input limit). Only a word split
+    into single letters or digits is added whole (``v0.217.1``), the form text
+    without kana or kanji holds."""
+    assert "deploy_target" not in build_fulltext_query("deploy_target の変更").split()
+    assert build_fulltext_query("v0.217.1 を確認").split().count("v0.217.1") == 1
 
 
 def test_a_surface_word_the_synonym_dictionary_holds_is_expanded(monkeypatch):
@@ -183,3 +185,62 @@ async def test_the_qdrant_query_vector_carries_both_forms(monkeypatch):
     vector = client.query_points.await_args.kwargs["query"]
     assert set(vector.indices) == {hash_token(t) for t in ("deploy", "target", "deploy_target")}
     assert set(vector.values) == {1.0}
+
+
+class TestWholeWordInJapaneseQueries:
+    """A query with kana or kanji also carries the whole form of a split word (#3307)."""
+
+    @pytest.mark.parametrize(
+        ("query", "whole"),
+        [
+            ("k8s の設定", "k8s"),
+            ("k8sの設定", "k8s"),
+            ("C#で書く", "c#"),
+            ("oauth2 のログイン", "oauth2"),
+            ("v0.210.0 のリリースノート", "v0.210.0"),
+        ],
+    )
+    def test_the_whole_word_is_a_term_next_to_the_fragments(self, query: str, whole: str) -> None:
+        from utils.tokenizer import build_fulltext_query, tokenize_for_search
+
+        terms = build_fulltext_query(query).split()
+        assert terms.count(whole) == 1
+        # The fragments stay: they are the only form Japanese documents hold.
+        assert set(tokenize_for_search(query).split()) <= set(terms)
+
+    def test_it_matches_the_whole_token_of_text_without_kana(self) -> None:
+        from utils.tokenizer import build_fulltext_query, tokenize_for_search
+
+        document = set(tokenize_for_search("deploy to k8s today").split())
+        assert "k8s" in document & set(build_fulltext_query("k8s の設定").split())
+
+    @pytest.mark.parametrize("query", ["設定を確認する", "deploy_target の値", "東京 2026"])
+    def test_a_query_without_a_split_word_is_unchanged(self, query: str) -> None:
+        from utils.synonyms import expand_query_tokens
+        from utils.tokenizer import (
+            augment_reading_tokens,
+            build_fulltext_query,
+            tokenize_and_reading,
+        )
+
+        lemmas, reading, morphemes = tokenize_and_reading(query)
+        combined = " ".join(
+            part
+            for part in (lemmas, reading, augment_reading_tokens(query, sudachi_tokens=morphemes))
+            if part
+        )
+        assert build_fulltext_query(query) == expand_query_tokens(combined)
+
+
+class TestWholeWordLengthLimit:
+    def test_a_long_unspaced_word_is_not_stored_twice(self) -> None:
+        from utils.tokenizer import tokenize_for_search
+
+        blob = "Ab1" * 40
+        assert max(map(len, tokenize_for_search(f"see {blob} here").split())) < 64
+
+    def test_a_word_at_the_limit_keeps_its_whole_form(self) -> None:
+        from utils.tokenizer import tokenize_for_search
+
+        word = "a1" * 32
+        assert word in tokenize_for_search(f"see {word} here").split()
