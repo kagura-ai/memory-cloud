@@ -64,6 +64,8 @@ class WorkspacePlanQuotas(BaseModel):
     """
 
     memory_limit: int
+    # Issue #3310: the part of ``memory_limit`` that referrals added.
+    referral_memory_bonus: int = 0
     max_contexts: int
     # Issue #242: SERVE caps for resource tokens. They stay positive on M/L for
     # tokens that already exist there even though creating a new one is XL-only
@@ -251,6 +253,7 @@ async def get_workspace_plan(
         },
         quotas=WorkspacePlanQuotas(
             memory_limit=workspace.effective_memory_limit,
+            referral_memory_bonus=workspace.effective_referral_memory_bonus,
             max_contexts=workspace.effective_max_contexts,
             max_resource_tokens=plan_tier.max_resource_tokens,  # Issue #242
             max_quota_capacity=plan_tier.max_resource_tokens * 10000,  # Issue #242: events/hour

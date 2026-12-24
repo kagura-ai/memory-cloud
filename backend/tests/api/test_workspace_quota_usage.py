@@ -190,3 +190,40 @@ async def test_zero_storage_limit_means_no_file_storage(dependencies, monkeypatc
     }
     assert result["storage"].limit == 0
     assert result["storage"].used == 1234
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plan_name", ["free", "basic", "pro", "promax"])
+async def test_the_memories_meter_names_its_referral_part_on_every_plan(dependencies, plan_name):
+    """#3310: a plan change keeps the bonus, and the meter tells it from an add-on."""
+    workspace = Workspace(
+        id=uuid4(), plan_name=plan_name, addon_memory_bonus=200, referral_memory_bonus=500
+    )
+    plan, usage, tier = payload(workspace)
+    result = {
+        m.id: m
+        for m in await meters.build_workspace_quota_usage(
+            dependencies, workspace, "user", usage, plan
+        )
+    }
+    assert result["memories"].limit == tier.memory_limit + 700
+    assert result["memories"].bonus == 700
+    assert result["memories"].referral_bonus == 500
+    assert {m.id for m in result.values() if m.referral_bonus} == {"memories"}
+
+
+@pytest.mark.asyncio
+async def test_a_revoked_referral_leaves_a_meter_over_its_limit(dependencies):
+    """#3310: the stored count is kept and shown against the lower limit."""
+    workspace = Workspace(id=uuid4(), plan_name="basic", referral_memory_bonus=0)
+    plan, usage, tier = payload(workspace)
+    usage.memory_count = tier.memory_limit + 300
+    result = {
+        m.id: m
+        for m in await meters.build_workspace_quota_usage(
+            dependencies, workspace, "user", usage, plan
+        )
+    }
+    memories = result["memories"]
+    assert (memories.used, memories.limit) == (tier.memory_limit + 300, tier.memory_limit)
+    assert (memories.bonus, memories.referral_bonus) == (0, 0)

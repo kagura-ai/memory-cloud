@@ -12244,6 +12244,10 @@
             ],
             "type": "string"
           },
+          "referral_bonus": {
+            "default": 0,
+            "type": "integer"
+          },
           "scope": {
             "default": "workspace",
             "enum": [
@@ -12727,6 +12731,9 @@
       },
       "ReferralSummaryResponse": {
         "properties": {
+          "can_redeem": {
+            "type": "boolean"
+          },
           "code": {
             "type": "string"
           },
@@ -12735,6 +12742,16 @@
           },
           "max_grants": {
             "type": "integer"
+          },
+          "redeem_window_ends_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "referee_reward_memories": {
             "type": "integer"
@@ -12750,9 +12767,11 @@
           }
         },
         "required": [
+          "can_redeem",
           "code",
           "earned_memories",
           "max_grants",
+          "redeem_window_ends_at",
           "referee_reward_memories",
           "referrer_reward_memories",
           "remaining_grants",
@@ -18934,6 +18953,10 @@
             "type": "integer"
           },
           "public_calls_per_day": {
+            "type": "integer"
+          },
+          "referral_memory_bonus": {
+            "default": 0,
             "type": "integer"
           },
           "rest_calls_per_day": {

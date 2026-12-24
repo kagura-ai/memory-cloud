@@ -23,6 +23,7 @@ from config.settings import get_settings
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from services.referral_service import ReferralService
+from utils.datetime import to_utc_iso
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -59,6 +60,9 @@ class ReferralSummaryResponse(BaseModel):
     Reward amounts are included because the user is being asked to share a link
     — they need to know what they and their invitee get. This is not the same as
     exposing them publicly: the route requires a session.
+
+    ``can_redeem`` / ``redeem_window_ends_at`` (#3310) are the caller's own side
+    as a possible invitee: the web UI offers the manual code entry from them.
     """
 
     code: str
@@ -68,6 +72,15 @@ class ReferralSummaryResponse(BaseModel):
     referee_reward_memories: int
     referrer_reward_memories: int
     earned_memories: int
+    can_redeem: bool = Field(
+        description=(
+            "Whether the caller can still redeem someone's code: the redeem window is "
+            "open and no grant, revoked or not, names them as the referred user."
+        )
+    )
+    redeem_window_ends_at: str | None = Field(
+        description="When the caller's redeem window closes (ISO-8601 UTC). Null: no end."
+    )
 
 
 class RedeemRequest(BaseModel):
@@ -115,6 +128,8 @@ async def get_my_referral(
         referee_reward_memories=summary.referee_reward_memories,
         referrer_reward_memories=summary.referrer_reward_memories,
         earned_memories=summary.earned_memories,
+        can_redeem=summary.can_redeem,
+        redeem_window_ends_at=to_utc_iso(summary.redeem_window_ends_at),
     )
 
 

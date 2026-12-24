@@ -226,6 +226,13 @@ class QuotaUsage(BaseModel):
     used: int | float | None
     limit: int | float | None = Field(..., description="Null means no configured ceiling")
     bonus: int | float = 0
+    referral_bonus: int = Field(
+        default=0,
+        description=(
+            "The part of ``bonus`` that referrals added (#3310). Only the memories "
+            "meter has one; it is already in ``limit`` and in ``bonus``."
+        ),
+    )
     unit: Literal["count", "bytes", "usd"] = "count"
     scope: Literal["workspace", "account", "api_key"] = "workspace"
     period: Literal["current", "day", "week", "month", "minute", "hour"] = "current"

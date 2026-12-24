@@ -27,6 +27,7 @@ _RERANK_ENV = [
     "CHATGPT_APP_URL",
     "CLAUDE_DIRECTORY_URL",
     "CONNECT_HELP_URL",
+    "REFERRAL_HELP_URL",
     "KAGURA_PUBLIC_RETURN_URL",
 ]
 
@@ -282,6 +283,8 @@ _HELP = "https://example.com/help/connect"
 _DIRECTORY_FIELDS = [
     ("claude_directory_url", "CLAUDE_DIRECTORY_URL", _CLAUDE_LISTING),
     ("connect_help_url", "CONNECT_HELP_URL", _HELP),
+    # #3310: the referral dialog's "Learn more" page, under the same rules.
+    ("referral_help_url", "REFERRAL_HELP_URL", "https://example.com/help/referrals"),
 ]
 
 
