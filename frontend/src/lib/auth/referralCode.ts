@@ -3,13 +3,13 @@
  *
  * A code reaches the app before its holder has a session: from
  * `/login?ref=<code>` or typed on the login page. It is kept in localStorage
- * for up to 24 hours, so any tab of the browser finds it (the emailed link of
+ * for 24 hours after it was last entered, so any tab of the browser finds it (the emailed link of
  * an email sign-up opens in a new one), and redeemed once after the sign-in
  * (`ReferralRedeemer`). It is sent to the redeem endpoint only: never put in
  * the sign-in provider's URL or in `return_to`.
  *
  * It belongs to the sign-up that follows it: only an account created after the
- * code was entered redeems it. On a shared computer the next person to sign in
+ * code was first entered redeems it. On a shared computer the next person to sign in
  * may be somebody else, whose older account must not be referred by a stranger.
  *
  * It leaves storage before the redeem call, on expiry, when an older account
@@ -25,14 +25,15 @@ export const REFERRAL_PARAM = "ref";
 /** The characters of a minted code, up to the length the API accepts. */
 export const REFERRAL_CODE_PATTERN = /^[A-Za-z0-9_-]{1,24}$/;
 
-/** localStorage key of the waiting code: `{ code, keptAt }` (`Date.now()`). */
+/** localStorage key of the waiting code (`KeptCode`). */
 export const REFERRAL_CODE_STORAGE_KEY = "kagura:referral-code";
 
 // As long as the return path of an email sign-up (`emailSignup.ts`).
 const REFERRAL_CODE_TTL_MS = 24 * 60 * 60 * 1000;
 
-// How far this browser's clock may be ahead of the server's.
-const CLOCK_SKEW_MS = 5 * 60 * 1000;
+// How much older than the code an account may be: the times are rounded and
+// travel over the network.
+const TOLERANCE_MS = 5 * 60 * 1000;
 
 /**
  * localStorage key of the last redeem sent from here:
@@ -86,9 +87,13 @@ function lastRedeem(
   return `${userId} ${code} ${outcome}`;
 }
 
+/** Times are `Date.now()` of this browser. */
 interface KeptCode {
   code: string;
+  /** First entered: an older account does not redeem it. */
   keptAt: number;
+  /** Last entered: it expires 24 hours later. */
+  seenAt: number;
 }
 
 /** A stored value, checked like any other input. */
@@ -96,12 +101,17 @@ function parseKept(raw: string | null): KeptCode | null {
   if (raw === null) return null;
   try {
     const kept = JSON.parse(raw) as Partial<KeptCode> | null;
-    if (typeof kept?.keptAt !== "number" || !isReferralCode(kept.code)) {
+    if (
+      typeof kept?.keptAt !== "number" ||
+      typeof kept.seenAt !== "number" ||
+      kept.keptAt > kept.seenAt ||
+      !isReferralCode(kept.code)
+    ) {
       return null;
     }
-    const age = Date.now() - kept.keptAt;
-    if (!(age >= -CLOCK_SKEW_MS && age <= REFERRAL_CODE_TTL_MS)) return null;
-    return { code: kept.code, keptAt: kept.keptAt };
+    const age = Date.now() - kept.seenAt;
+    if (!(age >= -TOLERANCE_MS && age <= REFERRAL_CODE_TTL_MS)) return null;
+    return { code: kept.code, keptAt: kept.keptAt, seenAt: kept.seenAt };
   } catch {
     return null;
   }
@@ -110,21 +120,20 @@ function parseKept(raw: string | null): KeptCode | null {
 /**
  * Keep a valid code for after the sign-in: `"kept"`, or `"held"` when the same
  * code was waiting already. That one keeps its first time, so an account
- * created between the two visits still redeems it. `null` when it could not be
- * kept.
+ * created between the two visits still redeems it, and lives 24 hours from now.
+ * `null` when it could not be kept.
  */
 export function rememberReferralCode(code: string): "kept" | "held" | null {
   if (!isReferralCode(code)) return null;
   try {
     const { localStorage } = window;
-    if (
-      parseKept(localStorage.getItem(REFERRAL_CODE_STORAGE_KEY))?.code === code
-    ) {
-      return "held";
-    }
-    const kept: KeptCode = { code, keptAt: Date.now() };
+    const now = Date.now();
+    const waiting = parseKept(localStorage.getItem(REFERRAL_CODE_STORAGE_KEY));
+    const held = waiting?.code === code;
+    const keptAt = held ? waiting.keptAt : now;
+    const kept: KeptCode = { code, keptAt, seenAt: Math.max(now, keptAt) };
     localStorage.setItem(REFERRAL_CODE_STORAGE_KEY, JSON.stringify(kept));
-    return "kept";
+    return held ? "held" : "kept";
   } catch {
     return null;
   }
@@ -157,15 +166,17 @@ export function dropKeptReferralCode(): void {
  * before the call, so a second effect run, a second tab or a reload never sends
  * it again. `null` when there is none, when it cannot be removed, when the
  * account is older than the code (unless its earlier redeem of it failed), or
- * when its redeem of it was answered already. An account whose creation time is unknown takes nothing,
- * and the code stays.
+ * when its redeem of it was answered already. An account whose creation time
+ * is unknown takes nothing, and the code stays.
+ *
+ * `createdAtLocal` is on this browser's clock, like the code's times.
  */
 export function takeReferralCode(account: {
   id: string;
-  created_at?: string | null;
+  createdAtLocal?: number;
 }): string | null {
-  const createdAt = Date.parse(account.created_at ?? "");
-  if (Number.isNaN(createdAt)) return null;
+  const { createdAtLocal } = account;
+  if (createdAtLocal === undefined || Number.isNaN(createdAtLocal)) return null;
   try {
     const { localStorage } = window;
     const raw = localStorage.getItem(REFERRAL_CODE_STORAGE_KEY);
@@ -176,7 +187,7 @@ export function takeReferralCode(account: {
     const last = localStorage.getItem(REFERRAL_CLAIM_KEY);
     if (last === lastRedeem(account.id, kept.code, "answered")) return null;
     if (last === lastRedeem(account.id, kept.code, "failed")) return kept.code;
-    return createdAt >= kept.keptAt - CLOCK_SKEW_MS ? kept.code : null;
+    return createdAtLocal >= kept.keptAt - TOLERANCE_MS ? kept.code : null;
   } catch {
     return null;
   }

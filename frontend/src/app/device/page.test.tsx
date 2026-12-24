@@ -703,7 +703,7 @@ describe("DevicePage — referral code kept across the sign-up (#3310)", () => {
     window.localStorage.clear();
     mockFeatures = { referrals: true };
     mockRedeemReferral.mockReset().mockReturnValue(new Promise(() => {}));
-    signedInAs({ id: "u1", created_at: new Date().toISOString() });
+    signedInAs({ id: "u1", createdAtLocal: Date.now() });
     rememberReferralCode("Friend_1");
   });
 
@@ -729,7 +729,7 @@ describe("DevicePage — referral code kept across the sign-up (#3310)", () => {
       "the terms are not accepted",
       {
         id: "u1",
-        created_at: new Date().toISOString(),
+        createdAtLocal: Date.now(),
         terms_acceptance_required: true,
       },
     ],

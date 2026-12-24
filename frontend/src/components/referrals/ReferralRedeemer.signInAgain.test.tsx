@@ -57,7 +57,7 @@ it("redeems after the second sign-in", async () => {
     id: "alice",
     email: "a@example.test",
     name: "A",
-    created_at: new Date().toISOString(),
+    createdAtLocal: Date.now(),
   });
   show();
   await waitFor(() => expect(redeem).toHaveBeenCalledExactlyOnceWith("Friend_1"));

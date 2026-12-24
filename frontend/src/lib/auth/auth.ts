@@ -46,9 +46,12 @@ export interface User {
   role?: string;
   timezone?: string; // Issue #175: User timezone
   locale?: string; // Issue #221: User locale
-  // Issue #3310: when the account was created (ISO 8601, UTC). Absent on an
-  // older backend: a kept referral code is then not redeemed automatically.
+  // Issue #3310: when the account was created, and the server's time of this
+  // answer (ISO 8601, UTC). Absent on an older backend.
   created_at?: string | null;
+  server_time?: string;
+  // Not from the server: see `createdAtLocal()`.
+  createdAtLocal?: number;
   current_workspace_id?: string | null;
   current_context_id?: string;
   // Issue #514: sign-in method display
@@ -178,6 +181,21 @@ export async function handleAuthCallback(
 }
 
 /**
+ * When the account was created, on this browser's clock (`Date.now()` ms), for
+ * an answer that has just arrived (#3310). The age is the server's own
+ * (`server_time - created_at`), so a wrong clock here does not change it, and a
+ * moment in time stays right however long the answer is kept. Undefined when
+ * either time is missing or unreadable.
+ */
+function createdAtLocal(
+  user: Pick<User, "created_at" | "server_time"> | null | undefined,
+): number | undefined {
+  const age =
+    Date.parse(user?.server_time ?? "") - Date.parse(user?.created_at ?? "");
+  return Number.isNaN(age) ? undefined : Date.now() - age;
+}
+
+/**
  * Get current authenticated user information.
  *
  * Public contract (depended on by `AuthContext.refetchUser`, issue #678):
@@ -198,7 +216,11 @@ export async function handleAuthCallback(
 export async function getCurrentUser(): Promise<User | null> {
   try {
     const response = await apiClient.get<{ user: User }>("/api/v1/auth/me");
-    return response.user;
+    const { user } = response;
+    const createdAt = createdAtLocal(user);
+    return createdAt === undefined
+      ? user
+      : { ...user, createdAtLocal: createdAt };
   } catch (error) {
     if ((error as { status?: number }).status === 401) {
       if (isSignInAgainRequired(error)) throw error;

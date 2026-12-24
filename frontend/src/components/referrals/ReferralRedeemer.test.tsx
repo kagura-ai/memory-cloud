@@ -59,7 +59,7 @@ const tree = (locale: "en" | "ja" = "en") => (
 const newUser = (override: Record<string, unknown> = {}) => ({
   id: "a",
   current_workspace_id: "ws-1",
-  created_at: new Date(Date.now() + 1000).toISOString(),
+  createdAtLocal: Date.now() + 1000,
   ...override,
 });
 /** Render and let the answer land. */
@@ -226,7 +226,7 @@ describe("ReferralRedeemer (#3310)", () => {
   it("drops the code silently for an account older than it", async () => {
     // Somebody else opened the link in this browser and left.
     mockUser = newUser({
-      created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+      createdAtLocal: Date.now() - 2 * 24 * 60 * 60 * 1000,
     });
     rememberReferralCode(CODE);
     await show();
@@ -236,7 +236,7 @@ describe("ReferralRedeemer (#3310)", () => {
   });
 
   it("sends nothing and keeps the code without a creation time", async () => {
-    mockUser = newUser({ created_at: undefined }); // an older backend
+    mockUser = newUser({ createdAtLocal: undefined }); // an older backend
     rememberReferralCode(CODE);
     await show();
     expect(mockRedeem).not.toHaveBeenCalled();

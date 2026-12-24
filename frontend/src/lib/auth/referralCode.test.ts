@@ -82,10 +82,9 @@ describe("the code kept across the sign-in (#3310)", () => {
   const DAY_MS = 24 * 60 * MINUTE_MS;
   const NOW = Date.parse("2030-01-01T00:00:00Z");
   const stored = () => window.localStorage.getItem(REFERRAL_CODE_STORAGE_KEY);
-  const at = (ms: number) => new Date(ms).toISOString();
   /** Take the code for an account created right now. */
   const take = (id = "a") =>
-    takeReferralCode({ id, created_at: at(Date.now()) });
+    takeReferralCode({ id, createdAtLocal: Date.now() });
 
   beforeEach(() => {
     vi.useFakeTimers({ now: NOW });
@@ -113,16 +112,28 @@ describe("the code kept across the sign-in (#3310)", () => {
     expect(window.localStorage.length).toBe(0);
   });
 
-  it("keeps its first time when the same code is entered again", () => {
+  it("keeps its first time and lives on when entered again", () => {
+    // Monday 10:00, Tuesday 09:00, sign-up on Tuesday at 10:30.
     rememberReferralCode(CODE);
-    const first = stored();
-    vi.advanceTimersByTime(60 * MINUTE_MS);
+    vi.advanceTimersByTime(23 * 60 * MINUTE_MS);
     expect(rememberReferralCode(CODE)).toBe("held");
-    expect(stored()).toBe(first);
-    // Signed up between the two visits.
-    expect(takeReferralCode({ id: "a", created_at: at(NOW + MINUTE_MS) })).toBe(
-      CODE,
-    );
+    expect(JSON.parse(stored()!)).toEqual({
+      code: CODE,
+      keptAt: NOW,
+      seenAt: Date.now(),
+    });
+    vi.advanceTimersByTime(90 * MINUTE_MS);
+    expect(hasReferralCode()).toBe(true);
+    expect(take()).toBe(CODE);
+  });
+
+  it("goes to an account created between two visits", () => {
+    rememberReferralCode(CODE);
+    vi.advanceTimersByTime(60 * MINUTE_MS);
+    rememberReferralCode(CODE);
+    expect(
+      takeReferralCode({ id: "a", createdAtLocal: NOW + MINUTE_MS }),
+    ).toBe(CODE);
   });
 
   it("starts anew for another code and for an expired one", () => {
@@ -139,7 +150,7 @@ describe("the code kept across the sign-in (#3310)", () => {
     ["5 minutes before, by another clock", -5 * MINUTE_MS],
   ])("goes to an account created %s", (_label, offset) => {
     rememberReferralCode(CODE);
-    expect(takeReferralCode({ id: "a", created_at: at(NOW + offset) })).toBe(
+    expect(takeReferralCode({ id: "a", createdAtLocal: NOW + offset })).toBe(
       CODE,
     );
   });
@@ -147,16 +158,16 @@ describe("the code kept across the sign-in (#3310)", () => {
   it("is removed, not taken, for an account created earlier", () => {
     rememberReferralCode(CODE);
     expect(
-      takeReferralCode({ id: "a", created_at: at(NOW - 5 * MINUTE_MS - 1) }),
+      takeReferralCode({ id: "a", createdAtLocal: NOW - 5 * MINUTE_MS - 1 }),
     ).toBeNull();
     expect(stored()).toBeNull();
   });
 
-  it.each([undefined, null, "", "not a date"])(
+  it.each([undefined, Number.NaN])(
     "stays when the account's creation time is %s",
-    (created_at) => {
+    (createdAtLocal) => {
       rememberReferralCode(CODE);
-      expect(takeReferralCode({ id: "a", created_at })).toBeNull();
+      expect(takeReferralCode({ id: "a", createdAtLocal })).toBeNull();
       expect(hasReferralCode()).toBe(true);
     },
   );
@@ -167,11 +178,15 @@ describe("the code kept across the sign-in (#3310)", () => {
   });
 
   it.each([
-    ["a malformed code", { code: "bad code!", keptAt: NOW }],
-    ["no code", { keptAt: NOW }],
-    ["no time", { code: CODE }],
-    ["a time that is no number", { code: CODE, keptAt: String(NOW) }],
-    ["a time in the future", { code: CODE, keptAt: NOW + DAY_MS }],
+    ["a malformed code", { code: "bad code!", keptAt: NOW, seenAt: NOW }],
+    ["no code", { keptAt: NOW, seenAt: NOW }],
+    ["no first time", { code: CODE, seenAt: NOW }],
+    ["no last time", { code: CODE, keptAt: NOW }],
+    ["a first time that is text", { code: CODE, keptAt: `${NOW}`, seenAt: NOW }],
+    ["a last time that is text", { code: CODE, keptAt: NOW, seenAt: `${NOW}` }],
+    ["a last time ahead", { code: CODE, keptAt: NOW, seenAt: NOW + DAY_MS }],
+    ["a first time after the last", { code: CODE, keptAt: NOW + 1, seenAt: NOW }],
+    ["an old last time", { code: CODE, keptAt: 0, seenAt: NOW - DAY_MS - 1 }],
     ["null", null],
     ["a bare string", CODE],
   ])("is refused and removed when storage holds %s", (_label, value) => {
@@ -211,14 +226,14 @@ describe("the code kept across the sign-in (#3310)", () => {
   });
 
   it("goes to the older account of a failed redeem, and to no other", () => {
-    const old = at(NOW - DAY_MS);
+    const old = NOW - DAY_MS;
     recordReferralRedeem("a", CODE, "failed");
     rememberReferralCode(CODE);
-    expect(takeReferralCode({ id: "b", created_at: old })).toBeNull();
+    expect(takeReferralCode({ id: "b", createdAtLocal: old })).toBeNull();
     rememberReferralCode("other");
-    expect(takeReferralCode({ id: "a", created_at: old })).toBeNull();
+    expect(takeReferralCode({ id: "a", createdAtLocal: old })).toBeNull();
     rememberReferralCode(CODE);
-    expect(takeReferralCode({ id: "a", created_at: old })).toBe(CODE);
+    expect(takeReferralCode({ id: "a", createdAtLocal: old })).toBe(CODE);
   });
 
   it("can be dropped without forgetting who redeemed it", () => {

@@ -136,7 +136,7 @@ describe("(authenticated) layout — referral code kept across the sign-in (#331
       id: "u1",
       email: "u@example.test",
       name: "U",
-      created_at: new Date().toISOString(),
+      createdAtLocal: Date.now(),
     };
     rememberReferralCode("Friend_1");
   });

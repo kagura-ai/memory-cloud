@@ -933,18 +933,19 @@ ignored.
 - **`/login?ref=<code>`**: one line says that the sign-up carries a referral
   bonus. "Have a referral code?" on the same page takes a code typed or pasted
   (or a whole link). The code is kept in the browser's `localStorage` for 24
-  hours, so a sign-up link opened from the mail in another tab finds it. `ref`
-  is then taken out of the address bar, and the code is not part of any sign-in
-  provider's URL. A visitor who is signed in already is forwarded, and the code
-  is not kept.
+  hours after the link was last opened, so a sign-up link opened from the mail
+  in another tab finds it. `ref` is then taken out of the address bar, and the
+  code is not part of any sign-in provider's URL. A visitor who is signed in
+  already is forwarded, and the code is not kept.
 - **After the sign-in** (and the terms step, if any) the web UI redeems the
   kept code once and shows the bonus, or the reason it was refused. The code is
   removed before the call: a reload or another tab of the same browser does not
-  send it again. Only an account created after the code was entered (5 minutes
-  of clock difference are allowed) redeems it this way. When an older account
-  signs in, the code is dropped without a message, so on a shared computer
-  nobody is referred by a link somebody else opened; its user can enter a code
-  in the account settings while the redeem window is open. The browser remembers
+  send it again. Only an account created after the code was first entered (5
+  minutes are allowed; a wrong browser clock does not matter) redeems it this
+  way. When an older account signs in, the code is dropped without a message, so
+  on a shared computer nobody is referred by a link somebody else opened; its
+  user can enter a code in the account settings while the redeem window is open.
+  The browser remembers
   the last redeem the server answered (user id and code), so the same user is
   not refused for opening the same link again; after a busy workspace, a server
   error or a network error, the same user opening the link again retries. The app's

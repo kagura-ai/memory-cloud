@@ -2491,7 +2491,7 @@ The referral program: a user shares a code, a new user redeems it, and both get 
 - `referee_reward_memories` is added to the invited user's memory limit, `referrer_reward_memories` to the caller's for each referral. Either may be `0`.
 - `can_redeem` and `redeem_window_ends_at` ([#3310](https://github.com/kagura-ai/memory-cloud/issues/3310)) are about the caller as an invited user. The window is `REFERRAL_REDEEM_WINDOW_HOURS` from the caller's sign-up (`null`: no end). `can_redeem` is `true` while it is open and no grant names the caller as the invited user. A revoked grant counts: a user is referred at most once.
 
-`GET /api/v1/auth/me` → `user.created_at` ([#3310](https://github.com/kagura-ai/memory-cloud/issues/3310)): when the account was created (ISO 8601, UTC). The web UI redeems a code kept from a referral link by itself only for an account created after the code was entered.
+`GET /api/v1/auth/me` → `user.created_at` and `user.server_time` ([#3310](https://github.com/kagura-ai/memory-cloud/issues/3310)): when the account was created and the server's time of the answer (ISO 8601, UTC). The web UI redeems a code kept from a referral link by itself only for an account created after the code was entered: it compares the account's age (`server_time` − `created_at`) with the code's age in the browser, so a wrong browser clock does not matter.
 
 `POST /api/v1/referrals/redeem` → `201`:
 

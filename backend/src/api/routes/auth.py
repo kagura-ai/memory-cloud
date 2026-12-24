@@ -2884,7 +2884,10 @@ async def get_current_user_info(
             "locale": db_user.locale if db_user else "en",  # Issue #221: i18n locale
             # Issue #3310: the sign-up time. The web UI redeems a kept referral
             # code by itself only for an account created after it was entered.
+            # Its age is ``server_time - created_at``, whatever the clock of
+            # the browser says.
             "created_at": to_utc_iso(db_user.created_at) if db_user else None,
+            "server_time": to_utc_iso(utcnow()),
             "current_workspace_id": str(user["current_workspace_id"])
             if user.get("current_workspace_id")
             else None,

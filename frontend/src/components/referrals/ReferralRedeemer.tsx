@@ -9,7 +9,7 @@
  * the device page, where a sign-up started from a CLI ends. A sign-up that
  * ends elsewhere is redeemed on the next such page within the code's 24 hours.
  *
- * Only an account created after the code was entered redeems it; for an older
+ * Only an account created after the code was first entered redeems it; for an older
  * one the code is dropped without a word, and the account settings still take
  * a code typed in.
  *
@@ -44,7 +44,7 @@ export function ReferralRedeemer() {
   const enabled = useSystemFeatures()?.referrals === true;
   const { user } = useAuth();
   const userId = user && !user.terms_acceptance_required ? user.id : null;
-  const createdAt = user?.created_at;
+  const createdAtLocal = user?.createdAtLocal;
   // From the user, not the WorkspaceProvider: the device page has none.
   const currentWorkspaceId = user?.current_workspace_id ?? null;
   const { toast } = useToast();
@@ -59,7 +59,7 @@ export function ReferralRedeemer() {
 
   useEffect(() => {
     if (!enabled || !userId) return;
-    const code = takeReferralCode({ id: userId, created_at: createdAt });
+    const code = takeReferralCode({ id: userId, createdAtLocal });
     if (!code) return;
     redeemReferral(code).then(
       (grant) => {
@@ -83,7 +83,7 @@ export function ReferralRedeemer() {
         now.toast({ ...now.messages.refusal(error), variant: "destructive" });
       },
     );
-  }, [enabled, userId, createdAt]);
+  }, [enabled, userId, createdAtLocal]);
 
   return null;
 }

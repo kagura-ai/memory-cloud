@@ -1154,6 +1154,9 @@ describe("LoginPage referral code (#3310)", () => {
   const kept = (): string | null =>
     JSON.parse(window.localStorage.getItem("kagura:referral-code") ?? "null")
       ?.code ?? null;
+  const keptAt = (): unknown =>
+    JSON.parse(window.localStorage.getItem("kagura:referral-code") ?? "null")
+      ?.keptAt;
   const heading = () => screen.findByRole("heading", { name: "signInToAccount" });
 
   async function submitCode(value: string) {
@@ -1267,7 +1270,8 @@ describe("LoginPage referral code (#3310)", () => {
       async (how) => {
         // Entered while signed out; the sign-up finished in another tab.
         rememberReferralCode(CODE);
-        const before = window.localStorage.getItem("kagura:referral-code");
+        const firstTime = keptAt();
+        expect(firstTime).toEqual(expect.any(Number));
         if (how === "link") mockSearchParams.set("ref", CODE);
         const answer = await timedOut();
         if (how === "typed") {
@@ -1281,7 +1285,8 @@ describe("LoginPage referral code (#3310)", () => {
         mockSearchParams.delete("ref");
         await answer(SIGNED_IN_USER);
         expect(mockReplace).toHaveBeenLastCalledWith("/workspace/dashboard");
-        expect(window.localStorage.getItem("kagura:referral-code")).toBe(before);
+        expect(kept()).toBe(CODE);
+        expect(keptAt()).toBe(firstTime);
       },
     );
 
