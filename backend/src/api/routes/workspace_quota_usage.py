@@ -107,6 +107,7 @@ async def build_workspace_quota_usage(
             used=usage.memory_count,
             limit=plan.memory_limit,
             bonus=max(0, plan.memory_limit - tier.memory_limit),
+            referral_bonus=workspace.effective_referral_memory_bonus,
         ),
         QuotaUsage(
             id="memories_daily",

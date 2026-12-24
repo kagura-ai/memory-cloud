@@ -113,7 +113,7 @@ from services.signup_gate_service import check_signup_access
 from services.terms_service import TermsService, current_terms_version
 from services.workspace_service import WorkspaceService
 from services.workspace_slots import owner_selection_required
-from utils.datetime import utcnow
+from utils.datetime import to_utc_iso, utcnow
 from utils.encryption import get_encryptor
 from utils.exceptions import (
     AuthenticationError,
@@ -2882,6 +2882,12 @@ async def get_current_user_info(
             "role": user.get("role", "user"),
             "timezone": db_user.timezone if db_user else "UTC",  # Issue #175
             "locale": db_user.locale if db_user else "en",  # Issue #221: i18n locale
+            # Issue #3310: the sign-up time. The web UI redeems a kept referral
+            # code by itself only for an account created after it was entered.
+            # Its age is ``server_time - created_at``, whatever the clock of
+            # the browser says.
+            "created_at": to_utc_iso(db_user.created_at) if db_user else None,
+            "server_time": to_utc_iso(utcnow()),
             "current_workspace_id": str(user["current_workspace_id"])
             if user.get("current_workspace_id")
             else None,

@@ -1102,9 +1102,10 @@ class ReferralSelfError(ReferralError):
 class ReferralAlreadyRedeemedError(ReferralError):
     """This user has already been referred (400).
 
-    The authoritative guard is ``uq_referral_grants_referred_user``; a
-    concurrent double-submit surfaces here via the zero-row
-    ``ON CONFLICT DO NOTHING`` result rather than as a 500.
+    ``ReferralService.redeem`` checks it before the code is looked up. The
+    authoritative guard is ``uq_referral_grants_referred_user``; a concurrent
+    double-submit surfaces here via the zero-row ``ON CONFLICT DO NOTHING``
+    result rather than as a 500.
     """
 
     def __init__(self) -> None:

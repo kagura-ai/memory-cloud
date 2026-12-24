@@ -126,6 +126,8 @@ export type SystemFeatures = Record<string, boolean> & {
    * admins (`SYSTEM_ADMIN_MODE=session`). Absent ⇒ off (fail closed).
    */
   system_admin?: boolean;
+  /** #1470: the referral program (`ENABLE_REFERRALS`). Absent ⇒ off. */
+  referrals?: boolean;
   /** #1582: beta invite links. Absent on backends older than #1581 ⇒ off. */
   beta_invites?: boolean;
   /** #1734: email + password sign-up (`ENABLE_EMAIL_SIGNUP`). Absent ⇒ off. */
@@ -217,6 +219,12 @@ export interface SystemInfo {
    * The guide links go there only for an https value, else to the docs.
    */
   connect_help_url?: string | null;
+  /**
+   * The deployment's own page about its referral program (#3310), or null when
+   * `REFERRAL_HELP_URL` is empty. Absent on older backends — treat like null.
+   * The referral dialog links there only for an https value (`httpsHref`).
+   */
+  referral_help_url?: string | null;
   /**
    * The address the plan page links back to after an arrival from the
    * application (#2950), or null when `KAGURA_PUBLIC_RETURN_URL` is empty.

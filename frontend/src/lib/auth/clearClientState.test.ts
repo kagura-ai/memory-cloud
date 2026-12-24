@@ -9,6 +9,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 import { BETA_INVITE_CARD_DISMISS_KEY } from "@/components/beta-invites/InviteFriendCard";
+import { REFERRAL_CARD_DISMISS_KEY } from "@/components/referrals/ReferralCard";
+import { hasReferralCode, rememberReferralCode } from "./referralCode";
 import { clearIdentityScopedClientState } from "./clearClientState";
 import { takeSelectionPrompt } from "@/lib/navigation/workspaceManagement";
 import {
@@ -35,6 +37,16 @@ afterEach(() => {
 });
 
 describe("clearIdentityScopedClientState", () => {
+  it("forgets the referral card's × but keeps a code still waiting for a sign-in (#3310)", () => {
+    // A new account may have to sign in again before its first page; the code
+    // is nobody's until it is redeemed, and expires on its own.
+    localStorage.setItem(REFERRAL_CARD_DISMISS_KEY, "true");
+    rememberReferralCode("Friend_1");
+    clearIdentityScopedClientState();
+    expect(localStorage.getItem(REFERRAL_CARD_DISMISS_KEY)).toBeNull();
+    expect(hasReferralCode()).toBe(true);
+  });
+
   it("forgets the Workspace management prompt, so the next sign-in in this tab is prompted (#2919)", () => {
     sessionStorage.clear();
     sessionStorage.setItem("unrelated", "kept");
