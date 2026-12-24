@@ -101,7 +101,7 @@ PARTED = [
     ("#python3", "python 3 python3"),
     ("#9ab", "9 ab 9ab"),  # "#9" is one morpheme at the start of a text
     ("python3+", "python 3 python3+"),
-    ("10th2", "10th 2 10th2"),
+    ("10th2", "10th2"),
     ("\uff30\uff59\uff54\uff48\uff4f\uff4e\uff13", "python 3 python3"),
     # A particle to the dictionary: only the whole word is kept, in any text.
     ("yo2", "2 yo2"),
@@ -136,7 +136,7 @@ JOINED = [
     ("Q2", "q2"),
     ("0x1F", "0x1f"),
     ("1e10", "1e10"),
-    ("iPhone15s", "iphone15s"),
+    ("iPhone15s", "iphone 15 s iphone15s"),
     ("a1b2c3d4e5f6", "a1b2c3d4e5f6"),
     ("k8s-based", "k8s based"),
     ("S3/GCS", "s3 gcs"),
@@ -912,3 +912,53 @@ class TestSurfaceWordsOfAStoreThatCutsAtPunctuation:
         units = [unit for term in terms for unit in pattern.findall(term)]
         for word in pattern.findall(query.lower()):
             assert units.count(word) == 1, (word, terms)
+
+
+class TestNamesWithANumberAndALetter:
+    """A run that holds a word of two or more letters keeps its parts (#3307)."""
+
+    @pytest.mark.parametrize(
+        ("text", "tokens"),
+        [
+            (
+                "iPhone6s\u3092\u8cfc\u5165\u3057\u305f",
+                "iphone 6 s iphone6s \u8cfc\u5165 \u70ba\u308b",
+            ),
+            ("log4j", "log 4 j log4j"),
+            ("upgrade to gpt4o today", "upgrade to gpt 4 o gpt4o today"),
+            ("k8s e2e s3 2k8s a1b2c3 3d", "k8s e2e s3 2k8s a1b2c3 3d"),
+        ],
+    )
+    def test_document_tokens(self, text: str, tokens: str) -> None:
+        from utils.tokenizer import tokenize_for_search
+
+        assert tokenize_for_search(text) == tokens
+
+    @pytest.mark.parametrize(
+        ("query", "document"),
+        [
+            ("iPhone", "iPhone6s\u3092\u8cfc\u5165\u3057\u305f"),
+            ("iPhone\u306e\u4fa1\u683c", "iPhone6s\u3092\u8cfc\u5165\u3057\u305f"),
+            ("log", "the log4j upgrade"),
+            ("log4j", "the log4j upgrade"),
+            ("Windows", "Windows10S\u306b\u3059\u308b"),
+        ],
+    )
+    def test_the_name_finds_the_word(self, query: str, document: str) -> None:
+        from utils.tokenizer import build_fulltext_query, tokenize_for_search
+
+        shared = set(build_fulltext_query(query).split()) & set(
+            tokenize_for_search(document).split()
+        )
+        assert shared
+
+    @pytest.mark.parametrize(
+        ("query", "document"),
+        [("iPhone6s", "has 6 items and s"), ("log4j", "top 4 j items"), ("gpt4o", "4 o clock")],
+    )
+    def test_a_query_leaves_out_numbers_and_single_letters(self, query: str, document: str) -> None:
+        from utils.tokenizer import build_fulltext_query, tokenize_for_search
+
+        assert not set(build_fulltext_query(query).split()) & set(
+            tokenize_for_search(document).split()
+        )

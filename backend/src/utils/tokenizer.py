@@ -129,12 +129,16 @@ class _Joined:
 def _parts(morpheme: Any, in_query: bool = False) -> list[Any]:
     """The morphemes ``morpheme`` stands for: itself, or the parts of a joined word.
 
-    A query leaves out the parts without a letter: the 3 of ``python3`` would
-    match every text with a 3 in it.
+    A query takes only the parts that are words (``python`` of ``python3``,
+    ``iphone`` of ``iphone6s``).
     """
     if not isinstance(morpheme, _Joined) or not morpheme.parts:
         return [morpheme]
-    return [p for p in morpheme.parts if not in_query or any(map(str.isalpha, p.surface()))]
+    if not in_query:
+        return list(morpheme.parts)
+    # A query leaves out the numbers and single letters: each term matches on
+    # its own, and a "2" or an "s" matches text that has nothing to do with it.
+    return [p for p in morpheme.parts if sum(map(str.isalpha, p.surface())) >= 2]
 
 
 def _lemmas(morpheme: Any, in_query: bool = False) -> list[str]:
@@ -184,19 +188,27 @@ def _marks_after(text: str, end: int) -> str:
 
 #: An ordinal. The dictionary cuts it by its neighbours, so its pieces are no tokens.
 _ORDINAL = re.compile("[0-9]+(?:st|nd|rd|th)", re.IGNORECASE)
+# The word itself decides, not its pieces: the dictionary cuts the same word
+# differently by what stands next to it ("v21st" is v + 21 + st alone and
+# v + 21st after other text), and the ending of an ordinal is not a name.
+_ORDINAL_IN_WORD = re.compile("[0-9]+(?:st|nd|rd|th)(?![a-z])", re.IGNORECASE)
+_NAME = re.compile("[a-z]{2,}", re.IGNORECASE)
 
 
 def _own_parts(word: str, run: list[Any], names: list[str]) -> tuple[Any, ...]:
     """The pieces of ``run`` that are tokens next to the joined ``word``.
 
-    None for a single piece, a number, an ordinal, or where one piece is a
-    single letter (``k8s``, ``s3``, ``3d``): such pieces say little on their own.
+    None for a single piece, a number, an ordinal, or where no piece is a word
+    of two or more letters (``k8s``, ``s3``, ``3d``, ``2k8s``): single letters
+    and numbers say little on their own. A run that holds such a word keeps all
+    its pieces (``iphone6s`` -> ``iphone 6 s``), as it always had inside
+    Japanese text, so the name still finds it.
     """
     if (
         len(run) < 2
         or word.isdecimal()
         or _ORDINAL.fullmatch(word)
-        or any(len(name) == 1 and name.isalpha() for name in names)
+        or not _NAME.search(_ORDINAL_IN_WORD.sub(" ", word))
     ):
         return ()
     if _ascii_form(run[0].surface()).startswith("#"):  # "#9" + ab: the number is 9
