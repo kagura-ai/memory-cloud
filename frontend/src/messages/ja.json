@@ -4583,8 +4583,8 @@
     "aiConfigDesc": "このコンテキストが何のためのもので、どう整理されているかについてのメモ",
     "publicEndpointNote": {
       "title": "公開 MCP エンドポイントとして公開中",
-      "owner": "公開 MCP クライアントには、以下の概要と利用ガイドは返されません。公開エンドポイントの get_context_info は、エンドポイント自身の公開説明と公開利用ガイドを返します。これはワークスペースのオーナーが公開 MCP エンドポイント API (PATCH /api/v1/resources/{resourceId}/public-mcp) で管理します。",
-      "managed": "公開 MCP クライアントには、以下の概要と利用ガイドは返されません。公開エンドポイントの get_context_info は、エンドポイント自身の公開説明と公開利用ガイドを返します。これはこのデプロイで有効な場合に、このコンテキストを管理するアプリケーションがワークスペースのオーナーに代わって設定します。オーナーはいつでも PATCH /api/v1/resources/{resourceId}/public-mcp で設定できます。"
+      "owner": "公開 MCP クライアントには、以下の概要と使用ガイドは返されません。公開エンドポイントの get_context_info は、エンドポイント自身の公開説明と公開使用ガイドを返します。これはワークスペースのオーナーが公開 MCP エンドポイント API (PATCH /api/v1/resources/{resourceId}/public-mcp) で管理します。",
+      "managed": "公開 MCP クライアントには、以下の概要と使用ガイドは返されません。公開エンドポイントの get_context_info は、エンドポイント自身の公開説明と公開使用ガイドを返します。これはこのデプロイで有効な場合に、このコンテキストを管理するアプリケーションがワークスペースのオーナーに代わって設定します。オーナーはいつでも PATCH /api/v1/resources/{resourceId}/public-mcp で設定できます。"
     },
     "templateLabel": "テンプレート（任意）",
     "templatePlaceholder": "テンプレートを選択してサマリーと使用ガイドを自動入力...",
@@ -6258,7 +6258,7 @@
       "name": "名前",
       "display_name": "表示名",
       "description": "説明",
-      "usage_guide": "利用ガイド",
+      "usage_guide": "使用ガイド",
       "resource_id": "リソース ID",
       "sleep_mode": "Sleep モード",
       "role": "権限",
