@@ -253,11 +253,9 @@ async def muse_challenge(token: str) -> PlainTextResponse:
         token: The challenge token named by the path.
 
     Returns:
-        ``muse-challenge=<token>`` as ``text/plain``, with no trailing newline.
-
-    Raises:
-        HTTPException: 404 when the token is not configured.
+        ``muse-challenge=<token>`` as ``text/plain``, with no trailing newline;
+        ``404`` with the plain text ``Not Found`` when the token is not configured.
     """
     if token not in get_settings().muse_challenge_token_list:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+        return PlainTextResponse("Not Found", status_code=status.HTTP_404_NOT_FOUND)
     return PlainTextResponse(f"muse-challenge={token}")
