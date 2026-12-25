@@ -4,6 +4,20 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.222.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.222.0) — 2026-12-25
+
+A domain verification file and a tool view for a Muse connector.
+
+### Added
+- **`GET /.well-known/muse-challenge/{token}`** ([#3335](https://github.com/kagura-ai/memory-cloud/issues/3335)) answers `200` with the plain text `muse-challenge=<token>` for every token listed in the new `MUSE_CHALLENGE_TOKENS` setting, without credentials and without a redirect. Any other token gets `404`, as every token does while the setting is empty (the default).
+- **`?profile=muse`** ([#3335](https://github.com/kagura-ai/memory-cloud/issues/3335)), an alias of `?profile=google`: the same tools, descriptions, instructions and replies, and a `recall` that makes no learning writes and declares `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`. The default view and every other tool's annotations are unchanged.
+
+### Removed
+- Three image files nothing referred to ([#3333](https://github.com/kagura-ai/memory-cloud/issues/3333)).
+
+### Notes
+- No migration. One new optional environment variable, `MUSE_CHALLENGE_TOKENS` (see `docs/deployment.md`); nothing to do for a deployment without a Muse connector.
+
 ## [v0.221.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.221.0) — 2026-12-25
 
 Replies of the MCP tools name a limit and what helps without a purchase, and never suggest a plan upgrade.
