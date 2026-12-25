@@ -6,28 +6,11 @@
     <linearGradient id="kg-ukon" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fdc659"/><stop offset="1" stop-color="#faa916"/></linearGradient>
     <linearGradient id="kg-gofun" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f2f1cf"/><stop offset="1" stop-color="#dcdf9a"/></linearGradient>
     <linearGradient id="kg-kodai" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9c79ae"/><stop offset="1" stop-color="#70477c"/></linearGradient>
-    <!-- pinwheel = transparent negative space: white keeps, black cuts -->
-    <mask id="kg-pinwheel">
-      <rect x="0" y="0" width="200" height="200" fill="white"/>
-      <g stroke="black" stroke-width="9" stroke-linecap="round" fill="black">
-        <line x1="100" y1="58" x2="100" y2="82"/>
-        <line x1="139.8" y1="87" x2="117" y2="94.4"/>
-        <line x1="124.6" y1="134" x2="110.6" y2="114.6"/>
-        <line x1="75.4" y1="134" x2="89.4" y2="114.6"/>
-        <line x1="60.2" y1="87" x2="83" y2="94.4"/>
-        <circle cx="100" cy="58" r="8" stroke="none"/>
-        <circle cx="139.8" cy="87" r="8" stroke="none"/>
-        <circle cx="124.6" cy="134" r="8" stroke="none"/>
-        <circle cx="75.4" cy="134" r="8" stroke="none"/>
-        <circle cx="60.2" cy="87" r="8" stroke="none"/>
-      </g>
-    </mask>
   </defs>
-  <g mask="url(#kg-pinwheel)">
-    <circle cx="100" cy="42" r="38" fill="url(#kg-tokiwa)"/>
-    <circle cx="155" cy="82" r="38" fill="url(#kg-shu)"/>
-    <circle cx="134" cy="147" r="38" fill="url(#kg-ukon)"/>
-    <circle cx="66" cy="147" r="38" fill="url(#kg-gofun)"/>
-    <circle cx="45" cy="82" r="38" fill="url(#kg-kodai)"/>
-  </g>
+  <!-- each petal has its part of the pinwheel cut out of its own outline: no mask, some viewers ignore it -->
+  <path fill="url(#kg-tokiwa)" d="M104.5 79.73A38 38 0 1 0 95.5 79.73L95.5 64.61A8 8 0 1 1 104.5 64.61Z"/>
+  <path fill="url(#kg-shu)" d="M120.53 97.99A38 38 0 1 0 117.73 89.43L132.12 84.76A8 8 0 1 1 134.9 93.32Z"/>
+  <path fill="url(#kg-ukon)" d="M108.26 119.05A38 38 0 1 0 115.56 113.78L124.38 126A8 8 0 1 1 117.08 131.27Z"/>
+  <path fill="url(#kg-gofun)" d="M84.44 113.78A38 38 0 1 0 91.74 119.05L82.92 131.27A8 8 0 1 1 75.62 126Z"/>
+  <path fill="url(#kg-kodai)" d="M82.27 89.43A38 38 0 1 0 79.47 97.99L65.1 93.32A8 8 0 1 1 67.88 84.76Z"/>
 </svg>
