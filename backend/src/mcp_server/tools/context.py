@@ -18,6 +18,7 @@ from config.constants import RESOURCE_ID_MAX_LENGTH, is_valid_resource_id
 from mcp_server.tools._constants import KAGURA_MEMORY_INSTRUCTIONS
 from mcp_server.tools._errors import _tool_exception_response, is_caller_value_error
 from mcp_server.tools._helpers import (
+    CONTEXT_CAP_HELP,
     _context_cap_error_response,
     _context_response_fields,
     _ContextNotFoundError,
@@ -845,7 +846,7 @@ async def handle_create_context(
                 return _error_response(
                     "quota_exceeded",
                     error_msg or "Context creation limit reached.",
-                    help="Delete unused contexts or upgrade your plan.",
+                    help=CONTEXT_CAP_HELP,
                 )
 
             # Validate embedding_model if provided.
@@ -922,8 +923,8 @@ async def handle_create_context(
             # ``create_context_error`` — a generic failure the caller cannot
             # act on. Same ``plan_required`` envelope (and the same
             # ``**exc.details`` splat) ``setup_resource`` / ``setup_connector``
-            # already use, so MCP clients see one vocabulary for "upgrade to
-            # create this".
+            # already use, so MCP clients see one vocabulary for "not part
+            # of the plan".
             await db.rollback()
             return _error_response("plan_required", e.message, **e.details)
         except Exception as e:

@@ -165,7 +165,7 @@ async def authorize_resource_token_mint(
             (
                 f"Token limit reached. Your {plan_display_name(plan_name)} plan allows "
                 f"{plan.max_resource_tokens} active tokens. "
-                "Please revoke unused tokens or upgrade your plan."
+                "Revoke tokens that are no longer used to make room."
             ),
             status_code=status.HTTP_403_FORBIDDEN,
             **quota_gate_details(

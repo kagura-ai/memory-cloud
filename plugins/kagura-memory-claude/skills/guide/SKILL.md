@@ -65,7 +65,7 @@ Tell the user to restart Claude Code to pick up the config.
 3. `recall` at the start of each session to load context
 
 **Team — shared knowledge base:**
-1. Create shared contexts (Pro plan, `is_private: false`)
+1. Create shared contexts (`is_private: false`, where the plan includes shared contexts)
 2. Team members connect via their own API keys (same workspace)
 3. Onboarding: new members `recall` to learn project history
 

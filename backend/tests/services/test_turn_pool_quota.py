@@ -197,9 +197,9 @@ class TestTurnQuota:
         exc = await _turn_refusal(billing=False)
         assert exc.details["remedies"] == ["cleanup", "admin"]
 
-    async def test_remedies_with_billing_below_a_larger_tier(self) -> None:
+    async def test_remedies_with_billing(self) -> None:
         exc = await _turn_refusal(PlanName.FREE, billing=True)
-        assert exc.details["remedies"] == ["cleanup", "upgrade"]
+        assert exc.details["remedies"] == ["cleanup"]
 
     async def test_remedies_with_billing_on_the_top_tier(self) -> None:
         exc = await _turn_refusal(TOP, billing=True)

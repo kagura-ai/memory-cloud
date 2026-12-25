@@ -408,6 +408,10 @@ def _budget_error_response(exc: Any) -> ToolErrorContent:
     )
 
 
+# What helps at the context cap (``create_context``, ``setup_resource``).
+CONTEXT_CAP_HELP = "Delete contexts that are no longer needed to make room."
+
+
 def _context_cap_error_response(exc: Any) -> ToolErrorContent:
     """The ``quota_exceeded`` envelope for the context cap (#1644).
 
@@ -425,7 +429,7 @@ def _context_cap_error_response(exc: Any) -> ToolErrorContent:
     return _error_response(
         "quota_exceeded",
         exc.message,
-        help="Delete unused contexts or upgrade your plan.",
+        help=CONTEXT_CAP_HELP,
         **{k: v for k, v in exc.details.items() if v is not None},
     )
 

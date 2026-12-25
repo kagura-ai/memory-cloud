@@ -9,7 +9,6 @@ Redis is needed; the quota checks are driven with the mocked sessions
 
 from __future__ import annotations
 
-import dataclasses
 import itertools
 from datetime import datetime
 from types import SimpleNamespace
@@ -18,7 +17,7 @@ from uuid import uuid4
 
 import pytest
 
-from config.plan_tiers import PLAN_ORDER, PLAN_TIERS
+from config.plan_tiers import PLAN_ORDER
 from services import plan_headroom as ph
 from services.plan_headroom import (
     MCP_CALLS_PER_DAY,
@@ -41,7 +40,6 @@ from utils.exceptions import RedisError
 
 WS = uuid4()
 RESETS_AT = "2026-11-05T00:00:00Z"
-TOP_PLAN = str(PLAN_ORDER[-1])
 NOW = datetime(2026, 11, 4, 12, 0, 0)
 
 
@@ -133,7 +131,7 @@ def test_entry_shape_for_the_total_cap():
     ]
     assert notice["dimension"] == "memories"
     assert notice["plan"] == "basic"
-    assert notice["remedies"] == ["cleanup", "upgrade"]
+    assert notice["remedies"] == ["cleanup"]
     assert "resets_at" not in notice
 
 
@@ -148,39 +146,22 @@ def test_the_daily_dimensions_carry_resets_at(dimension):
 def test_deleting_memories_is_not_offered_for_a_daily_counter(dimension):
     """forget does not give back a day's creations or calls: the remedy is the reset."""
     (notice,) = headroom_notices({dimension: _reading(8, 10, resets_at=RESETS_AT)})
-    assert notice["remedies"] == ["wait", "upgrade"]
+    assert notice["remedies"] == ["wait"]
     assert "forget" not in notice["help"]
     assert RESETS_AT in notice["help"]
 
 
-def test_the_top_tier_offers_no_upgrade():
+@pytest.mark.parametrize("plan", list(PLAN_ORDER))
+def test_no_tier_is_offered_an_upgrade(plan):
+    """#3328: whatever the plan, a notice names only what helps without a purchase."""
     readings = {
-        MEMORIES: _reading(9, 10, plan=TOP_PLAN),
-        MEMORIES_PER_DAY: _reading(9, 10, plan=TOP_PLAN, resets_at=RESETS_AT),
-        MCP_CALLS_PER_DAY: _reading(9, 10, plan=TOP_PLAN, resets_at=RESETS_AT),
+        MEMORIES: _reading(9, 10, plan=plan),
+        MEMORIES_PER_DAY: _reading(9, 10, plan=plan, resets_at=RESETS_AT),
+        MCP_CALLS_PER_DAY: _reading(9, 10, plan=plan, resets_at=RESETS_AT),
     }
     notices = headroom_notices(readings)
     assert [n["remedies"] for n in notices] == [["cleanup"], ["wait"], ["wait"]]
     assert all("upgrade" not in n["help"].lower() for n in notices)
-
-
-def test_upgrade_is_offered_only_where_a_higher_tier_raises_that_limit():
-    """The tier below the top shares the top's memory_limit: no upgrade for that cap."""
-    below_top, top = PLAN_ORDER[-2], PLAN_ORDER[-1]
-    tier = dataclasses.replace(
-        PLAN_TIERS[below_top],
-        memory_limit=PLAN_TIERS[top].memory_limit,
-        memories_per_day=PLAN_TIERS[top].memories_per_day - 1,
-    )
-    readings = {
-        MEMORIES: _reading(9, 10, plan=str(below_top)),
-        MEMORIES_PER_DAY: _reading(9, 10, plan=str(below_top), resets_at=RESETS_AT),
-    }
-    with patch.dict(PLAN_TIERS, {below_top: tier}):
-        memories, per_day = headroom_notices(readings)
-    assert memories["remedies"] == ["cleanup"]
-    assert "upgrade" not in memories["help"].lower()
-    assert per_day["remedies"] == ["wait", "upgrade"]
 
 
 @pytest.mark.parametrize("plan", list(PLAN_ORDER))
@@ -206,7 +187,7 @@ def test_help_is_short_names_the_failing_call_and_has_no_url(plan):
 def test_the_tool_neutral_help_is_never_longer_than_the_standard_help(dimension, resets_at):
     # The google profile swaps the help in after bootstrap budgeted the
     # standard one (#2773): the swap must never grow the reply.
-    names = ["cleanup", "wait", "upgrade", "admin"]
+    names = ["cleanup", "wait", "admin"]
     combinations = [
         list(combo)
         for size in range(1, len(names) + 1)
@@ -221,8 +202,8 @@ def test_the_tool_neutral_help_is_never_longer_than_the_standard_help(dimension,
 
 
 @pytest.mark.parametrize("plan", [*PLAN_ORDER])
-def test_without_billing_the_administrator_is_named_instead_of_upgrade(plan):
-    """No billing handoff: the plan page cannot upgrade; PLAN_<KEY>_* is the admin's."""
+def test_without_billing_the_administrator_is_named(plan):
+    """No billing handoff: PLAN_<KEY>_* is the administrator's to change."""
     readings = {
         MEMORIES: _reading(9, 10, plan=plan),
         MEMORIES_PER_DAY: _reading(9, 10, plan=plan, resets_at=RESETS_AT),
@@ -248,7 +229,7 @@ async def test_plan_headroom_reads_the_billing_switch(first_this_hour):
     with patch.object(ph, "billing_configured", return_value=True):
         first_this_hour.return_value = True
         (notice,) = await plan_headroom(MagicMock(), workspace_id=None, counts=counts)
-    assert notice["remedies"] == ["cleanup", "upgrade"]
+    assert notice["remedies"] == ["cleanup"]
 
 
 def test_billing_configured_is_the_plan_pages_switch():
@@ -258,11 +239,6 @@ def test_billing_configured_is_the_plan_pages_switch():
     signer.is_configured = False
     with patch("auth.billing_handoff.BillingHandoffSigner", return_value=signer):
         assert ph.billing_configured() is False
-
-
-def test_upgrade_help_names_the_relative_plan_page():
-    (notice,) = headroom_notices({MEMORIES: _reading(9, 10, plan="free")})
-    assert "Workspace settings → Plan" in notice["help"]
 
 
 def test_notices_follow_the_dimension_order():

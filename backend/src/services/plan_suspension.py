@@ -194,12 +194,12 @@ async def ensure_ingest_allowed(
     feature = await _suspended_ingest_feature(db, workspace, resource_pk)
     if feature == SUSPENDED_CONNECTORS:
         raise FeatureNotAvailableError(
-            paused_message(workspace.plan_name, "connectors", "max_connectors"),
+            paused_message(workspace.plan_name, "connectors"),
             **paused_details(workspace.plan_name, "connectors", "max_connectors"),
         )
     if feature == SUSPENDED_RESOURCES:
         raise FeatureNotAvailableError(
-            paused_message(workspace.plan_name, "resources", "max_resource_tokens"),
+            paused_message(workspace.plan_name, "resources"),
             **paused_details(workspace.plan_name, "resources", "max_resource_tokens"),
         )
 

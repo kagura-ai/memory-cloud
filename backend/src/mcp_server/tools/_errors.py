@@ -187,14 +187,14 @@ _REFUSAL_HELP: dict[str, str] = {
     ),
     "rate_limit_exceeded": "Wait before calling again. get_usage shows your remaining quota.",
     "feature_not_available": (
-        "This feature is not enabled for the workspace; the response says which plan or "
-        "switch it needs."
+        "This feature is not enabled for the workspace. Ask the workspace owner, or go on "
+        "without it."
     ),
     # #1941: the real help is built per refusal (``CapacityLockedError.help_text``
-    # names how much to remove and the cleanup URL); this is the fallback.
+    # names how much to remove); this is the fallback.
     "capacity_locked": (
         "The workspace is over its Free plan capacity. list, forget, delete_context, "
-        "delete_file and get_usage still work; remove data or re-subscribe from the web UI."
+        "delete_file and get_usage still work; remove data to resume search and saving."
     ),
     # #2918: the owner's and a member's help is built per refusal
     # (``_slot_help``); a caller outside the workspace learns nothing more.
@@ -207,7 +207,7 @@ def _slot_help(exc: WorkspaceSlotSuspendedError) -> str:
     manage_url = exc.details.get("manage_url")
     if manage_url:
         return (
-            f"Choose which workspaces stay active, or add slots, at {manage_url}. Until then "
+            f"Choose which workspaces stay active at {manage_url}. Until then "
             "you can export a context or delete the workspace from the web UI; contexts in "
             "your other workspaces keep working."
         )

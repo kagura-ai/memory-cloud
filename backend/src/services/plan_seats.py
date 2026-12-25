@@ -136,7 +136,7 @@ async def ensure_member_seated(
     count = await _member_count(db, workspace.id)
     limit = seat_limit(workspace)
     raise FeatureNotAvailableError(
-        paused_message(workspace.plan_name, "members", MEMBERS_LIMIT_ATTR, above=count - 1),
+        paused_message(workspace.plan_name, "members"),
         **paused_details(
             workspace.plan_name,
             "members",
@@ -241,7 +241,7 @@ async def ensure_context_writable(db: AsyncSession, context: Context | UUID | st
     )
     limit = slot_limit(workspace)
     raise FeatureNotAvailableError(
-        paused_message(workspace.plan_name, "contexts", CONTEXTS_LIMIT_ATTR, above=count - 1),
+        paused_message(workspace.plan_name, "contexts"),
         **paused_details(
             workspace.plan_name,
             "contexts",

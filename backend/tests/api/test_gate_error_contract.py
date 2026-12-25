@@ -58,7 +58,6 @@ from config.plan_tiers import (
     paused_details,
     paused_message,
     quota_gate_details,
-    required_plan_display_name,
     upgrade_tier_holding,
 )
 from models.schemas import PatchMemoryRequest, RememberRequest, UpdateMemoryRequest
@@ -254,7 +253,7 @@ REFUSALS: list[Refusal] = [
         id="plan/connectors-suspended",
         site="services.plan_suspension:ensure_ingest_allowed",
         exc=FeatureNotAvailableError(
-            paused_message(_FREE, "connectors", "max_connectors"),
+            paused_message(_FREE, "connectors"),
             **paused_details(_FREE, "connectors", "max_connectors"),
         ),
         site_literal="connectors",
@@ -264,7 +263,7 @@ REFUSALS: list[Refusal] = [
         id="plan/resources-suspended",
         site="services.plan_suspension:ensure_ingest_allowed",
         exc=FeatureNotAvailableError(
-            paused_message(_FREE, "resources", "max_resource_tokens"),
+            paused_message(_FREE, "resources"),
             **paused_details(_FREE, "resources", "max_resource_tokens"),
         ),
         site_literal="resources",
@@ -277,7 +276,7 @@ REFUSALS: list[Refusal] = [
         id="plan/members-seat",
         site="services.plan_seats:ensure_member_seated",
         exc=FeatureNotAvailableError(
-            paused_message(_FREE, "members", "max_members_per_workspace", above=1),
+            paused_message(_FREE, "members"),
             **paused_details(
                 _FREE, "members", "max_members_per_workspace", above=1, limit=1, current=2
             ),
@@ -288,7 +287,7 @@ REFUSALS: list[Refusal] = [
         id="plan/contexts-slot",
         site="services.plan_seats:ensure_context_writable",
         exc=FeatureNotAvailableError(
-            paused_message(_FREE, "contexts", "max_contexts_per_workspace", above=1),
+            paused_message(_FREE, "contexts"),
             **paused_details(
                 _FREE, "contexts", "max_contexts_per_workspace", above=1, limit=1, current=2
             ),
@@ -506,7 +505,7 @@ REFUSALS: list[Refusal] = [
                     "memory_limit", PLAN_TIERS[_FREE].memory_limit
                 ),
             ),
-            remedies=["cleanup", "upgrade"],
+            remedies=["cleanup"],
         ),
         site_literal="memories",
     ),
@@ -525,7 +524,7 @@ REFUSALS: list[Refusal] = [
                     "turn_memory_limit", PLAN_TIERS[_FREE].turn_memory_limit
                 ),
             ),
-            remedies=["cleanup", "upgrade"],
+            remedies=["cleanup"],
         ),
         site_literal="turn_memories",
     ),
@@ -1004,21 +1003,17 @@ class TestGateDetailFields:
         assert exc.details["required_plan"] is None
         assert exc.details["required_plan_display"] is None
 
-    def test_required_plan_display_is_null_never_the_higher_fallback(self) -> None:
-        """``required_plan_display_name`` answers the prose fallback
-        ``"higher"`` for an unknown feature, which reads fine mid-sentence
-        and is useless as a label. The details block emits ``None``."""
+    def test_required_plan_display_is_null_when_no_tier_has_the_feature(self) -> None:
+        """A label or ``None``, never a sentence fragment."""
         from config import plan_tiers
 
         stripped = {
             k: v for k, v in plan_tiers.FEATURE_MIN_PLANS.items() if k != "team_invitations"
         }
         with patch.dict(plan_tiers.FEATURE_MIN_PLANS, stripped, clear=True):
-            assert required_plan_display_name("team_invitations") == "higher"
             details = feature_gate_details(_FREE, "team_invitations")
 
         assert details["required_plan_display"] is None
-        assert all(v != "higher" for v in details.values())
 
     @pytest.mark.parametrize(
         "refusal",
@@ -2034,7 +2029,8 @@ class TestTheCapacityGate:
             assert mcp[key] == rest[key], key
         assert "200 memories and 50 MB" in mcp["help"]
         assert "forget" in mcp["help"]
-        assert rest["cleanup_url"] in mcp["help"]
+        # #3328: a field, not a pointer in the prose (it is the plan page).
+        assert rest["cleanup_url"] not in mcp["help"]
 
 
 # ---------------------------------------------------------------------------

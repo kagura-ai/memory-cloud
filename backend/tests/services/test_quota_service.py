@@ -669,11 +669,9 @@ class TestQuotaGateDetails:
         assert details["required_plan_display"] == get_plan_tier("basic").display_name
 
     @pytest.mark.asyncio
-    async def test_context_cap_message_no_longer_hardcodes_basic_or_pro(
-        self, service, mock_db, workspace_id
-    ):
-        """The upgrade tier is interpolated from the registry, like the tier
-        the sentence above it already names."""
+    async def test_context_cap_message_names_no_other_tier(self, service, mock_db, workspace_id):
+        """#3328: the message names the current plan only; the tier that
+        holds one more context is ``required_plan`` in the details."""
         from config.plan_tiers import get_plan_tier
 
         free_cap = get_plan_tier("free").max_contexts_per_workspace
@@ -682,16 +680,15 @@ class TestQuotaGateDetails:
         can_create, error = await service.check_context_creation_allowed(workspace_id)
 
         assert can_create is False
-        assert "Basic or Pro" not in error
-        assert f"Upgrade to {get_plan_tier('basic').display_name} plan" in error
+        assert f"Your {get_plan_tier('free').display_name} plan allows" in error
+        assert "upgrade" not in error.lower()
 
     @pytest.mark.asyncio
-    async def test_context_cap_upgrade_sentence_is_dropped_when_no_tier_raises_it(
+    async def test_context_cap_names_no_tier_when_none_raises_it(
         self, service, mock_db, workspace_id
     ):
-        """At the top tier's cap nothing raises it, so the message must not
-        promise an upgrade that does not exist — and the details carry no
-        ``required_plan`` for the CTA to key off either."""
+        """At the top tier's cap nothing raises it: the details carry no
+        ``required_plan`` for the CTA to key off."""
         from config.plan_tiers import get_plan_tier
 
         top_cap = max(
@@ -750,15 +747,13 @@ class TestQuotaGateDetails:
             await service.check_context_creation_allowed(workspace_id, raise_on_denied=True)
 
         assert exc_info.value.details["required_plan"] == "basic"
-        # The message names the same tier as the details.
-        assert f"Upgrade to {get_plan_tier('basic').display_name} plan" in exc_info.value.message
 
     @pytest.mark.asyncio
-    async def test_context_cap_hint_and_sentence_drop_when_no_tier_holds_it(
+    async def test_context_cap_hint_drops_when_no_tier_holds_it(
         self, service, mock_db, workspace_id
     ):
         """Over the cap by more than any tier holds (a downgrade left many):
-        no tier, no sentence."""
+        no tier."""
         from config.plan_tiers import PLAN_ORDER, get_plan_tier
 
         top_cap = max(get_plan_tier(p).max_contexts_per_workspace for p in PLAN_ORDER)

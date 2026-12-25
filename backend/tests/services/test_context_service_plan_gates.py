@@ -1,8 +1,8 @@
 """``ContextService.create_context`` shared-context gate is registry-driven (#1551).
 
 The gate reads ``has_feature(plan, "shared_contexts")`` — so XL is allowed
-without a name list, an unknown tier fails closed, and the refusal names the
-minimum tier from the registry instead of a hardcoded "Pro plan".
+without a name list, an unknown tier fails closed, and the refusal's details
+name the minimum tier from the registry (the text names none, #3328).
 
 ``update_context`` carries no plan gate of its own (#1583): the REST route is
 the one gate, and the service only acts on a real privacy transition.
@@ -82,7 +82,9 @@ async def test_shared_context_creation_refused_below_pro_and_for_unknown_tiers(
     with pytest.raises(FeatureNotAvailableError) as exc_info:
         await _create_shared(_service(plan_name))
     message = str(exc_info.value)
-    assert get_plan_tier("pro").display_name in message
+    pro_display = get_plan_tier("pro").display_name
+    assert exc_info.value.details["required_plan_display"] == pro_display
+    assert "upgrade" not in message.lower()
     assert "Pro plan" not in message
 
 
@@ -112,9 +114,7 @@ async def test_shared_context_refusal_is_a_403_plan_gate(plan_name: str) -> None
 async def test_shared_context_refusal_never_names_the_higher_fallback() -> None:
     """``required_plan_display`` is a tier label or ``None`` — never prose.
 
-    ``required_plan_display_name`` returns the sentence fragment ``"higher"``
-    when no tier carries the feature; the details block must emit ``None``
-    instead, because a client renders this value as a plan name.
+    A client renders this value as a plan name.
     """
     with pytest.raises(FeatureNotAvailableError) as exc_info:
         await _create_shared(_service("free"))

@@ -679,7 +679,10 @@ class ConnectorProvisioningService:
         reads it the same way it reads every other cap.
         """
         raise MemoryCloudException(
-            (f"Connector seat limit reached. Your plan allows {max_connectors} connector(s)."),
+            (
+                f"Connector seat limit reached. Your plan allows {max_connectors} connector(s). "
+                "Remove a connector that is no longer used to add another."
+            ),
             status_code=403,
             error_code="CONNECTOR-001",
             **quota_gate_details(

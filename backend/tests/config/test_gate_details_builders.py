@@ -64,8 +64,6 @@ def test_feature_gate_details_emits_none_when_no_tier_carries_the_feature() -> N
     details = feature_gate_details("free", "sleep_mode")
 
     assert details["required_plan"] is None
-    # NEVER the "higher" prose fallback ``required_plan_display_name`` returns:
-    # that is a sentence fragment, not a tier label.
     assert details["required_plan_display"] is None
 
 

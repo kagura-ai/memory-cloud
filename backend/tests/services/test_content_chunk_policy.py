@@ -318,9 +318,7 @@ async def test_a_zero_cap_is_refused_without_the_lock(gate):
 def test_a_zero_cap_refusal_says_the_plan_allows_none():
     with pytest.raises(QuotaExceededError) as exc:
         policy._raise_cap("free", 0, 0)
-    assert exc.value.message == (
-        "The S plan allows no contexts with content chunk vectors. Upgrade to turn them on."
-    )
+    assert exc.value.message == ("The S plan allows no contexts with content chunk vectors.")
     assert exc.value.details["required_plan"] == "basic"
 
 

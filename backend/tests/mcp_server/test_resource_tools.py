@@ -279,7 +279,8 @@ class TestSetupResourcePlanGating:
         data = _json_of(result)
         assert data["error"] == "plan_required"
         assert data["required_plan"] == "promax"
-        assert "XL" in data["message"]
+        assert data["required_plan_display"] == "XL"
+        assert "XL" not in data["message"]
         assert "PRO plan" not in data["message"]
         # Refused at the gate: nothing was staged or committed.
         mock_db.add.assert_not_called()

@@ -192,19 +192,18 @@ def _refusal_message(settings: Settings, plan_name: str | None) -> str:
         byok_route = "BYOK is disabled on this deployment"
     if not settings.managed_llm_provider:
         managed_route = (
-            "or have the deployment set MANAGED_LLM_PROVIDER / MANAGED_LLM_MODEL "
+            ", or have the deployment set MANAGED_LLM_PROVIDER / MANAGED_LLM_MODEL "
             f"(the '{MANAGED_LLM_FEATURE}' plan feature then runs Memory Analysis "
-            "on the managed model)"
+            "on the managed model),"
         )
     else:
         managed_route = (
-            f"or upgrade to a plan with the '{MANAGED_LLM_FEATURE}' feature — the "
-            f"deployment's managed model is configured but the '{plan_name or 'free'}' "
-            "plan does not include it"
+            f" (the deployment's managed model needs the '{MANAGED_LLM_FEATURE}' feature, "
+            f"which the '{plan_name or 'free'}' plan does not include)"
         )
     return (
         "OpenAI API key not configured for this workspace. "
-        f"{byok_route}, {managed_route}, before running Memory Analysis."
+        f"{byok_route}{managed_route} before running Memory Analysis."
     )
 
 
@@ -266,7 +265,7 @@ async def resolve_analysis_lane(
     # a plan refusal in every branch), but the details now say WHICH refusal it
     # is. ``_refusal_message`` above already distinguishes the two worlds:
     #   - the deployment HAS a managed model and the tier lacks the feature
-    #     → a plan gate, with an upgrade path;
+    #     → a plan gate, with ``required_plan``;
     #   - the deployment has no managed model at all → a deployment gate,
     #     which is CTA-free by design; no tier the caller can buy turns it on.
     raise ValidationError(

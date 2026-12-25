@@ -85,7 +85,7 @@ def first_this_hour():
 
 @pytest.fixture(autouse=True)
 def billing():
-    """A deployment whose plan page can upgrade (the remedies name ``upgrade``)."""
+    """A deployment whose plan page can upgrade (no ``admin`` remedy)."""
     with patch.object(ph, "billing_configured", return_value=True):
         yield
 
@@ -144,7 +144,7 @@ async def test_remember_at_80_percent_carries_the_notice(first_this_hour):
     (notice,) = payload["plan_headroom"]
     assert notice["dimension"] == "memories"
     assert (notice["level"], notice["used"], notice["limit"]) == ("warning", 8, 10)
-    assert notice["remedies"] == ["cleanup", "upgrade"]
+    assert notice["remedies"] == ["cleanup"]
     first_this_hour.assert_awaited_once()
 
 
@@ -524,7 +524,7 @@ def test_fit_headroom_holds_a_quarter_of_the_budget():
             "limit": 10,
             "percentage": 90.0,
             "plan": "free",
-            "remedies": ["wait", "upgrade"],
+            "remedies": ["wait"],
             "help": "x" * 250,
         }
 

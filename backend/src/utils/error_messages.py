@@ -37,7 +37,6 @@ class ErrorMessages:
     # Plan/Quota — feature refusals are built by
     # ``FeatureNotAvailableError.for_feature`` from the tier registry (#1561);
     # never pin a tier name here.
-    FEATURE_REQUIRES_PLAN = "This feature requires {plan} plan. Please upgrade."
 
     # Permissions
     INSUFFICIENT_PERMISSIONS = "You don't have permission to perform this action."

@@ -684,11 +684,11 @@ class TestManagedEmbeddingsPlanGate:
         assert exc.details["current_plan"] == "free"
 
     @pytest.mark.asyncio
-    async def test_the_denial_still_names_all_three_remedies(self, service):
+    async def test_the_denial_still_names_both_ways_out(self, service):
         """The bespoke message survives the type change.
 
-        ``feature_denied_message`` would say only "upgrade"; this refusal has
-        two other ways out — a BYOK key, or a self-hosted model — and a Free
+        ``feature_denied_message`` names no way out; this refusal has
+        two — a BYOK key, or a self-hosted model — and a Free
         workspace that self-hosts needs to be told so.
         """
         cap_patcher, set_patcher, _ = self._arm_denial(service)
@@ -702,7 +702,7 @@ class TestManagedEmbeddingsPlanGate:
         message = str(exc_info.value)
         assert "BYOK" in message
         assert "self-hosted" in message
-        assert "upgrade" in message
+        assert "upgrade" not in message
 
     @pytest.mark.asyncio
     async def test_free_no_byok_uncapped_when_restriction_disabled(self, service):

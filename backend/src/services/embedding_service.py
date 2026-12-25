@@ -387,14 +387,13 @@ class EmbeddingService:
                 # ``FEAT-001`` and carries the gate details block. It used to
                 # be a 500 ``CFG-001``, which put a refusal that can never
                 # succeed on retry into the server-error class — it polluted
-                # error-rate SLOs and invited clients to retry. The message is
-                # unchanged: it names the three remedies, which the generic
+                # error-rate SLOs and invited clients to retry. The message
+                # names what the owner can set up, which the generic
                 # ``feature_denied_message`` does not.
                 raise FeatureNotAvailableError(
                     "This workspace's plan does not include managed embeddings. "
-                    "Add a BYOK OpenAI embedding key for the workspace, use a "
-                    "self-hosted embedding model (e.g. Ollama, vLLM), or upgrade "
-                    "to a paid plan.",
+                    "Add a BYOK OpenAI embedding key for the workspace, or use a "
+                    "self-hosted embedding model (e.g. Ollama, vLLM).",
                     **feature_gate_details(cap_workspace.plan_name, "managed_embeddings"),
                 )
             # Restriction off (default): platform env-fallback stays uncapped —

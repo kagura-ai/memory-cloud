@@ -7775,10 +7775,10 @@ start, naming the variable):
   `setup_resource` creates a *public* context, so a tier that may create
   resources must also be allowed to make contexts public.
 
-The "minimum tier" for each feature — what the `FEAT-001` refusal text and the
+The "minimum tier" for each feature — what `required_plan` on a `FEAT-001` refusal and the
 plan-comparison matrix name — is recomputed from the *effective* tiers (the
 lowest tier that has the feature), so with the example above a free workspace
-is told to upgrade to M, not XL. `allows_shared_contexts` follows
+gets `required_plan` M, not XL. `allows_shared_contexts` follows
 `shared_contexts` automatically. The effective set per tier is logged once at
 startup (`plan_tier_features_effective`). The web UI honours the override too:
 since #1560 its create gates for `resources`, `connectors`, `public_contexts`

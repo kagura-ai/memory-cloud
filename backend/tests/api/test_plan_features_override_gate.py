@@ -135,8 +135,11 @@ async def test_free_stays_refused_and_names_the_new_minimum_tier(
     (M), not the code-default XL."""
     with pytest.raises(FeatureNotAvailableError) as exc_info:
         await _create("free")
-    assert plan_tiers.get_plan_tier("basic").display_name in exc_info.value.message
-    assert "XL" not in exc_info.value.message
+    assert exc_info.value.details["required_plan"] == "basic"
+    assert (
+        exc_info.value.details["required_plan_display"]
+        == plan_tiers.get_plan_tier("basic").display_name
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +171,7 @@ async def test_public_flag_gate_refuses_a_feature_on_no_tier_without_raising(
     public_features_on_no_tier: None,
 ) -> None:
     """The MCP gate must still answer with the ``plan_required`` envelope —
-    ``required_plan`` is ``null`` and the text takes the "higher" fallback —
+    ``required_plan`` is ``null`` —
     instead of raising ``ValueError: Unknown feature`` into the handler's
     catch-all (an ``update_context_error`` with a stack trace)."""
     from mcp_server.tools.context import _apply_public_flag
@@ -183,7 +186,7 @@ async def test_public_flag_gate_refuses_a_feature_on_no_tier_without_raising(
     payload = json.loads(error[0].text)
     assert payload["error"] == "plan_required"
     assert payload["required_plan"] is None
-    assert "higher plan" in payload["message"]
+    assert payload["required_plan_display"] is None
     assert ctx.is_public is False
 
 
@@ -225,7 +228,7 @@ async def test_setup_connector_gate_refuses_a_feature_on_no_tier_without_raising
     assert payload["error"] == "plan_required"
     assert payload["required_plan"] is None
     assert payload["feature"] == "connectors"
-    assert "higher plan" in payload["message"]
+    assert payload["required_plan_display"] is None
     db.add.assert_not_called()
     db.commit.assert_not_awaited()
 
@@ -319,20 +322,20 @@ async def test_shared_refusals_name_the_registry_tier_by_default() -> None:
     Since #1561 both gates raise the canonical FEAT-001 (403) error."""
     from utils.exceptions import FeatureNotAvailableError
 
-    upgrade_to_l = f"Upgrade to {plan_tiers.get_plan_tier('pro').display_name} plan"
+    l_display = plan_tiers.get_plan_tier("pro").display_name
 
     with pytest.raises(FeatureNotAvailableError) as post_exc:
         await _post_shared("free")
     assert post_exc.value.status_code == 403
     assert post_exc.value.details["feature"] == "shared_contexts"
-    assert upgrade_to_l in post_exc.value.message
+    assert post_exc.value.details["required_plan_display"] == l_display
     assert "Pro plan" not in post_exc.value.message
 
     with pytest.raises(FeatureNotAvailableError) as put_exc:
         await _put_shared("free")
     assert put_exc.value.status_code == 403  # was a route-translated 400 before #1561
     assert put_exc.value.details["feature"] == "shared_contexts"
-    assert upgrade_to_l in put_exc.value.message
+    assert put_exc.value.details["required_plan_display"] == l_display
     assert "Pro plan" not in put_exc.value.message
 
 
@@ -340,15 +343,15 @@ async def test_shared_refusals_name_the_registry_tier_by_default() -> None:
 async def test_shared_refusal_follows_the_override_and_basic_passes(
     basic_may_share: None,
 ) -> None:
-    """With ``shared_contexts`` on M, Free is told to upgrade to M (not L) and
+    """With ``shared_contexts`` on M, ``required_plan`` is M (not L) and
     M itself passes — ``allows_shared_contexts`` moved with the feature."""
     from utils.exceptions import FeatureNotAvailableError
 
-    upgrade_to_m = f"Upgrade to {plan_tiers.get_plan_tier('basic').display_name} plan"
+    m_display = plan_tiers.get_plan_tier("basic").display_name
 
     with pytest.raises(FeatureNotAvailableError) as exc_info:
         await _put_shared("free")
-    assert upgrade_to_m in exc_info.value.message
+    assert exc_info.value.details["required_plan_display"] == m_display
 
     service = await _put_shared("basic")
     service.update_context.assert_awaited_once()

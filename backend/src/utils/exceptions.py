@@ -1423,8 +1423,8 @@ class FeatureNotAvailableError(MemoryCloudException):
         """Build the refusal for a plan that lacks ``feature`` (#1561).
 
         Single source for the wire text: the message comes from
-        ``config.plan_tiers.feature_denied_message`` (tier name derived from
-        the registry, never a hardcoded "Pro") and ``details.feature`` is
+        ``config.plan_tiers.feature_denied_message`` (it names the current
+        tier only, #3328) and ``details.feature`` is
         always set, so every gate reads the same to clients.
 
         Args:
@@ -1530,7 +1530,7 @@ class CapacityLockedError(MemoryCloudException):
         """
         return cls(
             "The workspace that owns this context is over its plan's capacity. Search and "
-            "saving are paused until its owner cleans it up or re-subscribes.",
+            "saving are paused until its owner cleans it up.",
             memory_count=None,
             memory_limit=None,
             over_memories=None,
@@ -1542,7 +1542,10 @@ class CapacityLockedError(MemoryCloudException):
 
     @property
     def help_text(self) -> str:
-        """The next step for an MCP caller: what still works, how much to remove."""
+        """The next step for an MCP caller: what still works, how much to remove.
+
+        The prose does not point at ``cleanup_url``, the plan page (#3328).
+        """
         d = self.details
         if d.get("cleanup_url") is None:
             return (
@@ -1550,8 +1553,8 @@ class CapacityLockedError(MemoryCloudException):
                 "work in your own workspace's contexts."
             )
         return (
-            f"Remove {capacity_overage_text(d['over_memories'] or 0, d['over_bytes'] or 0)} or "
-            f"re-subscribe at {d['cleanup_url']}. Until then you can still call list, "
+            f"Remove {capacity_overage_text(d['over_memories'] or 0, d['over_bytes'] or 0)} "
+            "to resume search and saving. Until then you can still call list, "
             "list_contexts and get_usage, delete with forget, delete_context (which frees "
             "the context's files too) or delete_file, clear a context's files in bulk from "
             "the web UI's storage page, and export a context from the web UI."
@@ -1596,8 +1599,8 @@ class WorkspaceSlotSuspendedError(MemoryCloudException):
         """The refusal for the workspace's owner, with the page that resumes it."""
         return cls(
             "This workspace is suspended because you own more workspaces than your plan "
-            "allows. Its data is kept. Choose which workspaces stay active, or add slots, "
-            "on your account page.",
+            "allows. Its data is kept. Choose which workspaces stay active on your account "
+            "page.",
             workspace_id=str(workspace_id),
             manage_url=manage_url,
         )
@@ -1741,7 +1744,7 @@ def capacity_locked_message(over_memories: int, over_bytes: int) -> str:
     return (
         "This workspace is over the Free plan's capacity "
         f"({capacity_overage_text(over_memories, over_bytes)} over). "
-        "Search and saving are paused until it is cleaned up or re-subscribed; "
+        "Search and saving are paused until it is cleaned up; "
         "listing, deleting and export still work."
     )
 

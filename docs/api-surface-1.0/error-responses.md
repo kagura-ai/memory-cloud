@@ -364,7 +364,7 @@ status, the same message and the same pre-existing detail fields it always did.
 ```jsonc
 {
   "error": "FEAT-001",
-  "message": "Feature 'team_invitations' not available on M plan. Upgrade to L plan to access this feature.",
+  "message": "Feature 'team_invitations' not available on M plan.",
   "details": {
     "gate": "plan",                  // "plan" | "allowlist" | "deployment"
     "feature": "team_invitations",   // registry key
@@ -393,7 +393,7 @@ of its own.
 ```jsonc
 {
   "error": "QUOTA-001",
-  "message": "Context limit reached. Your S plan allows 1 context(s) per workspace. Upgrade to M plan for more contexts.",
+  "message": "Context limit reached. Your S plan allows 1 context(s) per workspace.",
   "details": {
     "gate": "quota",
     "quota_type": "contexts",        // frozen vocabulary, below
@@ -457,10 +457,10 @@ carries the quota gate block with `quota_type: "memories"`, `current` / `limit` 
 and the effective limit), `current_plan` and `required_plan` (the first higher tier whose base
 limit plus the kept add-on and referral bonus holds one more memory; `null` when none does). Two keys are its own:
 
-- `remedies` — `["cleanup", "upgrade"]`, `["cleanup", "admin"]` on a deployment whose plan page
-  cannot upgrade (no billing), or `["cleanup"]` when `required_plan` is `null` (`"upgrade"` is
-  offered exactly when it names a tier): the tokens of the MCP
-  `plan_headroom` notice.
+- `remedies` — `["cleanup"]`, or `["cleanup", "admin"]` on a deployment without billing: the
+  tokens of the MCP `plan_headroom` notice. `"upgrade"` is no longer sent
+  ([#3328](https://github.com/kagura-ai/memory-cloud/issues/3328)): a client that offers an
+  upgrade reads `required_plan`.
 - `never_delivered_count` — on `POST /memory/remember` and the MCP writes: how many of the
   caller's own memories in the target context are never delivered (the `total` of
   `GET /memory/list?context_id=…&never_delivered=true` for the same caller). Read after the
@@ -479,8 +479,7 @@ of their own per workspace. Its refusals:
 - `QUOTA-001` / 429 with `quota_type: "turn_memories"`: the workspace's live stored turns are at
   `turn_memory_limit`. `current` / `limit`, `current_plan`, `required_plan` (the first higher tier
   whose base turn limit holds one more; the pool has no bonus) and `remedies` built by the rule of
-  the total memory cap: `["cleanup"]`, then `"upgrade"` where billing is configured and
-  `required_plan` names a tier, else `"admin"`.
+  the total memory cap: `["cleanup"]`, and `"admin"` on a deployment without billing.
   Never `"wait"` (that token is the daily reset; that retention makes room is said by the message).
   No `never_delivered_count`.
 - `QUOTA-001` / 429 with `quota_type: "turns_per_day"`: stored turns created today are at
@@ -518,7 +517,8 @@ the analysis tools; `plan_required` from `create_context`, `update_context` (`is
 there (`remember_batch` puts the three on its envelope once). Every envelope keeps the `error` code and
 the fields it carried before (`required_plan`, `help`, the legacy counts); the gate keys are
 added beside them. The `quota_exceeded` envelopes omit `null` values, which a client reads the
-same as `null`. `test_gate_error_contract.py` lists which refusals reach an MCP tool and why the
+same as `null`. No tool reply suggests an upgrade, a purchase or a re-subscription (#3328): `message` and `help`
+name the limit and what helps without one. `test_gate_error_contract.py` lists which refusals reach an MCP tool and why the
 rest do not.
 
 ### `CAPACITY-001` (403) — capacity gate (#1941)
