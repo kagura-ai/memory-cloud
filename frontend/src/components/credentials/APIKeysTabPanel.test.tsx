@@ -83,11 +83,6 @@ vi.mock("@/hooks/useCopyFeedback", () => ({
   useCopyFeedback: () => ({ isCopied: () => false, copyToTarget: vi.fn() }),
 }));
 
-vi.mock("@/hooks/useAutoOpenOnFreshWindow", async () => {
-  const { useState } = await import("react");
-  return { useAutoOpenOnFreshWindow: () => useState(false) };
-});
-
 // Keep the URL contract visible without rendering every client configuration.
 vi.mock("@/components/credentials/MCPConfigBlock", () => ({
   MCPConfigBlock: ({ mcpUrl }: { mcpUrl: string }) => <code data-testid="client-url">{mcpUrl}</code>,
@@ -946,6 +941,27 @@ describe("API key connection setup", () => {
     fireEvent.click(screen.getByRole("button", { name: /mcpSetupGuide/ }));
     fireEvent.click(screen.getByRole("button", { name: /mcpSetupGuide/ }));
     expect(screen.getByTestId("client-url")).toHaveTextContent(url);
+  });
+
+  it("keeps the guide closed while a new key is shown, and opens it on request (#3337)", async () => {
+    mockGetMemberCredentials.mockResolvedValue({
+      api_keys: [
+        makeKey({
+          plaintext_key: "kagura_abc123_example",
+          is_visible: true,
+          visibility_expires_at: "2099-01-01T00:10:00Z",
+        }),
+      ],
+      target_user_role: "owner",
+    });
+    render(<APIKeysTabPanel />);
+    const guide = await screen.findByRole("button", { name: /mcpSetupGuide/ });
+    await screen.findAllByText("prod-api");
+    expect(guide).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("client-url")).not.toBeInTheDocument();
+    fireEvent.click(guide);
+    expect(guide).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("client-url")).toBeInTheDocument();
   });
 
   it("offers a single create action when there are no API keys", async () => {

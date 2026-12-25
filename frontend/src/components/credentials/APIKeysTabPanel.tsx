@@ -57,7 +57,6 @@ import { McpConnectionCard, McpReferenceLinks, DEFAULT_MCP_SETTINGS, type McpCon
 import { SdkSetupGuide } from "@/components/credentials/SdkSetupGuide";
 import { MCPConfigBlock } from "@/components/credentials/MCPConfigBlock";
 import { mcpEndpoints, withFullProfile, withAdditionalTools } from "@/lib/mcp/url";
-import { useAutoOpenOnFreshWindow } from "@/hooks/useAutoOpenOnFreshWindow";
 import { formatDateTime, formatRelativeTime } from "@/lib/utils/datetime";
 import { useToast } from "@/hooks/use-toast";
 import {
@@ -273,12 +272,10 @@ export function APIKeysTabPanel() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentWorkspaceId, userId]);
 
-  // Auto-open the MCP Setup Guide whenever a NEW visibility window starts
-  // (e.g. just after key creation or regenerate). The hook respects
-  // deliberate user closes — same-timestamp re-renders do NOT reopen.
-  const [setupGuideOpen, setSetupGuideOpen] = useAutoOpenOnFreshWindow(
-    credentials?.api_keys?.[0]?.visibility_expires_at ?? null,
-  );
+  // The guide sits above the key table, so it stays closed until the user
+  // opens it: opened by itself after a key was created or regenerated, it
+  // pushed the key, shown for a limited time, far down the page (#3337).
+  const [setupGuideOpen, setSetupGuideOpen] = useState(false);
 
   const handleHideAPIKeyClick = (keyId: string) => {
     setSelectedKeyId(keyId);
@@ -790,10 +787,9 @@ export function APIKeysTabPanel() {
       {/* API Keys Section */}
       <Section title={t("apiKeysTitle")} description={t("apiKeysDesc")}>
         <div className="space-y-4">
-          {/* Key-bearing client snippets (Collapsible) — controlled state so
-              the auto-open useEffect can react to fresh visibility windows
-              after credentials load asynchronously. URL settings feed both the
-              SDK examples and the client snippets below. */}
+          {/* Key-bearing client snippets (Collapsible), closed by default.
+              URL settings feed both the SDK examples and the client snippets
+              below. */}
           <Collapsible
             className="border border-blue-200 dark:border-blue-800 rounded-lg"
             open={setupGuideOpen}
