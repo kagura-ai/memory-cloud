@@ -500,7 +500,7 @@ async def guardrail_digest(
     ),
     profile: str | None = Query(
         None,
-        description="target=instructions only: the MCP URL's profile value (full | core | google | microsoft | write)",
+        description="target=instructions only: the MCP URL's profile value (full | core | google | microsoft | muse | write)",
     ),
     tools: str | None = Query(
         None, description="target=instructions only: the MCP URL's tools allowlist"

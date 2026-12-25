@@ -32,6 +32,8 @@ annotations of ``_google_profile``; ``add_tools`` cannot bring the two back.
 ``profile=microsoft`` (#2778) is the same view under a second name, for
 Microsoft 365 Copilot: everything that reads "the google view" (the list, the
 instructions, the replies, recall's learning switch) reads both names.
+``profile=muse`` (#3335) is a third name for it, for a Muse connector, whose
+review asks that the search tool declare itself read-only.
 
 ``profile=write`` (#3107) lists the four tools an agent that only saves
 memories calls (``WRITE_TOOLS``), and the server instructions on it name only
@@ -91,7 +93,11 @@ GOOGLE_TOOLS: tuple[str, ...] = tuple(n for n in CORE_TOOLS if n not in GOOGLE_E
 # runs ``readOnlyHint: true`` tools without asking, and its Researcher agent
 # uses only those, so the read-only ``recall`` of this view is what it needs.
 MICROSOFT_PROFILE = "microsoft"
-GOOGLE_VIEW_PROFILES = frozenset({GOOGLE_PROFILE, MICROSOFT_PROFILE})
+# #3335: a Muse connector gets the same view under a third name. Its review
+# reads ``recall``'s hints, and only this view's ``recall`` makes no learning
+# writes, so only here are the read-only hints true.
+MUSE_PROFILE = "muse"
+GOOGLE_VIEW_PROFILES = frozenset({GOOGLE_PROFILE, MICROSOFT_PROFILE, MUSE_PROFILE})
 
 # #3107: an agent whose only job is to save memories (an end-of-session writer,
 # a capture hook): the four write tools, about 30% of the core list. Registry
@@ -107,6 +113,7 @@ PROFILES: dict[str, tuple[str, ...] | None] = {
     "core": CORE_TOOLS,
     GOOGLE_PROFILE: GOOGLE_TOOLS,
     MICROSOFT_PROFILE: GOOGLE_TOOLS,
+    MUSE_PROFILE: GOOGLE_TOOLS,
     WRITE_PROFILE: WRITE_TOOLS,
 }
 
@@ -176,9 +183,9 @@ def _read_params(query_string: bytes | str | None) -> dict[str, str]:
 
 
 def is_google_view(query_string: bytes | str | None) -> bool:
-    """Whether this URL's view is the ``google`` profile (#2773) or its alias.
+    """Whether this URL's view is the ``google`` profile (#2773) or an alias of it.
 
-    ``profile=google`` or ``profile=microsoft`` (#2778; trimmed, as
+    ``profile=google``, ``profile=microsoft`` (#2778) or ``profile=muse`` (#3335; trimmed, as
     ``select_tool_definitions`` reads it) and no ``tools=``, which wins over
     ``profile``. ``None`` (no request) is not.
     """
@@ -233,7 +240,7 @@ def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
       ``DEFAULT_PROFILE``), read like ``tools``. Unknown names are ignored and
       logged; matching none is not an error, the profile alone still answers.
       Ignored (and logged) when ``tools`` is present. Under ``profile=google``
-      (and its alias ``microsoft``) ``describe_tools`` and ``guide`` are
+      (and its aliases ``microsoft`` and ``muse``) ``describe_tools`` and ``guide`` are
       ignored (and logged) too.
 
     Args:
@@ -244,7 +251,7 @@ def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
         The selected definitions, always in registry order. With no selection
         this is the ``DEFAULT_PROFILE`` (core) list; ``profile=full`` is
         ``get_tool_definitions()`` unchanged; ``profile=google`` and
-        ``profile=microsoft`` carry the google prose and annotations
+        its aliases (``microsoft``, ``muse``) carry the google prose and annotations
         (``_google_profile``).
 
     Raises:
