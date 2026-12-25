@@ -127,6 +127,7 @@ NO_SESSION_AUTHORITY: dict[tuple[str, str], str] = {
     ("GET", "/static/api/openapi.json"): "static files: the middleware skips /static/",
     ("GET", "/.well-known/google-connected-apps"): "discovery",
     ("GET", "/.well-known/kmc-sync-configuration"): "discovery",
+    ("GET", "/.well-known/muse-challenge/{token}"): "discovery",
     ("GET", "/.well-known/oauth-authorization-server"): "discovery",
     ("GET", "/.well-known/oauth-protected-resource"): "discovery",
     ("GET", "/.well-known/oauth-protected-resource/mcp"): "discovery",

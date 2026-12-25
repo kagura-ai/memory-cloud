@@ -2907,6 +2907,27 @@ when the account is erased. A revocation that arrives while a refresh of the
 same token is running still ends the link: it waits for that refresh and then
 revokes the refresh token and the access token the refresh just issued.
 
+## Muse connector verification (Issue #3335)
+
+Muse's developer platform verifies a connector's MCP server by fetching a
+challenge file from the server's host, without credentials. Copy the token the
+platform shows for this deployment's connector into `MUSE_CHALLENGE_TOKENS`,
+restart the API, and start the verification there. Leave it empty otherwise.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `MUSE_CHALLENGE_TOKENS` | *(empty)* | The challenge token(s), comma-separated. `GET /.well-known/muse-challenge/<token>` answers `200` `text/plain` `muse-challenge=<token>` for a listed token, directly (no sign-in, no redirect); any other token answers `404`, and so does every token when this is empty. Not secret. A token that is not 1 to 256 letters, digits, `.`, `_`, `~` or `-` fails startup. |
+
+The reverse proxy already forwards `/.well-known/*` to the API, so the file
+needs no proxy change. To check it before starting the verification:
+
+```bash
+curl -i https://example.com/.well-known/muse-challenge/<token>
+```
+
+The platform's token expires; once the connector is verified the entry can be
+removed.
+
 ## Deployment-defined OAuth clients (Issue #3262)
 
 A deployment-defined OAuth client is a static confidential client that the

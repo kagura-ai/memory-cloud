@@ -19445,6 +19445,45 @@
         ]
       }
     },
+    "/.well-known/muse-challenge/{token}": {
+      "get": {
+        "operationId": "muse_challenge__well_known_muse_challenge__token__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {},
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "well-known"
+        ]
+      }
+    },
     "/.well-known/oauth-authorization-server": {
       "get": {
         "operationId": "oauth_authorization_server__well_known_oauth_authorization_server_get",
