@@ -353,25 +353,24 @@ class TestCheckFeatureAccess:
         assert has_access is True
         assert error is None
 
-    async def test_feature_denied_surfaces_required_plan(self, db_session):
+    async def test_feature_denied_names_the_current_plan(self, db_session):
         """'team_invitations' requires Pro; free workspace is denied and the
-        message names both tiers by their registry display names (#1583: the
-        current plan used to read as the raw key, "free")."""
+        message names the current plan by its registry display name (#1583)
+        and no other tier (#3328)."""
         ws = await _make_workspace(db_session, "free")
         service = QuotaService(db_session)
         free_display = get_plan_tier("free").display_name
-        pro_display = get_plan_tier("pro").display_name
 
         has_access, error = await service.check_feature_access(ws.id, "team_invitations")
 
         assert has_access is False
         assert "team_invitations" in error
         assert f"on {free_display} plan" in error
-        assert f"Upgrade to {pro_display} plan" in error
+        assert "upgrade" not in error.lower()
 
-    async def test_unknown_feature_falls_back_to_higher(self, db_session):
+    async def test_unknown_feature_is_denied(self, db_session):
         """An unknown feature is not in any plan → denied; the required-plan
-        lookup raises ValueError and the message falls back to 'higher'."""
+        lookup raises ValueError, which must not escape."""
         ws = await _make_workspace(db_session, "free")
         service = QuotaService(db_session)
 
@@ -380,7 +379,7 @@ class TestCheckFeatureAccess:
         )
 
         assert has_access is False
-        assert "higher" in error
+        assert "definitely_not_a_real_feature" in error
 
     async def test_feature_denied_raises_when_requested(self, db_session):
         """raise_on_denied=True → FeatureNotAvailableError."""

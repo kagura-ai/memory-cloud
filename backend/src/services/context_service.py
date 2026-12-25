@@ -1187,9 +1187,8 @@ class ContextService:
             #
             # The Stripe SKU for ``extra_sleep_contexts`` is a Phase 2
             # follow-up (CHANGELOG ### Notes), so the over-cap message
-            # currently directs the user to contact their workspace admin
-            # rather than offering a self-serve purchase CTA. Update both
-            # the message and the i18n keys when the SKU ships.
+            # names what makes room. It reaches MCP replies too, which never
+            # suggest a purchase (#3328).
             if limit == 0:
                 # #1644 S7: ``sleep_mode`` is enforced NUMERICALLY — it is in
                 # no tier's ``features`` set and has no ``FEATURE_MIN_PLANS``
@@ -1198,8 +1197,8 @@ class ContextService:
                 # it as a real feature is registry surgery and out of scope.
                 required_plan = lowest_tier_with_limit("sleep_enabled_contexts_limit", 0)
                 raise FeatureNotAvailableError(
-                    "Sleep Maintenance is a PRO-tier feature; "
-                    "upgrade your plan to enable sleep_mode on contexts.",
+                    "Sleep Maintenance is not part of this workspace's plan; "
+                    "sleep_mode cannot be enabled on its contexts.",
                     feature="sleep_mode",
                     required_plan=required_plan,
                     required_plan_display=(
@@ -1212,7 +1211,7 @@ class ContextService:
                     f"Sleep-enabled contexts quota exceeded: "
                     f"{current + 1}/{limit} in use (plan limit "
                     f"{limit - addon_bonus} + addon bonus {addon_bonus}). "
-                    f"Contact your workspace admin to request a higher cap."
+                    "Turn sleep_mode off in another context, or ask the workspace owner."
                 ),
                 **quota_gate_details(
                     workspace.plan_name,

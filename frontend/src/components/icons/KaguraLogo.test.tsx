@@ -44,34 +44,53 @@ describe("KaguraLogo image variant", () => {
     expect(wordmarks[0].getAttribute("href")).not.toContain("wordmark-light");
   });
   it.each(["mark", "full"] as const)(
-    "cuts the notches out of the %s mark instead of painting them (#3254)",
+    "draws the official five petals in the %s variant, notches cut out (#3254)",
     (variant) => {
       const { container } = render(<KaguraLogo variant={variant} />);
-      const mask = container.querySelector("mask");
-      expect(mask?.id).toMatch(/^kg-notches-/);
-      // An explicit region: the default one follows the viewport and would cut
-      // the lower petals of the wide lockup.
-      expect(mask?.getAttribute("width")).toBe("200");
-      expect(mask?.getAttribute("height")).toBe("200");
-      // The petals are the masked group; the notch shapes live in the mask only.
-      const petals = container.querySelector(`g[mask="url(#${mask?.id})"]`);
-      expect(petals?.querySelectorAll("circle")).toHaveLength(5);
-      expect(mask?.querySelectorAll("line")).toHaveLength(5);
-      const painted = Array.from(
-        container.querySelectorAll("svg line, svg > g > g > line"),
-      ).filter((el) => !mask?.contains(el));
-      expect(painted).toHaveLength(0);
+      const svg = container.querySelector("svg");
+      const petals = Array.from(container.querySelectorAll("svg path"));
+      expect(petals).toHaveLength(5);
+      // The notch is part of each petal's outline: nothing masks, clips or
+      // paints over the petals, so the surface behind shows through.
+      expect(container.querySelectorAll("mask, clipPath, image")).toHaveLength(
+        0,
+      );
+      expect(container.querySelectorAll("circle, line, rect")).toHaveLength(0);
       expect(container.innerHTML.toLowerCase()).not.toContain("#fffffb");
+
+      const gradients = Array.from(
+        svg?.querySelectorAll("linearGradient") ?? [],
+      );
+      expect(gradients).toHaveLength(5);
+      for (const gradient of gradients) {
+        // Left to right, as in the official mark.
+        expect(gradient.getAttribute("y1")).toBe(gradient.getAttribute("y2"));
+        expect(gradient.querySelectorAll("stop")).toHaveLength(5);
+      }
+      // Every petal is filled by its own gradient of this same svg.
+      const ids = gradients.map((g) => g.id);
+      expect(petals.map((p) => p.getAttribute("fill"))).toEqual(
+        ids.map((id) => `url(#${id})`),
+      );
     },
   );
-  it("gives each rendered mark its own mask id (#3254)", () => {
+  it("keeps the official mark's own box in the mark variant", () => {
+    const { container } = render(<KaguraLogo variant="mark" />);
+    const svg = container.querySelector("svg");
+    expect(svg?.getAttribute("viewBox")).toBe("-4.433 -9.350 313.867 313.867");
+    expect(svg?.getAttribute("aria-label")).toBe("Kagura");
+  });
+  it("gives each rendered mark its own gradient ids (#3254)", () => {
     const { container } = render(
       <>
         <KaguraLogo variant="mark" />
         <KaguraLogo variant="full" />
       </>,
     );
-    const ids = Array.from(container.querySelectorAll("mask")).map((m) => m.id);
-    expect(new Set(ids).size).toBe(2);
+    const ids = Array.from(container.querySelectorAll("linearGradient")).map(
+      (g) => g.id,
+    );
+    expect(ids).toHaveLength(10);
+    expect(new Set(ids).size).toBe(10);
   });
 });

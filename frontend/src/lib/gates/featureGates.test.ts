@@ -328,7 +328,7 @@ describe("normalizeGate — legacy count aliases", () => {
         limit: 1000,
         current_plan: "free",
         required_plan: "basic",
-        remedies: ["cleanup", "upgrade"],
+        remedies: ["cleanup"],
         never_delivered_count: 3,
       }),
     ).toMatchObject({

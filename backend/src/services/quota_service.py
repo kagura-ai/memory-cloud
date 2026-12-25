@@ -22,7 +22,6 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.plan_tiers import (
-    PLAN_TIERS,
     feature_denied_message,
     get_plan_tier,
     has_feature,
@@ -258,13 +257,12 @@ class QuotaService:
                 plan=workspace.plan_name,
             )
             if raise_on_exceeded:
-                # #3022: typed like every other cap. #3111: the upgrade path is
+                # #3022: typed like every other cap. #3111: ``required_plan`` is
                 # the first higher tier whose base plus the kept add-on and
-                # referral bonus holds this write; ``upgrade`` is among the
-                # remedies exactly when there is one. The review count is
+                # referral bonus holds this write. The review count is
                 # added where the caller is known (after the lock is
                 # released), never here.
-                upgrade = upgrade_tier_holding(
+                required_plan = upgrade_tier_holding(
                     "memory_limit",
                     workspace.plan_name,
                     counted + 1,
@@ -278,9 +276,9 @@ class QuotaService:
                         "memories",
                         current=current_count,
                         limit=memory_limit,
-                        required_plan=upgrade,
+                        required_plan=required_plan,
                     ),
-                    remedies=memory_cap_remedies(workspace.plan_name, upgrade=upgrade is not None),
+                    remedies=memory_cap_remedies(),
                 )
             return False, error
 
@@ -355,7 +353,7 @@ class QuotaService:
                 # The memory cap's rule (#3111): the first higher tier that
                 # holds this turn (the pool has no bonus), and its remedies
                 # (never ``wait``).
-                upgrade = upgrade_tier_holding(
+                required_plan = upgrade_tier_holding(
                     "turn_memory_limit", workspace.plan_name, counted + 1, bonus=0
                 )
                 raise QuotaExceededError(
@@ -365,9 +363,9 @@ class QuotaService:
                         "turn_memories",
                         current=current_count,
                         limit=limit,
-                        required_plan=upgrade,
+                        required_plan=required_plan,
                     ),
-                    remedies=turn_cap_remedies(workspace.plan_name, upgrade=upgrade is not None),
+                    remedies=turn_cap_remedies(),
                 )
             return False, error
 
@@ -1143,20 +1141,12 @@ class QuotaService:
 
         # Check against limit
         if context_count >= max_contexts:
-            # #1644: the upgrade tier comes from the registry, not a literal.
-            # "Upgrade to Basic or Pro plan" sat one line under an
-            # interpolated ``plan.display_name``, so under a display-name
-            # override the same sentence named the same tier two ways. The
-            # sentence is DROPPED entirely when no tier raises the cap, so the
-            # message never promises an upgrade that does not exist.
-            upgrade = _context_cap_upgrade_tier(workspace, context_count + 1)
+            # #3328: the message reaches MCP replies, so it names no other
+            # tier; ``required_plan`` in the details does (#1644).
+            required_plan = _context_cap_upgrade_tier(workspace, context_count + 1)
             error = (
                 f"Context limit reached. "
                 f"Your {plan.display_name} plan allows {max_contexts} context(s) per workspace."
-            ) + (
-                f" Upgrade to {PLAN_TIERS[upgrade].display_name} plan for more contexts."
-                if upgrade
-                else ""
             )
             logger.warning(
                 "context_creation_denied",
@@ -1176,7 +1166,7 @@ class QuotaService:
                         "contexts",
                         current=context_count,
                         limit=max_contexts,
-                        required_plan=upgrade,
+                        required_plan=required_plan,
                     ),
                 )
             return False, error

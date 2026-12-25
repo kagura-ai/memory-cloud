@@ -841,7 +841,7 @@ def _headroom_entry(dimension: str, level: str) -> dict:
         "limit": 10,
         "percentage": 90.0,
         "plan": "free",
-        "remedies": ["wait", "upgrade"],
+        "remedies": ["wait"],
         "help": "x" * 250,
     }
 

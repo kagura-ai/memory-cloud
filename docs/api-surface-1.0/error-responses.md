@@ -236,7 +236,7 @@ Auth failure before dispatch (`transport.py:531-580`): HTTP 401, body `{"error":
 | `RATE-001` | `RateLimitError` — exceptions.py:318; also inline at api/middleware/rate_limit.py:124 | 429 | Per-minute rate limit exceeded; `Retry-After` + `X-RateLimit-*` headers on the middleware path. |
 | `QUOTA-001` | `QuotaExceededError` — exceptions.py:339; also inline at api/middleware/rate_limit.py:156 | 429 (**403** on two caps) | Quota exceeded; `Retry-After: 86400` on the middleware path. Since #1644 every **typed** instance — one whose `quota_type` is in the [frozen vocabulary](#quota_type-vocabulary-frozen) — carries the [quota gate block](#gate-refusals-1644) (`gate: "quota"`, `quota_type`, and `current`/`limit` where counts exist). An untyped `QUOTA-001` (the 1 MB memory-size guard, a missing workspace) is not a plan quota and carries **no** `gate`; the total memory cap is typed (`quota_type: "memories"`) since #3022 — see [Not every `QUOTA-001` is a gate](#not-every-quota-001-is-a-gate). ⚠ Two caps answer **403**, not 429, because they always have and clients branch on it: the resource-token cap (`POST /resource-tokens`) and — under its own `CONNECTOR-001` code — the connector seat cap. `QuotaExceededError` takes a `status_code` kwarg for exactly those two; everything else uses the 429 default. |
 | `QUOTA-002` | `EmbeddingSpendCapExceeded` — exceptions.py:383 | 429 | BYOK embedding spend cap reached (`details.period` = daily/monthly). Carries `gate: "quota"` and `quota_type` (`embedding_spend_daily` / `embedding_spend_monthly`) but **no** `current`/`limit`: the cap is USD, and the canonical count pair is integers. `cap_usd` / `current_usd` remain the numbers to render. |
-| `FEAT-001` | `FeatureNotAvailableError` — exceptions.py:602 | 403 | Feature not available on current plan tier. Since #1551 also the "may create" refusal for XL-only features — `POST /resource-tokens` (`details.feature="resources"`), connector provisioning (`"connectors"`, REST and MCP `setup_connector`, where MCP surfaces it under `plan_required` with `required_plan`), `PUT /contexts/{id}` with `is_public=true` and the bound public API-key mint (`"public_contexts"`). The message names the minimum tier from the plan registry (`feature_denied_message`). Existing objects on lower tiers are never refused (block-new-only). Since #1644 it also covers `team_invitations` (`POST /invitations`, previously a raw `HTTPException(403)`), `shared_contexts` (previously `VAL-001`/422 on the service path), `sleep_mode`, `managed_embeddings` (previously `CFG-001`/500) and `managed_llm`; every instance carries the [feature gate block](#gate-refusals-1644), and `details.gate` distinguishes a **plan** refusal from an **allowlist** (rollout kill switch) or **deployment** (operator switch) refusal — the three used to be wire-identical. |
+| `FEAT-001` | `FeatureNotAvailableError` — exceptions.py:602 | 403 | Feature not available on current plan tier. Since #1551 also the "may create" refusal for XL-only features — `POST /resource-tokens` (`details.feature="resources"`), connector provisioning (`"connectors"`, REST and MCP `setup_connector`, where MCP surfaces it under `plan_required` with `required_plan`), `PUT /contexts/{id}` with `is_public=true` and the bound public API-key mint (`"public_contexts"`). The message names the current plan (`feature_denied_message`); the minimum tier is in `required_plan`. Existing objects on lower tiers are never refused (block-new-only). Since #1644 it also covers `team_invitations` (`POST /invitations`, previously a raw `HTTPException(403)`), `shared_contexts` (previously `VAL-001`/422 on the service path), `sleep_mode`, `managed_embeddings` (previously `CFG-001`/500) and `managed_llm`; every instance carries the [feature gate block](#gate-refusals-1644), and `details.gate` distinguishes a **plan** refusal from an **allowlist** (rollout kill switch) or **deployment** (operator switch) refusal — the three used to be wire-identical. |
 | `CAPACITY-001` | `CapacityLockedError` — exceptions.py | 403 | Capacity-over lock (#1941): a Free workspace whose entitlement came from the billing service holds more memories or file bytes than Free allows. Search and saving (recall, reference, explore, pinned loads, remember, memory edits, uploads, context creation) are refused until it is cleaned up or re-subscribed; listing, deleting, export and guardrails stay allowed. Carries the [capacity gate block](#capacity-001-403--capacity-gate-1941). On MCP the envelope code is `capacity_locked`. |
 | `DB-001` | `DatabaseError` — exceptions.py:406 | 500 | Database operation failed. |
 | `DB-002` | `DatabaseConnectionError` — exceptions.py:416; also via `SQLAlchemyError`/connection-error handlers (api/main.py:342-403) | 503 | DB unavailable; `Retry-After: 5`. Since #1980 the handler path always sets `details.reason`: `pool_exhausted` (connection pool checkout timed out), `connection_refused` (DB did not accept the connection), `deadlock` (#1985: the transaction was a deadlock victim, SQLSTATE `40P01`; retry) or `database_error` (any other SQLAlchemy failure). Code, status, message and header are unchanged. |
@@ -364,7 +364,7 @@ status, the same message and the same pre-existing detail fields it always did.
 ```jsonc
 {
   "error": "FEAT-001",
-  "message": "Feature 'team_invitations' not available on M plan. Upgrade to L plan to access this feature.",
+  "message": "Feature 'team_invitations' not available on M plan.",
   "details": {
     "gate": "plan",                  // "plan" | "allowlist" | "deployment"
     "feature": "team_invitations",   // registry key
@@ -380,7 +380,7 @@ status, the same message and the same pre-existing detail fields it always did.
 | `gate` | `"plan" \| "allowlist" \| "deployment"` | yes | — |
 | `feature` | `string` | yes | — |
 | `required_plan` | `string \| null` | no | no tier carries the feature (a `PLAN_<KEY>_FEATURES` override can strip it); always absent or `null` for `gate != "plan"` |
-| `required_plan_display` | `string \| null` | no | mirrors `required_plan`. **Never** the `"higher"` prose fallback that `required_plan_display_name` returns for the message — that is a sentence fragment, not a label |
+| `required_plan_display` | `string \| null` | no | mirrors `required_plan`: a tier label, or `null` when no tier has the feature |
 | `current_plan` | `string \| null` | no | the caller had no workspace row |
 
 Both halves ship on purpose: `required_plan` is the **key** a UI decides with (display labels
@@ -393,7 +393,7 @@ of its own.
 ```jsonc
 {
   "error": "QUOTA-001",
-  "message": "Context limit reached. Your S plan allows 1 context(s) per workspace. Upgrade to M plan for more contexts.",
+  "message": "Context limit reached. Your S plan allows 1 context(s) per workspace.",
   "details": {
     "gate": "quota",
     "quota_type": "contexts",        // frozen vocabulary, below
@@ -457,10 +457,10 @@ carries the quota gate block with `quota_type: "memories"`, `current` / `limit` 
 and the effective limit), `current_plan` and `required_plan` (the first higher tier whose base
 limit plus the kept add-on and referral bonus holds one more memory; `null` when none does). Two keys are its own:
 
-- `remedies` — `["cleanup", "upgrade"]`, `["cleanup", "admin"]` on a deployment whose plan page
-  cannot upgrade (no billing), or `["cleanup"]` when `required_plan` is `null` (`"upgrade"` is
-  offered exactly when it names a tier): the tokens of the MCP
-  `plan_headroom` notice.
+- `remedies` — `["cleanup"]`, or `["cleanup", "admin"]` on a deployment without billing: the
+  tokens of the MCP `plan_headroom` notice. `"upgrade"` is no longer sent
+  ([#3328](https://github.com/kagura-ai/memory-cloud/issues/3328)): a client that offers an
+  upgrade reads `required_plan`.
 - `never_delivered_count` — on `POST /memory/remember` and the MCP writes: how many of the
   caller's own memories in the target context are never delivered (the `total` of
   `GET /memory/list?context_id=…&never_delivered=true` for the same caller). Read after the
@@ -479,8 +479,7 @@ of their own per workspace. Its refusals:
 - `QUOTA-001` / 429 with `quota_type: "turn_memories"`: the workspace's live stored turns are at
   `turn_memory_limit`. `current` / `limit`, `current_plan`, `required_plan` (the first higher tier
   whose base turn limit holds one more; the pool has no bonus) and `remedies` built by the rule of
-  the total memory cap: `["cleanup"]`, then `"upgrade"` where billing is configured and
-  `required_plan` names a tier, else `"admin"`.
+  the total memory cap: `["cleanup"]`, and `"admin"` on a deployment without billing.
   Never `"wait"` (that token is the daily reset; that retention makes room is said by the message).
   No `never_delivered_count`.
 - `QUOTA-001` / 429 with `quota_type: "turns_per_day"`: stored turns created today are at
@@ -518,7 +517,8 @@ the analysis tools; `plan_required` from `create_context`, `update_context` (`is
 there (`remember_batch` puts the three on its envelope once). Every envelope keeps the `error` code and
 the fields it carried before (`required_plan`, `help`, the legacy counts); the gate keys are
 added beside them. The `quota_exceeded` envelopes omit `null` values, which a client reads the
-same as `null`. `test_gate_error_contract.py` lists which refusals reach an MCP tool and why the
+same as `null`. No tool reply suggests an upgrade, a purchase or a re-subscription (#3328): `message` and `help`
+name the limit and what helps without one. `test_gate_error_contract.py` lists which refusals reach an MCP tool and why the
 rest do not.
 
 ### `CAPACITY-001` (403) — capacity gate (#1941)
@@ -566,7 +566,7 @@ the caller's own (session) workspace. The refusal carries
 much to remove, what still works (`list`, `forget`, `delete_context` — which since
 [#1960](https://github.com/kagura-ai/memory-cloud/issues/1960) also frees the context's files —
 `delete_file`, the storage page's bulk clear backed by `DELETE /contexts/{id}/files`,
-`get_usage`, export from the web UI) and the `cleanup_url`. On REST the refusal comes from the memory
+`get_usage`, export from the web UI). `cleanup_url` is a REST field only: no tool reply carries it. On REST the refusal comes from the memory
 service (recall, reference, explore, pinned loads, remember, edits), uploads, context
 creation, and the graph, analysis (all but cancel), agent-state (all but delete), feedback, workspace
 sleep-report, agent-bootstrap and share-key routes. A caller who is not a member of the locked

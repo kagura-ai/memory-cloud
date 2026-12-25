@@ -354,7 +354,7 @@ async def memory_cap_response(
     The refusal's details (the gate block and ``remedies``), the caller's
     ``never_delivered_count`` in the target context when it could be read,
     the message with the count sentence when the count is above 0, and a
-    ``help`` that says how to review, delete or upgrade. Call after the
+    ``help`` that says how to review and delete. Call after the
     refused transaction was rolled back.
     """
     fields = await memory_cap_fields(db, exc, user_id=user_id)

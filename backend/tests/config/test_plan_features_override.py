@@ -20,11 +20,10 @@ from config.plan_tiers import (
     PLAN_PRO,
     PLAN_PROMAX,
     PlanName,
-    feature_denied_message,
+    feature_gate_details,
     get_plan_tier,
     get_required_plan_for_feature,
     has_feature,
-    required_plan_display_name,
     required_plan_name,
 )
 from config.settings import Settings
@@ -154,10 +153,9 @@ def test_feature_min_plans_is_recomputed_from_the_effective_tiers(registry: Magi
 
     for feature in ("resources", "connectors", "public_contexts"):
         assert get_required_plan_for_feature(feature) == PlanName.BASIC
-    # Refusal text names the new minimum tier, not the code-default XL.
-    msg = feature_denied_message("free", "resources")
-    assert get_plan_tier("basic").display_name in msg
-    assert get_plan_tier("promax").display_name not in msg
+    # The refusal's details name the new minimum tier, not the code-default XL.
+    details = feature_gate_details("free", "resources")
+    assert details["required_plan_display"] == get_plan_tier("basic").display_name
     # Features the override did not move keep their code-default minimum.
     assert get_required_plan_for_feature("shared_contexts") == PlanName.PRO
     assert get_required_plan_for_feature("api_keys") == PlanName.FREE
@@ -166,13 +164,11 @@ def test_feature_min_plans_is_recomputed_from_the_effective_tiers(registry: Magi
 def test_removing_a_feature_moves_its_minimum_up(registry: MagicMock) -> None:
     _apply(plan_basic_features="api_keys,oauth,managed_embeddings,secret_store")
     assert get_required_plan_for_feature("reranking") == PlanName.PRO
-    assert required_plan_display_name("reranking") == get_plan_tier("pro").display_name
 
 
 def test_a_feature_on_no_tier_drops_out_of_the_matrix(registry: MagicMock) -> None:
     """Every tier loses ``managed_embeddings`` (a BYOK-only self-host): the
-    matrix has no row for it, so the refusal text takes the "higher" fallback
-    instead of naming a tier that does not have it either."""
+    matrix has no row for it, so the refusal names no tier."""
     _apply(
         plan_free_features="api_keys,oauth,secret_store",
         plan_basic_features="api_keys,oauth,reranking,secret_store",
@@ -184,7 +180,7 @@ def test_a_feature_on_no_tier_drops_out_of_the_matrix(registry: MagicMock) -> No
         get_required_plan_for_feature("managed_embeddings")
     # The envelope-building gates use the non-raising twin.
     assert required_plan_name("managed_embeddings") is None
-    assert required_plan_display_name("managed_embeddings") == "higher"
+    assert feature_gate_details("free", "managed_embeddings")["required_plan_display"] is None
     assert not any(has_feature(p, "managed_embeddings") for p in PLAN_ORDER)
 
 

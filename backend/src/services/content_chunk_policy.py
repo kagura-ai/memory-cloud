@@ -423,12 +423,10 @@ def _raise_cap(plan_name: str | None, in_use: int, limit: int) -> None:
     plan = plan_display_name(plan_name)
     if limit <= 0:
         message = f"The {plan} plan allows no contexts with content chunk vectors."
-        message += " Upgrade to turn them on." if required else ""
     else:
-        upgrade = " or upgrade" if required else ""
         message = (
             f"Content chunk vectors are on in {in_use} of the {limit} context(s) the "
-            f"{plan} plan allows. Turn them off in another context{upgrade}."
+            f"{plan} plan allows. Turn them off in another context."
         )
     raise QuotaExceededError(
         message,

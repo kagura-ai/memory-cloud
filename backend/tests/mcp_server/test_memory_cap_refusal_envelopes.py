@@ -23,7 +23,7 @@ from services.plan_headroom import memory_cap_help, never_delivered_sentence
 from utils.exceptions import QuotaExceededError
 
 MESSAGE = "Memory quota exceeded. Current: 5, Limit: 5 (free plan + addons)"
-REMEDIES = ["cleanup", "upgrade"]
+REMEDIES = ["cleanup"]
 
 
 def _cap(*, target: bool = True) -> QuotaExceededError:

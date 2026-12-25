@@ -74,7 +74,8 @@ async def test_non_xl_plan_denied_with_plan_required_envelope(plan_name: str) ->
     assert payload["error"] == "plan_required"
     assert payload["required_plan"] == "promax"
     assert payload["feature"] == "connectors"
-    assert "XL" in payload["message"]
+    assert payload["required_plan_display"] == "XL"
+    assert "XL" not in payload["message"]
     assert "PRO plan" not in payload["message"]
     # Refused at the gate: only the workspace lookup ran, nothing staged.
     assert db.execute.await_count == 1

@@ -923,19 +923,6 @@ def feature_enforcement_modes() -> dict[str, str]:
     return {name: gate.mode.value for name, gate in sorted(FEATURE_ENFORCEMENT.items())}
 
 
-def required_plan_display_name(feature: str) -> str:
-    """Display name of the lowest tier that includes ``feature``.
-
-    Falls back to ``"higher"`` for an unknown feature so refusal text never
-    500s on a typo — the fallback ``QuotaService.check_feature_access`` has
-    always used.
-    """
-    try:
-        return PLAN_TIERS[get_required_plan_for_feature(feature)].display_name
-    except (ValueError, KeyError):
-        return "higher"
-
-
 def plan_display_name(plan_name: str | None) -> str:
     """Display name of ``plan_name`` — the label the UI shows for that tier.
 
@@ -950,15 +937,11 @@ def plan_display_name(plan_name: str | None) -> str:
 def feature_denied_message(plan_name: str | None, feature: str) -> str:
     """Refusal text for a plan that lacks ``feature`` (#1551).
 
-    Names the minimum tier from the registry — never a hardcoded "Pro" — so a
-    display-name override or a re-mapped feature flows through every gate.
-    Both tiers read as display names (#1583): "basic plan … L plan" mixed the
-    raw key with the label the UI shows.
+    Names the current tier by its display name (#1583) and no other: the text
+    reaches MCP replies, which never suggest an upgrade (#3328). The tier that
+    has the feature is ``required_plan`` in ``feature_gate_details``.
     """
-    return (
-        f"Feature '{feature}' not available on {plan_display_name(plan_name)} plan. "
-        f"Upgrade to {required_plan_display_name(feature)} plan to access this feature."
-    )
+    return f"Feature '{feature}' not available on {plan_display_name(plan_name)} plan."
 
 
 # ============================================================================
@@ -1031,10 +1014,8 @@ def feature_gate_details(plan_name: str | None, feature: str) -> dict[str, Any]:
     """The ``details`` block for a ``FEAT-001`` plan refusal (#1644).
 
     Both halves ship: ``required_plan`` is the registry KEY a client decides
-    with, ``required_plan_display`` the label a non-UI client renders. The
-    display is ``None`` — never the ``"higher"`` prose fallback
-    ``required_plan_display_name`` returns — because ``"higher"`` is a
-    sentence fragment, not a tier label.
+    with, ``required_plan_display`` the label a non-UI client renders, ``None``
+    when no tier has the feature.
 
     Args:
         plan_name: The workspace's plan key; ``None`` when there is no row.
@@ -1089,23 +1070,20 @@ def paused_details(
     return details
 
 
-def paused_message(plan_name: str | None, feature: str, limit_attr: str, *, above: int = 0) -> str:
-    """Refusal text for a paused feature; names the tier that resumes it.
+def paused_message(plan_name: str | None, feature: str) -> str:
+    """Refusal text for a paused feature.
+
+    Like ``feature_denied_message`` it names no other tier (#3328);
+    ``required_plan`` in :func:`paused_details` is the one that resumes it.
 
     Args:
         plan_name: The workspace's plan key.
         feature: Registry feature key.
-        limit_attr: ``PlanTier`` field whose positive value resumes it.
-        above: See :func:`paused_details`.
 
     Returns:
         The message.
     """
-    required = lowest_tier_with_limit(limit_attr, above)
-    message = f"Feature '{feature}' is paused on {plan_display_name(plan_name)} plan."
-    if required is not None:
-        message += f" Upgrade to {PLAN_TIERS[required].display_name} plan to resume it."
-    return message
+    return f"Feature '{feature}' is paused on {plan_display_name(plan_name)} plan."
 
 
 def quota_gate_details(

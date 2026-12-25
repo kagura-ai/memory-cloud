@@ -186,26 +186,32 @@ async def _workspace_plan_name(db: AsyncSession, workspace_id: UUID) -> str | No
 
 def _refusal_message(settings: Settings, plan_name: str | None) -> str:
     """The VAL-001 text: name every route the caller could still take."""
-    if settings.enable_byok:
-        byok_route = "Configure a workspace OpenAI key in External Keys settings"
-    else:
-        byok_route = "BYOK is disabled on this deployment"
-    if not settings.managed_llm_provider:
-        managed_route = (
-            "or have the deployment set MANAGED_LLM_PROVIDER / MANAGED_LLM_MODEL "
-            f"(the '{MANAGED_LLM_FEATURE}' plan feature then runs Memory Analysis "
-            "on the managed model)"
-        )
-    else:
-        managed_route = (
-            f"or upgrade to a plan with the '{MANAGED_LLM_FEATURE}' feature — the "
-            f"deployment's managed model is configured but the '{plan_name or 'free'}' "
-            "plan does not include it"
-        )
-    return (
-        "OpenAI API key not configured for this workspace. "
-        f"{byok_route}, {managed_route}, before running Memory Analysis."
+    lacks = (
+        f"the deployment's managed model needs the '{MANAGED_LLM_FEATURE}' feature, "
+        f"which the '{plan_name or 'free'}' plan does not include"
     )
+    set_managed = (
+        "have the deployment set MANAGED_LLM_PROVIDER / MANAGED_LLM_MODEL "
+        f"(the '{MANAGED_LLM_FEATURE}' plan feature then runs Memory Analysis "
+        "on the managed model)"
+    )
+    if settings.enable_byok:
+        key = "Configure a workspace OpenAI key in External Keys settings"
+        if settings.managed_llm_provider:
+            route = f"{key} before running Memory Analysis; {lacks}."
+        else:
+            route = f"{key}, or {set_managed}, before running Memory Analysis."
+    elif settings.managed_llm_provider:
+        route = (
+            f"BYOK is disabled on this deployment, and {lacks}. Memory Analysis cannot run "
+            "in this workspace; ask the deployment's administrator."
+        )
+    else:
+        route = (
+            "BYOK is disabled on this deployment. Ask its administrator to "
+            f"{set_managed.removeprefix('have the deployment ')}."
+        )
+    return f"OpenAI API key not configured for this workspace. {route}"
 
 
 async def resolve_analysis_lane(
@@ -266,7 +272,7 @@ async def resolve_analysis_lane(
     # a plan refusal in every branch), but the details now say WHICH refusal it
     # is. ``_refusal_message`` above already distinguishes the two worlds:
     #   - the deployment HAS a managed model and the tier lacks the feature
-    #     → a plan gate, with an upgrade path;
+    #     → a plan gate, with ``required_plan``;
     #   - the deployment has no managed model at all → a deployment gate,
     #     which is CTA-free by design; no tier the caller can buy turns it on.
     raise ValidationError(

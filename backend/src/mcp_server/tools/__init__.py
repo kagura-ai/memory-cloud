@@ -770,8 +770,7 @@ async def _execute_tool_call(
                     f"Daily MCP call limit reached ({used}/{limit}). Resets at midnight UTC.",
                     used_today=used,
                     daily_limit=limit,
-                    help="Use get_usage() to check your current quota. "
-                    "Upgrade your plan for higher limits.",
+                    help="Use get_usage() to check your current quota, and wait for the reset.",
                 )
             # #2615: the count the plan headroom notice reuses.
             mcp_calls = mcp_calls_reading(charge_workspace_id, used, limit)

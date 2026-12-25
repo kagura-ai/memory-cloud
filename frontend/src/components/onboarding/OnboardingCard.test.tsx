@@ -273,15 +273,15 @@ describe("OnboardingCard trigger gating", () => {
   });
 
   it.each([
-    [["cleanup", "upgrade"], { current: 1000, limit: 1000 }, "errors.memoryLimit errors.memoryLimitUpgrade"],
-    [["cleanup", "admin"], { current: 1000, limit: 1000 }, "errors.memoryLimit errors.memoryLimitAdmin"],
-    [["cleanup"], {}, "errors.memoryLimitNoCounts"],
-  ])("names the workspace memory limit and its remedies (#3022): %j", async (remedies, counts, text) => {
+    [["cleanup"], "basic", { current: 1000, limit: 1000 }, "errors.memoryLimit errors.memoryLimitUpgrade"],
+    [["cleanup", "admin"], "basic", { current: 1000, limit: 1000 }, "errors.memoryLimit errors.memoryLimitAdmin"],
+    [["cleanup"], null, {}, "errors.memoryLimitNoCounts"],
+  ])("names the workspace memory limit and its remedies (#3022): %j", async (remedies, requiredPlan, counts, text) => {
     const refusal = new ApiError({
       status: 429,
       error: "QUOTA-001",
       message: "English server prose",
-      details: { gate: "quota", quota_type: "memories", remedies },
+      details: { gate: "quota", quota_type: "memories", remedies, required_plan: requiredPlan },
       gate: { state: "quota", quotaType: "memories", ...counts },
     });
     window.localStorage.setItem("onboarding:u1:ws-1:wizard", JSON.stringify({ step: "memory", contextId: "c1" }));

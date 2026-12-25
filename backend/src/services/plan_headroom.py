@@ -39,7 +39,6 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from config.constants import NEVER_DELIVERED_AGE_DAYS
-from config.plan_tiers import PLAN_ORDER, get_plan_tier, plan_rank
 from db.redis import set_if_absent
 from services.memory_counts import count_live_memories
 from utils.datetime import next_utc_midnight_iso, utcnow
@@ -59,13 +58,6 @@ MCP_CALLS_PER_DAY = "mcp_calls_per_day"
 TURN_MEMORIES = "turn_memories"
 # Wire order of the entries.
 DIMENSIONS = (MEMORIES, MEMORIES_PER_DAY, MCP_CALLS_PER_DAY)
-# The ``PlanTier`` field each dimension's effective limit is built on.
-_TIER_LIMIT = {
-    MEMORIES: "memory_limit",
-    MEMORIES_PER_DAY: "memories_per_day",
-    MCP_CALLS_PER_DAY: "mcp_calls_per_day",
-    TURN_MEMORIES: "turn_memory_limit",
-}
 
 WARNING = "warning"
 CRITICAL = "critical"
@@ -78,15 +70,12 @@ READ_TIMEOUT_SECONDS = 2.0
 
 # Remedies, in the order the help text names them. Deleting memories frees
 # the total cap only: the day counters count creations and calls, which a
-# forget does not give back, so their remedy is the reset. ``upgrade`` needs
-# a tier above the plan that raises this dimension's limit and a deployment
-# whose plan page can upgrade (the billing handoff is configured); without
-# billing the administrator raises the tier's limit (``admin``). Add-ons are
-# not on sale; when they are, an "addon" remedy joins here behind a
-# plan-feature or settings switch.
+# forget does not give back, so their remedy is the reset. On a deployment
+# without billing the administrator can raise the tier's limit (``admin``, a
+# configuration change). A reply never suggests an upgrade or a purchase
+# (#3328): some MCP clients do not allow it, and the web app says it.
 _CLEANUP = "cleanup"
 _WAIT = "wait"
-_UPGRADE = "upgrade"
 _ADMIN = "admin"
 _REMEDY_TEXT = {
     _CLEANUP: (
@@ -94,9 +83,6 @@ _REMEDY_TEXT = {
         "or delete unused contexts"
     ),
     _WAIT: "wait for the daily reset at {resets_at}",
-    _UPGRADE: (
-        "upgrade the plan from the workspace plan page in the web UI (Workspace settings → Plan)"
-    ),
     _ADMIN: "ask the deployment's administrator to raise the plan's limit",
 }
 # What starts failing at 100 %.
@@ -247,36 +233,17 @@ def _level(reading: QuotaReading) -> str | None:
     return None
 
 
-def _upgrade_raises(dimension: str, plan: str | None) -> bool:
-    """Whether a tier above ``plan`` has a higher base limit for ``dimension``.
-
-    Bases, not effective limits: an add-on or referral bonus stays on top of
-    the new tier's base (#3111: an add-on is independent of the plan), so the
-    upgrade raises the limit exactly when the base grows. This is the notice's
-    question; a refusal asks whether a tier holds what the write needs
-    (``config.plan_tiers.upgrade_tier_holding``) and passes that answer in.
-    """
-    attr = _TIER_LIMIT[dimension]
-    rank = plan_rank(plan)
-    own = getattr(get_plan_tier(PLAN_ORDER[rank]), attr)
-    return any(getattr(get_plan_tier(name), attr) > own for name in PLAN_ORDER[rank + 1 :])
-
-
-def _remedies(
-    dimension: str, plan: str | None, *, billing: bool, upgrade: bool | None = None
-) -> list[str]:
+def _remedies(dimension: str, *, billing: bool) -> list[str]:
     remedies = [_CLEANUP if dimension in (MEMORIES, TURN_MEMORIES) else _WAIT]
     if not billing:
         remedies.append(_ADMIN)
-    elif _upgrade_raises(dimension, plan) if upgrade is None else upgrade:
-        remedies.append(_UPGRADE)
     return remedies
 
 
 def billing_configured() -> bool:
-    """Whether the plan page can upgrade: the billing handoff it uses is configured.
+    """Whether plans are managed by a billing service (its handoff is configured).
 
-    The same switch the page's upgrade action reads (``BillingHandoffSigner``);
+    The switch the web app's plan page reads (``BillingHandoffSigner``);
     a deployment without it changes a plan's limits through ``PLAN_<KEY>_*``.
     """
     from auth.billing_handoff import BillingHandoffSigner
@@ -327,21 +294,15 @@ _NEUTRAL_REVIEW_TEXT = (
 )
 
 
-def memory_cap_remedies(plan: str | None, *, upgrade: bool | None = None) -> list[str]:
-    """The remedies of a total-cap refusal: ``cleanup``, then ``upgrade`` / ``admin`` / none.
-
-    ``upgrade``: whether the refusal names a tier (its ``required_plan``, #3111),
-    so ``upgrade`` is offered exactly when the hint is present; ``None`` falls
-    back to the base comparison of the notice.
-    """
-    return _remedies(MEMORIES, plan, billing=billing_configured(), upgrade=upgrade)
+def memory_cap_remedies() -> list[str]:
+    """The remedies of a total-cap refusal: ``cleanup``, plus ``admin`` without billing."""
+    return _remedies(MEMORIES, billing=billing_configured())
 
 
-def turn_cap_remedies(plan: str | None, *, upgrade: bool | None = None) -> list[str]:
-    """The remedies of a full stored-turn pool (#3091): the memory cap's rule
-    on ``turn_memory_limit``. Never ``wait`` (that token is the daily reset).
-    ``upgrade`` as in :func:`memory_cap_remedies`."""
-    return _remedies(TURN_MEMORIES, plan, billing=billing_configured(), upgrade=upgrade)
+def turn_cap_remedies() -> list[str]:
+    """The remedies of a full stored-turn pool (#3091): the memory cap's rule.
+    Never ``wait`` (that token is the daily reset)."""
+    return _remedies(TURN_MEMORIES, billing=billing_configured())
 
 
 def never_delivered_sentence(count: int) -> str:
@@ -357,8 +318,8 @@ def memory_cap_help(count: int | None, remedies: list[str], *, neutral: bool = F
     """The ``help`` of a total-cap refusal on MCP.
 
     With a count above 0: the count sentence first (tool-free, so it survives
-    the google profile's pointer drop), how to review and delete, then the
-    plan remedy. Without one (0, or the count could not be read): the remedy
+    the google profile's pointer drop), how to review and delete, then
+    ``admin``. Without one (0, or the count could not be read): the remedy
     list of the headroom notice, without its "at 100 %" sentence.
 
     Args:
@@ -367,15 +328,15 @@ def memory_cap_help(count: int | None, remedies: list[str], *, neutral: bool = F
         neutral: The wording without a tool name or a call recipe.
     """
     remedy_text = _NEUTRAL_REMEDY_TEXT if neutral else _REMEDY_TEXT
-    plan_remedies = [r for r in remedies if r != _CLEANUP]
+    other_remedies = [r for r in remedies if r != _CLEANUP]
     if count:
         parts = [
             never_delivered_sentence(count),
             _NEUTRAL_REVIEW_TEXT if neutral else _REVIEW_TEXT,
         ]
-        parts.extend(f"Or {remedy_text[r]}." for r in plan_remedies)
+        parts.extend(f"Or {remedy_text[r]}." for r in other_remedies)
         return " ".join(parts)
-    text = ", or ".join(remedy_text[r] for r in [_CLEANUP, *plan_remedies])
+    text = ", or ".join(remedy_text[r] for r in [_CLEANUP, *other_remedies])
     return f"{text[0].upper()}{text[1:]}."
 
 
@@ -391,7 +352,7 @@ def memory_cap_neutral_help(payload: Mapping[str, Any]) -> str | None:
         not isinstance(remedies, list)
         or not remedies
         or remedies[0] != _CLEANUP
-        or not all(r in (_CLEANUP, _UPGRADE, _ADMIN) for r in remedies)
+        or not all(r in (_CLEANUP, _ADMIN) for r in remedies)
     ):
         return None
     count = payload.get("never_delivered_count")
@@ -404,7 +365,7 @@ def _notice(dimension: str, reading: QuotaReading, *, billing: bool) -> dict[str
     level = _level(reading)
     if level is None:
         return None
-    remedies = _remedies(dimension, reading.plan, billing=billing)
+    remedies = _remedies(dimension, billing=billing)
     return {
         "dimension": dimension,
         "level": level,
@@ -430,8 +391,7 @@ def headroom_notices(
 
     Args:
         readings: One reading per dimension.
-        billing: Whether the deployment's plan page can upgrade
-            (``billing_configured``); False names the administrator instead.
+        billing: ``billing_configured()``; False adds the administrator.
     """
     notices = []
     for dimension in DIMENSIONS:

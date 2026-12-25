@@ -1043,7 +1043,7 @@ Returns: {status, message, context_{id, name, display_name, is_private, is_locke
                     },
                     "is_private": {
                         "type": "boolean",
-                        "description": "Default true: only the creator can access it. false = workspace members can (requires the Pro plan).",
+                        "description": "Default true: only the creator can access it. false = workspace members can (if the plan allows it).",
                     },
                     "embedding_model": {
                         "type": "string",
@@ -1104,7 +1104,7 @@ Returns: {status, message, updated_fields, context_{id, name, display_name, is_p
                     },
                     "is_public": {
                         "type": "boolean",
-                        "description": "Make the context readable via the public REST API. Requires a higher-tier plan. false also clears resource_id and revokes its tokens.",
+                        "description": "Make the context readable via the public REST API. Only if the plan allows it. false also clears resource_id and revokes its tokens.",
                     },
                     "is_locked": {
                         "type": "boolean",
@@ -1262,7 +1262,7 @@ Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fe
             "readOnly": True,
             "description": """Get the current workspace's usage against its effective limits (plan tier + addons), e.g. to check quota before bulk operations.
 
-Returns: {status, plan, memories: {used, limit, percentage}, contexts: {used, limit}, members: {used, limit}, mcp_calls_per_day: {used, limit}, capacity_lock}. capacity_lock is null unless the workspace is over its Free capacity; then {over_memories, over_bytes, cleanup_url, help, ...}, and search and saving answer capacity_locked until it is cleaned up.""",
+Returns: {status, plan, memories: {used, limit, percentage}, contexts: {used, limit}, members: {used, limit}, mcp_calls_per_day: {used, limit}, capacity_lock}. capacity_lock is null unless the workspace is over its Free capacity; then {over_memories, over_bytes, help, ...}, and search and saving answer capacity_locked until it is cleaned up.""",
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -1387,7 +1387,7 @@ Returns: {status, questions?: [{memory_id, question, about, asked_at, expires_at
         },
         {
             "name": "rollback_session",
-            "description": """Undo writes in a context: one session's (session_id), or your own in a time window (since, until?; ≤ 7 days — for clients without a session id). DESTRUCTIVE — dry_run=true (the default) only lists the plan. Per memory: created → forgotten; updated → the values from before the first edit put back (a new version); forgotten → restored; at the plan's memory limit 'blocked' (status blocked once nothing else is left: free space or upgrade, then call again). A memory changed since by someone else, merged by Sleep or a resource row is skipped with a cause. Your own writes only (same user or a linked account, same agent credential); a context owner may name any session. Editor role. ≤ 500 events (100 restores) per call: 'in_progress' with remaining > 0 → call again (same since and until); failed items are retried. Once complete, further calls are refused (already_rolled_back) until new writes land.
+            "description": """Undo writes in a context: one session's (session_id), or your own in a time window (since, until?; ≤ 7 days — for clients without a session id). DESTRUCTIVE — dry_run=true (the default) only lists the plan. Per memory: created → forgotten; updated → the values from before the first edit put back (a new version); forgotten → restored; at the plan's memory limit 'blocked' (status blocked once nothing else is left: free space, then call again). A memory changed since by someone else, merged by Sleep or a resource row is skipped with a cause. Your own writes only (same user or a linked account, same agent credential); a context owner may name any session. Editor role. ≤ 500 events (100 restores) per call: 'in_progress' with remaining > 0 → call again (same since and until); failed items are retried. Once complete, further calls are refused (already_rolled_back) until new writes land.
 Returns: {status: dry_run|rolled_back|in_progress|blocked, session_id | since+until, events, remaining, rollback_id?, plan? {forget, restore, unforget, skip, blocked}, items? [{memory_id, kind, action, cause?, fields?}], blocked? {count, current, limit, remedies}, rollback_status?, summary? {forgotten, restored, skipped, blocked, failed, ...}, totals?, context_{id, ...}}. Errors: session_not_found, no_writes_in_window, already_rolled_back, partial_rollback (call again to retry the failed items).""",
             "inputSchema": {
                 "type": "object",
@@ -1425,7 +1425,7 @@ Returns: {status: dry_run|rolled_back|in_progress|blocked, session_id | since+un
         # ====================================================================
         {
             "name": "setup_resource",
-            "description": """Create a public context plus a resource token in one atomic operation — the first step of a resource ingestion pipeline (then ingest_events). Owner or admin only, on a plan with the `resources` feature (XL); existing resources on lower plans keep working.
+            "description": """Create a public context plus a resource token in one atomic operation — the first step of a resource ingestion pipeline (then ingest_events). Owner or admin only, where the plan includes the `resources` feature; existing resources keep working without it.
 
 Returns: {status, message, context_id, context_name, resource_id, token, token_id, warning}. token is shown ONCE — store it now.""",
             "inputSchema": {
@@ -1457,7 +1457,7 @@ Returns: {status, message, context_id, context_name, resource_id, token, token_i
         },
         {
             "name": "setup_connector",
-            "description": """Provision an ai-worker chat-ingest connector: a resource, a connector row and a connector-scoped resource token in one operation. Owner or admin only, on a plan with the `connectors` feature (XL); existing connectors on lower plans keep working, and the max_connectors seat cap applies second.
+            "description": """Provision an ai-worker chat-ingest connector: a resource, a connector row and a connector-scoped resource token in one operation. Owner or admin only, where the plan includes the `connectors` feature; existing connectors keep working without it, and the max_connectors seat cap applies second.
 
 Returns: {status, message, connector_id, connector_type, resource_id, resource_pk, token_id, token, quota_events_per_hour, idempotency_key_prefix, context_id, kmc_api_key}. token and kmc_api_key are shown ONCE — store them now. Connector event idempotency keys must start with idempotency_key_prefix.""",
             "inputSchema": {
@@ -1775,7 +1775,7 @@ Returns: {status, tokens: [{id, resource_id, description, quota_events_per_hour,
             "name": "analyze_context",
             "description": """Start a Memory Analysis run on a context, or preview its cost with dry_run=true. The run clusters memories into labelled themes; read them with get_analysis / get_cluster or a cluster-scoped recall.
 
-Requires the workspace owner role, the Pro plan, an enabled OpenAI BYOK key and remaining daily quota (3 runs/day; the extra_analysis_runs addon raises it). dry_run=true passes the same gates but creates nothing. After starting a run, poll get_analysis(run_id) until finished_at is set.
+Requires the workspace owner role, a plan that includes `memory_analysis`, an enabled OpenAI BYOK key and remaining daily quota (quota_exceeded names the limit and resets_at). dry_run=true passes the same gates but creates nothing. After starting a run, poll get_analysis(run_id) until finished_at is set.
 
 Returns (dry_run=true): {status, dry_run, memory_count, cluster_count_estimate, estimated_cost_cents, model_id, breakdown: {input_tokens, output_tokens, calls}}. estimated_cost_cents is null when the model has no configured price (unavailable, not zero) and absent when the deployment disables cost display.
 Returns (dry_run=false): {status, run_id, started_at} — here status is the run's own status, not 'success'.""",

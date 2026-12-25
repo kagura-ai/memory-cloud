@@ -348,15 +348,16 @@ function PracticeCard({ scope, userId, replay, onClose, onCreated }: PracticeOpt
     }
   };
 
-  // #3022: the workspace memory limit gets its own text (the remedies the
-  // server names), not the generic "couldn't save".
+  // #3022: the workspace memory limit gets its own text, not the generic
+  // "couldn't save": the administrator where the server names one (no billing),
+  // else the upgrade where a higher plan holds more (`required_plan`).
   const memoryLimitMessage = (error: unknown): string | null => {
     if (!(error instanceof ApiError) || error.gate?.state !== "quota" || error.gate.quotaType !== "memories") return null;
     const { current, limit } = error.gate;
     const base = current !== undefined && limit !== undefined ? t("errors.memoryLimit", { current, limit }) : t("errors.memoryLimitNoCounts");
     const remedies = Array.isArray(error.details?.remedies) ? (error.details.remedies as unknown[]) : [];
-    if (remedies.includes("upgrade")) return `${base} ${t("errors.memoryLimitUpgrade")}`;
     if (remedies.includes("admin")) return `${base} ${t("errors.memoryLimitAdmin")}`;
+    if (typeof error.details?.required_plan === "string") return `${base} ${t("errors.memoryLimitUpgrade")}`;
     return base;
   };
 

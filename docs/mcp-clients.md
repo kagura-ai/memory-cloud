@@ -490,6 +490,15 @@ https://your-domain.com/mcp/public/pmcp_<22 characters>
 - **Claude (claude.ai / Desktop):** add a custom connector with that URL and no authentication.
 - **ChatGPT (developer mode):** add a connector with that Server URL and authentication "No authentication".
 - **Claude Code:** `claude mcp add --transport http acme-catalog https://your-domain.com/mcp/public/pmcp_…`
+- **Codex CLI:** add the endpoint to `~/.codex/config.toml` with a fixed, meaningless `Authorization` value. The endpoint ignores it (never put a real key there), and Codex then does not look for a sign-in:
+
+  ```toml
+  [mcp_servers.acme-catalog]
+  url = "https://your-domain.com/mcp/public/pmcp_…"
+  http_headers = { Authorization = "Bearer public" }
+  ```
+
+  `codex mcp add acme-catalog --url https://your-domain.com/mcp/public/pmcp_…` also works, but opens the sign-in of the main `/mcp` server ([#3330](https://github.com/kagura-ai/memory-cloud/issues/3330)): Codex looks for OAuth metadata at the root of the host and finds the one of `/mcp`. No sign-in is needed: close the page and stop the command with Ctrl+C. The entry is already saved and its tools work, although `codex mcp list` shows "Not logged in". An endpoint under the owner's own domain (below) is added without a sign-in. Checked against codex-cli 0.145.0 and 0.180.0.
 - **Under the owner's own domain** ([#2809](https://github.com/kagura-ai/memory-cloud/issues/2809)): when the operator allows custom domains and the owner has verified one, the same endpoint also answers at `https://<custom host>/mcp`, for example `https://mcp.example.org/mcp` (also with `?tools=`). It is the same endpoint — the same tools, sessions, limits and budget — so either URL works; use the host name exactly as the owner gives it (lower case). Only `/mcp` is served under that host: every other path answers `404`. When the owner removes the domain, or it stops being verified, it answers `404` like an unpublished endpoint ([Public MCP custom domains](public-mcp-domains.md)).
 - Any Streamable HTTP client works: both the `initialize` handshake and stateless MCP 2026-07-28 requests are served, and the server never answers with an authentication challenge.
 

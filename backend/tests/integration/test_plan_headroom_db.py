@@ -42,7 +42,7 @@ from utils.datetime import next_utc_midnight_iso, utcnow
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
-TIER = PlanName.BASIC  # a tier with a higher one: remedies carry "upgrade"
+TIER = PlanName.BASIC
 
 
 @dataclass
@@ -111,7 +111,7 @@ async def world(async_engine: AsyncEngine, monkeypatch) -> AsyncIterator[World]:
         with (
             patch("db.base.get_db", new=_get_db),
             patch("services.memory_service.process_pending_embedding", new=AsyncMock()),
-            # A deployment whose plan page can upgrade: the remedies name "upgrade".
+            # With billing the remedies do not name the administrator.
             patch("services.plan_headroom.billing_configured", return_value=True),
             patch("db.qdrant.update_memory_payload_in_qdrant", AsyncMock()),
             patch("services.memory_service.delete_memory_from_qdrant", AsyncMock()),
@@ -193,7 +193,7 @@ async def test_memories_dimension_and_the_throttle(world: World) -> None:
             "limit": 10,
             "percentage": 80.0,
             "plan": "basic",
-            "remedies": ["cleanup", "upgrade"],
+            "remedies": ["cleanup"],
             "help": notice["help"],
         }
         assert "http" not in notice["help"]
@@ -268,7 +268,7 @@ async def test_memories_per_day_carries_resets_at(world: World) -> None:
             8,
         )
         assert notice["resets_at"] == next_utc_midnight_iso(today)
-        assert notice["remedies"] == ["wait", "upgrade"]
+        assert notice["remedies"] == ["wait"]
 
         assert "plan_headroom" not in await _remember(world)  # 9th: throttled
         third = await _remember(world)  # 10th: critical

@@ -190,7 +190,7 @@ class TestConnectorProvisioningService:
         assert exc_info.value.status_code == 403
         assert exc_info.value.error_code == "FEAT-001"
         assert exc_info.value.details["feature"] == "connectors"
-        assert "XL" in exc_info.value.message
+        assert exc_info.value.details["required_plan_display"] == "XL"
         assert "Pro plan" not in exc_info.value.message
         upsert.assert_not_awaited()
         mock_db.add.assert_not_called()

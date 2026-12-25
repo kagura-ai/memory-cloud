@@ -24,8 +24,10 @@ from mcp_server.tools._errors import (
     _tool_exception_response,
     classify_cause,
     new_correlation_id,
+    paused_help,
 )
 from mcp_server.tools._helpers import (
+    CONTEXT_CAP_HELP,
     _check_viewer_permission,
     _check_workspace_membership,
     _context_cap_error_response,
@@ -235,7 +237,7 @@ async def _ingest_suspension_error(
     The resource and its tokens stay; only the paid-only ingest is suspended,
     and re-subscribing resumes it. Answers the ``plan_required`` envelope
     ``setup_resource`` / ``setup_connector`` use, so MCP clients read one
-    vocabulary for "upgrade to use this".
+    vocabulary for "not part of the plan".
 
     Returns:
         The error response, or ``None`` when ingest may proceed.
@@ -843,7 +845,7 @@ def _token_cap_error_response(plan_name: str, plan: Any, active_count: int) -> l
     The envelope it always sent (``quota_exceeded``, the message, ``help``)
     plus the details block the REST ``QUOTA-001`` for the same cap carries
     (``api/routes/resource_tokens.py``), built by the same registry helper
-    with the same upgrade tier, ``None`` values dropped as on every other MCP
+    with the same ``required_plan``, ``None`` values dropped as on every other MCP
     quota envelope.
     """
     from config.plan_tiers import lowest_tier_with_limit, quota_gate_details
@@ -860,7 +862,7 @@ def _token_cap_error_response(plan_name: str, plan: Any, active_count: int) -> l
         "quota_exceeded",
         f"Token limit reached. Your {plan_name.upper()} plan allows "
         f"{plan.max_resource_tokens} active tokens.",
-        help="Revoke unused tokens or upgrade your plan.",
+        help="Revoke tokens that are no longer used to make room.",
         **{k: v for k, v in details.items() if v is not None},
     )
 
@@ -989,7 +991,7 @@ async def _setup_resource_preflight(
             _error_response(
                 "quota_exceeded",
                 error_msg or "Context creation limit reached.",
-                help="Delete unused contexts or upgrade your plan.",
+                help=CONTEXT_CAP_HELP,
             ),
             None,
         )
@@ -1444,7 +1446,7 @@ async def handle_setup_connector(
             # Issue #1551: the connectors feature gate surfaces under the same
             # ``plan_required`` envelope setup_resource / update_context use
             # (code + ``required_plan``), so MCP clients see one vocabulary for
-            # "upgrade to create this".
+            # "not part of the plan".
             if isinstance(exc, FeatureNotAvailableError):
                 # #1644: ``required_plan`` (and its display label) now ride on
                 # ``exc.details``, built by the registry at the raise site, so
@@ -1455,6 +1457,7 @@ async def handle_setup_connector(
                     "plan_required",
                     exc.message,
                     **exc.details,
+                    **paused_help(exc),
                 )
             from services.turn_store import is_guard_refusal
 

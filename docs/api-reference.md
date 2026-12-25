@@ -249,7 +249,7 @@ The response's `lint` holds advisory hints about the write (see [Write lint](mcp
     "required_plan_display": "M",
     "feature": null,
     "resets_at": null,
-    "remedies": ["cleanup", "upgrade"],
+    "remedies": ["cleanup"],
     "never_delivered_count": 12
   }
 }
@@ -258,8 +258,8 @@ The response's `lint` holds advisory hints about the write (see [Write lint](mcp
 `never_delivered_count` is how many of your own memories in the target context are never
 delivered (the `total` of `GET /api/v1/memory/list?context_id=…&never_delivered=true`); it is
 left out when it could not be read, and the message names it only when it is above 0.
-`remedies` is `["cleanup", "upgrade"]`, `["cleanup", "admin"]` (no billing on this deployment)
-or `["cleanup"]` (top tier). The daily creation limit answers `QUOTA-001` with
+`remedies` is `["cleanup"]`, or `["cleanup", "admin"]` on a deployment without billing; the tier
+that would hold the write is `required_plan`. The daily creation limit answers `QUOTA-001` with
 `quota_type: "memories_per_day"` and `resets_at` instead (plus `resets_left` and
 `reset_hint` while the workspace has [daily limit resets](#daily-creation-limit-resets)). See
 [error responses](api-surface-1.0/error-responses.md#the-total-memory-cap-3022).
@@ -3669,7 +3669,7 @@ Feature refusal (`FEAT-001`, HTTP 403):
 ```json
 {
   "error": "FEAT-001",
-  "message": "Feature 'team_invitations' not available on M plan. Upgrade to L plan to access this feature.",
+  "message": "Feature 'team_invitations' not available on M plan.",
   "details": {
     "gate": "plan",
     "feature": "team_invitations",
@@ -3686,7 +3686,7 @@ which have always answered 403):
 ```json
 {
   "error": "QUOTA-001",
-  "message": "Context limit reached. Your S plan allows 1 context(s) per workspace. Upgrade to M plan for more contexts.",
+  "message": "Context limit reached. Your S plan allows 1 context(s) per workspace.",
   "details": {
     "gate": "quota",
     "quota_type": "contexts",

@@ -84,7 +84,7 @@ class TestTypedTotalCap:
         base = get_plan_tier(PlanName.FREE).memory_limit
         assert details["required_plan"] == lowest_tier_with_limit("memory_limit", base)
         assert details["required_plan"] is not None
-        assert details["remedies"] == ["cleanup", "upgrade"]
+        assert details["remedies"] == ["cleanup"]
         # The message keeps the prefix clients and tests read.
         assert exc.message == (
             "Memory quota exceeded. Current: 1000, Limit: 1000 (free plan + addons)"
@@ -96,7 +96,7 @@ class TestTypedTotalCap:
         assert exc.details["remedies"] == ["cleanup", "admin"]
 
     @pytest.mark.asyncio
-    async def test_on_the_top_tier_no_upgrade_is_offered(self) -> None:
+    async def test_on_the_top_tier_no_plan_is_named(self) -> None:
         exc = await _total_cap(TOP)
         assert exc.details["remedies"] == ["cleanup"]
         assert exc.details["required_plan"] is None
@@ -112,12 +112,11 @@ class TestTypedTotalCap:
             used=basic, limit=basic, addon=bonus - bonus // 2, referral=bonus // 2
         )
         assert exc.details["required_plan"] == "basic"
-        assert exc.details["remedies"] == ["cleanup", "upgrade"]
 
     @pytest.mark.asyncio
-    async def test_no_hint_and_no_upgrade_remedy_when_no_tier_holds_the_count(self) -> None:
+    async def test_no_hint_when_no_tier_holds_the_count(self) -> None:
         """Over the cap by more than any tier holds (a downgrade left many):
-        ``required_plan`` and the ``upgrade`` remedy are absent together."""
+        ``required_plan`` is absent."""
         beyond = max(get_plan_tier(p).memory_limit for p in PLAN_ORDER) + 10
         exc = await _total_cap(used=beyond)
         assert exc.details["required_plan"] is None
@@ -153,37 +152,29 @@ class TestHelpTexts:
             "and was never delivered."
         )
 
-    def test_with_a_count_the_help_says_how_to_review_then_the_plan(self) -> None:
-        text = ph.memory_cap_help(3, ["cleanup", "upgrade"])
+    def test_with_a_count_the_help_says_how_to_review(self) -> None:
+        text = ph.memory_cap_help(3, ["cleanup"])
         assert text.startswith(_sentence(3) + " Review them with list(context_id, ")
         assert "filters={'never_delivered': true}" in text
         assert "with the user's approval" in text
         assert "memory_ids takes up to 50" in text
-        assert text.endswith(
-            "Or upgrade the plan from the workspace plan page in the web UI "
-            "(Workspace settings → Plan)."
-        )
+        assert text.endswith("(memory_ids takes up to 50).")
+        assert " Or " not in text
         admin = ph.memory_cap_help(3, ["cleanup", "admin"])
         assert admin.endswith("Or ask the deployment's administrator to raise the plan's limit.")
-        top = ph.memory_cap_help(3, ["cleanup"])
-        assert top.endswith("(memory_ids takes up to 50).")
-        assert " Or " not in top
 
     @pytest.mark.parametrize("count", [0, None])
     def test_without_a_count_the_help_is_the_remedy_list(self, count) -> None:
-        text = ph.memory_cap_help(count, ["cleanup", "upgrade"])
+        text = ph.memory_cap_help(count, ["cleanup"])
         assert text == (
             "Free capacity: forget memories the user no longer needs (memory_ids takes up to "
-            "50) or delete unused contexts, or upgrade the plan from the workspace plan page "
-            "in the web UI (Workspace settings → Plan)."
+            "50) or delete unused contexts."
         )
         assert "never delivered" not in text
         assert "At 100 %" not in text
 
     @pytest.mark.parametrize("count", [0, 1, 7, None])
-    @pytest.mark.parametrize(
-        "remedies", [["cleanup", "upgrade"], ["cleanup", "admin"], ["cleanup"]]
-    )
+    @pytest.mark.parametrize("remedies", [["cleanup", "admin"], ["cleanup"]])
     def test_the_neutral_text_names_no_tool_and_is_never_longer(self, count, remedies) -> None:
         standard = ph.memory_cap_help(count, remedies)
         neutral = ph.memory_cap_help(count, remedies, neutral=True)
@@ -194,9 +185,9 @@ class TestHelpTexts:
             assert neutral.startswith(_sentence(count))
 
     def test_the_neutral_help_is_rebuilt_from_the_reply(self) -> None:
-        payload = {"remedies": ["cleanup", "upgrade"], "never_delivered_count": 2, "help": "x"}
+        payload = {"remedies": ["cleanup"], "never_delivered_count": 2, "help": "x"}
         assert ph.memory_cap_neutral_help(payload) == ph.memory_cap_help(
-            2, ["cleanup", "upgrade"], neutral=True
+            2, ["cleanup"], neutral=True
         )
         no_count = {"remedies": ["cleanup", "admin"], "help": "x"}
         assert ph.memory_cap_neutral_help(no_count) == ph.memory_cap_help(
@@ -204,7 +195,7 @@ class TestHelpTexts:
         )
         # Not this refusal: a daily cap's remedies, an unknown token, no list.
         assert ph.memory_cap_neutral_help({"remedies": ["wait"]}) is None
-        assert ph.memory_cap_neutral_help({"remedies": ["cleanup", "bogus"]}) is None
+        assert ph.memory_cap_neutral_help({"remedies": ["cleanup", "upgrade"]}) is None
         assert ph.memory_cap_neutral_help({"remedies": "cleanup"}) is None
         assert ph.memory_cap_neutral_help({}) is None
 
@@ -218,7 +209,7 @@ def _typed(target: mcr.MemoryCapTarget | None = None) -> QuotaExceededError:
     exc = QuotaExceededError(
         "Memory quota exceeded. Current: 5, Limit: 5 (free plan + addons)",
         **quota_gate_details(PlanName.FREE, "memories", current=5, limit=5),
-        remedies=["cleanup", "upgrade"],
+        remedies=["cleanup"],
     )
     if target is not None:
         mcr.set_memory_cap_target(exc, target)

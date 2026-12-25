@@ -985,7 +985,6 @@ async def _forecast_memory_room(
         item.unforget and _counts_on_memory_limit(memories.get(item.memory_id)) for item in items
     ):
         return items, None
-    from models.auth import Workspace
     from services.effective_quota_service import EffectiveQuotaService
     from services.memory_counts import count_live_memories
     from services.plan_headroom import memory_cap_remedies
@@ -1016,8 +1015,7 @@ async def _forecast_memory_room(
         planned.append(item)
     if not blocked:
         return planned, None
-    plan = await db.scalar(select(Workspace.plan_name).where(Workspace.id == workspace_id))
-    return planned, {"current": current, "limit": limit, "remedies": memory_cap_remedies(plan)}
+    return planned, {"current": current, "limit": limit, "remedies": memory_cap_remedies()}
 
 
 def _blocked(item: PlanItem) -> PlanItem:

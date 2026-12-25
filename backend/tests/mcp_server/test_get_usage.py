@@ -313,5 +313,5 @@ class TestGetUsageCapacityLock:
         data = await self._call(lock)
         block = data["capacity_lock"]
         assert block["over_memories"] == 12
-        assert block["cleanup_url"].endswith("/workspace/settings/plan")
+        assert "cleanup_url" not in block  # the plan page (#3328)
         assert "12 memories" in block["help"]

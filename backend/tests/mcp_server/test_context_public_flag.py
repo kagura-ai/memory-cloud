@@ -34,7 +34,8 @@ async def test_making_public_is_refused_below_xl(plan_name: str) -> None:
     payload = __import__("json").loads(error[0].text)
     assert payload["error"] == "plan_required"
     assert payload["required_plan"] == "promax"
-    assert "XL" in payload["message"]
+    assert payload["required_plan_display"] == "XL"
+    assert "XL" not in payload["message"]
     assert ctx.is_public is False
 
 

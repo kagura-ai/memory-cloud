@@ -542,7 +542,7 @@ async def test_a_window_covers_the_link_set_under_one_lock():
 
 # ------------------------------------------------- the memory limit (#3223)
 
-_CAP = {"current": 3, "limit": 3, "remedies": ["cleanup", "upgrade"]}
+_CAP = {"current": 3, "limit": 3, "remedies": ["cleanup"]}
 
 
 def _blocked_result(
@@ -578,12 +578,13 @@ async def test_a_blocked_rollback_says_why_and_is_not_in_progress():
         "count": 2,
         "current": 3,
         "limit": 3,
-        "remedies": ["cleanup", "upgrade"],
+        "remedies": ["cleanup"],
     }
     assert payload["help"].startswith(
         "2 forgotten memories were not restored: the workspace is at its memory limit (3/3)."
     )
-    assert "upgrade the plan" in payload["help"]
+    assert "Free capacity: forget memories" in payload["help"]
+    assert "upgrade" not in payload["help"]
     assert payload["help"].endswith(
         "Then call rollback_session again; calling before that restores none of them."
     )

@@ -19,13 +19,13 @@ from config.plan_tiers import (
     PLAN_TIERS,
     PlanName,
     feature_denied_message,
+    feature_gate_details,
     get_plan_tier,
     get_required_plan_for_feature,
     has_feature,
     plan_at_least,
     plan_display_name,
     plan_rank,
-    required_plan_display_name,
 )
 from config.rate_limits import TIER_RATE_LIMITS
 
@@ -183,28 +183,21 @@ def test_serve_caps_for_existing_objects_are_unchanged() -> None:
     assert (xl.max_resource_tokens, xl.max_connectors) == (150, 50)
 
 
-def test_feature_denied_message_names_the_registry_tier() -> None:
-    """Refusal text derives the tier from the registry — never a hardcoded
-    "Pro" — so a display-name override or a new tier flows through."""
+def test_feature_gate_names_the_registry_tier_in_the_details_only() -> None:
+    """The tier with the feature is data from the registry; the refusal text
+    names the current plan only (#3328)."""
     xl_display = get_plan_tier("promax").display_name
     msg = feature_denied_message("pro", "resources")
-    assert "resources" in msg and xl_display in msg
+    assert "resources" in msg and xl_display not in msg
     assert "Pro plan" not in msg
-    assert required_plan_display_name("public_contexts") == xl_display
-    assert required_plan_display_name("shared_contexts") == get_plan_tier("pro").display_name
-    # Unknown feature: fall back rather than 500 on a typo.
-    assert required_plan_display_name("not-a-feature") == "higher"
+    assert feature_gate_details("pro", "resources")["required_plan_display"] == xl_display
 
 
-def test_feature_denied_message_uses_display_names_on_both_sides() -> None:
-    """#1583: the current plan is named by its display name too — "basic plan
-    … L plan" mixed the raw key with the label the UI shows."""
-    m_display, l_display = (get_plan_tier(p).display_name for p in ("basic", "pro"))
+def test_feature_denied_message_uses_the_display_name() -> None:
+    """#1583: the current plan is named by the label the UI shows."""
+    m_display = get_plan_tier("basic").display_name
     msg = feature_denied_message("basic", "shared_contexts")
-    assert msg == (
-        f"Feature 'shared_contexts' not available on {m_display} plan. "
-        f"Upgrade to {l_display} plan to access this feature."
-    )
+    assert msg == f"Feature 'shared_contexts' not available on {m_display} plan."
     assert "basic plan" not in msg
     # Legacy rows with plan_name NULL are read as free (member_credentials.py).
     free_display = get_plan_tier("free").display_name

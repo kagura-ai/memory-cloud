@@ -229,7 +229,9 @@ class TestTheErrorText:
         assert "1 memory" in help_text
         for allowed in ("list", "forget", "delete_context", "delete_file", "export"):
             assert allowed in help_text
-        assert "https://app.example.test/workspace/settings/plan" in help_text
+        # #3328: the prose does not send the user to the plan page.
+        assert "https://" not in help_text
+        assert err.details["cleanup_url"] == "https://app.example.test/workspace/settings/plan"
 
 
 class TestOutsiders:

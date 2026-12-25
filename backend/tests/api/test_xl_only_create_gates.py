@@ -110,7 +110,7 @@ class TestResourceTokenCreate:
 
         assert exc_info.value.status_code == 403
         assert exc_info.value.details["feature"] == "resources"
-        assert "XL" in exc_info.value.message
+        assert exc_info.value.details["required_plan_display"] == "XL"
         assert "PRO plan" not in exc_info.value.message
 
     @pytest.mark.asyncio
@@ -307,7 +307,7 @@ class TestContextCreateShared:
 
         assert exc_info.value.status_code == 403
         assert exc_info.value.details["feature"] == "shared_contexts"
-        assert f"Upgrade to {get_plan_tier('pro').display_name} plan" in exc_info.value.message
+        assert exc_info.value.details["required_plan_display"] == get_plan_tier("pro").display_name
         assert "Pro plan" not in exc_info.value.message
 
     @pytest.mark.asyncio
@@ -371,7 +371,7 @@ class TestContextSetPublic:
             await self._put(plan_name, self._existing(is_public=False), is_public=True)
 
         assert exc_info.value.details["feature"] == "public_contexts"
-        assert "XL" in exc_info.value.message
+        assert exc_info.value.details["required_plan_display"] == "XL"
 
     @pytest.mark.asyncio
     async def test_allowed_on_xl(self) -> None:
@@ -407,7 +407,7 @@ class TestContextSetPublic:
         """#1561: the update gate now answers FEAT-001 (403) with the registry
         tier name — it used to be a 400 (route-translated ``ValidationError``)
         with fixed "Pro plan" text. #1583: it is the private → shared
-        TRANSITION that is refused, and both tiers read as display names."""
+        TRANSITION that is refused, and the plan reads as its display name."""
         from config.plan_tiers import get_plan_tier
 
         with pytest.raises(FeatureNotAvailableError) as exc_info:
@@ -419,7 +419,7 @@ class TestContextSetPublic:
         assert exc_info.value.error_code == "FEAT-001"
         assert exc_info.value.details["feature"] == "shared_contexts"
         assert f"on {get_plan_tier(plan_name).display_name} plan" in exc_info.value.message
-        assert f"Upgrade to {get_plan_tier('pro').display_name} plan" in exc_info.value.message
+        assert exc_info.value.details["required_plan_display"] == get_plan_tier("pro").display_name
         assert "Pro plan" not in exc_info.value.message
 
 
@@ -558,7 +558,8 @@ class TestBoundPublicKeyCreate:
         assert r.status_code == 403
         body = r.json()
         assert body["error"] == "FEAT-001"
-        assert "public_contexts" in body["message"] and "XL" in body["message"]
+        assert "public_contexts" in body["message"]
+        assert body["details"]["required_plan_display"] == "XL"
         assert "Insufficient permissions" not in r.text
         mgr.create_key.assert_not_awaited()
 

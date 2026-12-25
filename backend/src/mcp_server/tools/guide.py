@@ -240,7 +240,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "user its help once), payload_too_large (limit, "
         "actual: one memory is over 1,000,000 chars — split it by topic), validation_error, "
         "capacity_locked (the workspace is over its Free capacity: help names what "
-        "to remove and cleanup_url; list, forget and delete_context still work), "
+        "to remove; list, forget and delete_context still work), "
         "workspace_suspended (its owner has more workspaces than their plan allows; help "
         "says who can resume it; contexts in other workspaces still work)."
     ),
@@ -593,15 +593,14 @@ GUIDE_TOPICS: dict[str, str] = {
         "(deleting does not help). Both carry gate 'quota', current, limit, current_plan "
         "and required_plan when a tier lifts the limit; get_usage, outside the core "
         'profile (describe_tools(["get_usage"]) has its schema), shows the numbers. '
-        "The total limit adds remedies ('cleanup', then 'upgrade' or 'admin'), help and "
+        "The total limit adds remedies ('cleanup', and 'admin' where the deployment has no "
+        "billing: its administrator can raise the limit), help and "
         "never_delivered_count: how many of YOUR memories in the target context are over "
         f"{NEVER_DELIVERED_AGE_DAYS} days old and were never delivered (the total of "
         "list(context_id, filters={'never_delivered': true}, limit=1)); absent when it "
         "could not be read. remember_batch puts these on its envelope, once. Review that "
         "list with the user and delete only with their approval: forget(memory_ids=[...]) "
-        "takes up to 50; delete_context removes a context the user no longer needs. Or "
-        "upgrade the plan from the web UI (Workspace settings → Plan); on a deployment "
-        "without billing ('admin') its administrator raises the limit."
+        "takes up to 50; delete_context removes a context the user no longer needs."
     ),
     # ----------------------------------------------------------- remember_batch
     "remember_batch.usage": (

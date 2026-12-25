@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from auth.workspace_roles import WorkspaceRole
-from config.plan_tiers import paused_details, paused_message
+from config.plan_tiers import paused_details, plan_display_name
 from models.auth import Context, Workspace, WorkspaceMember
 from utils.exceptions import FeatureNotAvailableError
 from utils.logger import get_logger
@@ -116,7 +116,7 @@ async def ensure_member_seated(
 
     Called AFTER membership and role are established, so a non-member keeps
     its uniform refusal and the seat never answers for someone else's
-    workspace. The refusal names the tier that would seat everyone.
+    workspace. ``required_plan`` names the tier that would seat everyone.
 
     Raises:
         FeatureNotAvailableError: 403 ``FEAT-001`` with ``feature="members"``,
@@ -136,7 +136,8 @@ async def ensure_member_seated(
     count = await _member_count(db, workspace.id)
     limit = seat_limit(workspace)
     raise FeatureNotAvailableError(
-        paused_message(workspace.plan_name, "members", MEMBERS_LIMIT_ATTR, above=count - 1),
+        f"This member has no seat: the workspace has {count} members and its limit is {limit} "
+        f"({plan_display_name(workspace.plan_name)} plan).",
         **paused_details(
             workspace.plan_name,
             "members",
@@ -241,7 +242,9 @@ async def ensure_context_writable(db: AsyncSession, context: Context | UUID | st
     )
     limit = slot_limit(workspace)
     raise FeatureNotAvailableError(
-        paused_message(workspace.plan_name, "contexts", CONTEXTS_LIMIT_ATTR, above=count - 1),
+        f"Writes to this context are paused: the workspace has {count} contexts and its limit "
+        f"is {limit} ({plan_display_name(workspace.plan_name)} plan). The oldest ones within "
+        "the limit stay writable.",
         **paused_details(
             workspace.plan_name,
             "contexts",
