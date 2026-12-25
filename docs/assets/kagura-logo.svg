@@ -1,30 +1,18 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 440 120" role="img" aria-label="Kagura AI">
   <title>Kagura AI</title>
   <defs>
-    <linearGradient id="kg-tokiwa" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3f9168"/><stop offset="1" stop-color="#00664b"/></linearGradient>
-    <linearGradient id="kg-shu" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f3893a"/><stop offset="1" stop-color="#eb6100"/></linearGradient>
-    <linearGradient id="kg-ukon" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fdc659"/><stop offset="1" stop-color="#faa916"/></linearGradient>
-    <linearGradient id="kg-gofun" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f2f1cf"/><stop offset="1" stop-color="#dcdf9a"/></linearGradient>
-    <linearGradient id="kg-kodai" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#9c79ae"/><stop offset="1" stop-color="#70477c"/></linearGradient>
+    <linearGradient id="kagura-1" x1="0" y1="0" x2="1" y2="0"><stop offset="0.05" stop-color="#33a652"/><stop offset="0.275" stop-color="#2e9c4f"/><stop offset="0.5" stop-color="#29934b"/><stop offset="0.725" stop-color="#248948"/><stop offset="0.95" stop-color="#1f8045"/></linearGradient>
+    <linearGradient id="kagura-2" x1="0" y1="0" x2="1" y2="0"><stop offset="0.05" stop-color="#9177b4"/><stop offset="0.275" stop-color="#8b72b1"/><stop offset="0.5" stop-color="#866cae"/><stop offset="0.725" stop-color="#8167ac"/><stop offset="0.95" stop-color="#7b62a9"/></linearGradient>
+    <linearGradient id="kagura-3" x1="0" y1="0" x2="1" y2="0"><stop offset="0.05" stop-color="#f5eda7"/><stop offset="0.275" stop-color="#f0e9a6"/><stop offset="0.5" stop-color="#eae4a4"/><stop offset="0.725" stop-color="#e5dfa3"/><stop offset="0.95" stop-color="#e0dba2"/></linearGradient>
+    <linearGradient id="kagura-4" x1="0" y1="0" x2="1" y2="0"><stop offset="0.05" stop-color="#f0a31f"/><stop offset="0.275" stop-color="#f1a118"/><stop offset="0.5" stop-color="#f19e10"/><stop offset="0.725" stop-color="#f19c09"/><stop offset="0.95" stop-color="#f29a02"/></linearGradient>
+    <linearGradient id="kagura-5" x1="0" y1="0" x2="1" y2="0"><stop offset="0.05" stop-color="#fd6b00"/><stop offset="0.275" stop-color="#f66500"/><stop offset="0.5" stop-color="#ef5e00"/><stop offset="0.725" stop-color="#e95800"/><stop offset="0.95" stop-color="#e15100"/></linearGradient>
   </defs>
-  <g transform="translate(12 10) scale(0.5)">
-    <circle cx="100" cy="42" r="38" fill="url(#kg-tokiwa)"/>
-    <circle cx="155" cy="82" r="38" fill="url(#kg-shu)"/>
-    <circle cx="134" cy="147" r="38" fill="url(#kg-ukon)"/>
-    <circle cx="66" cy="147" r="38" fill="url(#kg-gofun)"/>
-    <circle cx="45" cy="82" r="38" fill="url(#kg-kodai)"/>
-    <g stroke="#fffffb" stroke-width="9" stroke-linecap="round" fill="#fffffb">
-      <line x1="100" y1="58" x2="100" y2="82"/>
-      <line x1="139.8" y1="87" x2="117" y2="94.4"/>
-      <line x1="124.6" y1="134" x2="110.6" y2="114.6"/>
-      <line x1="75.4" y1="134" x2="89.4" y2="114.6"/>
-      <line x1="60.2" y1="87" x2="83" y2="94.4"/>
-      <circle cx="100" cy="58" r="8" stroke="none"/>
-      <circle cx="139.8" cy="87" r="8" stroke="none"/>
-      <circle cx="124.6" cy="134" r="8" stroke="none"/>
-      <circle cx="75.4" cy="134" r="8" stroke="none"/>
-      <circle cx="60.2" cy="87" r="8" stroke="none"/>
-    </g>
+  <g transform="translate(13.626 10.440) scale(0.31713)">
+    <path fill="url(#kagura-1)" d="M96.752 61.558C96.752 90.288 118.511 113.933 146.448 116.92V95.301C143.727 93.405 141.943 90.258 141.943 86.692C141.943 80.896 146.64 76.199 152.435 76.199C158.229 76.199 162.927 80.896 162.927 86.692C162.927 90.258 161.143 93.405 158.422 95.301V116.92C186.359 113.933 208.117 90.288 208.117 61.558C208.117 30.805 183.187 5.875 152.435 5.875C121.682 5.875 96.752 30.805 96.752 61.558Z"/>
+    <path fill="url(#kagura-2)" d="M8.649 110.611C-0.854 139.858 15.153 171.272 44.4 180.775C71.724 189.653 100.935 176.266 112.41 150.62L91.848 143.94C89.205 145.94 85.661 146.665 82.268 145.563C76.757 143.772 73.741 137.853 75.532 132.342C77.322 126.832 83.241 123.816 88.752 125.606C92.145 126.708 94.586 129.378 95.549 132.55L116.11 139.231C121.902 111.738 106.137 83.739 78.814 74.86C73.098 73.003 67.298 72.12 61.596 72.12C38.123 72.119 16.295 87.079 8.649 110.611Z"/>
+    <path fill="url(#kagura-3)" d="M52.127 200.922C34.05 225.802 39.565 260.624 64.445 278.699C89.325 296.776 124.147 291.261 142.223 266.381C159.11 243.138 155.405 211.219 134.559 192.382L121.852 209.873C122.939 213.005 122.533 216.599 120.436 219.486C117.03 224.173 110.468 225.212 105.78 221.807C101.092 218.4 100.054 211.839 103.459 207.151C105.556 204.266 108.849 202.768 112.164 202.834L124.872 185.343C116.23 180.375 106.686 177.967 97.217 177.966C79.998 177.966 63.022 185.926 52.127 200.922Z"/>
+    <path fill="url(#kagura-4)" d="M181.142 184.712L193.849 202.202C197.164 202.137 200.457 203.634 202.554 206.52C205.96 211.207 204.921 217.769 200.232 221.175C195.544 224.581 188.983 223.542 185.578 218.854C183.481 215.968 183.075 212.374 184.161 209.241L171.454 191.75C150.608 210.588 146.903 242.507 163.791 265.749C181.866 290.629 216.688 296.144 241.568 278.068C266.447 259.992 271.962 225.17 253.887 200.29C242.993 185.296 226.013 177.336 208.796 177.336C199.326 177.335 189.785 179.743 181.142 184.712Z"/>
+    <path fill="url(#kagura-5)" d="M226.261 73.579C198.936 82.457 183.173 110.458 188.964 137.95L209.526 131.269C210.488 128.096 212.929 125.427 216.322 124.325C221.832 122.534 227.752 125.55 229.543 131.061C231.333 136.572 228.317 142.492 222.806 144.282C219.413 145.384 215.87 144.66 213.226 142.658L192.665 149.339C204.138 174.985 233.351 188.373 260.674 179.494C289.922 169.991 305.928 138.577 296.425 109.33C288.779 85.8 266.949 70.84 243.479 70.839C237.775 70.839 231.978 71.722 226.261 73.579Z"/>
   </g>
   <text x="132" y="78" font-family="'Noto Sans JP', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif" font-size="56" font-weight="700" letter-spacing="-1.5"><tspan fill="#1f2328">Kagura</tspan><tspan fill="#faa916"> AI</tspan></text>
 </svg>

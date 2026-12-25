@@ -12,7 +12,7 @@ Replies of the MCP tools name a limit and what helps without a purchase, and nev
 - **No MCP tool reply suggests a plan upgrade, a purchase or a re-subscription** ([#3328](https://github.com/kagura-ai/memory-cloud/issues/3328)), for every client. A reply names the limit, the usage and what helps: free space, wait for the daily reset, ask the workspace owner. `remedies` in `plan_headroom` and in the memory limit refusals no longer holds `upgrade`; `required_plan` stays in the refusals as data; `cleanup_url` (the plan page) is on REST only. The refusals for a context beyond the workspace's limit and for a member without a seat now say what is paused and what helps. The REST messages for the same refusals changed with them; the web app still shows the plans.
 
 ### Fixed
-- **The plugin icon** ([#3329](https://github.com/kagura-ai/memory-cloud/issues/3329)) shows its centre in viewers that do not support SVG masks.
+- **The Kagura mark is the official one everywhere** ([#3329](https://github.com/kagura-ai/memory-cloud/issues/3329)): the plugin icon, the web app's drawn logo, the OAuth consent pages and the images under `docs/assets` used a redrawing with overlapping circles and other colours. The mark is five plain paths, without an SVG mask, so it also shows in viewers that ignore masks.
 - The Japanese web app uses one term (使用ガイド) for the usage guide.
 
 ### Documentation
