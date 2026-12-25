@@ -202,6 +202,16 @@ _REFUSAL_HELP: dict[str, str] = {
 }
 
 
+# #1943: a cap the workspace is over, not a feature it lacks.
+_PAUSED_HELP: dict[str, str] = {
+    "contexts": (
+        "Reading this context still works. Write to an older context, or delete contexts "
+        "that are no longer needed, with the user's approval, to free a place."
+    ),
+    "members": "Ask the workspace owner: a seat is free again when a member is removed.",
+}
+
+
 def _slot_help(exc: WorkspaceSlotSuspendedError) -> str:
     """The next step for an MCP caller refused by the slot gate (#2918)."""
     manage_url = exc.details.get("manage_url")
@@ -338,8 +348,9 @@ def _refusal(exc: BaseException) -> tuple[str, str, dict[str, Any]]:
 
     if isinstance(exc, CapacityLockedError):
         # #1941: before the 401/403 arm — the lock is not a role denial, and
-        # its details (the counts and the cleanup URL) are the whole point.
-        details = {k: v for k, v in exc.details.items() if v is not None}
+        # its details (the counts) are the whole point. Not ``cleanup_url``: it
+        # is the plan page, which no tool reply points at (#3328).
+        details = {k: v for k, v in exc.details.items() if v is not None and k != "cleanup_url"}
         details["help"] = exc.help_text
         return "capacity_locked", exc.message, details
     if isinstance(exc, WorkspaceSlotSuspendedError):
@@ -380,6 +391,8 @@ def _refusal(exc: BaseException) -> tuple[str, str, dict[str, Any]]:
         details = {
             k: v for k, v in exc.details.items() if v is not None and k not in _RESERVED_KEYS
         }
+    if isinstance(exc, FeatureNotAvailableError) and details.get("feature") in _PAUSED_HELP:
+        details["help"] = _PAUSED_HELP[details["feature"]]
     return code, exc.message, details
 
 

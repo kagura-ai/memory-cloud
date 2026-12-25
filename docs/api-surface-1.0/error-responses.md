@@ -380,7 +380,7 @@ status, the same message and the same pre-existing detail fields it always did.
 | `gate` | `"plan" \| "allowlist" \| "deployment"` | yes | — |
 | `feature` | `string` | yes | — |
 | `required_plan` | `string \| null` | no | no tier carries the feature (a `PLAN_<KEY>_FEATURES` override can strip it); always absent or `null` for `gate != "plan"` |
-| `required_plan_display` | `string \| null` | no | mirrors `required_plan`. **Never** the `"higher"` prose fallback that `required_plan_display_name` returns for the message — that is a sentence fragment, not a label |
+| `required_plan_display` | `string \| null` | no | mirrors `required_plan`: a tier label, or `null` when no tier has the feature |
 | `current_plan` | `string \| null` | no | the caller had no workspace row |
 
 Both halves ship on purpose: `required_plan` is the **key** a UI decides with (display labels
@@ -566,7 +566,7 @@ the caller's own (session) workspace. The refusal carries
 much to remove, what still works (`list`, `forget`, `delete_context` — which since
 [#1960](https://github.com/kagura-ai/memory-cloud/issues/1960) also frees the context's files —
 `delete_file`, the storage page's bulk clear backed by `DELETE /contexts/{id}/files`,
-`get_usage`, export from the web UI) and the `cleanup_url`. On REST the refusal comes from the memory
+`get_usage`, export from the web UI). `cleanup_url` is a REST field only: no tool reply carries it. On REST the refusal comes from the memory
 service (recall, reference, explore, pinned loads, remember, edits), uploads, context
 creation, and the graph, analysis (all but cancel), agent-state (all but delete), feedback, workspace
 sleep-report, agent-bootstrap and share-key routes. A caller who is not a member of the locked

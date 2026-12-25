@@ -96,11 +96,12 @@ async def handle_get_usage(
             mcp_used_today = await QuotaService(db).count_mcp_calls_today(workspace_id)
 
             # #1941: ``null`` unless the workspace is over its Free capacity;
-            # then the numbers, the cleanup page and what still works.
+            # then the numbers and what still works (not the plan page, #3328).
             lock = await capacity_lock_state(db, workspace)
             capacity_lock = None
             if lock is not None:
                 capacity_lock = {**lock.as_dict(), "help": lock.to_error().help_text}
+                capacity_lock.pop("cleanup_url", None)
 
             await _log_tool_usage(db, user_id, "get_usage", start_time, 200, None, workspace_id)
 

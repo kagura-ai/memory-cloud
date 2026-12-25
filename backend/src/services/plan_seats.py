@@ -23,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from auth.workspace_roles import WorkspaceRole
-from config.plan_tiers import paused_details, paused_message
+from config.plan_tiers import paused_details, plan_display_name
 from models.auth import Context, Workspace, WorkspaceMember
 from utils.exceptions import FeatureNotAvailableError
 from utils.logger import get_logger
@@ -136,7 +136,8 @@ async def ensure_member_seated(
     count = await _member_count(db, workspace.id)
     limit = seat_limit(workspace)
     raise FeatureNotAvailableError(
-        paused_message(workspace.plan_name, "members"),
+        f"This member has no seat: the {plan_display_name(workspace.plan_name)} plan allows "
+        f"{limit} member(s) and the workspace has {count}.",
         **paused_details(
             workspace.plan_name,
             "members",
@@ -241,7 +242,8 @@ async def ensure_context_writable(db: AsyncSession, context: Context | UUID | st
     )
     limit = slot_limit(workspace)
     raise FeatureNotAvailableError(
-        paused_message(workspace.plan_name, "contexts"),
+        f"Writes to this context are paused: the {plan_display_name(workspace.plan_name)} plan "
+        f"keeps the {limit} oldest of the workspace's {count} contexts writable.",
         **paused_details(
             workspace.plan_name,
             "contexts",

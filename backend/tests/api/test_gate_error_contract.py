@@ -2026,11 +2026,12 @@ class TestTheCapacityGate:
         assert mcp["error"] == "capacity_locked"
         assert mcp["message"] == exc.message
         for key in _CAPACITY_KEYS:
-            assert mcp[key] == rest[key], key
+            if key != "cleanup_url":
+                assert mcp[key] == rest[key], key
         assert "200 memories and 50 MB" in mcp["help"]
         assert "forget" in mcp["help"]
-        # #3328: a field, not a pointer in the prose (it is the plan page).
-        assert rest["cleanup_url"] not in mcp["help"]
+        # #3328: the plan page is on REST only.
+        assert rest["cleanup_url"] not in json.dumps(mcp)
 
 
 # ---------------------------------------------------------------------------

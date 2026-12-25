@@ -39,7 +39,10 @@ _SUGGESTION = re.compile(
     r"|\bplan page\b|settings → plan"
     r"|\badd (?:\w+ )?(?:slots|seats)\b"
     r"|\badd-?ons? raises?\b"
-    r"|\b(?:requires?|needs?) (?:the |a )?(?:basic|pro|max|promax|enterprise|m|l|xl)[- ](?:plan|tier)\b"
+    r"|\b(?:requires?|needs?) (?:the |an? )?(?:basic|pro|max|promax|enterprise|m|l|xl|\{\w*\})[- ](?:plan|tier)\b"
+    r"|\b(?:switch|move|change) to (?:the |an? )?\S+ (?:plan|tier)\b"
+    r"|\S+ (?:plan|tier) (?:and|or) (?:above|higher|up)\b"
+    r"|/settings/plan\b"
     r"|\b(?:pro|max|promax|enterprise|xl)[- ]tier (?:feature|only)\b"
     r"|アップグレード|再契約|再購読|料金プラン",
     re.IGNORECASE,
@@ -52,6 +55,7 @@ _ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("services/quota_service.py", "to own up to", "workspace creation"),
     ("services/quota_service.py", "add member slots to invite more", "member invitation"),
     ("utils/exceptions.py", "Upgrade a workspace, or delete one", "slot selection"),
+    ("services/capacity_lock.py", "/workspace/settings/plan", "REST and emails; tools drop it"),
     # Not about a plan.
     ("services/workspace_slots.py", "alembic upgrade head", "a startup error"),
     ("services/capacity_purge.py", "resubscribed", "a log value"),
@@ -125,6 +129,11 @@ def test_the_allowlist_has_no_stale_entry() -> None:
         "Requires a higher-tier plan.",
         "Choose which workspaces stay active, or add slots, at {}",
         "Requires the Pro plan.",
+        "Requires an XL plan.",
+        "This feature requires {} plan.",
+        "Available on the {} plan and above.",
+        "Switch to the {} plan.",
+        "https://example.com/workspace/settings/plan",
         "see the plan page in the web UI",
         "the extra_analysis_runs addon raises it",
     ],

@@ -148,7 +148,7 @@ class TestTheDispatcher:
         assert body["error"] == "capacity_locked"
         assert body["gate"] == "capacity"
         assert body["over_memories"] == 12
-        assert body["cleanup_url"] == "https://app.example.test/workspace/settings/plan"
+        assert "cleanup_url" not in body  # the plan page (#3328)
         assert "12 memories" in body["help"]
         assert "forget" in body["help"]
 
