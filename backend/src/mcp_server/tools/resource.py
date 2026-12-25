@@ -24,6 +24,7 @@ from mcp_server.tools._errors import (
     _tool_exception_response,
     classify_cause,
     new_correlation_id,
+    paused_help,
 )
 from mcp_server.tools._helpers import (
     CONTEXT_CAP_HELP,
@@ -1456,6 +1457,7 @@ async def handle_setup_connector(
                     "plan_required",
                     exc.message,
                     **exc.details,
+                    **paused_help(exc),
                 )
             from services.turn_store import is_guard_refusal
 

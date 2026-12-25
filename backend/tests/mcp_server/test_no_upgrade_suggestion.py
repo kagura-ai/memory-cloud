@@ -10,6 +10,7 @@ suggestion fails here. A text that never reaches a tool is listed in
 from __future__ import annotations
 
 import ast
+import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -39,9 +40,11 @@ _SUGGESTION = re.compile(
     r"|\bplan page\b|settings → plan"
     r"|\badd (?:\w+ )?(?:slots|seats)\b"
     r"|\badd-?ons? raises?\b"
-    r"|\b(?:requires?|needs?) (?:the |an? )?(?:basic|pro|max|promax|enterprise|m|l|xl|\{\w*\})[- ](?:plan|tier)\b"
-    r"|\b(?:switch|move|change) to (?:the |an? )?\S+ (?:plan|tier)\b"
-    r"|\S+ (?:plan|tier) (?:and|or) (?:above|higher|up)\b"
+    r"|\b(?:requires?|needs?|(?<!not )available (?:on|from)) (?:at least )?(?:the |an? )?['`\"]?"
+    r"(?:basic|pro|max|promax|enterprise|m|l|xl|\{\w*\})['`\"]?(?:[- ](?:plan|tier)\b| (?:and|or) (?:above|higher)\b)"
+    r"|\b(?:change|switch|renew) (?:your |the )?(?:plans?|subscription)\b"
+    r"|\b(?:switch|move|change) to (?:the |an? )?\S+ plan\b"
+    r"|\S+ plan (?:and|or) (?:above|higher|up)\b"
     r"|/settings/plan\b"
     r"|\b(?:pro|max|promax|enterprise|xl)[- ]tier (?:feature|only)\b"
     r"|アップグレード|再契約|再購読|料金プラン",
@@ -133,6 +136,13 @@ def test_the_allowlist_has_no_stale_entry() -> None:
         "This feature requires {} plan.",
         "Available on the {} plan and above.",
         "Switch to the {} plan.",
+        "Requires the '{}' plan.",
+        "Requires {} or higher.",
+        "Requires at least the {} plan.",
+        "Available on Pro and above.",
+        "Available from the {} plan.",
+        "Change your plan to continue.",
+        "Renew your subscription.",
         "https://example.com/workspace/settings/plan",
         "see the plan page in the web UI",
         "the extra_analysis_runs addon raises it",
@@ -196,3 +206,20 @@ def test_every_plan_refusal_text_is_neutral() -> None:
 
     assert set(remedies) <= {"cleanup", "wait", "admin"}
     assert [text for text in texts if _SUGGESTION.search(text)] == []
+
+
+def test_a_text_about_trust_tiers_is_no_suggestion() -> None:
+    assert not _SUGGESTION.search("Only a memory of the trusted tier and above is pinned.")
+
+
+@pytest.mark.parametrize("feature", ["contexts", "members"])
+def test_a_refusal_over_the_cap_says_what_helps(feature: str) -> None:
+    """#1943: neither "not enabled" nor a delete that frees nothing."""
+    from mcp_server.tools._errors import describe_tool_exception, paused_help
+    from utils.exceptions import FeatureNotAvailableError
+
+    exc = FeatureNotAvailableError("Paused.", feature=feature)
+    body = json.loads(describe_tool_exception("remember", exc).response()[0].text)
+    assert body["help"] == paused_help(exc)["help"]
+    assert ("older than this one" if feature == "contexts" else "owner") in body["help"]
+    assert paused_help(FeatureNotAvailableError("No.", feature="resources")) == {}

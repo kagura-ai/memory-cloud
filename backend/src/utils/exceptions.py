@@ -1490,8 +1490,8 @@ class CapacityLockedError(MemoryCloudException):
     ``details`` carries ``gate="capacity"``, the counts on both axes, how far
     over each one is (``over_memories`` / ``over_bytes``, 0 when that axis is
     within the limit) and ``cleanup_url`` — the web page where the owner can
-    clean up or re-subscribe — so an AI client can tell its user exactly what
-    to do without matching on prose.
+    clean up or re-subscribe. REST carries all of it; a tool reply leaves
+    ``cleanup_url`` out (#3328).
     """
 
     def __init__(

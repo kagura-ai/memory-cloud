@@ -116,7 +116,7 @@ async def ensure_member_seated(
 
     Called AFTER membership and role are established, so a non-member keeps
     its uniform refusal and the seat never answers for someone else's
-    workspace. The refusal names the tier that would seat everyone.
+    workspace. ``required_plan`` names the tier that would seat everyone.
 
     Raises:
         FeatureNotAvailableError: 403 ``FEAT-001`` with ``feature="members"``,
@@ -136,8 +136,8 @@ async def ensure_member_seated(
     count = await _member_count(db, workspace.id)
     limit = seat_limit(workspace)
     raise FeatureNotAvailableError(
-        f"This member has no seat: the {plan_display_name(workspace.plan_name)} plan allows "
-        f"{limit} member(s) and the workspace has {count}.",
+        f"This member has no seat: the workspace has {count} members and its limit is {limit} "
+        f"({plan_display_name(workspace.plan_name)} plan).",
         **paused_details(
             workspace.plan_name,
             "members",
@@ -242,8 +242,9 @@ async def ensure_context_writable(db: AsyncSession, context: Context | UUID | st
     )
     limit = slot_limit(workspace)
     raise FeatureNotAvailableError(
-        f"Writes to this context are paused: the {plan_display_name(workspace.plan_name)} plan "
-        f"keeps the {limit} oldest of the workspace's {count} contexts writable.",
+        f"Writes to this context are paused: the workspace has {count} contexts and its limit "
+        f"is {limit} ({plan_display_name(workspace.plan_name)} plan). The oldest ones within "
+        "the limit stay writable.",
         **paused_details(
             workspace.plan_name,
             "contexts",

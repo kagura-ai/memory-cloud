@@ -202,14 +202,22 @@ _REFUSAL_HELP: dict[str, str] = {
 }
 
 
-# #1943: a cap the workspace is over, not a feature it lacks.
+# #1943: a cap the workspace is over, not a feature it lacks. Deleting a newer
+# context frees no place, so the text names the order.
 _PAUSED_HELP: dict[str, str] = {
     "contexts": (
-        "Reading this context still works. Write to an older context, or delete contexts "
-        "that are no longer needed, with the user's approval, to free a place."
+        "Reading this context still works, and the workspace's oldest contexts stay writable. "
+        "A place opens only when contexts older than this one are deleted; that is the "
+        "workspace owner's decision."
     ),
-    "members": "Ask the workspace owner: a seat is free again when a member is removed.",
+    "members": "Ask the workspace owner, who can remove members to free seats.",
 }
+
+
+def paused_help(exc: FeatureNotAvailableError) -> dict[str, str]:
+    """``{"help": ...}`` for a context or member over the cap (#1943), else empty."""
+    text = _PAUSED_HELP.get(str(exc.details.get("feature")))
+    return {"help": text} if text else {}
 
 
 def _slot_help(exc: WorkspaceSlotSuspendedError) -> str:
@@ -391,8 +399,8 @@ def _refusal(exc: BaseException) -> tuple[str, str, dict[str, Any]]:
         details = {
             k: v for k, v in exc.details.items() if v is not None and k not in _RESERVED_KEYS
         }
-    if isinstance(exc, FeatureNotAvailableError) and details.get("feature") in _PAUSED_HELP:
-        details["help"] = _PAUSED_HELP[details["feature"]]
+    if isinstance(exc, FeatureNotAvailableError):
+        details.update(paused_help(exc))
     return code, exc.message, details
 
 

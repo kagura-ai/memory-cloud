@@ -7030,7 +7030,7 @@ contexts or bound public keys keeps them working end to end: the numeric caps
 those objects serve against (`max_resource_tokens` 3 / 30, `max_connectors`
 3 / 10, `public_calls_per_day` 1000 and `bound_public_calls_per_minute` 100
 on L) are unchanged; only provisioning a *new* one is refused with a
-`FEAT-001` / `plan_required` error naming the XL tier. Rotating
+`FEAT-001` / `plan_required` error whose `required_plan` is the XL tier. Rotating
 (regenerating) an existing bound public key is allowed on any tier: it revokes
 the old key and mints its replacement against the same, still-public context,
 so the number of bound keys does not grow. Because those M / L caps stay above
@@ -7069,8 +7069,9 @@ keeps the oldest 20 contexts writable), and to an admin-managed Free workspace w
 members.
 
 **Before upgrading a self-hosted deployment** whose Free workspaces hold more than one member
-or context (a team on the default Free workspace, say): set `PLAN_FREE_MAX_MEMBERS_PER_WORKSPACE`
-/ `PLAN_FREE_MAX_CONTEXTS_PER_WORKSPACE` to what they hold first. There is no grace period — the
+or context (a team on the default Free workspace, say): first set `PLAN_FREE_MAX_CONTEXTS`
+to what they hold. The member limit has no such setting: a system admin moves a workspace with more
+members to a plan with enough seats. There is no grace period — the
 seats and slots take effect on the first request after the upgrade, and every member but the owner
 of an over-cap Free workspace would answer `403 FEAT-001` until the cap is raised or members are
 removed. Nothing is deleted either way. `GET /api/v1/workspaces/{id}/plan` lists what is suspended in `suspended`

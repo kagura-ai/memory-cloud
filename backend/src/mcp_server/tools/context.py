@@ -16,7 +16,11 @@ from mcp.types import TextContent
 
 from config.constants import RESOURCE_ID_MAX_LENGTH, is_valid_resource_id
 from mcp_server.tools._constants import KAGURA_MEMORY_INSTRUCTIONS
-from mcp_server.tools._errors import _tool_exception_response, is_caller_value_error
+from mcp_server.tools._errors import (
+    _tool_exception_response,
+    is_caller_value_error,
+    paused_help,
+)
 from mcp_server.tools._helpers import (
     CONTEXT_CAP_HELP,
     _context_cap_error_response,
@@ -926,7 +930,7 @@ async def handle_create_context(
             # already use, so MCP clients see one vocabulary for "not part
             # of the plan".
             await db.rollback()
-            return _error_response("plan_required", e.message, **e.details)
+            return _error_response("plan_required", e.message, **e.details, **paused_help(e))
         except Exception as e:
             await db.rollback()
             # Surface validation errors clearly
