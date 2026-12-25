@@ -4,6 +4,24 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.221.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.221.0) — 2026-12-25
+
+Replies of the MCP tools name a limit and what helps without a purchase, and never suggest a plan upgrade.
+
+### Changed
+- **No MCP tool reply suggests a plan upgrade, a purchase or a re-subscription** ([#3328](https://github.com/kagura-ai/memory-cloud/issues/3328)), for every client. A reply names the limit, the usage and what helps: free space, wait for the daily reset, ask the workspace owner. `remedies` in `plan_headroom` and in the memory limit refusals no longer holds `upgrade`; `required_plan` stays in the refusals as data. The REST messages for the same refusals changed with them; the web app still shows the plans.
+
+### Fixed
+- **The plugin icon** ([#3329](https://github.com/kagura-ai/memory-cloud/issues/3329)) shows its centre in viewers that do not support SVG masks.
+- The Japanese web app uses one term (使用ガイド) for the usage guide.
+
+### Documentation
+- How to connect Codex to a public MCP endpoint without a sign-in, and why `codex mcp add` opens one ([#3330](https://github.com/kagura-ai/memory-cloud/issues/3330)).
+
+### Notes
+- No migration, no new environment variables.
+- A client that looks for `upgrade` in `remedies` has to read `required_plan` instead.
+
 ## [v0.220.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.220.0) — 2026-12-24
 
 The web app asks once whether to show the operator's notices in AI tools, a new context can be set up for what it is used for, and the setting for facts about the user is explained in plain words.
