@@ -94,7 +94,7 @@ Code comments mark these as point-in-time and explicitly **not security-bearing*
 ## well-known metadata endpoints
 
 Router: `backend/src/api/routes/well_known.py`, mounted at prefix `/.well-known`
-(`api/main.py:588`). 5 endpoints total. `base_url` = `FRONTEND_URL` env;
+(`api/main.py:588`). 6 endpoints total. `base_url` = `FRONTEND_URL` env;
 `mcp_base` = `FRONTEND_URL` + `MCP_BASE_PATH` (default `/mcp`).
 
 ### 1. `GET /.well-known/oauth-protected-resource/mcp`
@@ -163,6 +163,14 @@ Domain verification file for Google connected apps (#2773). `200`
 `GOOGLE_CONNECTED_APPS_VERIFICATION_TOKENS`, in the order configured), answered
 directly at that path with no redirect; `404` when the setting is empty. Not part
 of the OAuth discovery metadata.
+
+### 6. `GET /.well-known/muse-challenge/{token}` — plain text
+
+Domain verification file for a Muse connector (#3335). `200` `text/plain`
+`muse-challenge=<token>` (no trailing newline) when `<token>` is one of the values
+of `MUSE_CHALLENGE_TOKENS`, answered directly at that path with no sign-in and no
+redirect; `404` for any other token and when the setting is empty. Not part of the
+OAuth discovery metadata.
 
 ---
 

@@ -145,3 +145,63 @@ class TestGoogleConnectedAppsVerification:
             assert client.get(self.PATH).status_code == 200
 
         assert "token-not-in-logs" not in repr(logs)
+
+
+class TestMuseChallenge:
+    """``/.well-known/muse-challenge/<token>`` serves a configured token (#3335)."""
+
+    TOKEN = "0123456789abcdef" * 4
+    PATH = f"/.well-known/muse-challenge/{TOKEN}"
+
+    def test_a_configured_token_is_served_as_plain_text_without_a_redirect(
+        self, client, monkeypatch
+    ):
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "muse_challenge_tokens", f"other-token,{self.TOKEN}")
+
+        response = client.get(self.PATH, follow_redirects=False)
+
+        assert response.status_code == 200
+        assert "location" not in response.headers
+        assert response.headers["content-type"] == "text/plain; charset=utf-8"
+        assert response.text == f"muse-challenge={self.TOKEN}"
+
+    def test_no_credentials_are_needed(self, client, monkeypatch):
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "muse_challenge_tokens", self.TOKEN)
+        client.cookies.clear()
+
+        response = client.get(self.PATH, headers={"Authorization": ""}, follow_redirects=False)
+
+        assert response.status_code == 200
+        assert "www-authenticate" not in response.headers
+
+    def test_another_token_is_404(self, client, monkeypatch):
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "muse_challenge_tokens", self.TOKEN)
+
+        response = client.get("/.well-known/muse-challenge/not-configured", follow_redirects=False)
+
+        assert response.status_code == 404
+        assert "not-configured" not in response.text
+
+    def test_unset_is_404(self, client, monkeypatch):
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "muse_challenge_tokens", "")
+
+        assert client.get(self.PATH, follow_redirects=False).status_code == 404
+
+    @pytest.mark.parametrize("suffix", ["/extra", ".txt"])
+    def test_only_the_exact_path_answers(self, client, monkeypatch, suffix):
+        from config.settings import get_settings
+
+        monkeypatch.setattr(get_settings(), "muse_challenge_tokens", self.TOKEN)
+
+        response = client.get(self.PATH + suffix, follow_redirects=False)
+
+        assert response.status_code == 404
+        assert "location" not in response.headers

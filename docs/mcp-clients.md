@@ -435,6 +435,7 @@ By default `tools/list` returns the 22 core tools (≈ 43k characters of JSON); 
 | `?profile=full` | Everything — 75 tools, ≈ 111k characters |
 | `?profile=google` | For Google's connected apps: the core tools without `describe_tools` and `guide`, descriptions that name no other tool, a read-only `recall` (no learning writes) and server instructions without a guardrail digest — see [Google Connected Apps](google-connected-apps.md) |
 | `?profile=microsoft` | For Microsoft 365 Copilot: an alias of `?profile=google` (the same list, text and read-only `recall`) — see [Microsoft 365 Copilot](microsoft-365-copilot.md) |
+| `?profile=muse` | For a Muse connector: an alias of `?profile=google` (the same list, text and read-only `recall`) |
 | `?profile=write` | The four write tools (`remember`, `remember_batch`, `update_memory`, `forget`), ≈ 12k characters — for an agent that only saves memories ([below](#an-agent-that-only-writes)) |
 | `?tools=remember,recall,reference` | Exactly the named tools (an allowlist; wins over `profile`) |
 | `?add_tools=list_edges,merge_contexts` | The default core tools plus the named ones (`?profile=core&add_tools=…` is the same; `?add_tools=explore` turns on the graph walk); ignored next to `?tools=` |

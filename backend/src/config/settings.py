@@ -23,6 +23,7 @@ from config.google_connected_apps import (
 from config.google_connected_apps import (
     parse_verification_tokens as parse_google_connected_apps_verification_tokens,
 )
+from config.muse_challenge import parse_challenge_tokens as parse_muse_challenge_tokens
 from config.oauth_deployment_clients import DeploymentClient, parse_deployment_clients
 from config.retention import (
     AUDIT_LOG_MIN_RETENTION_DAYS,
@@ -380,6 +381,28 @@ class Settings(BaseSettings):
         return parse_google_connected_apps_verification_tokens(
             self.google_connected_apps_verification_tokens
         )
+
+    muse_challenge_tokens: str = Field(
+        default="",
+        description=(
+            "Comma-separated challenge tokens from Muse's developer platform (#3335). "
+            "Each is served as the plain text muse-challenge=<token> at "
+            "/.well-known/muse-challenge/<token>. Not secret. Any other token, and "
+            "every token when this is empty, answers 404."
+        ),
+    )
+
+    @field_validator("muse_challenge_tokens")
+    @classmethod
+    def _validate_muse_challenge_tokens(cls, value: str) -> str:
+        """Refuse a token that is not one plain URL path segment at startup."""
+        parse_muse_challenge_tokens(value)
+        return value
+
+    @property
+    def muse_challenge_token_list(self) -> tuple[str, ...]:
+        """Parsed ``muse_challenge_tokens``."""
+        return parse_muse_challenge_tokens(self.muse_challenge_tokens)
 
     # #3262: OAuth clients defined by the deployment, owned by no user and no
     # workspace (config/oauth_deployment_clients.py). JSON array; empty (the

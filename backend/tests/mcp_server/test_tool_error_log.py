@@ -550,6 +550,7 @@ class TestTheProfileLabel:
             (b"profile=full", "full"),
             (b"profile=%20google%20", "google"),
             (b"profile=microsoft", "microsoft"),
+            (b"profile=muse", "muse"),
             (b"profile=write&add_tools=recall", "write"),
             (b"tools=recall,remember", "tools"),
             (b"tools=recall&profile=full", "tools"),

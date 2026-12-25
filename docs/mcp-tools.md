@@ -14,6 +14,7 @@ See [MCP Client Setup](mcp-clients.md) for connecting a client, and [Core Concep
 | `/mcp?profile=full` | All 75 tools | ≈ 110k chars (about 2.7× the default) |
 | `/mcp?profile=google` | The core tools without `describe_tools` and `guide`, with prose that names no other tool and a read-only `recall` — for Google's connected apps ([below](#the-google-profile)) | ≈ 36k chars |
 | `/mcp?profile=microsoft` | The same list as `profile=google` (an alias) — for Microsoft 365 Copilot ([below](#the-google-profile)) | ≈ 36k chars |
+| `/mcp?profile=muse` | The same list as `profile=google` (an alias) — for a Muse connector ([below](#the-google-profile)) | ≈ 36k chars |
 | `/mcp?profile=write` | The four write tools: `remember`, `remember_batch`, `update_memory`, `forget` — for an agent that only saves memories ([below](#an-agent-that-only-writes)) | ≈ 12k chars |
 | `/mcp?tools=remember,recall,reference` | Exactly the named tools — an explicit allowlist, wins over `profile` | ≈ 11k chars for these three |
 | `/mcp?add_tools=list_edges` (or `?profile=core&add_tools=list_edges,merge_contexts`) | The profile (`core` when none is given) plus the named tools — ignored when `tools` is present | the profile plus each added tool |
@@ -55,6 +56,8 @@ An agent whose only job is to save memories (an end-of-session writer, a capture
 Console setup (which tools to mark for user confirmation): [Google Connected Apps](google-connected-apps.md).
 
 `?profile=microsoft` ([#2778](https://github.com/kagura-ai/memory-cloud/issues/2778)) is an alias of this view for Microsoft 365 Copilot: the same tools, descriptions, annotations, instructions, replies and read-only `recall`, under the same rules (no `tools=`; `add_tools` cannot bring back `describe_tools` or `guide`). Copilot runs `readOnlyHint: true` tools without asking and asks before the rest, so `recall` stays usable by its read-only Researcher agent. OAuth client and Teams developer portal setup: [Microsoft 365 Copilot](microsoft-365-copilot.md).
+
+`?profile=muse` ([#3335](https://github.com/kagura-ai/memory-cloud/issues/3335)) is a second alias of this view, for a Muse connector: its review reads the hints of the search tool, and `recall` is read-only (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`) only on this view, where it makes no learning writes. Register the connector with `https://example.com/mcp?profile=muse`; on the default URL `recall` keeps its honest write hints.
 
 ### Listing profile vs enforced restriction
 

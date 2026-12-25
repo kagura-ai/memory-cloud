@@ -7,6 +7,7 @@ and OpenAI Apps SDK requirements.
 import os
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi.responses import PlainTextResponse
 
 from auth.mcp_resource import mcp_resource_identifier
 from auth.mcp_scopes import ALL_ADVERTISED_SCOPES
@@ -232,3 +233,29 @@ async def google_connected_apps_verification() -> dict[str, list[str]]:
     if not tokens:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
     return {"verification_tokens": list(tokens)}
+
+
+@router.get(
+    "/muse-challenge/{token}",
+    response_class=PlainTextResponse,
+    responses={404: {"description": "The token is not in MUSE_CHALLENGE_TOKENS"}},
+)
+async def muse_challenge(token: str) -> PlainTextResponse:
+    """Domain verification file for a Muse connector (#3335).
+
+    Muse's developer platform checks that this path answers ``200`` with the
+    plain text ``muse-challenge=<token>``, with no sign-in and no redirect.
+    The tokens come from ``MUSE_CHALLENGE_TOKENS``; they are not secret. A
+    token that is not configured answers ``404``, as every token does when
+    the setting is empty.
+
+    Args:
+        token: The challenge token named by the path.
+
+    Returns:
+        ``muse-challenge=<token>`` as ``text/plain``, with no trailing newline;
+        ``404`` with the plain text ``Not Found`` when the token is not configured.
+    """
+    if token not in get_settings().muse_challenge_token_list:
+        return PlainTextResponse("Not Found", status_code=status.HTTP_404_NOT_FOUND)
+    return PlainTextResponse(f"muse-challenge={token}")

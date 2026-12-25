@@ -205,16 +205,17 @@ def test_load_guardrails_stays_out_of_core():
     assert "load_guardrails" not in CORE_TOOLS
 
 
-def test_profiles_are_full_core_google_microsoft_and_write():
+def test_profiles_are_full_core_google_microsoft_muse_and_write():
     # #2773: google is pinned in test_google_profile; #2778: microsoft, its
-    # alias, in test_microsoft_profile; #3107: write, in test_write_profile.
-    assert list(PROFILES) == ["full", "core", "google", "microsoft", "write"]
+    # alias, in test_microsoft_profile; #3335: muse, a second alias, in
+    # test_muse_profile; #3107: write, in test_write_profile.
+    assert list(PROFILES) == ["full", "core", "google", "microsoft", "muse", "write"]
 
 
 def test_an_unknown_profile_error_names_the_write_profile():
     with pytest.raises(ToolProfileError) as e:
         select_tool_definitions(b"profile=writer")
-    assert "Valid profiles: full, core, google, microsoft, write." in e.value.message
+    assert "Valid profiles: full, core, google, microsoft, muse, write." in e.value.message
 
 
 def test_write_list_stays_under_its_character_budget():
