@@ -113,7 +113,7 @@ describe("member-credentials refusals reach the caller as ApiError", () => {
   });
 
   it.each([
-    ["hideAPIKey", () => hideAPIKey("ws", "u")],
+    ["hideAPIKey", () => hideAPIKey("ws", "u", "akey_1")],
     ["regenerateAPIKey", () => regenerateAPIKey("ws", "u", "akey_1")],
     [
       "deleteWorkspaceMemberAPIKeyById",
@@ -271,9 +271,9 @@ describe("member-credentials success paths", () => {
   it.each([
     [
       "hideAPIKey",
-      () => hideAPIKey("ws-1", "user-1"),
+      () => hideAPIKey("ws-1", "user-1", "akey_1"),
       "POST",
-      "/api/v1/workspaces/ws-1/members/user-1/credentials/api-key/hide",
+      "/api/v1/workspaces/ws-1/members/user-1/credentials/api-key/hide?key_id=akey_1",
     ],
     [
       "deleteWorkspaceMemberAPIKeyById",

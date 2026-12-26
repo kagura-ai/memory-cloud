@@ -78,14 +78,16 @@ export async function getMemberCredentials(
 }
 
 /**
- * Manually hide API key (Owner only)
+ * Manually hide one of your own API keys (Owner only). `keyId` names the
+ * key: without it the server hides the newest active key (#3338).
  */
 export async function hideAPIKey(
   workspaceId: string,
   userId: string,
+  keyId: string,
 ): Promise<void> {
   await apiClient.post<void>(
-    `${credentialsPath(workspaceId, userId)}/api-key/hide`,
+    `${credentialsPath(workspaceId, userId)}/api-key/hide?key_id=${encodeURIComponent(keyId)}`,
   );
 }
 

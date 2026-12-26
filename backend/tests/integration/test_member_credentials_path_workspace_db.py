@@ -331,6 +331,74 @@ async def test_an_owner_without_a_membership_row_gets_the_uniform_refusal(
     assert await _history_count(world, world.n) == 0
 
 
+async def _hidden(world, public_id: str) -> bool:
+    async with world.factory() as db:
+        return (
+            await db.scalar(select(APIKey.hidden_at).where(APIKey.public_id == public_id))
+        ) is not None
+
+
+async def test_hide_with_a_key_id_hides_that_key_not_the_newest(world):
+    """#3338: with two active keys, ``key_id`` names the one to hide. The
+    newer key stays as it was; without ``key_id`` the newest is hidden."""
+    path = lambda suffix: _member_path(world.x, world.member, suffix)  # noqa: E731
+    minted = await _call(
+        world, "POST", path("/api-keys"), session=world.member, body={"name": "member-newer"}
+    )
+    assert minted.status_code == 201, minted.text
+    newer = minted.json()["id"]
+    assert not await _hidden(world, newer)
+
+    hidden = await _call(
+        world, "POST", path(f"/api-key/hide?key_id={world.member_x_key}"), session=world.member
+    )
+
+    assert hidden.status_code == 200, hidden.text
+    assert hidden.json() == {"status": "hidden", "key_id": world.member_x_key}
+    assert await _hidden(world, world.member_x_key)
+    assert not await _hidden(world, newer)
+
+    legacy = await _call(world, "POST", path("/api-key/hide"), session=world.member)
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json() == {"status": "hidden", "key_id": newer}
+    assert await _hidden(world, newer)
+
+
+@pytest.mark.parametrize("key", ["other_owner", "other_workspace", "unknown"])
+async def test_hide_with_a_key_id_outside_the_members_keys_is_not_found(world, key):
+    """An id of another member's key, of the member's key in another
+    workspace, or of no key is the same 404, and nothing changes."""
+    key_id = {
+        "other_owner": world.outsider_x_key,
+        "other_workspace": world.member_s_key,
+        "unknown": "akey_" + "0" * 22,
+    }[key]
+    before = await _state(world)
+
+    response = await _call(
+        world,
+        "POST",
+        _member_path(world.x, world.member, f"/api-key/hide?key_id={key_id}"),
+        session=world.member,
+    )
+
+    assert response.status_code == 404, response.text
+    assert await _state(world) == before
+    for public_id in (world.outsider_x_key, world.member_s_key, world.member_x_key):
+        assert not await _hidden(world, public_id)
+
+
+async def test_hide_refuses_a_malformed_key_id(world):
+    response = await _call(
+        world,
+        "POST",
+        _member_path(world.x, world.member, "/api-key/hide?key_id=not-a-key-id"),
+        session=world.member,
+    )
+    assert response.status_code == 422, response.text
+    assert not await _hidden(world, world.member_x_key)
+
+
 async def test_a_member_keeps_managing_their_own_key(world):
     """Mint, list, hide, rotate and delete stay as they are for a member."""
     path = lambda suffix: _member_path(world.x, world.member, suffix)  # noqa: E731

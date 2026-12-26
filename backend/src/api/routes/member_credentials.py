@@ -471,16 +471,28 @@ async def hide_api_key(
     user_id: MemberUserId,
     user: SessionUser,
     db: AsyncSession = Depends(get_db),
+    key_id: Annotated[
+        str | None,
+        Query(
+            pattern=public_id_pattern(PublicIdPrefix.API_KEY),
+            description="Public id of the key to hide. Omit for the newest active key (legacy).",
+        ),
+    ] = None,
 ) -> dict:
     """Manually hide API key (Owner only).
 
     Migration 034: Zero-knowledge - only owner can hide.
+
+    ``key_id`` selects the key. Omitting it preserves the legacy newest-key
+    behavior, which hides another key than the one meant when the member has
+    several active keys (#3338).
 
     Args:
         workspace_id: Workspace ID
         user_id: Target user ID
         user: Current user (from auth)
         db: Database session
+        key_id: Public id of the selected key, or None for the legacy selection
 
     Returns:
         Status message
@@ -495,24 +507,24 @@ async def hide_api_key(
     # #2918: nothing changes in a slot-suspended workspace but revocation.
     await ensure_slot_active(db, workspace_id, user_id=user["user_id"])
 
-    # Get API key (most recent active key)
     from sqlalchemy import and_, select
 
     from models.auth import APIKey
 
-    result = await db.execute(
-        select(APIKey)
-        .where(
-            and_(
-                APIKey.user_id == user_id,
-                APIKey.workspace_id == workspace_id,
-                APIKey.revoked_at.is_(None),
-            )
+    # The id lookup is scoped as tightly as the legacy lookup: an id from
+    # another owner or workspace, or a revoked key, is the same 404.
+    statement = select(APIKey).where(
+        and_(
+            APIKey.user_id == user_id,
+            APIKey.workspace_id == workspace_id,
+            APIKey.revoked_at.is_(None),
         )
-        .order_by(APIKey.created_at.desc())
-        .limit(1)
     )
-    api_key = result.scalar_one_or_none()
+    if key_id is not None:
+        statement = statement.where(APIKey.public_id == key_id)
+    else:
+        statement = statement.order_by(APIKey.created_at.desc(), APIKey.id.desc()).limit(1)
+    api_key = (await db.execute(statement)).scalar_one_or_none()
 
     if not api_key:
         raise HTTPException(status_code=404, detail="API key not found")
