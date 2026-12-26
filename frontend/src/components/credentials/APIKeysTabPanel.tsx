@@ -283,10 +283,10 @@ export function APIKeysTabPanel() {
   };
 
   const handleConfirmHideAPIKey = async () => {
-    if (!currentWorkspaceId || !userId) return;
+    if (!currentWorkspaceId || !userId || !selectedKeyId) return;
 
     try {
-      await hideAPIKey(currentWorkspaceId, userId);
+      await hideAPIKey(currentWorkspaceId, userId, selectedKeyId);
       await loadCredentials();
       setShowHideApiKeyDialog(false);
     } catch (err: unknown) {

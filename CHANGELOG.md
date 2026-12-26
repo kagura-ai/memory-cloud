@@ -4,6 +4,20 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.223.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.223.0) — 2026-12-26
+
+Two fixes on the API Keys tab.
+
+### Fixed
+- **The hide button of an API key hides that key** ([#3338](https://github.com/kagura-ai/memory-cloud/issues/3338)). With several active keys it hid the newest one, so an older key that had just been regenerated stayed shown until its display window ended. `POST /workspaces/{workspace_id}/members/{user_id}/credentials/api-key/hide` accepts a new optional `key_id` query parameter (the key's public id); without it the newest active key is hidden, as before.
+- **The "How to use API keys" guide stays closed after a key is created or regenerated** ([#3337](https://github.com/kagura-ai/memory-cloud/issues/3337)). Opened by itself, it pushed the new key, shown for a limited time, down the page.
+
+### Changed
+- Frontend dependencies: `es-toolkit` 1.54.0 and `postcss-selector-parser` 6.1.6 (lock file only).
+
+### Notes
+- No migration, no new environment variables, no operator action.
+
 ## [v0.222.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.222.0) — 2026-12-25
 
 A domain verification file and a tool view for a Muse connector.

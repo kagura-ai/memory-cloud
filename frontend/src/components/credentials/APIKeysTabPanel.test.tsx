@@ -36,9 +36,10 @@ import { normalizeGate } from "@/lib/gates/featureGates";
 const mockGetMemberCredentials = vi.fn();
 const mockCreateAPIKey = vi.fn();
 const mockRegenerate = vi.fn();
+const mockHide = vi.fn();
 vi.mock("@/lib/api/member-credentials", () => ({
   getMemberCredentials: (...a: unknown[]) => mockGetMemberCredentials(...a),
-  hideAPIKey: vi.fn(),
+  hideAPIKey: (...a: unknown[]) => mockHide(...a),
   regenerateAPIKey: (...a: unknown[]) => mockRegenerate(...a),
   deleteWorkspaceMemberAPIKey: vi.fn(),
   deleteWorkspaceMemberAPIKeyById: vi.fn(),
@@ -922,6 +923,37 @@ describe("selected-row regeneration (#2379)", () => {
     fireEvent.click(within(dialog).getByText("regenerate"));
     await waitFor(() =>
       expect(mockRegenerate).toHaveBeenCalledWith("ws-1", "user-1", clickedId),
+    );
+  });
+});
+
+describe("selected-row hide (#3338)", () => {
+  it("sends the id of the key whose hide button was clicked, not the newest", async () => {
+    const clickedId = "akey_0000000000000000000002";
+    mockGetMemberCredentials.mockResolvedValue({
+      api_keys: [
+        makeKey({ name: "newest" }),
+        makeKey({
+          id: clickedId,
+          name: "regenerated-older",
+          plaintext_key: "kagura_abc123_example",
+          is_visible: true,
+          visibility_expires_at: "2099-01-01T00:10:00Z",
+        }),
+      ],
+      target_user_role: "owner",
+    });
+    mockHide.mockResolvedValue(undefined);
+    render(<APIKeysTabPanel />);
+    const table = await screen.findByRole("table");
+    const field = within(table).getByTestId(`api-key-field-${clickedId}`);
+    fireEvent.click(
+      within(field.parentElement!).getByRole("button", { name: "hideSecretNow" }),
+    );
+    const dialog = await screen.findByRole("alertdialog");
+    fireEvent.click(within(dialog).getByText("hideApiKey"));
+    await waitFor(() =>
+      expect(mockHide).toHaveBeenCalledWith("ws-1", "user-1", clickedId),
     );
   });
 });
