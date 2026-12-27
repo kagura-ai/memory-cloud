@@ -8,6 +8,8 @@ untouchable by Sleep consolidation.
 ``record`` is a plain INSERT (no upsert — a series is history, not state).
 ``add_observations`` (#3345) adds the observations a new memory was stored with,
 inside that memory's transaction (``MemoryService.remember``).
+``copy_observations`` copies a context's observations into another one, inside
+the transaction of a context merge (``ContextService.merge_contexts``).
 ``recall_series`` buckets with PostgreSQL ``date_trunc`` and aggregates with
 an allowlist-gated aggregate, capped to a bounded lookback window.
 ``list_metrics`` / ``list_observations`` (#3344) enumerate what a context
@@ -38,10 +40,11 @@ import base64
 import hashlib
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from typing import cast as type_cast
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -50,15 +53,18 @@ from sqlalchemy import (
     DateTime,
     and_,
     cast,
+    column,
     func,
+    insert,
     literal,
     literal_column,
     or_,
     select,
     tuple_,
 )
-from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION, aggregate_order_by
+from sqlalchemy.dialects.postgresql import ARRAY, DOUBLE_PRECISION, aggregate_order_by
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.qdrant import _MAX_FILTER_TAGS
@@ -606,6 +612,75 @@ class MeasurementService:
             count=len(rows),
         )
         return [row.id for row in rows]
+
+    async def copy_observations(
+        self,
+        source_context_id: UUID,
+        target_context_id: UUID,
+        memory_copies: Mapping[UUID, UUID],
+    ) -> int:
+        """Copy a context's observations into another one (#3345); no commit.
+
+        An attached observation goes under the copy of its memory; one whose
+        memory was not copied stays behind. A standalone one stays standalone.
+        The copies get new ids and keep every other column, ``created_at``
+        included.
+
+        One statement, whatever the number of rows: the ids travel as two
+        arrays, not as a list of parameters.
+
+        Args:
+            source_context_id: Context the observations are read from.
+            target_context_id: Context the copies belong to.
+            memory_copies: Source memory id to the id of its copy in the
+                target, flushed in this transaction.
+
+        Returns:
+            The number of observations copied.
+        """
+        ids = ARRAY(PG_UUID(as_uuid=True))
+        copied = (
+            func.unnest(
+                literal(list(memory_copies.keys()), ids),
+                literal(list(memory_copies.values()), ids),
+            )
+            .table_valued(
+                column("source_id", PG_UUID(as_uuid=True)),
+                column("copy_id", PG_UUID(as_uuid=True)),
+            )
+            .render_derived(name="copied")
+        )
+        # From the table, so that a column added later is copied too.
+        kept = [
+            col
+            for col in Measurement.__table__.columns
+            if col.name not in {"id", "context_id", "memory_id"}
+        ]
+        rows = (
+            select(
+                func.gen_random_uuid(),
+                literal(target_context_id, PG_UUID(as_uuid=True)),
+                copied.c.copy_id,
+                *kept,
+            )
+            .select_from(Measurement)
+            .outerjoin(copied, copied.c.source_id == Measurement.memory_id)
+            .where(
+                Measurement.context_id == source_context_id,
+                or_(Measurement.memory_id.is_(None), copied.c.copy_id.is_not(None)),
+            )
+        )
+        result = type_cast(
+            "CursorResult[Any]",
+            await self.db.execute(
+                insert(Measurement).from_select(
+                    ["id", "context_id", "memory_id", *(col.name for col in kept)],
+                    rows,
+                    include_defaults=False,
+                )
+            ),
+        )
+        return result.rowcount
 
     async def recall_series(
         self,

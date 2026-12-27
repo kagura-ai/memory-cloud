@@ -1327,7 +1327,10 @@ class ContextService:
         """Merge memories from source context into target context (Issue #90).
 
         Direct copy approach: no re-embedding needed for same embedding model.
-        Copies memories in PostgreSQL and Qdrant points with updated context_id.
+        Copies memories in PostgreSQL and Qdrant points with updated context_id,
+        and the context's observations: attached ones under the copied memory,
+        standalone ones as they are (#3345). Idempotency receipts are not
+        copied: a combined write sent again to the target is a new write.
 
         Args:
             user_id: User ID (must own both contexts)
@@ -1336,7 +1339,7 @@ class ContextService:
             delete_source: Soft-delete source after merge
 
         Returns:
-            Dict with merge stats (merged count)
+            Dict with merge stats: ``merged`` memories, ``merged_observations``
 
         Raises:
             NotFoundException: If context not found
@@ -1484,9 +1487,12 @@ class ContextService:
         # never written just logs a skip.
         memory_id_mapping: dict[str, str] = {}
         rows_by_new_id: dict[str, Memory] = {}
+        # #3345: every copied row, embedded or not: its observations follow it.
+        memory_copies: dict[UUID, UUID] = {}
 
         for mem in source_memories:
             new_id = uuid4()
+            memory_copies[mem.id] = new_id
             # #2393: an erased author's survivor stays out of the embedding
             # queue in its new context too (``failed``, the erased-author
             # marker, no retry budget), as the erasure left it; only an
@@ -1704,6 +1710,16 @@ class ContextService:
                     "refusing to delete the source context."
                 )
 
+        # #3345: the source's observations, attached and standalone. The last
+        # copy before the source is deleted: an observation can be recorded
+        # there while the vectors are copied, and a deleted source keeps its
+        # rows only until its purge.
+        from services.measurement_service import MeasurementService
+
+        merged_observations = await MeasurementService(self.db).copy_observations(
+            source_context_id, target_context_id, memory_copies
+        )
+
         # Optional: delete source (_commit=False for atomic transaction)
         if rows_by_new_id:
             from services.operation_history_writer import record_operation
@@ -1760,6 +1776,7 @@ class ContextService:
             source_context_id=str(source_context_id),
             target_context_id=str(target_context_id),
             merged=merged,
+            merged_observations=merged_observations,
             pending_embedding=pending,
             unvectored=unvectored,
             delete_source=delete_source,
@@ -1767,6 +1784,7 @@ class ContextService:
 
         return {
             "merged": merged,
+            "merged_observations": merged_observations,
             # #1497: name what is not searchable YET rather than leaving the
             # caller to infer it. These rows transferred; only their index is
             # deferred, and the sweep builds it in the new context.

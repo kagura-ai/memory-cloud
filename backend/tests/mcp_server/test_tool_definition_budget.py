@@ -99,6 +99,8 @@ SKELETON_PATH = Path(__file__).parent / "fixtures" / "tool_schema_skeleton.json"
 # memory_id of the two measurement lists: full list 116,806.
 # #3346 added source_ref to the two measurement lists and to list's filters and Returns
 # line (core list 42,087, under its unchanged ceiling): full list 117,031.
+# #3345 named the observations in merge_contexts' text and Returns line (non-core):
+# full list 117,068, under its unchanged ceiling.
 FULL_LIST_BUDGET = 117_100  # (#3346) was 116,900 (#3345), 115,700 (#3344)
 # #1973 added create_context / update_context / delete_context: core list 39,575.
 # #2353 added create_edge (1,398) and moved Returns detail of reference, remember

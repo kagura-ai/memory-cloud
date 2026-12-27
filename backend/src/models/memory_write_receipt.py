@@ -5,7 +5,8 @@ caller and the context. The receipt row is inserted at the start of the write's
 own transaction and carries the ids it made, so it exists only if the memory
 was committed, and a second request with the same key waits for the first one
 on the primary key. A key is honoured as long as its memory row exists, in the
-trash included: the receipt goes with it.
+trash included: the receipt goes with it. A context merge copies the memory and
+its observations, not the receipt: the key means nothing in the target.
 """
 
 from __future__ import annotations

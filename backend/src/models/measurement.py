@@ -65,8 +65,9 @@ class Measurement(Base):
         nullable=False,
     )
     # The memory this observation was stored with (#3345); NULL: standalone. Set
-    # at insert by the server and never changed: a merge or a replace does not
-    # move an observation to another memory.
+    # at insert by the server and never changed: a Sleep merge or a replace does
+    # not move an observation to another memory. A context merge copies it, under
+    # the copy of its memory.
     memory_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("memories.id", name="fk_measurements_memory", ondelete="CASCADE"),

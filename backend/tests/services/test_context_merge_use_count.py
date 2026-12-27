@@ -76,6 +76,12 @@ def _no_stored_turns():
         patch("services.lane_picks.managed_prior_types", new=AsyncMock(return_value={})),
         # #3288: nor the revision log's writers (test_3288_memory_origin_db.py).
         patch("services.memory_origin.carried_text_origins", new=AsyncMock(return_value={})),
+        # #3345: nor the copy of the observations
+        # (tests/integration/test_context_merge_measurements_db.py).
+        patch(
+            "services.measurement_service.MeasurementService.copy_observations",
+            new=AsyncMock(return_value=0),
+        ),
     ):
         yield guard
 

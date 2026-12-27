@@ -5107,7 +5107,7 @@ whose `resource_id` a live context now serves. The restore is an admin action:
 it does not count against memory quotas, and the workspace's context cap does
 not refuse it (the dry run warns when the workspace goes over). Restoring the
 source of a merge (`merge_contexts` with `delete_source`) brings back memories
-the target context already holds a copy of.
+and observations the target context already holds a copy of.
 
 From v0.90.0 a context and the memories deleted with it share one deletion
 time, and the restore takes exactly those. Memories deleted with a context

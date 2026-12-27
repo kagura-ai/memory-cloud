@@ -622,7 +622,8 @@ GUIDE_TOPICS: dict[str, str] = {
         "tags, hidden while it is in the trash or not readable for you, back with "
         "restore_memory (those retention left), deleted when it is purged. They are never "
         "moved to another memory (Sleep does not merge a memory that has some), and a "
-        "replacement under a new id starts without. "
+        "replacement under a new id starts without. A context merge copies them with their "
+        "memory; the key is not copied, so the same call to the target context is a new write. "
         'Reading them needs tools outside the core profile; describe_tools(["list_measurements", '
         '"recall_series", "record_measurement"]) has their schemas.'
     ),
