@@ -4,6 +4,25 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.225.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.225.0) — 2026-12-27
+
+Measurements can be listed, stored together with a memory, and filtered by the memory's tags; memories keep the client that created them.
+
+### Added
+- **List recorded metrics and raw observations** ([#3344](https://github.com/kagura-ai/memory-cloud/issues/3344)). Two new MCP tools, `list_measurement_metrics` and `list_measurements`, and the REST routes `GET /api/v1/contexts/{context_id}/measurements/metrics` and `GET /api/v1/contexts/{context_id}/measurements`. The metric list gives each metric and unit with its count, first and last time and latest value; the observation list returns raw rows newest first, filtered by metric, unit and time range (ISO 8601 on both surfaces). Both page with an opaque cursor that is tied to its filters.
+- **Observations stored with a memory** ([#3345](https://github.com/kagura-ai/memory-cloud/issues/3345)). `remember` and the memory-create route accept `observations` (1 to 50) with an `idempotency_key`: the memory and its observations are stored together or not at all, and a retry with the same key returns the first write's ids with `replayed: true`. A different payload under the same key is refused (`idempotency_key_reused`, HTTP 409). An attached observation is readable only while its memory is readable by the caller: a trashed, private or out-of-binding memory hides its observations and their counts in both lists and in `recall_series`. Both lists take `tags` and `tags_match` (`any` or `all`), matched against the memory's current tags; `list_measurements` returns `memory_id`.
+- **Creation source of a memory** ([#3346](https://github.com/kagura-ai/memory-cloud/issues/3346)). A memory keeps an opaque `source_ref` for the client registration that created it (an OAuth client, an API key, or the agent a key is bound to); it is set once from the authenticated caller and survives edits, restore, context merge and key rotation. `reference`, `list` and `GET /memory/list` return it, and `list` and both measurement lists filter by an exact value or `unknown`. Memories written from a browser session, by server jobs, or before this release read `unknown`.
+
+### Changed
+- Sleep does not merge, supersede or bundle a memory that has observations attached ([#3345](https://github.com/kagura-ai/memory-cloud/issues/3345)).
+- `recall` refuses a `source_ref` filter instead of ignoring it ([#3346](https://github.com/kagura-ai/memory-cloud/issues/3346)).
+- `record_measurement` and `recall_series` answer a validation error for a metric or unit with characters that cannot be stored ([#3344](https://github.com/kagura-ai/memory-cloud/issues/3344)).
+
+### Notes
+- **Three migrations, run before the new code starts**: `f96_3344_measurements_time_idx` (one index on `measurements`, built concurrently), `f97_3345_measurement_memory_link` (`measurements.memory_id` with a concurrently built partial index and a foreign key, and the table `memory_write_receipts`), `f98_3346_memory_source` (`memories.source_ref` and the table `memory_sources`). `alembic upgrade head` applies all three; each can be rerun after an interrupted index build. Lock levels, rollback and downgrade effects are in `docs/deployment.md`.
+- While the previous release runs on the migrated schema, it shows attached observations without the visibility rule and its Sleep run can merge a memory that has observations; stop its workers before combined writes are possible.
+- No new environment variables. Existing clients keep working: all additions are optional arguments and new reply fields. The MCP tool count goes from 75 to 77.
+
 ## [v0.224.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.224.0) — 2026-12-27
 
 The nightly retrieval evaluation shows which golden documents a run missed.
