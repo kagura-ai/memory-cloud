@@ -76,6 +76,68 @@ class TestPerQueryRecords:
         assert [r["query_id"] for r in records] == [f"q{i}" for i in range(5)]
         assert [r["rr@10"] for r in records] == [1.0, 0.0, 1.0, 0.0, 1.0]
 
+    def test_corpus_without_splits_carries_document_ids(self):
+        # Golden corpus shape (#3341): no query carries a split, so every
+        # record also names the relevant ids (sorted) and the ranked ids as
+        # returned (rank order, at most the top 10).
+        ranked = [f"d{i}" for i in range(12)]
+        queries = [
+            _q("q1", "cross-source", None, ["y", "d3", "x"]),
+            _q("q2", "memory-only", None, ["z"]),
+        ]
+        rankings = [(ranked, {"y", "d3", "x"}), (["m", "?", "n"], {"z"})]
+
+        records = runner._per_query_records(queries, rankings)
+
+        assert records == [
+            {
+                "query_id": "q1",
+                "bucket": "cross-source",
+                "split": None,
+                "p@5": 0.2,
+                "rr@10": 0.25,
+                "expected": ["d3", "x", "y"],
+                "retrieved": ranked[:10],
+            },
+            {
+                "query_id": "q2",
+                "bucket": "memory-only",
+                "split": None,
+                "p@5": 0.0,
+                "rr@10": 0.0,
+                "expected": ["z"],
+                "retrieved": ["m", "?", "n"],
+            },
+        ]
+        assert records[0]["retrieved"] is not ranked
+
+    def test_corpus_with_splits_keeps_the_five_key_shape(self):
+        # kagura_L shape: one query with a split is enough to keep every
+        # record, the split-less one included, free of the document ids.
+        queries = [
+            _q("q1", "b", "heldout", ["a"]),
+            _q("q2", "b", "public", ["a"]),
+            _q("q3", "b", None, ["a"]),
+        ]
+        rankings = [(["a"], {"a"}) for _ in queries]
+
+        records = runner._per_query_records(queries, rankings)
+
+        for record in records:
+            assert set(record) == {"query_id", "bucket", "split", "p@5", "rr@10"}
+
+    def test_document_ids_follow_the_by_split_rule(self):
+        # The new keys appear exactly when ``_split_metrics`` returns None.
+        for splits in ([None, None], ["heldout", None], ["heldout", "public"]):
+            queries = [_q(f"q{i}", "b", split, ["a"]) for i, split in enumerate(splits)]
+            rankings = [(["a"], {"a"}) for _ in queries]
+
+            records = runner._per_query_records(queries, rankings)
+
+            no_splits = runner._split_metrics(queries, rankings) is None
+            assert all(("retrieved" in r) is no_splits for r in records)
+            assert all(("expected" in r) is no_splits for r in records)
+
     def test_length_mismatch_raises_value_error(self):
         queries = [_q("q1", "b", None, ["a"])]
         rankings: list[tuple[list[str], set[str]]] = []

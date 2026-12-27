@@ -44,6 +44,9 @@ _INGEST_CONCURRENCY = 8
 _P_AT = (5, 10)
 _MRR_AT = 10
 _NDCG_AT = (5, 10)
+# Ranked document ids kept per query in the per-query records of a corpus
+# without splits (#3341).
+_RETRIEVED_AT = 10
 
 # Comparison arms (#967): (arm_name, search_mode, neural_enabled).
 #
@@ -400,19 +403,37 @@ def _per_query_records(
     (corpus order) — this function does not reorder or group anything, it just
     zips them and formats. ``split`` is always present in the record, even when
     ``None`` (golden corpus), so downstream consumers can rely on the key.
+
+    A corpus WITHOUT splits (the golden corpus, same rule as ``_split_metrics``:
+    no query carries a split) also gets the document ids per query (#3341):
+    ``expected`` (the relevant ids, sorted) and ``retrieved`` (the ranked ids as
+    returned, at most the top ``_RETRIEVED_AT``, in rank order), so a run can
+    be compared document by document (``lost_documents.py``). A corpus with
+    splits (kagura_L) keeps exactly the five keys above.
     """
     if len(queries) != len(rankings):
         raise ValueError(f"queries and rankings length mismatch: {len(queries)} != {len(rankings)}")
-    return [
-        {
+    with_documents = not _has_splits(queries)
+    records: list[dict[str, Any]] = []
+    for q, (ranked, relevant) in zip(queries, rankings, strict=True):
+        record: dict[str, Any] = {
             "query_id": q.id,
             "bucket": q.bucket,
             "split": q.split,
             "p@5": round(precision_at_k(ranked, relevant, 5), 4),
             "rr@10": round(reciprocal_rank_at_k(ranked, relevant, 10), 4),
         }
-        for q, (ranked, relevant) in zip(queries, rankings, strict=True)
-    ]
+        if with_documents:
+            record["expected"] = sorted(relevant)
+            record["retrieved"] = list(ranked[:_RETRIEVED_AT])
+        records.append(record)
+    return records
+
+
+def _has_splits(queries: Sequence[Any]) -> bool:
+    """True when at least one query carries a split (kagura_L), False for a
+    corpus where every query's split is ``None`` (golden corpus)."""
+    return any(q.split is not None for q in queries)
 
 
 def _split_metrics(

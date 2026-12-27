@@ -207,6 +207,24 @@ jobs:
           fi
           exit "$CODE"
 
+      - name: Report lost documents
+        # Informational (#3341): which golden documents left the top 5 of this
+        # run. The script always exits 0; continue-on-error is a second guard,
+        # so this step can never turn the job red or file a tracking issue.
+        if: always() && steps.check.outputs.ok == 'true' && steps.retrieval.outputs.result != ''
+        continue-on-error: true
+        # Step outputs are bound via env (never interpolated into the script
+        # body), same rule as the step above.
+        env:
+          RETRIEVAL_RESULT: ${{ steps.retrieval.outputs.result }}
+        run: |
+          cd backend
+          # The reference file may not exist yet: the report then lists the
+          # missed documents and says how a reference is added.
+          PYTHONPATH=src:. python -m tests.eval.lost_documents \
+            --retrieval "$RETRIEVAL_RESULT" \
+            --reference tests/eval/fixtures/golden_reference.json
+
       - name: Upload results artifact
         if: always() && steps.check.outputs.ok == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
