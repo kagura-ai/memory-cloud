@@ -26,6 +26,7 @@ An **offline harness** for detecting hybrid-search (dense + BM25) retrieval-qual
 | `update_runner.py` | **Live** H4 update-correctness experiment (update-slice) → `results/<label>-<date>.json` | 🌙 nightly (`eval-nightly.yml`) |
 | `stemming_runner.py` + `stemming_variants.py` | **Live** English stemming in keyword search, T0 / T1 / T2 on the same stored points (#3308, [write-up](../../../docs/eval/english-stemming.md)) → `results/stemming-<split>-<date>.json` | ❌ manual, needs a Qdrant of its own |
 | `ci_gates.py` + `fixtures/ci_baseline.json` | #1210 contract gates over live results (claims → contracts) | ✅ (`test_ci_gates.py`) + 🌙 nightly |
+| `lost_documents.py` | #3341 report of golden documents a run lost (informational, never fails) | ✅ (`test_lost_documents.py`) + 🌙 nightly |
 
 The deterministic layer (everything but the live rows) is pure token analysis and
 runs in normal CI (`backend-unit`). The live measurements need Postgres + Qdrant +
@@ -63,6 +64,52 @@ Rules:
 - Breaches/infra auto-file (or comment on) a tracking issue labeled
   `eval-regression` / `eval-infra` — nightly failures must not depend on
   someone watching the Actions tab.
+
+### Lost documents (#3341)
+
+`retrieval.overall_p5_floor` has a jitter margin, so a run passes while several
+queries lose a relevant document. To see which, the per-query records of a
+corpus **without splits** (the golden corpus) carry two more keys:
+
+| Key | Content |
+|---|---|
+| `expected` | the relevant document ids, sorted |
+| `retrieved` | the ranked document ids as returned, at most the top 10, in rank order |
+
+A corpus with splits (kagura_L) keeps the five-key record
+(`query_id`, `bucket`, `split`, `p@5`, `rr@10`).
+
+`lost_documents.py` turns those keys into a section of the nightly step
+summary (step "Report lost documents"):
+
+- **Missed**: every query with a relevant document outside the top 5 of the
+  run, with the document's rank (or "not returned").
+- **Compared with the reference**, when `fixtures/golden_reference.json`
+  exists: the relevant documents that left the top 5 ("lost", reference rank →
+  run rank) or entered it ("gained"), and one line of totals (recall@5 of
+  relevant documents before and after; queries worse / better / mixed). A rank
+  change inside the top 5 is not a loss.
+
+Rules:
+
+- **Informational**: the report never fails the job. The exit code is 0 for a
+  missing or unreadable results file, an older results file without the keys,
+  a malformed reference and query ids only one side knows; each becomes a
+  one-line note.
+- **Reference governance**: `fixtures/golden_reference.json` is updated ONLY
+  via a normal PR, with rows taken from a real nightly run's results file. CI
+  never rewrites it. Until the first such PR the file does not exist and the
+  report says so. Format:
+  `{"_meta": {"governance": ..., "source": ...}, "k": 10, "queries": {"<query_id>": ["<document id at rank 1>", ...]}}`.
+
+```bash
+cd backend
+# The report for one results file:
+python -m tests.eval.lost_documents --retrieval tests/eval/results/<file>.json \
+    --reference tests/eval/fixtures/golden_reference.json
+# The reference rows from a nightly run's results file (for the PR):
+python -m tests.eval.lost_documents --retrieval <results.json> --print-reference
+```
 
 ## Running
 

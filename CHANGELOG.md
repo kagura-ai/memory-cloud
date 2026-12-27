@@ -4,6 +4,16 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.224.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.224.0) — 2026-12-27
+
+The nightly retrieval evaluation shows which golden documents a run missed.
+
+### Added
+- **Lost-document report in the nightly evaluation** ([#3341](https://github.com/kagura-ai/memory-cloud/issues/3341)). The retrieval results of the golden corpus keep, per query, the expected document ids and the ids returned (top 10), and the run summary lists the relevant documents outside the top 5. With a reference file (`backend/tests/eval/fixtures/golden_reference.json`, added later through a pull request from a real nightly run) it also lists the documents lost and gained against it. The report is informational: it never fails the job, and the `retrieval.overall_p5_floor` contract is unchanged.
+
+### Notes
+- No migration, no new environment variables, no operator action. The application code is unchanged; only the evaluation harness and the nightly workflow changed.
+
 ## [v0.223.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.223.0) — 2026-12-26
 
 Two fixes on the API Keys tab.
