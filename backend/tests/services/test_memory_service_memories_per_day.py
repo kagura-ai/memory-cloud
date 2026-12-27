@@ -95,6 +95,7 @@ def _make_memory(**overrides) -> MagicMock:
     memory.embedding_status = "success"
     memory.source_uri = None
     memory.source_type = None
+    memory.source_ref = None
     return memory
 
 

@@ -47,6 +47,7 @@ from models.schemas import (
 from services.audit_rows import add_personal_key_row
 from services.credential_default_context import readable_context
 from services.member_credentials_service import MemberCredentialsService
+from services.memory_source import carry_api_key_source
 from services.permission_service import PermissionService
 from services.security_notification_service import (
     SecurityEvent,
@@ -689,6 +690,8 @@ async def regenerate_api_key(
 
     # Rotation changes the secret, not the binding or its exact expiration.
     new_key.expires_at = old_key.expires_at
+    # #3346: nor the creation source of what the key's client writes.
+    await carry_api_key_source(db, old_key.public_id, new_key.public_id)
     # #3163: the rotation's audit row, committed with it.
     add_personal_key_row(db, user, new_key, replaced=old_key)
 

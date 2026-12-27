@@ -482,6 +482,13 @@ class Memory(Base):
     # Issue #213: Origin URI for external integration (Obsidian, code ingestion, web clipping)
     # Partial index idx_memories_source_uri created in migration a95
     source_uri: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    # #3346: the client registration that created the row (``memory_sources``'
+    # public id), taken from the verified credential, never from the request.
+    # Written by the INSERT only (create, and a context merge inside one
+    # workspace): no edit, restore or rollback assigns it. NULL = unknown. Not
+    # a versioned field, and nothing authorizes on it. Unrelated to ``source``
+    # and ``source_type``, which say how the row came in.
+    source_ref: Mapped[str | None] = mapped_column(String(32), nullable=True)
     # Issue #887: NOT NULL + CHECK; legacy NULL rows backfilled to 'manual' in
     # the alembic migration. server_default keeps the migration backfill and ORM
     # default in lock-step. Values are constrained by valid_source_type below.
@@ -779,6 +786,14 @@ class Memory(Base):
             "context_id",
             "session_id",
             postgresql_where=text("session_id IS NOT NULL"),
+        ),
+        # #3346: the memories of one source in a context. Partial: an unknown
+        # source has no entry. Created CONCURRENTLY in f98_3346_memory_source.
+        Index(
+            "idx_memories_context_source_ref",
+            "context_id",
+            "source_ref",
+            postgresql_where=text("source_ref IS NOT NULL"),
         ),
         # Time Memory (type="time") partial btree on the generated lower bound,
         # supporting the window-overlap query + ORDER BY trigger_from on

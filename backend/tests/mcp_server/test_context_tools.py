@@ -322,7 +322,9 @@ class TestHandleMergeContextsWorkspaceBoundary:
         shared_ws = uuid4()
         resolve = AsyncMock(side_effect=[self._ctx(shared_ws), self._ctx(shared_ws)])
         mock_service = MagicMock()
-        mock_service.merge_contexts = AsyncMock(return_value={"merged": 3, "source_deleted": False})
+        mock_service.merge_contexts = AsyncMock(
+            return_value={"merged": 3, "merged_observations": 2, "source_deleted": False}
+        )
 
         with (
             patch("db.base.get_db", new=mock_get_db),
@@ -351,6 +353,7 @@ class TestHandleMergeContextsWorkspaceBoundary:
         payload = json.loads(result[0].text)
         assert payload["status"] == "success"
         assert payload["merged"] == 3
+        assert payload["merged_observations"] == 2  # #3345
         mock_service.merge_contexts.assert_awaited_once()
 
     @pytest.mark.asyncio

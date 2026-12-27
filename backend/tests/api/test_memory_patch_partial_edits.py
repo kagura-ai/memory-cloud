@@ -40,6 +40,7 @@ def _stored_row(**overrides):
     memory.embedding_status = "success"
     memory.source_uri = None
     memory.source_type = None
+    memory.source_ref = None
     memory.version = 2
     for key, value in overrides.items():
         setattr(memory, key, value)

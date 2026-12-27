@@ -8402,6 +8402,108 @@
         ],
         "type": "object"
       },
+      "MeasurementItem": {
+        "properties": {
+          "id": {},
+          "measured_at": {},
+          "memory_id": {},
+          "metric": {},
+          "unit": {},
+          "value": {}
+        },
+        "required": [
+          "id",
+          "measured_at",
+          "memory_id",
+          "metric",
+          "unit",
+          "value"
+        ],
+        "type": "object"
+      },
+      "MeasurementListResponse": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "measurements": {
+            "items": {
+              "$ref": "#/components/schemas/MeasurementItem"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "count",
+          "has_more",
+          "measurements",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "MeasurementMetricItem": {
+        "properties": {
+          "count": {},
+          "latest_measured_at": {},
+          "latest_value": {},
+          "metric": {},
+          "unit": {}
+        },
+        "required": [
+          "count",
+          "latest_measured_at",
+          "latest_value",
+          "metric",
+          "unit"
+        ],
+        "type": "object"
+      },
+      "MeasurementMetricListResponse": {
+        "properties": {
+          "count": {
+            "type": "integer"
+          },
+          "has_more": {
+            "type": "boolean"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/MeasurementMetricItem"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "count",
+          "has_more",
+          "metrics",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
       "MemberAPIKeyResponse": {
         "properties": {
           "agent_id": {
@@ -8899,6 +9001,10 @@
             ]
           },
           "scope": {
+            "type": "string"
+          },
+          "source_ref": {
+            "default": "unknown",
             "type": "string"
           },
           "summary": {
@@ -9967,6 +10073,43 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "ObservationItem": {
+        "additionalProperties": false,
+        "properties": {
+          "measured_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metric": {
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "metric",
+          "value"
+        ],
         "type": "object"
       },
       "ObservedCertificate": {
@@ -12727,6 +12870,7 @@
           "outgoing_links": {},
           "partially_unavailable_fields": {},
           "scope": {},
+          "source_ref": {},
           "source_type": {},
           "source_uri": {},
           "summary": {},
@@ -13043,6 +13187,19 @@
               }
             ]
           },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._:-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "importance": {
             "default": 0.5,
             "maximum": 1.0,
@@ -13069,6 +13226,21 @@
                 "items": {
                   "type": "string"
                 },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observations": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ObservationItem"
+                },
+                "maxItems": 50,
+                "minItems": 1,
                 "type": "array"
               },
               {
@@ -13169,6 +13341,13 @@
             },
             "type": "array"
           },
+          "measurement_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
           "memory_id": {
             "format": "uuid",
             "type": "string"
@@ -13182,6 +13361,10 @@
                 "type": "null"
               }
             ]
+          },
+          "replayed": {
+            "default": false,
+            "type": "boolean"
           },
           "scope": {
             "type": "string"
@@ -30258,6 +30441,337 @@
         ]
       }
     },
+    "/api/v1/contexts/{context_id}/measurements": {
+      "get": {
+        "operationId": "list_measurements_api_v1_contexts__context_id__measurements_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "metric",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "unit_mode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags_match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeasurementListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "measurements"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/measurements/metrics": {
+      "get": {
+        "operationId": "list_measurement_metrics_api_v1_contexts__context_id__measurements_metrics_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags_match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeasurementMetricListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "measurements"
+        ]
+      }
+    },
     "/api/v1/contexts/{context_id}/members": {
       "get": {
         "operationId": "list_context_members_api_v1_contexts__context_id__members_get",
@@ -35019,6 +35533,22 @@
             "schema": {
               "default": false,
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^unknown$|^msrc_[0-9A-Za-z]{22}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           {
@@ -50837,6 +51367,9 @@
     },
     {
       "name": "me-terms"
+    },
+    {
+      "name": "measurements"
     },
     {
       "name": "member-credentials"

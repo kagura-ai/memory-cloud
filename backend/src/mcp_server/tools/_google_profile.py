@@ -80,7 +80,7 @@ _RETURNS_CONTEXT = "context_{id, name, display_name, is_private, is_locked}"
 GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     "remember": {
         _D: (
-            "c779e1f98abac800",
+            "9262dde7b0641cc8",
             "Store a new memory; to replace an outdated fact, pass supersedes=<old_memory_id>.\n"
             "People: start summaries with the subject's name; attribute each fact to the person "
             "who stated it.\n"
@@ -91,7 +91,8 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "phrase pass them too.\n"
             "SECURITY: never store secrets, credentials or PII: refuse and ask the user to "
             "redact; coordinates go only in details.location, never in context.\n"
-            "Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?, "
+            "Returns: {status, memory_id, scope, version, measurement_ids?, replayed?, "
+            "persistence?, lint?, plan_headroom?, "
             f"session_id?, {_RETURNS_CONTEXT}}}; dedupe='check': {{status: "
             "'duplicate_candidate', candidate}. Committed before return. Errors: "
             "quota_exceeded, payload_too_large (>1,000,000 chars: split), validation_error.",
@@ -131,7 +132,7 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "remember_batch": {
         _D: (
-            "e1088448b4f42dab",
+            "60915f84f882b69a",
             "Store up to 50 memories the user asks to keep in one call; dedupe, tags_normalize "
             "and verbose are batch-level, and an item that repeats one with the batch's value is "
             "accepted (one only items set, all alike, applies to the whole batch). Each item is "
@@ -414,24 +415,25 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "list": {
         _D: (
-            "896000a331d60760",
+            "2bcf4beabc5e50f0",
             "List a context's live memories that match exact filters — every match, no ranking, "
             'stable pages, e.g. {"type": "task", "details.status": "open"}. Exact matches, not '
             "meaning.\n"
             "Returns: {status, memories: [{memory_id, summary, type, importance, scope, tags, "
-            "delivery_mode, source_type, created_at, updated_at, version, observed_at?, "
+            "delivery_mode, source_type, source_ref, created_at, updated_at, version, observed_at?, "
             "observed_weekday?, event_start?, event_end?, event_weekday?, details?}], count, "
             "total, has_more, next_cursor, order_by, direction, truncated?, details_omitted?, "
             f"{_RETURNS_CONTEXT}}}.",
         ),
         _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
         _p("filters"): (
-            "393378a9be66c404",
-            "Exact matches, ANDed: type, scope, source_type, delivery_mode, tags (+ tags_match "
+            "0360946ec3e05afb",
+            "Exact, ANDed: type, scope, source_type, delivery_mode, tags (+ tags_match "
             "any|all, tags_normalize), importance {gte|lte|gt|lt}, "
             "created_/updated_/observed_after/before, event_after/before (ISO 8601), "
-            "source_uri_prefix, trust_tier='trusted', details.<key> (scalar, same JSON type: 2 "
-            'is not 2.0 or "2"). near/within are not supported here.',
+            "source_uri_prefix, source_ref, trust_tier='trusted', "
+            "details.<key> (scalar, same JSON type: 2 "
+            'is not "2"). near/within are not supported here.',
         ),
     },
     "changes_since": {

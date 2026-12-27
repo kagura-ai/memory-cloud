@@ -37,6 +37,7 @@ from services.connector_channel_routes import (
     route_views,
     stored_routes,
 )
+from services.memory_source import carry_api_key_source
 from services.resource_lookup import resolve_resource_pk, upsert_resource
 from utils.datetime import utcnow
 from utils.exceptions import (
@@ -2107,6 +2108,10 @@ class ConnectorProvisioningService:
         from services.operation_history_writer import record_operation
 
         if old_key is not None:
+            # #3346: the connector stays one creation source, also when the
+            # replacement goes to another owner. A healed connector has no old
+            # key to carry it from and starts a new source.
+            await carry_api_key_source(self.db, old_key.public_id, new_key_row.public_id)
             record_operation(
                 self.db,
                 operation="credential.revoked",

@@ -455,6 +455,7 @@ def _memory(**overrides: Any) -> SimpleNamespace:
         "workspace_id": uuid4(),
         "context_id": uuid4(),
         "source_type": None,
+        "source_ref": None,
         "source_uri": None,
         "scope": "working",
         "context": {"file": "x"},

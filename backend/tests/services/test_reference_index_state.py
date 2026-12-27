@@ -101,6 +101,7 @@ def _memory(status: str, retries: int = 0, suppressed_at=None):
         client="api",
         source_uri=None,
         source_type=None,
+        source_ref=None,
         workspace_id=uuid4(),
         context_id=uuid4(),
         embedding_status=status,

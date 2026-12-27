@@ -214,7 +214,8 @@ GUIDE_TOPICS: dict[str, str] = {
         "turns)."
     ),
     "remember.returns": (
-        "Returns: {status, memory_id, scope, version, observed_at?, observed_weekday?, "
+        "Returns: {status, memory_id, scope, version, measurement_ids?, replayed? (both: "
+        "remember.observations), observed_at?, observed_weekday?, "
         "event_start?, event_end?, event_weekday?, event_unresolved?, "
         "persistence?: {scope, committed, "
         "promotes_via, consolidation_archive_min_age_days, detail}, lint?: [{code, "
@@ -602,12 +603,37 @@ GUIDE_TOPICS: dict[str, str] = {
         "list with the user and delete only with their approval: forget(memory_ids=[...]) "
         "takes up to 50; delete_context removes a context the user no longer needs."
     ),
+    "remember.observations": (
+        "remember(observations=[{metric, value, unit?, measured_at?}, ...], "
+        "idempotency_key=...) stores a note and 1-50 numbers in one transaction: all of it "
+        "or nothing. Each observation: metric max 64 "
+        "characters, a finite value, unit max 32, measured_at ISO 8601 with a naive one read "
+        "as UTC (default: the memory's own time). The observations cost no quota, the memory "
+        "is charged once. The reply adds measurement_ids in request order. idempotency_key is "
+        "required: 1-128 of A-Z a-z 0-9 . _ : -, yours alone and per context. On a timeout or a "
+        "lost reply send the same call again: it returns the first write's ids with replayed: "
+        "true and writes, charges and links nothing (a link the first attempt did not get to "
+        "create stays missing: check supersedes / linked_memory_ids with reference). Observations "
+        "follow measurement retention, so some of those ids may be gone by then. The key is "
+        "honoured as long as the memory exists, in the trash included. Another payload under "
+        "the same key is error idempotency_key_reused, nothing written: use a new key. "
+        "Refused: one field without the other, type 'conversation', and both fields in "
+        "remember_batch. Afterwards the observations follow the memory: found by its current "
+        "tags, hidden while it is in the trash or not readable for you, back with "
+        "restore_memory (those retention left), deleted when it is purged. They are never "
+        "moved to another memory (Sleep does not merge a memory that has some), and a "
+        "replacement under a new id starts without. A context merge copies them with their "
+        "memory; the key is not copied, so the same call to the target context is a new write. "
+        'Reading them needs tools outside the core profile; describe_tools(["list_measurements", '
+        '"recall_series", "record_measurement"]) has their schemas.'
+    ),
     # ----------------------------------------------------------- remember_batch
     "remember_batch.usage": (
         "remember_batch(context_id, items, atomic=false, tags_normalize=false, "
         "dedupe='suggest') stores up to 50 memories in one call — the end-of-session "
         "save. Each item is remember's arguments without context_id, dedupe, "
-        "tags_normalize and verbose (those are set once, on the batch), validated and "
+        "tags_normalize and verbose (those are set once, on the batch), and without "
+        "observations / idempotency_key (single remember only), validated and "
         "limited like a single remember (summary 10-500 chars — a longer one is cut at a "
         "sentence boundary and the item says summary_truncated; 1 MB per memory, over it "
         "the item's error is payload_too_large with limit and actual; one "
@@ -733,7 +759,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "Returns: {status, memory: {memory_id, summary, context_summary, content, "
         "details, type, scope, importance, tags, context, created_at, updated_at, "
         "observed_at?, observed_weekday?, event_start?, event_end?, event_weekday?, "
-        "version, client, source_uri, source_type, origin?, "
+        "version, client, source_uri, source_type, source_ref, origin?, "
         "outgoing_links: [{memory_id, summary, type, "
         "importance, weight, created_at}], outgoing_has_more, incoming_links: [...], "
         "incoming_has_more, supersede_candidate, search_index?}}. updated_at is a "
@@ -742,6 +768,8 @@ GUIDE_TOPICS: dict[str, str] = {
         "observed_at (absent when unset) is when the fact held (remember.observed_at). "
         "origin (absent on your user's own manual write) says who wrote it, as on a "
         "recall row (guide(['recall.reading-results'])). "
+        "source_ref is the opaque reference of the client that created the memory "
+        "('unknown': none was recorded); edits by other clients keep it, list filters by it. "
         "supersede_candidate is null, or {memory_id, summary, similarity, "
         "detected_at, verified?, target_superseded_by?, already_current?} of an OLDER "
         "near-duplicate this "
@@ -1014,7 +1042,11 @@ GUIDE_TOPICS: dict[str, str] = {
         "(after inclusive, before exclusive; a date means its start, UTC; memories "
         "without one never match); event_after / event_before overlap the event's own "
         "days (details.event_start / event_end; a datetime bound is reduced to its UTC "
-        "day; memories without one never match); source_uri_prefix; trust_tier='trusted' excludes "
+        "day; memories without one never match); source_uri_prefix; source_ref takes the "
+        "source_ref of a memory (the client that created it: one OAuth registration, agent "
+        "or API key per workspace, kept over edits, token refresh and key rotation) or "
+        "'unknown' (none recorded: older rows, the web app, connected sources); it is a "
+        "description, never access; trust_tier='trusted' excludes "
         "connector-ingested contexts; details.<key> compares one scalar in details "
         "({'details.status': 'open'}; key ^[A-Za-z0-9_]{1,64}$): the stored value must "
         "have the same JSON type (the string 'true' is not the boolean true, the "
@@ -1253,6 +1285,7 @@ GUIDE_INDEX: dict[str, tuple[str, ...]] = {
         "remember.tags_normalize",
         "remember.dedupe",
         "remember.limits",
+        "remember.observations",
         "guardrails",
         "store_turns",
     ),

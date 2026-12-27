@@ -52,6 +52,7 @@ def _make_memory(**overrides):
     memory.embedding_status = overrides.get("embedding_status", "success")
     memory.source_uri = overrides.get("source_uri", None)
     memory.source_type = overrides.get("source_type", None)
+    memory.source_ref = None
     return memory
 
 
