@@ -547,6 +547,8 @@ async def test_rest_and_mcp_filters_agree(surfaces: World) -> None:
         ({"unit_mode": "unitless"}, [2]),
         ({"start": "2026-03-10T17:00:00+09:00", "end": "2026-03-10T10:00:00Z", "unit": "kg"}, []),
         ({"start": "2026-03-10T09:00:00"}, [4]),
+        ({"start": "20260311"}, []),  # a basic-format date, not a Unix time
+        ({"start": "20260310", "end": "20260311", "metric": "weight", "unit": "kg"}, [4, 1]),
         ({"metric": "nothing"}, []),
     ]
     async with _rest(surfaces, surfaces.owner) as client:
@@ -555,7 +557,7 @@ async def test_rest_and_mcp_filters_agree(surfaces: World) -> None:
             rest = (await client.get(_url("list_measurements", ctx), params=args)).json()
             assert rest["measurements"] == mcp["measurements"], args
             values = [m["value"] for m in rest["measurements"]]
-            if expected or args == {"metric": "nothing"}:
+            if expected or args in ({"metric": "nothing"}, {"start": "20260311"}):
                 assert values == expected, args
             else:  # the +09:00 start is 08:00Z, inclusive
                 assert set(values) == {1.0, 3.0}
@@ -573,6 +575,8 @@ async def test_a_bad_cursor_or_filter_reads_the_same_on_both(surfaces: World) ->
         ("list_measurements", ctx, {"cursor": "garbage"}),
         ("list_measurements", ctx, {"cursor": ""}),
         ("list_measurements", ctx, {"start": "2026-03-10T00:00:00", "end": "2026-03-10T00:00:00"}),
+        ("list_measurements", ctx, {"start": "1700000000"}),
+        ("list_measurements", ctx, {"end": "not-a-date"}),
         ("list_measurements", ctx, {"unit_mode": "exact"}),
         ("list_measurements", ctx, {"unit_mode": "some"}),
         ("list_measurements", ctx, {"unit_mode": "all", "unit": "kg"}),

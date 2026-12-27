@@ -169,6 +169,23 @@ def _require_storable(value: str, field: str) -> str:
     return value
 
 
+def parse_iso_argument(raw: Any, field: str) -> datetime:
+    """Parse an ISO 8601 argument (``Z`` suffix accepted), the same on MCP and REST.
+
+    Digits alone are read as ISO 8601 reads them (``20260310`` is a date), never
+    as a Unix time.
+
+    Raises:
+        ValueError: When the value is not a parseable ISO 8601 string.
+    """
+    if not isinstance(raw, str):
+        raise ValueError(f"'{field}' must be an ISO 8601 datetime string")
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        raise ValueError(f"'{field}' is not a valid ISO 8601 datetime: {raw!r}") from None
+
+
 def _validate_bound(value: datetime | None, field: str) -> datetime | None:
     """A window bound as naive UTC."""
     if value is None:
@@ -622,7 +639,7 @@ class MeasurementService:
             ValueError: On bad metric/period/agg or an inverted/oversized
                 window (maps to ``validation_error`` at the MCP boundary).
         """
-        _validate_metric(metric)
+        _require_storable(_validate_metric(metric), "metric")
         if period not in VALID_PERIODS:
             raise ValueError(f"Invalid period {period!r}. Valid: {', '.join(VALID_PERIODS)}")
         if agg not in _AGG_SQL:

@@ -8215,7 +8215,9 @@ neither the column nor the new table and keeps working on the migrated schema.
   `SHARE ROW EXCLUSIVE` lock on `memories`.
 - It builds `idx_measurements_memory_id` with `CREATE INDEX CONCURRENTLY`
   (writes go on) and then adds the foreign key to `memories`, `NOT VALID` first
-  (a brief `SHARE ROW EXCLUSIVE` lock on both tables), validated in a
+  (a brief `ACCESS EXCLUSIVE` lock on `measurements` and `SHARE ROW EXCLUSIVE`
+  on `memories`, bounded by the
+  [migration lock timeout](#migration-lock-timeout--issue-2300)), validated in a
   transaction of its own. An interrupted upgrade is finished by running it
   again.
 - A receipt is as long-lived as its memory; there is no sweep and no setting.
@@ -8223,7 +8225,13 @@ neither the column nor the new table and keeps working on the migrated schema.
   state of their memory: one of a memory in the trash reappears in
   `recall_series`. `alembic downgrade f96_3344_measurements_time_idx` drops the
   column and the receipts: every observation stays, as a standalone one, and
-  a retry of an earlier combined write is a new write.
+  a retry of an earlier combined write is a new write. While the previous
+  release runs on the migrated schema (a rolling update, or a rollback of the
+  code alone), its Sleep dedup can merge a memory that has observations, the
+  later purge of that memory deletes them, and its reads return the attached
+  observations of memories the caller cannot read: stop the previous release's
+  workers before combined writes are possible, or downgrade first when rolling
+  back.
 
 ## Creation source of memories — Issue #3346
 

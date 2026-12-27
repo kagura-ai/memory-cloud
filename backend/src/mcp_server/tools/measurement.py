@@ -34,6 +34,7 @@ from services import plan_seats
 # Matches the measurements.metric column length (VARCHAR(64)). Enforced in the
 # handlers too so an overlong metric returns a structured error, not a DB 500.
 from services.measurement_service import METRIC_MAX_LEN as _METRIC_MAX_LEN
+from services.measurement_service import parse_iso_argument
 from utils.datetime import to_utc_iso
 from utils.response_budget import BudgetArgumentError, parse_limit
 
@@ -54,20 +55,6 @@ def _validate_metric_arg(metric: Any) -> list[TextContent] | None:
             "validation_error", f"'metric' must be at most {_METRIC_MAX_LEN} characters"
         )
     return None
-
-
-def _parse_iso_arg(raw: Any, field: str) -> datetime:
-    """Parse an ISO-8601 argument (``Z`` suffix accepted).
-
-    Raises:
-        ValueError: When the value is not a parseable ISO-8601 string.
-    """
-    if not isinstance(raw, str):
-        raise ValueError(f"'{field}' must be an ISO 8601 datetime string")
-    try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        raise ValueError(f"'{field}' is not a valid ISO 8601 datetime: {raw!r}") from None
 
 
 async def _read_scope(db: Any, user_id: str, context: Any) -> "MeasurementReadScope":
@@ -108,7 +95,7 @@ async def handle_record_measurement(
     measured_at: datetime | None = None
     if args.get("measured_at") is not None:
         try:
-            measured_at = _parse_iso_arg(args["measured_at"], "measured_at")
+            measured_at = parse_iso_argument(args["measured_at"], "measured_at")
         except ValueError as exc:
             return _error_response("validation_error", str(exc))
     unit = args.get("unit")
@@ -201,9 +188,9 @@ async def handle_recall_series(
     end: datetime | None = None
     try:
         if args.get("start") is not None:
-            start = _parse_iso_arg(args["start"], "start")
+            start = parse_iso_argument(args["start"], "start")
         if args.get("end") is not None:
-            end = _parse_iso_arg(args["end"], "end")
+            end = parse_iso_argument(args["end"], "end")
     except ValueError as exc:
         return _error_response("validation_error", str(exc))
 
@@ -360,8 +347,10 @@ async def handle_list_measurements(
             metric=args.get("metric"),
             unit_mode=args.get("unit_mode"),
             unit=args.get("unit"),
-            start=_parse_iso_arg(args["start"], "start") if args.get("start") is not None else None,
-            end=_parse_iso_arg(args["end"], "end") if args.get("end") is not None else None,
+            start=parse_iso_argument(args["start"], "start")
+            if args.get("start") is not None
+            else None,
+            end=parse_iso_argument(args["end"], "end") if args.get("end") is not None else None,
             tags=args.get("tags"),
             tags_match=args.get("tags_match"),
             source_ref=args.get("source_ref"),

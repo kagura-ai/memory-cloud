@@ -35,6 +35,7 @@ from services.measurement_service import (
     _encode_cursor,
     _fingerprint,
     build_measurement_filter,
+    parse_iso_argument,
 )
 from utils.datetime import utcnow
 
@@ -155,6 +156,16 @@ class TestRecallSeriesValidation:
         db.execute.assert_not_called()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("metric", ["a\x00b", "a\ud800b"])
+    async def test_rejects_a_metric_no_row_can_hold(self, metric):
+        db = _db()
+        with pytest.raises(ValueError) as exc:
+            await MeasurementService(db).recall_series(CTX, metric, SHARED)
+        assert type(exc.value) is ValueError
+        assert str(exc.value) == "'metric' contains characters that cannot be stored"
+        db.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_rejects_inverted_window(self):
         db = _db()
         end = utcnow()
@@ -270,6 +281,34 @@ class TestCrossModulePins:
 
         assert set(VALID_AGGS) == set(_AGG_SQL)
         assert "last" in VALID_AGGS
+
+
+class TestIsoArgument:
+    """The one reader of a time argument, for MCP and REST."""
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("2026-03-10T08:00:00Z", datetime(2026, 3, 10, 8, tzinfo=UTC)),
+            ("2026-03-10T08:00:00", datetime(2026, 3, 10, 8)),
+            ("20260310", datetime(2026, 3, 10)),  # a basic-format date, not a Unix time
+        ],
+    )
+    def test_reads_iso_8601(self, raw, expected):
+        assert parse_iso_argument(raw, "start") == expected
+
+    @pytest.mark.parametrize(
+        ("raw", "message"),
+        [
+            ("1700000000", "'start' is not a valid ISO 8601 datetime: '1700000000'"),
+            ("", "'start' is not a valid ISO 8601 datetime: ''"),
+            (1700000000, "'start' must be an ISO 8601 datetime string"),
+        ],
+    )
+    def test_refuses_anything_else(self, raw, message):
+        with pytest.raises(ValueError) as exc:
+            parse_iso_argument(raw, "start")
+        assert (type(exc.value), str(exc.value)) == (ValueError, message)
 
 
 class TestReviewHardening:

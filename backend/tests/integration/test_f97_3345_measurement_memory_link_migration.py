@@ -7,15 +7,17 @@
 - deleting a memory takes its observations and its receipt, not the standalone
   rows;
 - downgrade drops both and keeps every observation; the round trip is
-  repeatable.
+  repeatable. The foreign key goes before its index.
 """
 
 from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from unittest.mock import MagicMock, call
 from uuid import uuid4
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.engine import Connection
 
@@ -192,6 +194,33 @@ class TestF97MeasurementMemoryLink:
                     conn.execute(text("DELETE FROM workspaces WHERE id = :ws"), ids)
                     conn.execute(text("DELETE FROM memories WHERE id = :mem"), ids)
             engine.dispose()
+
+    def test_downgrade_commits_the_fk_drop_before_the_index_goes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Otherwise a failed lock wait leaves the foreign key without its index."""
+        steps = MagicMock()
+        for name in ("op", "commit_point", "check_downgrade_floors"):
+            monkeypatch.setattr(_MODULE, name, getattr(steps, name))
+        _MODULE.downgrade()
+        order = [
+            steps.mock_calls.index(step)
+            for step in (
+                call.check_downgrade_floors(),
+                call.op.execute(
+                    "ALTER TABLE measurements DROP CONSTRAINT IF EXISTS fk_measurements_memory"
+                ),
+                call.commit_point(),
+                call.op.drop_index(
+                    "idx_measurements_memory_id",
+                    table_name="measurements",
+                    postgresql_concurrently=True,
+                    if_exists=True,
+                ),
+                call.op.drop_column("measurements", "memory_id", if_exists=True),
+            )
+        ]
+        assert order == sorted(order)
 
     def test_the_models_mirror_it(self) -> None:
         """The create_all schema carries the same names (the drift test compares them)."""

@@ -587,14 +587,15 @@ async def handle_remember(
             return _error_response(e.REASON, e.message)
         except (FeatureNotAvailableError, ConflictError) as e:
             # #3091: a conversation write to a context whose stored turns are
-            # paused, or one a concurrent turn-off overtook. Others re-raise.
+            # paused, or one a concurrent turn-off overtook. Others re-raise; a
+            # conflict (LockBusyError, #3345) is logged with its status all the same.
             await db.rollback()
             await _log_tool_usage(
                 db,
                 user_id,
                 "remember",
                 start_time,
-                e.status_code if is_stored_turn_refusal(e) else 500,
+                e.status_code if isinstance(e, ConflictError) or is_stored_turn_refusal(e) else 500,
                 args.get("context_id"),
                 workspace_id,
             )

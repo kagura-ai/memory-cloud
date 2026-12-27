@@ -18,9 +18,10 @@ a brief ``ACCESS EXCLUSIVE`` on ``measurements``. Creating the receipts table
 takes a brief ``SHARE ROW EXCLUSIVE`` on ``memories`` (its foreign key). The
 index is built ``CONCURRENTLY`` (``SHARE UPDATE EXCLUSIVE`` on ``measurements``,
 inserts continue; no ``lock_timeout``). The foreign key is added ``NOT VALID``
-(brief ``SHARE ROW EXCLUSIVE`` on ``measurements`` and ``memories``) and
-validated in a transaction of its own; every row is NULL. A commit point
-separates the steps. The INVALID-index probe reads the database, so the
+(brief ``ACCESS EXCLUSIVE`` on ``measurements``, of the ``DROP CONSTRAINT IF
+EXISTS`` before it, and ``SHARE ROW EXCLUSIVE`` on ``memories``, bounded by the
+migration ``lock_timeout``) and validated in a transaction of its own; every row
+is NULL. A commit point separates the steps. The INVALID-index probe reads the database, so the
 revision does not run offline (``--sql``).
 
 Order: run this migration BEFORE starting the new code, which names the column
@@ -29,7 +30,8 @@ in every read of the lane. The previous release never names either.
 Re-runnable (``IF NOT EXISTS`` / ``DROP CONSTRAINT IF EXISTS``; an INVALID
 leftover of the index is dropped and built again).
 
-Downgrade drops the column and the receipts table. Lost: which observations
+Downgrade drops the column and the receipts table; the foreign key goes, and is
+committed, before its index, so it never exists without one. Lost: which observations
 belong to a memory (they stay, as standalone ones, also those of a memory in the
 trash) and the idempotency keys of earlier combined writes.
 
@@ -113,9 +115,11 @@ def upgrade() -> None:
 def downgrade() -> None:
     # Before the drop's commit: a refusal further down stops here.
     check_downgrade_floors()
+    # The foreign key first: a lock wait that fails here leaves it with its index.
+    op.execute(f"ALTER TABLE {_TABLE} DROP CONSTRAINT IF EXISTS {_FK}")
+    commit_point()
     with op.get_context().autocommit_block():
         op.drop_index(_INDEX, table_name=_TABLE, postgresql_concurrently=True, if_exists=True)
-    op.execute(f"ALTER TABLE {_TABLE} DROP CONSTRAINT IF EXISTS {_FK}")
     op.drop_column(_TABLE, "memory_id", if_exists=True)
     commit_point()
     op.drop_table(_RECEIPTS, if_exists=True)

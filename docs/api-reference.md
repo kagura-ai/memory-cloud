@@ -241,7 +241,7 @@ The response's `lint` holds advisory hints about the write (see [Write lint](mcp
 
 - **An observation** follows the rules of `record_measurement`: `metric` 1–64 characters, `value` a finite number (or a numeric string), `unit` 1–32 characters or absent, `measured_at` ISO 8601, a naive time read as UTC. Without `measured_at` it is dated when the memory is created. No other field is taken; `details` is not accepted here.
 - **The reply** adds `measurement_ids`, in the order of the request, and `replayed` (`false` on a first write). A write without observations answers `[]` and `false`.
-- **Retry.** After a timeout or a lost reply, send the same request again. The key belongs to the caller and the context: an identical request returns the first write's `memory_id` and `measurement_ids` with `replayed: true`, and stores, charges and embeds nothing, also when both arrive at the same time. A retry is authorized like a first request. It is answered before the duplicate check and the limits, and does not repeat the links: when the first attempt stored the memory but not its `supersedes` or `linked_memory_ids` link, the link stays missing.
+- **Retry.** After a timeout or a lost reply, send the same request again. The key belongs to the caller and the context: an identical request returns the first write's `memory_id` and `measurement_ids` with `replayed: true`, and stores, charges and embeds nothing, also when both arrive at the same time. These are the ids the first write created: observations follow measurement retention and may be gone by then. A retry is authorized like a first request. It is answered before the duplicate check and the limits, and does not repeat the links: when the first attempt stored the memory but not its `supersedes` or `linked_memory_ids` link, the link stays missing.
 - **Another request under the key** is `409` (`RES-002`, `details.reason: "idempotency_key_reused"`) and writes nothing. Every field counts, and the order of the observations; a default spelled out and an equivalent form of a value (`"70.5"`, the same instant with another offset) do not make another request.
 - **How long a key holds:** as long as its memory exists, in the trash included. When the memory is purged, the key is free.
 - **Refused** with `422`, nothing written: one of the two fields without the other, more than 50 observations, an invalid one (the message names it, `observations[1]: ...`), and the type `conversation`.
@@ -1531,8 +1531,8 @@ Single observations, newest first; equal times by descending id. Without filters
 | `metric` | string | Exact series name |
 | `unit_mode` | string | `all`, `unitless` (recorded without a unit) or `exact` (needs `unit`). Default: `exact` when `unit` is given, else `all` |
 | `unit` | string | Exact unit as recorded: case-sensitive, no alias, no conversion |
-| `start` | datetime | ISO 8601, inclusive; naive is UTC |
-| `end` | datetime | ISO 8601, exclusive; naive is UTC |
+| `start` | string | ISO 8601 (not a Unix time), inclusive; naive is UTC |
+| `end` | string | ISO 8601 (not a Unix time), exclusive; naive is UTC |
 | `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
 | `tags_match` | string | `any` (default) or `all`; needs `tags` |
 | `source_ref` | string | Only observations of memories with this creation source, or `unknown` |
@@ -1559,7 +1559,7 @@ Single observations, newest first; equal times by descending id. Without filters
 }
 ```
 
-**Cursors.** `next_cursor` is opaque and belongs to one context, one of the two lists and one set of filters: repeat the same filters with it. `limit` may change between pages. A cursor of another question, or one that is not a cursor, is `422` (`VAL-001`), as are `start >= end`, a `unit_mode` that does not fit `unit` and a `tags_match` without `tags`. A valid question with no match is an empty list. Observations recorded while a client pages never shift a page; one that is newer than the page already read is seen on a new first page.
+**Cursors.** `next_cursor` is opaque and belongs to one context, one of the two lists and one set of filters: repeat the same filters with it. `limit` may change between pages. A cursor of another question, or one that is not a cursor, is `422` (`VAL-001`), as are a `start` or `end` that is not ISO 8601, `start >= end`, a `unit_mode` that does not fit `unit` and a `tags_match` without `tags`. A valid question with no match is an empty list. Observations recorded while a client pages never shift a page; one that is newer than the page already read is seen on a new first page.
 
 **REST and MCP.** Rows, order, field names, validation messages and cursors are the same, and a cursor of one surface continues on the other. The differences:
 

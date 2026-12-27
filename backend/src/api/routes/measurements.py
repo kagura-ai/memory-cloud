@@ -35,6 +35,7 @@ from services.measurement_service import (
     MeasurementReadScope,
     MeasurementService,
     build_measurement_filter,
+    parse_iso_argument,
 )
 from services.permission_service import PermissionService
 from utils.exceptions import ValidationError
@@ -208,8 +209,9 @@ async def list_measurements(
     unit: str | None = Query(
         None, description="Exact unit as recorded (case-sensitive, no conversion)"
     ),
-    start: datetime | None = Query(None, description="ISO 8601, inclusive; naive = UTC"),
-    end: datetime | None = Query(None, description="ISO 8601, exclusive; naive = UTC"),
+    # Strings: a ``datetime`` parameter would read digits alone as a Unix time.
+    start: str | None = Query(None, description="ISO 8601, inclusive; naive = UTC"),
+    end: str | None = Query(None, description="ISO 8601, exclusive; naive = UTC"),
     tags: Tags = None,
     tags_match: TagsMatch = None,
     source_ref: SourceRef = None,
@@ -231,8 +233,8 @@ async def list_measurements(
             metric=metric,
             unit_mode=unit_mode,
             unit=unit,
-            start=start,
-            end=end,
+            start=None if start is None else parse_iso_argument(start, "start"),
+            end=None if end is None else parse_iso_argument(end, "end"),
             tags=tags,
             tags_match=tags_match,
             source_ref=source_ref,

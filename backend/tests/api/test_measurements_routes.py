@@ -4,7 +4,8 @@
   capacity lock, propagates a denial, and hands the access facts on;
 - both routes depend on it;
 - the service's plain ``ValueError`` is a 422 ``VAL-001``; any other failure,
-  a ``ValueError`` subclass included, is a 500 without its text.
+  a ``ValueError`` subclass included, is a 500 without its text;
+- ``start`` / ``end`` are read as on MCP: ISO 8601 only, the same messages.
 
 Rows, REST/MCP parity and access isolation are covered on Postgres in
 ``tests/integration/test_measurement_listing_db.py``.
@@ -13,6 +14,8 @@ Rows, REST/MCP parity and access isolation are covered on Postgres in
 from __future__ import annotations
 
 import inspect
+import json
+from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
@@ -129,4 +132,72 @@ async def test_a_bad_filter_is_422_and_reads_nothing(service):
             service=service,
             **{**NO_FILTERS, "unit_mode": "exact"},
         )
+    service.list_observations.assert_not_awaited()
+
+
+async def _get(service, params):
+    """One HTTP request, so the framework's own reading of the query runs."""
+    import httpx
+
+    from api.main import app
+
+    app.dependency_overrides[routes.get_measurement_access] = lambda: ACCESS
+    app.dependency_overrides[routes.get_measurement_service] = lambda: service
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://t"
+        ) as client:
+            return await client.get(f"/api/v1/contexts/{CTX}/measurements", params=params)
+    finally:
+        app.dependency_overrides.pop(routes.get_measurement_access)
+        app.dependency_overrides.pop(routes.get_measurement_service)
+
+
+async def _mcp(service, params):
+    """The reply of the MCP twin to the same arguments."""
+    from mcp_server.tools.measurement import handle_list_measurements
+
+    async def get_db():
+        yield AsyncMock()
+
+    module = "mcp_server.tools.measurement"
+    with (
+        patch("db.base.get_db", new=get_db),
+        patch(f"{module}._resolve_context_for_read", AsyncMock()),
+        patch(f"{module}._read_scope", AsyncMock(return_value=ACCESS)),
+        patch("services.measurement_service.MeasurementService", return_value=service),
+    ):
+        (block,) = await handle_list_measurements({"context_id": str(CTX), **params}, "u", None)
+    return json.loads(block.text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["start", "end"])
+@pytest.mark.parametrize(
+    ("raw", "read_as"),
+    [
+        ("20260310", datetime(2026, 3, 10)),
+        ("2026-03-10T09:00:00+09:00", datetime(2026, 3, 10)),
+        ("2026-03-10T09:00:00", datetime(2026, 3, 10, 9)),
+    ],
+)
+async def test_a_time_bound_is_read_as_on_mcp(field, raw, read_as, service):
+    response = await _get(service, {field: raw})
+    assert response.status_code == 200, response.text
+    assert (await _mcp(service, {field: raw}))["status"] == "success"
+    rest, mcp = (c.args[1] for c in service.list_observations.await_args_list)
+    assert rest == mcp
+    assert getattr(rest, field) == read_as
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["start", "end"])
+@pytest.mark.parametrize("raw", ["1700000000", "1700000000.5", "not-a-date", ""])
+async def test_a_bound_that_is_not_iso_8601_is_refused_as_on_mcp(field, raw, service):
+    response = await _get(service, {field: raw})
+    mcp = await _mcp(service, {field: raw})
+    assert response.status_code == 422, response.text
+    assert (response.json()["error"], mcp["error"]) == ("VAL-001", "validation_error")
+    message = f"'{field}' is not a valid ISO 8601 datetime: {raw!r}"
+    assert response.json()["message"] == mcp["message"] == message
     service.list_observations.assert_not_awaited()
