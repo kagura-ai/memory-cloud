@@ -98,7 +98,7 @@ _AGG_SQL: dict[str, str] = {
     "max": "MAX(value)::float8",
     "sum": "SUM(value)::float8",
     "count": "COUNT(value)::float8",
-    "last": "(ARRAY_AGG(value ORDER BY measured_at DESC))[1]::float8",
+    "last": "(ARRAY_AGG(value ORDER BY measured_at DESC, id DESC))[1]::float8",
 }
 VALID_AGGS: tuple[str, ...] = tuple(_AGG_SQL)
 
@@ -586,23 +586,33 @@ class MeasurementService:
             context_id: The memory's context.
             memory_id: The memory, flushed in this transaction.
             items: Observations from :func:`validate_observation`.
-            now: Observation time of the items without one (naive UTC).
+            now: Observation time of the items without one (naive UTC). The
+                n-th such item gets ``now`` plus n microseconds, so several
+                values of one metric keep the order they were sent in: the
+                reads order by time, and equal times would fall back to the
+                random row id.
 
         Returns:
             The new ids, in the order of ``items``.
         """
-        rows = [
-            Measurement(
-                id=uuid4(),
-                context_id=context_id,
-                memory_id=memory_id,
-                metric=item.metric,
-                measured_at=item.measured_at or now,
-                value=item.value,
-                unit=item.unit,
+        rows: list[Measurement] = []
+        defaulted = 0
+        for item in items:
+            measured_at = item.measured_at
+            if measured_at is None:
+                measured_at = now + timedelta(microseconds=defaulted)
+                defaulted += 1
+            rows.append(
+                Measurement(
+                    id=uuid4(),
+                    context_id=context_id,
+                    memory_id=memory_id,
+                    metric=item.metric,
+                    measured_at=measured_at,
+                    value=item.value,
+                    unit=item.unit,
+                )
             )
-            for item in items
-        ]
         self.db.add_all(rows)
         await self.db.flush()
         logger.info(

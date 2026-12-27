@@ -19,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 from uuid import UUID, uuid4
@@ -147,11 +147,12 @@ async def test_a_memory_and_its_observations_are_stored_together(
     for row in rows:
         assert row is not None
         assert (row.memory_id, row.context_id) == (memory.id, ctx)
-    # Without a time an observation is made when the memory is.
+    # Without a time an observation is made when the memory is; the second
+    # such one a microsecond later, so the two read back in the order sent.
     assert [r.measured_at for r in rows if r] == [
         datetime(2026, 3, 10, 8),
         memory.created_at,
-        memory.created_at,
+        memory.created_at + timedelta(microseconds=1),
     ]
     await asyncio.sleep(0)
     embedded.assert_awaited_once_with(response.memory_id)

@@ -497,3 +497,37 @@ class TestMetricSummaryFilters:
         tools = {t["name"]: t for t in get_tool_definitions()}
         props = tools["list_measurements"]["inputSchema"]["properties"]
         assert tuple(props["unit_mode"]["enum"]) == UNIT_MODES
+
+
+class TestAddObservationsKeepsRequestOrder:
+    """Items without a time keep the order they were sent in (#3345)."""
+
+    async def test_defaulted_items_get_increasing_times(self) -> None:
+        from services.measurement_service import ObservationInput
+
+        db = SimpleNamespace(add_all=MagicMock(), flush=AsyncMock())
+        now = datetime(2026, 12, 27, 12, 0, 0)
+        explicit = datetime(2026, 12, 1, 8, 0, 0)
+        items = [
+            ObservationInput("reps", 10.0, None, None),
+            ObservationInput("reps", 8.0, None, explicit),
+            ObservationInput("reps", 6.0, None, None),
+            ObservationInput("reps", 4.0, None, None),
+        ]
+
+        ids = await MeasurementService(db).add_observations(CTX, uuid4(), items, now=now)  # type: ignore[arg-type]
+
+        rows = db.add_all.call_args.args[0]
+        assert [row.id for row in rows] == ids
+        assert [row.value for row in rows] == [10.0, 8.0, 6.0, 4.0]
+        assert [row.measured_at for row in rows] == [
+            now,
+            explicit,
+            now + timedelta(microseconds=1),
+            now + timedelta(microseconds=2),
+        ]
+
+    def test_last_breaks_equal_times_like_the_lists(self) -> None:
+        from services.measurement_service import _AGG_SQL
+
+        assert "ORDER BY measured_at DESC, id DESC" in _AGG_SQL["last"]
