@@ -818,7 +818,7 @@ Write-side caps keep the stored data these replies carry in proportion. They app
 
 Sleep does not merge a memory that has observations ([Phase 2](sleep-maintenance.md#phase-2--dedup--merge)). A standalone observation, and every one from before this release, depends on the context alone.
 
-<a id="merge-observations"></a>**A context merge** (`merge_contexts`) copies the source's observations into the target in the transaction that copies the memories, with or without `delete_source`: those of a copied memory under the copy's id, the standalone ones as standalone, all with new ids and their value, unit, times and `details` unchanged. The reply counts them in `merged_observations`.
+<a id="merge-observations"></a>**A context merge** (`merge_contexts`) copies the source's observations into the target in the transaction that copies the memories, with or without `delete_source`: those of a copied memory under the copy's id, the standalone ones as standalone, all with new ids and their value, unit, times and `details` unchanged. The reply counts them in `merged_observations`. The copies keep their `measured_at`, so they follow the target context's measurement retention from its next Sleep run.
 
 - A memory in the source's trash is not copied, and neither are its observations.
 - The idempotency keys are not copied. A `remember` with `observations` that is sent again to the target after the merge is a new write, not a replay: it stores the memory and its numbers a second time.
