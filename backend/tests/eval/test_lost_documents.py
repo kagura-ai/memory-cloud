@@ -120,6 +120,57 @@ def test_find_missed_reports_rank_or_not_returned() -> None:
     ]
 
 
+def test_find_missed_cut_off_is_exactly_k() -> None:
+    run = {
+        "at_k": QueryRun(expected=("a",), retrieved=(*_FILLER[:4], "a")),  # rank 5: found
+        "past_k": QueryRun(expected=("b",), retrieved=(*_FILLER[:5], "b")),  # rank 6: missed
+    }
+
+    assert find_missed(run, 5) == [Missed(query_id="past_k", document="b", rank=6)]
+
+
+def test_find_missed_lists_each_relevant_document_of_a_query() -> None:
+    run = {"q1": QueryRun(expected=("a", "b", "c"), retrieved=("a", *_FILLER[:5], "c"))}
+
+    assert find_missed(run, 5) == [
+        Missed(query_id="q1", document="b", rank=None),
+        Missed(query_id="q1", document="c", rank=7),
+    ]
+
+
+def test_main_says_how_many_records_carry_no_document_ids(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    results = _results(
+        [
+            _record("q1", ["a"], ["a"]),
+            {"query_id": "q2", "bucket": "b", "split": None, "p@5": 0.0, "rr@10": 0.0},
+        ]
+    )
+
+    assert main(["--retrieval", _write(tmp_path / "results.json", results)]) == 0
+    assert "1 per-query record(s) carry no document ids" in capsys.readouterr().out
+
+
+def test_main_keeps_the_step_summary_when_stdout_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Broken:
+        def write(self, _text: str) -> int:
+            raise OSError("stdout is gone")
+
+        def flush(self) -> None:
+            raise OSError("stdout is gone")
+
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    monkeypatch.setattr("sys.stdout", _Broken())
+    results = _results([_record("q1", ["a"], list(_FILLER))])
+
+    assert main(["--retrieval", _write(tmp_path / "results.json", results)]) == 0
+    assert "q1" in summary.read_text(encoding="utf-8")
+
+
 def test_compare_lost_gained_and_unchanged() -> None:
     run = {
         "lost": QueryRun(expected=("a",), retrieved=(*_FILLER[:6], "a")),

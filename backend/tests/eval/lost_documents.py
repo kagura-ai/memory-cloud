@@ -577,14 +577,34 @@ def main(argv: list[str] | None = None) -> int:
             section = _build_section(args)
         except ValueError as exc:
             section = render_unavailable(str(exc))
-        print(section)
+        # The summary first, and each write on its own: a stdout that cannot
+        # take the text must not cost the run summary, and the other way round.
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if step_summary:
-            with open(step_summary, "a", encoding="utf-8") as fh:
-                fh.write(section + "\n")
+            try:
+                with open(step_summary, "a", encoding="utf-8") as fh:
+                    fh.write(section + "\n")
+            except OSError as exc:
+                _note(exc)
+        print(section)
+        # Flushed here: an error at interpreter shutdown would exit 120.
+        sys.stdout.flush()
     except Exception as exc:
-        print(f"lost-documents: report unavailable ({type(exc).__name__}: {exc})", file=sys.stderr)
+        _note(exc)
+        _silence_stdout()
     return EXIT_OK
+
+
+def _note(exc: BaseException) -> None:
+    print(f"lost-documents: report unavailable ({type(exc).__name__}: {exc})", file=sys.stderr)
+
+
+def _silence_stdout() -> None:
+    """Point stdout at the null device so a failed write cannot resurface at exit."""
+    try:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    except OSError:
+        pass
 
 
 if __name__ == "__main__":
