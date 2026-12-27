@@ -1444,6 +1444,86 @@ Delete one entry.
 
 ---
 
+## Measurement APIs
+
+The numeric series of a context (written with the `record_measurement` MCP tool), kept apart from memories and never returned by `recall()`. The two routes are the REST companions of the `list_measurement_metrics` and `list_measurements` MCP tools. Both require `Viewer`, the access `recall_series` asks for; it is checked on every page, before the cursor is read. A context the caller cannot read is `404`, whatever the cursor.
+
+### GET /api/v1/contexts/{context_id}/measurements/metrics
+
+What has been recorded: one row per exact `(metric, unit)` pair, sorted by metric then unit in byte order (`B` before `a`), unitless first. Units are never merged or converted: `kg`, `KG` and no unit are three rows. A row exists while at least one observation of the pair is retained.
+
+| Query parameter | Type | Description |
+|-----------------|------|-------------|
+| `limit` | integer | 1–100, default 50 |
+| `cursor` | string | `next_cursor` of the previous page |
+
+**Response:**
+
+```json
+{
+  "metrics": [
+    {
+      "metric": "weight",
+      "unit": "kg",
+      "count": 42,
+      "latest_value": 71.2,
+      "latest_measured_at": "2026-03-10T08:00:00Z"
+    }
+  ],
+  "count": 1,
+  "has_more": false,
+  "next_cursor": null
+}
+```
+
+`count` in a row is the number of observations of the pair the caller can read; the outer `count` is the number of rows on the page. `latest_value` is the value with the newest `measured_at`; of equal times, the one with the highest id. Each page aggregates the pairs after the cursor, so its cost grows with the context's observations.
+
+### GET /api/v1/contexts/{context_id}/measurements
+
+Single observations, newest first; equal times by descending id. Without filters the pages cover every retained observation the caller can read: there is no default time window and no 365-day limit, unlike `recall_series`. The free-form `details` of an observation are not returned.
+
+| Query parameter | Type | Description |
+|-----------------|------|-------------|
+| `metric` | string | Exact series name |
+| `unit_mode` | string | `all`, `unitless` (recorded without a unit) or `exact` (needs `unit`). Default: `exact` when `unit` is given, else `all` |
+| `unit` | string | Exact unit as recorded: case-sensitive, no alias, no conversion |
+| `start` | datetime | ISO 8601, inclusive; naive is UTC |
+| `end` | datetime | ISO 8601, exclusive; naive is UTC |
+| `limit` | integer | 1–100, default 50 |
+| `cursor` | string | `next_cursor` of the previous page |
+
+**Response:**
+
+```json
+{
+  "measurements": [
+    {
+      "id": "550e8400-e29b-41d4-a716-446655440000",
+      "metric": "weight",
+      "value": 71.2,
+      "unit": "kg",
+      "measured_at": "2026-03-10T08:00:00Z"
+    }
+  ],
+  "count": 1,
+  "has_more": false,
+  "next_cursor": null
+}
+```
+
+**Cursors.** `next_cursor` is opaque and belongs to one context, one of the two lists and one set of filters: repeat the same filters with it. `limit` may change between pages. A cursor of another question, or one that is not a cursor, is `422` (`VAL-001`), as are `start >= end` and a `unit_mode` that does not fit `unit`. A valid question with no match is an empty list. Observations recorded while a client pages never shift a page; one that is newer than the page already read is seen on a new first page.
+
+**REST and MCP.** Rows, order, field names, validation messages and cursors are the same, and a cursor of one surface continues on the other. The differences:
+
+| | REST | MCP |
+|---|------|-----|
+| `limit` outside 1–100 | `422` | clamped |
+| An argument the list does not take | ignored | `invalid_argument` |
+| Envelope | the body above | the same keys plus `status` |
+| Context the caller cannot read | `404` | `context_not_found` |
+
+---
+
 ## Retrieval Feedback API
 
 Record an explicit, attributable signal on whether a recalled memory was helpful. Stored **append-only** in a dedicated `retrieval_feedback` table (a time series — contradicting signals are kept), embedded nowhere and excluded from `recall()`. Recording is **read-adjacent**: any `Viewer` who consumes recall may rate it. See the [eval-gate policy](eval/retrieval-feedback-and-eval-gate.md) — feedback is collected now but **not acted on automatically** until the golden eval gate (#344) is green.
@@ -2936,7 +3016,7 @@ A memory counts for the user who owns it now, in one of these groups:
 - `memories_added`, `memories_ingested` and `turns_added` count what was created in the period and is live now. A memory of a deleted workspace is not live. Memories a connector stored before v0.214.0 count as the user's own: the mark that tells them apart is written since that release. A list item answers them for the window; each day of `daily` answers its own.
 - In one user's `daily`, `memories_total`, `memories_ingested_total` and `turns_total` are what the user owned at the end of that day, as far as the deleted rows are still stored.
 - A copy made by a context merge counts from the creation time of its original, in every number. When the original was deleted, the two count as one memory; while both are live, as two, on the days before the merge too.
-- `mcp_calls` counts MCP tool calls made with the user's sign-in or API keys, a connector's key included, as the usage statistics record them. Calls of these tools are not recorded there and are not counted: `get_state`, `set_state`, `record_measurement`, `recall_series`, `feedback`, the file tools, the agent registry tools, `guide` and `describe_tools`. `web_requests` (one user only) counts the requests of the signed-in web app, its automatic refreshes included. Public search and resource events are in neither.
+- `mcp_calls` counts MCP tool calls made with the user's sign-in or API keys, a connector's key included, as the usage statistics record them. Calls of these tools are not recorded there and are not counted: `get_state`, `set_state`, `record_measurement`, `recall_series`, `list_measurement_metrics`, `list_measurements`, `feedback`, the file tools, the agent registry tools, `guide` and `describe_tools`. `web_requests` (one user only) counts the requests of the signed-in web app, its automatic refreshes included. Public search and resource events are in neither.
 - A day is `active` when it has an MCP call (one with a connector's key included), an own memory or a turn. `active_days` counts those days in the window. `web_requests` never makes a day active.
 - `last_memory_at` and `last_active_at` look at all stored rows, not only the window.
 
@@ -3523,7 +3603,7 @@ Describe one of your bindings by **exactly one** of `key_id` (the key's public i
 
 ### Agent Substrate tools
 
-These tools back the [Agent Memory Substrate](concepts.md#agent-memory-substrate). `load_pinned`, `load_guardrails` and `recall_upcoming` are deterministic delivery reads; `set_state` / `get_state` drive the agent state lane; `feedback` records the retrieval signal.
+These tools back the [Agent Memory Substrate](concepts.md#agent-memory-substrate). `load_pinned`, `load_guardrails` and `recall_upcoming` are deterministic delivery reads; `set_state` / `get_state` drive the agent state lane; `record_measurement`, `recall_series`, `list_measurement_metrics` and `list_measurements` the measurement lane ([Measurement APIs](#measurement-apis)); `feedback` records the retrieval signal.
 
 #### 8. load_pinned
 

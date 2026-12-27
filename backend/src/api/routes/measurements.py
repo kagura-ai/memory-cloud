@@ -1,0 +1,210 @@
+"""REST routes for the measurement lists of a context (Issue #3344).
+
+``GET /api/v1/contexts/{context_id}/measurements/metrics`` and ``GET
+/api/v1/contexts/{context_id}/measurements``: the REST companions of the
+``list_measurement_metrics`` / ``list_measurements`` MCP tools. Both surfaces
+call the same ``MeasurementService`` methods, so rows, order, validation
+messages and cursors are the same: a ``next_cursor`` of one surface continues
+on the other. Differences: MCP clamps an out-of-range ``limit`` where this
+answers 422, and wraps the page in its own envelope.
+
+Access is the ``get_measurement_access`` dependency
+(``PermissionService.resolve_context_for_workspace_read``), on every page and
+before the filters and the cursor are looked at: an unreachable context is the uniform 404
+whatever the cursor says (CWE-639), as in the MCP handlers.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from auth.dependencies import APIKeyOrSessionUser
+from db.base import get_db
+from models.api_base import TZAwareBaseModel
+from services.agent_binding_service import binding_memory_sql_predicate
+from services.capacity_lock import CapacityPolicy
+from services.measurement_service import (
+    DEFAULT_PAGE_SIZE,
+    MAX_PAGE_SIZE,
+    MeasurementReadScope,
+    MeasurementService,
+    build_measurement_filter,
+)
+from services.permission_service import PermissionService
+from utils.exceptions import ValidationError
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
+
+router = APIRouter(prefix="/api/v1/contexts", tags=["measurements"])
+
+
+# === Schemas ===============================================================
+class MeasurementMetricItem(TZAwareBaseModel):
+    """One exact ``(metric, unit)`` pair."""
+
+    metric: str
+    unit: str | None = Field(description="null: recorded without a unit")
+    count: int = Field(description="Observations of the pair the caller can read")
+    latest_value: float = Field(
+        description="Value of the newest observation (equal times: the highest id)"
+    )
+    latest_measured_at: datetime
+
+
+class MeasurementItem(TZAwareBaseModel):
+    """One observation. Its free-form ``details`` are not returned."""
+
+    id: UUID
+    metric: str
+    value: float
+    unit: str | None = Field(description="null: recorded without a unit")
+    measured_at: datetime
+
+
+class _PageFields(BaseModel):
+    count: int = Field(description="Rows on this page")
+    has_more: bool
+    next_cursor: str | None = Field(
+        description="Pass as cursor for the next page; null on the last"
+    )
+
+
+class MeasurementMetricListResponse(_PageFields):
+    """A page of the metrics recorded in a context."""
+
+    metrics: list[MeasurementMetricItem]
+
+
+class MeasurementListResponse(_PageFields):
+    """A page of raw observations, newest first."""
+
+    measurements: list[MeasurementItem]
+
+
+# === Dependency factories ==================================================
+async def get_measurement_service(db: AsyncSession = Depends(get_db)) -> MeasurementService:
+    return MeasurementService(db)
+
+
+async def get_permission_service(db: AsyncSession = Depends(get_db)) -> PermissionService:
+    return PermissionService(db)
+
+
+async def get_measurement_access(
+    context_id: UUID,
+    user: APIKeyOrSessionUser,
+    db: AsyncSession = Depends(get_db),
+    perm: PermissionService = Depends(get_permission_service),
+) -> MeasurementReadScope:
+    """The caller's access facts; the uniform 404 when the context is not readable."""
+    user_id = user["user_id"]
+    context = await perm.resolve_context_for_workspace_read(
+        user_id,
+        context_id,
+        key_workspace_id=user.get("api_key_workspace_id"),
+        capacity=CapacityPolicy.BLOCKED,
+    )
+    return MeasurementReadScope(
+        owner_user_id=user_id if context.is_private else None,
+        binding=await binding_memory_sql_predicate(db),
+    )
+
+
+Limit = Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE, description="Rows per page")]
+
+
+def _failure(context_id: UUID, error: Exception) -> Exception:
+    """The error to raise for ``error``.
+
+    The service refuses an argument with a plain ``ValueError`` (422); a
+    subclass (a decode or pydantic error) is a server failure like any other.
+    """
+    if type(error) is ValueError:
+        return ValidationError(str(error))
+    logger.error(
+        "measurements_list_failed", context_id=str(context_id), error_class=type(error).__name__
+    )
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Failed to list measurements",
+    )
+
+
+# === Routes ================================================================
+@router.get(
+    "/{context_id}/measurements/metrics",
+    response_model=MeasurementMetricListResponse,
+)
+async def list_measurement_metrics(
+    context_id: UUID,
+    limit: Limit = DEFAULT_PAGE_SIZE,
+    cursor: str | None = Query(None, description="next_cursor of the previous page, same context"),
+    access: MeasurementReadScope = Depends(get_measurement_access),
+    service: MeasurementService = Depends(get_measurement_service),
+) -> Any:
+    """List the metrics recorded in a context.
+
+    One row per exact `(metric, unit)` pair, sorted by metric then unit in byte
+    order, unitless first. Units are never merged or converted. Takes no metric,
+    unit or time filter.
+    """
+    try:
+        page = await service.list_metrics(
+            context_id, build_measurement_filter(), access, limit=limit, cursor=cursor
+        )
+    except Exception as e:
+        raise _failure(context_id, e) from e
+    return MeasurementMetricListResponse(
+        metrics=[MeasurementMetricItem.model_validate(item) for item in page.items],
+        count=len(page.items),
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+    )
+
+
+@router.get("/{context_id}/measurements", response_model=MeasurementListResponse)
+async def list_measurements(
+    context_id: UUID,
+    metric: str | None = Query(None, description="Exact series name"),
+    unit_mode: str | None = Query(
+        None,
+        description="`all`, `unitless` (recorded without a unit) or `exact`. "
+        "Default: `exact` when `unit` is given, else `all`.",
+    ),
+    unit: str | None = Query(
+        None, description="Exact unit as recorded (case-sensitive, no conversion)"
+    ),
+    start: datetime | None = Query(None, description="ISO 8601, inclusive; naive = UTC"),
+    end: datetime | None = Query(None, description="ISO 8601, exclusive; naive = UTC"),
+    limit: Limit = DEFAULT_PAGE_SIZE,
+    cursor: str | None = Query(
+        None, description="next_cursor of the previous page, same context and filters"
+    ),
+    access: MeasurementReadScope = Depends(get_measurement_access),
+    service: MeasurementService = Depends(get_measurement_service),
+) -> Any:
+    """List the raw observations of a context, newest first.
+
+    Equal times are ordered by descending id. Without filters the pages cover
+    every retained observation the caller can read. `details` are not returned.
+    """
+    try:
+        flt = build_measurement_filter(
+            metric=metric, unit_mode=unit_mode, unit=unit, start=start, end=end
+        )
+        page = await service.list_observations(context_id, flt, access, limit=limit, cursor=cursor)
+    except Exception as e:
+        raise _failure(context_id, e) from e
+    return MeasurementListResponse(
+        measurements=[MeasurementItem.model_validate(item) for item in page.items],
+        count=len(page.items),
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+    )

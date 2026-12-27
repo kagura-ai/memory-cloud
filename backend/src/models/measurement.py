@@ -70,4 +70,12 @@ class Measurement(Base):
             "metric",
             "measured_at",
         ),
+        # Observation list without a metric filter (#3344): newest first by
+        # (measured_at, id), read backwards.
+        Index(
+            "idx_measurements_context_measured_at_id",
+            "context_id",
+            "measured_at",
+            "id",
+        ),
     )

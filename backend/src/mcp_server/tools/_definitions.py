@@ -2417,6 +2417,79 @@ Returns: {status, metric, period, agg, series: [{bucket, value, count}], count}.
                 "required": ["metric"],
             },
         },
+        {
+            "name": "list_measurement_metrics",
+            "readOnly": True,
+            "description": """List the metrics recorded in a context (see record_measurement): one row per exact (metric, unit) pair, sorted by metric then unit, unitless (unit null) first. Units are never merged or converted. count and the latest value cover the observations the caller can read.
+
+Returns: {status, metrics: [{metric, unit, count, latest_value, latest_measured_at}], count, has_more, next_cursor}.""",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "context_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Target context UUID.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Default 50, max 100.",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "next_cursor from the previous page, same context.",
+                    },
+                },
+                "required": [],
+            },
+        },
+        {
+            "name": "list_measurements",
+            "readOnly": True,
+            "description": """List single observations, newest first (equal times by descending id); recall_series aggregates instead. Without filters it pages through every retained observation the caller can read. details are not returned.
+
+Returns: {status, measurements: [{id, metric, value, unit, measured_at}], count, has_more, next_cursor}.""",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "context_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Target context UUID.",
+                    },
+                    "metric": {
+                        "type": "string",
+                        "description": "Exact series name.",
+                    },
+                    "unit_mode": {
+                        "type": "string",
+                        "enum": ["all", "unitless", "exact"],
+                        "description": "Default 'exact' with unit, else 'all'. 'unitless' = recorded without a unit.",
+                    },
+                    "unit": {
+                        "type": "string",
+                        "description": "Exact unit as recorded (case-sensitive, no conversion).",
+                    },
+                    "start": {
+                        "type": "string",
+                        "description": "ISO 8601, inclusive; naive = UTC.",
+                    },
+                    "end": {
+                        "type": "string",
+                        "description": "ISO 8601, exclusive; naive = UTC.",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "description": "Default 50, max 100.",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "next_cursor from the previous page, same context and filters.",
+                    },
+                },
+                "required": [],
+            },
+        },
         # Issue #1274 (RFC-0002 P0-1): Agent Registry — owner/admin-gated CRUD
         # over the workspace-scoped agents table. Agents are resources, not
         # principals: enforcement attaches to member keys in P0-2.

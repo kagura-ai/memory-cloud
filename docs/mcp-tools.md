@@ -2,7 +2,7 @@
 
 See [MCP Client Setup](mcp-clients.md) for connecting a client, and [Core Concepts](concepts.md) for the memory model behind these tools.
 
-75 tools across 14 categories. Workspace roles: **Owner** > Admin > Member > **Viewer** (read-only). Context roles: **Owner** > Editor > Viewer. Private contexts are visible only to the creator. Members may be restricted to specific contexts via allowlist.
+77 tools across 14 categories. Workspace roles: **Owner** > Admin > Member > **Viewer** (read-only). Context roles: **Owner** > Editor > Viewer. Private contexts are visible only to the creator. Members may be restricted to specific contexts via allowlist.
 
 ## Tool Profiles
 
@@ -11,7 +11,7 @@ See [MCP Client Setup](mcp-clients.md) for connecting a client, and [Core Concep
 | Endpoint URL | `tools/list` returns | Approx. size |
 |--------------|----------------------|--------------|
 | `/mcp` (or `?profile=core`) | The 22 core tools — the default: `remember`, `remember_batch`, `update_memory`, `recall`, `reference`, `recall_upcoming`, `load_pinned`, `forget`, `restore_memory`, `create_edge`, `get_context_info`, `list_contexts`, `list_tags`, `create_context`, `update_context`, `delete_context`, `feedback`, `guide`, `describe_tools`, `list`, `changes_since`, `bootstrap` | ≈ 43k chars |
-| `/mcp?profile=full` | All 75 tools | ≈ 110k chars (about 2.7× the default) |
+| `/mcp?profile=full` | All 77 tools | ≈ 116k chars (about 2.8× the default) |
 | `/mcp?profile=google` | The core tools without `describe_tools` and `guide`, with prose that names no other tool and a read-only `recall` — for Google's connected apps ([below](#the-google-profile)) | ≈ 36k chars |
 | `/mcp?profile=microsoft` | The same list as `profile=google` (an alias) — for Microsoft 365 Copilot ([below](#the-google-profile)) | ≈ 36k chars |
 | `/mcp?profile=muse` | The same list as `profile=google` (an alias) — for a Muse connector ([below](#the-google-profile)) | ≈ 36k chars |
@@ -19,7 +19,7 @@ See [MCP Client Setup](mcp-clients.md) for connecting a client, and [Core Concep
 | `/mcp?tools=remember,recall,reference` | Exactly the named tools — an explicit allowlist, wins over `profile` | ≈ 11k chars for these three |
 | `/mcp?add_tools=list_edges` (or `?profile=core&add_tools=list_edges,merge_contexts`) | The profile (`core` when none is given) plus the named tools — ignored when `tools` is present | the profile plus each added tool |
 
-Sizes are the compact JSON of the `tools` array, measured when the `write` profile was added ([#3107](https://github.com/kagura-ai/memory-cloud/issues/3107)): 110,172 (full), 40,142 (core), 36,391 (google), 12,199 (write), 11,434 for the three-tool allowlist (≈ 108k / 40k / 11k at v0.135.0, when `explore` left the core profile ([#2470](https://github.com/kagura-ai/memory-cloud/issues/2470)); ≈ 107k / 41k / 11k at v0.129.0, when `create_edge` joined it ([#2353](https://github.com/kagura-ai/memory-cloud/issues/2353)) — `update_edge`, `delete_edge` and `list_edges` stay out; ≈ 102k / 40k / 15k at v0.103.0, when `create_context`, `update_context` and `delete_context` joined it; ≈ 102k / 35k / 15k at v0.93.0); v0.93.0 is when the core profile became the default, the core descriptions were cut to three to five lines and the manual moved into the [`guide`](#guide-2) tool (≈ 95k / 32k / 15k at v0.78.0, which added a `title` and [annotations](#tool-annotations) to every tool; ≈ 84k / 28k / 14k at v0.73.0; ≈ 111k / 45k / 23k at v0.72.0). Per-client instructions: [MCP Client Setup › List fewer tools](mcp-clients.md#list-fewer-tools).
+Sizes are the compact JSON of the `tools` array, measured when the `write` profile was added ([#3107](https://github.com/kagura-ai/memory-cloud/issues/3107)): 110,172 (full; 115,616 with the two measurement lists, [#3344](https://github.com/kagura-ai/memory-cloud/issues/3344)), 40,142 (core), 36,391 (google), 12,199 (write), 11,434 for the three-tool allowlist (≈ 108k / 40k / 11k at v0.135.0, when `explore` left the core profile ([#2470](https://github.com/kagura-ai/memory-cloud/issues/2470)); ≈ 107k / 41k / 11k at v0.129.0, when `create_edge` joined it ([#2353](https://github.com/kagura-ai/memory-cloud/issues/2353)) — `update_edge`, `delete_edge` and `list_edges` stay out; ≈ 102k / 40k / 15k at v0.103.0, when `create_context`, `update_context` and `delete_context` joined it; ≈ 102k / 35k / 15k at v0.93.0); v0.93.0 is when the core profile became the default, the core descriptions were cut to three to five lines and the manual moved into the [`guide`](#guide-2) tool (≈ 95k / 32k / 15k at v0.78.0, which added a `title` and [annotations](#tool-annotations) to every tool; ≈ 84k / 28k / 14k at v0.73.0; ≈ 111k / 45k / 23k at v0.72.0). Per-client instructions: [MCP Client Setup › List fewer tools](mcp-clients.md#list-fewer-tools).
 
 - Tool names (in `tools` and `add_tools`) are comma-separated and case-sensitive; surrounding whitespace is trimmed, duplicates collapse, and at most 100 names are read. The result is always in registry order, whatever order the URL uses.
 - `add_tools` adds to the profile instead of replacing it, so one extra tool does not mean spelling out the whole core list ([#2354](https://github.com/kagura-ai/memory-cloud/issues/2354)). With `profile=full` it changes nothing. Next to `tools` it is ignored (and logged): a URL that already has an allowlist keeps exactly that list.
@@ -105,7 +105,7 @@ Every definition in `tools/list` carries a human-readable `title` and the standa
 | Destructive, safe to repeat | `create_edge`, `update_edge`, `delete_edge`, `update_context`, `delete_context`, `update_search_config`, `rollback_sleep_run`, `lane_questions`, `delete_file`, `update_agent`, `delete_agent`, `update_agent_binding`, `unbind_agent_context`, `secret_revoke_grant` |
 | Destructive, not idempotent | `recall`, `get_agent_bootstrap` (learning writes, below), `update_memory` (`external_id` mode replaces the memory each call), `forget` (`query` mode deletes the next top-k), `merge_contexts`, `ingest_events`, `set_state` (`ttl_seconds` restarts the expiry each call), `secret_put`, `rollback_session` (each call continues an unfinished rollback) |
 | Additive writes | `remember`, `remember_batch`, `feedback`, `record_measurement`, `create_context`, `setup_resource`, `setup_connector`, `analyze_context`, `init_file_upload`, `complete_file_upload` (idempotent), `restore_memory` (idempotent), `register_agent`, `bind_agent_context`, `secret_register_pubkey` |
-| Read-only | The other 38 tools |
+| Read-only | The other 40 tools |
 
 - **`recall` is destructive.** It promotes working memories that reach the promotion threshold and, where the deployment enables it (`RECALL_ASSOCIATION_LEARNING_ENABLED`, off by default), runs Hebbian learning over the memories it returns; both change later results. The learning pass also overwrites and removes existing edges: it rewrites the weight of each learned or seeded edge it updates and of one you declared with `create_edge`, deletes a learned or seeded edge whose weight decays below the prune threshold, and evicts the weakest automatic edges past the per-memory cap. Edges Sleep wrote (discovered links, `supersedes`) keep their values. Under the rule that makes `create_edge` destructive, `recall` is too, and a repeat changes the weights again, so it is not idempotent. `get_agent_bootstrap` runs the same recall when given a `query`. A client that confirms destructive tools asks before these two as well. `reference` and `explore` only bump access counters; `load_pinned`, `load_guardrails`, `recall_upcoming` and `recall_nearby` write only usage and audit rows. All six stay read-only.
 - `create_edge` is destructive because, on a pair that already has an edge, it applies your values over an automatic edge (and over a declared one with `overwrite=true`). `set_state` overwrites the value at its key, and with `ttl_seconds` each call restarts the expiry, so a repeat is not a no-op; `secret_put` revokes the grants the new version does not list. `secret_get` writes an audit entry and nothing else, so it is read-only.
@@ -118,7 +118,7 @@ With an OAuth access token, `tools/call` checks the token's scope before the too
 
 | Scope | Tools |
 |-------|-------|
-| `memory:read` | The 38 read-only tools (`readOnlyHint: true`), plus `recall` and `get_agent_bootstrap`: searches whose only writes are ranking updates |
+| `memory:read` | The 40 read-only tools (`readOnlyHint: true`), plus `recall` and `get_agent_bootstrap`: searches whose only writes are ranking updates |
 | `memory:write` | Every other tool |
 
 - A token without the scope gets HTTP `403` with `WWW-Authenticate: Bearer error="insufficient_scope", scope="…", resource_metadata="…"`. `scope` lists the scopes the token already has plus the missing one, so a client that re-authorizes with it keeps what it had. The body is a JSON-RPC error whose `data` carries `error: "insufficient_scope"`, `required_scope` and `help`; the code is `-32002` on session-based connections and `-32603` on stateless ones. The tool does not run. To recover, reconnect the server in the client and approve the missing scope.
@@ -181,6 +181,8 @@ The primitives an autonomous agent loop needs beyond a knowledge store — see [
 | `get_state` | Read one state key, or list all live state for a context | Viewer+ |
 | `record_measurement` | Append one numeric observation to a metric's series (HOW-MUCH lane; excluded from recall, untouched by Sleep) | Editor+ |
 | `recall_series` | Read a metric's series bucketed by day/week/month with avg/min/max/sum/count/last | Viewer+ |
+| `list_measurement_metrics` | What a context has recorded: one row per exact `(metric, unit)` pair with its count and latest value, unitless first; units are never merged or converted. See [Measurement lists](#measurement-lists) | Viewer+ |
+| `list_measurements` | Single observations, newest first, with optional exact metric, unit and time filters; without filters it pages through everything retained. `details` are not returned | Viewer+ |
 | `feedback` | Record whether a recalled memory was helpful (append-only signal) | Viewer+ |
 | `list` | Deterministic sibling of `recall`: every live memory of a context matching exact filters (recall's vocabulary plus `details.<key>` equality), ordered by `updated_at` / `created_at` / `importance` with stable pages (`has_more`, `next_cursor`); no ranking, no Hebbian write | Viewer+ |
 | `changes_since` | A context's memory change log since a time, oldest first: `created`, `updated`, `superseded` (with `superseded_by`), `forgotten` (while the soft-deleted row exists; events of a forgotten memory omit `summary`), `restored`; keyset `next_cursor`. `session_id` narrows it to one session's own writes, `by_me=true` to your own writes (each edit an event) | Viewer+ |
@@ -778,6 +780,7 @@ MCP clients cap what a tool result may put in front of the model — about 25k t
 | `list_agents` | `limit` 50, descriptions as 200-character previews | 100 | `has_more` / `next_cursor`, `description_truncated` |
 | `list_analyses` | `limit` 20, `error` as a 300-character preview (`get_analysis` returns it whole); page stops at 20,000 characters | 100, page stops at 20,000 characters | `next_cursor` (resumes after the last run returned), `error_truncated` |
 | `get_cluster` | `limit` 25, page stops at 20,000 characters | 100, page stops at 100,000 characters | `next_cursor`; `tags_omitted` on a member larger than the page |
+| `list_measurement_metrics`, `list_measurements` | `limit` 50 | 100 (a row is bounded, so there is no `max_chars`) | `has_more` / `next_cursor` (keyset; bound to the context and the filters) |
 | `list_revisions` | `limit` 20, `max_chars` 20,000 | `limit` 100, `max_chars` 100,000 | `has_more` / `next_cursor` (newest first; keyset, so events written meanwhile never shift a page), `truncated` |
 
 Write-side caps keep the stored data these replies carry in proportion. They apply to new writes only; rows stored before them still read back.
@@ -786,6 +789,17 @@ Write-side caps keep the stored data these replies carry in proportion. They app
 - `set_state`: a value of at most 16,384 characters as compact JSON.
 - Workspace description (web UI / REST): at most 1,000 characters; `get_context_info` serves a longer stored one cut to 1,000 with `workspace.description_truncated: true`.
 - Memory `type` is free text, so a context can hold any number of distinct types: `get_context_info` `stats.details.by_type` keeps the 20 types with the most memories and folds the rest into `other` (a stored type named `other` absorbs the folded count), with `by_type_truncated: true` and the real `by_type_total_types`.
+
+### Measurement lists
+
+`list_measurement_metrics` answers "what has been recorded here", `list_measurements` "what were the single values"; `recall_series` aggregates one known metric into time buckets.
+
+- A series is an exact `(metric, unit)` pair. `kg`, `KG` and no unit are three pairs: no alias is inferred and no value converted. In `list_measurements`, `unit_mode` is `all`, `unitless` or `exact`; leave it out and `unit="kg"` means exactly `kg`, no `unit` means all.
+- `start` is inclusive, `end` exclusive, a naive time is UTC. There is no default window and no 365-day limit: without filters every retained observation the caller can read is returned, page by page. `SLEEP_MEASUREMENT_RETENTION_DAYS` decides what is retained.
+- Equal times are ordered by descending id, also across pages.
+- A cursor belongs to one context, one tool and one set of filters; with any other it is a `validation_error`. Repeat the filters with it. Access to the context is checked again on every page.
+
+The REST twins, `GET /api/v1/contexts/{context_id}/measurements/metrics` and `GET /api/v1/contexts/{context_id}/measurements`, return the same rows and accept the same cursors: see the [API reference](api-reference.md#measurement-apis).
 
 ## Usage notes
 

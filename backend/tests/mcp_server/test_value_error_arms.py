@@ -324,3 +324,27 @@ class TestMeasurement:
         assert "recall_series" in payload["help"]
         # get_db() commits on a normal return, so the failed write is rolled back.
         db.rollback.assert_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["list_measurement_metrics", "list_measurements"])
+    async def test_list_server_value_error_subclass_is_a_read_failure(self, tool):
+        from mcp_server.tools import measurement
+
+        async def get_db():
+            yield _mock_db()
+
+        failing = AsyncMock(side_effect=_pydantic_error())
+        service = MagicMock(list_metrics=failing, list_observations=failing)
+        ctx = MagicMock(is_private=False)
+        with (
+            patch("db.base.get_db", new=get_db),
+            patch.object(measurement, "_resolve_context_for_read", new=AsyncMock(return_value=ctx)),
+            patch(
+                "services.measurement_service.MeasurementService",
+                new=MagicMock(return_value=service),
+            ),
+        ):
+            result = await getattr(measurement, f"handle_{tool}")(
+                {"context_id": str(uuid4())}, "user-1", uuid4()
+            )
+        _assert_server_failure(_payload(result), write=False)

@@ -6,14 +6,14 @@ Verify MCP tools work correctly by executing them in sequence against temporary 
 Exercises the memory/edge/context/tag/analysis/sleep tools (incl. the WHEN/WHERE axes via
 `recall_upcoming` / `recall_nearby`), the tool-surface tools added in v0.93.0 (`describe_tools`,
 `guide`, `remember_batch`, `list`, `changes_since`, `bootstrap`), the **agent-memory-substrate** lane (`delivery_mode` pinning +
-`load_pinned`, `load_guardrails`, the agent session-state lane, the measurement lane (`record_measurement` +
-`recall_series`), retrieval `feedback`, and the `trust_tier` recall filter), and owner-scoped
+`load_pinned`, `load_guardrails`, the agent session-state lane, the measurement lane (`record_measurement`,
+`recall_series`, `list_measurement_metrics`, `list_measurements`), retrieval `feedback`, and the `trust_tier` recall filter), and owner-scoped
 binding introspection.
 When the caller is a workspace owner/admin, it also exercises the v0.49 Agent Control Plane
 (registry, context bindings, and bootstrap composition).
 Optionally exercises the XL-only resource rows (setup_resource, ingest_events, get_resource_impact, get_resource_schema, list_resource_tokens, plus delete_context cleanup) if the workspace plan has the `resources` feature (XL / `promax`; since #1551 lower tiers may only keep serving resources that already exist).
 
-The canonical definitions are `backend/src/mcp_server/tools/_definitions.py` (**75 tools**). The
+The canonical definitions are `backend/src/mcp_server/tools/_definitions.py` (**77 tools**). The
 **Coverage cross-check** section near the end mirrors that registry so the "all MCP tools" claim
 stays honest — every registered tool is either exercised here or listed there with a reason. This
 is a live runbook, not a pytest suite, so the run itself checks the count through `describe_tools`
@@ -54,9 +54,9 @@ Use this after deployments, tool description changes, or MCP server updates.
 
 ```
 describe_tools()
--> Verify: status=success; `listed` (the names this URL's tools/list returns, sorted) has 75
+-> Verify: status=success; `listed` (the names this URL's tools/list returns, sorted) has 77
    entries and `count` (the tools the URL leaves out, itemised in `tools`) is 0
--> Verify: len(listed) + count == 75 on any connection — the registry total this runbook is built
+-> Verify: len(listed) + count == 77 on any connection — the registry total this runbook is built
    for. A different sum means a tool was added or removed: reconcile the Coverage cross-check
    (section 8) before trusting the run
 -> ABORT when count > 0 (a default connection answers count=52 with the 22 core tools in
@@ -316,11 +316,12 @@ get_state(context_id=...)
    and the 300s TTL expires it regardless; it never appears in recall()
 ```
 
-### 4.6. Measurement lane (record_measurement / recall_series)
+### 4.6. Measurement lane (record_measurement / recall_series / list_measurement_metrics / list_measurements)
 
 The HOW-MUCH lane (#1333): an append-only numeric series, structurally excluded from recall()
 (measurements are not embedded, and Sleep never merges or rewrites them). Record two observations —
-one "now" and one backdated 48 hours via `measured_at` — then read them back bucketed two ways:
+one "now" and one backdated 48 hours via `measured_at` — then read them back bucketed two ways, and
+list them:
 
 ```
 record_measurement(context_id=..., metric="smoke_test_metric", value=10, unit="units", details={"source": "smoke-test"})
@@ -352,6 +353,25 @@ recall_series(context_id=..., metric="smoke_test_metric", period="month", agg="s
    memories, so there is nothing to assert in the recall lane. The series is scoped to the
    temporary context and becomes unreachable with it in Cleanup (delete_context is a soft delete,
    so the rows themselves stay until a hard delete cascades — see Cleanup)
+
+list_measurement_metrics(context_id=...)
+-> Verify: status=success, count=1, has_more=false, next_cursor=null; the one row is
+   {metric: "smoke_test_metric", unit: "units", count: 2, latest_value: 10.0,
+   latest_measured_at: measured_at_now} — the newest observation, not the last one recorded
+
+list_measurements(context_id=..., limit=1)
+-> Verify: count=1, has_more=true; the row is the observation of measured_at_now (value 10.0) with
+   its id, metric and unit, and no `details` key
+-> Save next_cursor
+
+list_measurements(context_id=..., limit=1, cursor=<next_cursor>)
+-> Verify: the backdated observation (value 30.0), has_more=false, next_cursor=null
+
+list_measurements(context_id=..., cursor=<next_cursor>, metric="smoke_test_metric")
+-> Verify: validation_error (a cursor belongs to the filters it was issued for)
+
+list_measurements(context_id=..., unit_mode="unitless")
+-> Verify: status=success with an empty `measurements` list
 ```
 
 ### 5. Memory update tools
@@ -853,20 +873,21 @@ forget(memory_id=<memory_id_2>, context_id=...)
 delete_context(context_id=...)
 -> Verify: success response (source context soft-deleted, along with its memories — the agent-state
    entries and the smoke_test_metric series are not deleted, they go unreachable behind the
-   soft-deleted context: get_state / recall_series on it now return `context_not_found`)
+   soft-deleted context: get_state / recall_series / list_measurements on it now return
+   `context_not_found`)
 ```
 
 ### 8. Coverage cross-check (anti-drift)
 
 Reconcile this skill against the canonical registry so the "all MCP tools" claim cannot silently
-rot. The source of truth is `backend/src/mcp_server/tools/_definitions.py` (**75 tools**). Every
+rot. The source of truth is `backend/src/mcp_server/tools/_definitions.py` (**77 tools**). Every
 registered tool must be in exactly one group below. **If the registry and these groups disagree,
 the skill is out of date — add a row (or a documented exclusion) before merging.**
 
 Two checks keep this honest:
 
 - **In the run:** step 0's `describe_tools()` — `len(listed) + count` is the live server's registry
-  size and must equal 75, the number these groups are built for. It replaces the old `grep -c` on
+  size and must equal 77, the number these groups are built for. It replaces the old `grep -c` on
   `_definitions.py`, which needed a repository checkout and said nothing about the server under test.
 - **In CI:** `backend/tests/mcp_server/test_smoke_test_runbook.py` parses the groups below and fails
   when a registered tool is in none of them, when a group's stated size or the total differs from
@@ -884,7 +905,8 @@ profile (the default `tools/list` view), which is why the run needs `?profile=fu
 `list_analyses`, `get_active_analysis`, `get_analysis`, `get_cluster`, `get_sleep_history`,
 `get_sleep_report`, `rollback_sleep_run`, `lane_questions`, `rollback_session`, `delete_context`.
 
-**Exercised inline — measurement lane (2 tools):** `record_measurement`, `recall_series`.
+**Exercised inline — measurement lane (4 tools):** `record_measurement`, `recall_series`,
+`list_measurement_metrics`, `list_measurements`.
 
 **Exercised with owner/admin role, else SKIP (10 tools):** `register_agent`, `list_agents`,
 `get_agent`, `update_agent`, `delete_agent`, `bind_agent_context`, `list_agent_bindings`,
@@ -911,7 +933,7 @@ profile (the default `tools/list` view), which is why the run needs `?profile=fu
 | `secret_list` | Owner/admin metadata listing; grouped with the secret-store flow. |
 | `secret_revoke_grant` | Operates on an existing grant produced by `secret_put`. |
 
-46 + 2 + 10 + 5 + 12 = **75** — the full registry. The conditional rows are the 10 owner/admin Agent
+46 + 4 + 10 + 5 + 12 = **77** — the full registry. The conditional rows are the 10 owner/admin Agent
 Control Plane tools and 5 `resources`-gated (XL) tools; the remaining 12 are documented exclusions.
 
 ### 9. Report
@@ -923,7 +945,7 @@ Print a summary table (numbers are illustrative; the executed order follows the 
 
 | # | Tool | Action | Result |
 |---|------|--------|--------|
-| 1 | describe_tools | Registry count 75, nothing hidden (else abort: reconnect with ?profile=full) | PASS/FAIL |
+| 1 | describe_tools | Registry count 77, nothing hidden (else abort: reconnect with ?profile=full) | PASS/FAIL |
 | 2 | describe_tools | Full definition by name + unknown name | PASS/FAIL |
 | 3 | guide | Index topic | PASS/FAIL |
 | 4 | guide | Tool name expands to sections + unknown topic | PASS/FAIL |
@@ -959,54 +981,56 @@ Print a summary table (numbers are illustrative; the executed order follows the 
 | 34 | record_measurement | Append backdated observation (measured_at -48h) | PASS/FAIL |
 | 35 | recall_series | Default day/avg — one bucket per UTC day, count=2 | PASS/FAIL |
 | 36 | recall_series | period=month agg=sum — values sum to 40.0 | PASS/FAIL |
-| 37 | update_memory | Update memory (compact persistence, no detail) | PASS/FAIL |
-| 38 | update_memory | Update with verbose=true (persistence.detail) | PASS/FAIL |
-| 39 | recall (verify) | Verify update (new summary, updated_at set, version 3); list_revisions + reference(version=1) | PASS/FAIL |
-| 40 | remember | Create 2nd memory (linked_memory_ids, linked_source_uris) | PASS/FAIL |
-| 41 | list_edges (verify) | Verify declared link (origin="declared", confidence 1.0, weight >= 1.0) | PASS/FAIL |
-| 42 | create_edge | Create test edge (weight 1.0 default; created or #1321 updated) | PASS/FAIL |
-| 43 | list_edges | List edges (origin exposed) | PASS/FAIL |
-| 44 | update_edge | Update edge weight | PASS/FAIL |
-| 45 | delete_edge | Delete edge | PASS/FAIL |
-| 46 | list_tags | List tags in context | PASS/FAIL |
-| 47 | list_tags | List tags with prefix filter | PASS/FAIL |
-| 48 | list_my_bindings | List owner-scoped API-key bindings | PASS/FAIL |
-| 49 | describe_binding | Describe a binding by key_id (or fake context_id → binding_not_found) | PASS/FAIL |
-| 50 | remember_batch | 3 items with tags_normalize + dedupe="off" (tag_normalized lint) | PASS/FAIL |
-| 51 | remember_batch | Refused atomic=true batch (batch_refused, nothing written) | PASS/FAIL |
-| 52 | recall (verify) | Untagged batch item has no tags key | PASS/FAIL |
-| 53 | list | Default order (updated_at desc), total=9 | PASS/FAIL |
-| 54 | list | tags filter (normalized spelling stored) | PASS/FAIL |
-| 55 | list | Paging with limit=1 + cursor | PASS/FAIL |
-| 56 | list | Refused filter (near → validation_error) | PASS/FAIL |
-| 57 | forget | Delete batch item 3 (seeds a forgotten change) | PASS/FAIL |
-| 58 | changes_since | Created / updated / forgotten kinds, oldest first | PASS/FAIL |
-| 59 | changes_since | kinds=["forgotten"] only | PASS/FAIL |
-| 60 | changes_since | until guard (until <= since → validation_error) | PASS/FAIL |
-| 61 | changes_since | Unused session_id → count=0 | PASS/FAIL |
-| 62 | bootstrap | Default: pinned + upcoming + changes, degraded=false | PASS/FAIL |
-| 63 | bootstrap | Narrowed include=["pinned"], since="1d" | PASS/FAIL |
-| 64 | create_context | Create merge target context | PASS/FAIL |
-| 65 | merge_contexts | Merge source into target | PASS/FAIL |
-| 66 | get_usage | Get workspace usage | PASS/FAIL |
-| 67 | list_analyses | List analysis runs (or gate error) | PASS/FAIL |
-| 68 | get_active_analysis | Get latest succeeded analysis (or gate error) | PASS/FAIL |
-| 69 | get_analysis | Fake run_id (run_not_found or gate error) + malformed id (invalid_uuid) | PASS/FAIL |
-| 70 | get_cluster | Fake run_id (cluster_not_found or gate error) + malformed id (invalid_uuid) | PASS/FAIL |
-| 71 | get_sleep_history | Get sleep maintenance history | PASS/FAIL |
-| 72 | get_sleep_report | Get sleep report (fake ID, error handling) | PASS/FAIL |
-| 73 | rollback_sleep_run | Rollback sleep run (fake ID, error handling) | PASS/FAIL |
-| 74 | lane_questions | List (empty: job off) + an answer without confirmed_by_user (unconfirmed, nothing recorded) | PASS/FAIL |
-| 75 | rollback_session | Unused session (session_not_found) + malformed id (validation_error) + empty window (no_writes_in_window) + both modes (validation_error) + changes_since(by_me) | PASS/FAIL |
-| 76 | update_memory | Unpin pinned memory (delivery_mode="on_recall") | PASS/FAIL |
-| 77 | forget | Delete guardrail memory | PASS/FAIL |
-| 78 | forget | Delete pinned memory | PASS/FAIL |
-| 79 | delete_context | Soft-delete merge target and its memories | PASS/FAIL |
-| 80 | forget | Delete memory 2 (help names restore_memory) | PASS/FAIL |
-| 81 | restore_memory | Bring memory 2 back (restored=true, edges_restored=false) | PASS/FAIL |
-| 82 | restore_memory | Again on the live memory (restored=false) | PASS/FAIL |
-| 83 | forget | Delete memory 2 again | PASS/FAIL |
-| 84 | delete_context | Soft-delete source context (agent-state + measurement series go unreachable) | PASS/FAIL |
+| 37 | list_measurement_metrics | One (metric, unit) row: count=2, latest_value=10.0 | PASS/FAIL |
+| 38 | list_measurements | Two pages with limit=1, cursor refused with other filters, unit_mode="unitless" empty | PASS/FAIL |
+| 39 | update_memory | Update memory (compact persistence, no detail) | PASS/FAIL |
+| 40 | update_memory | Update with verbose=true (persistence.detail) | PASS/FAIL |
+| 41 | recall (verify) | Verify update (new summary, updated_at set, version 3); list_revisions + reference(version=1) | PASS/FAIL |
+| 42 | remember | Create 2nd memory (linked_memory_ids, linked_source_uris) | PASS/FAIL |
+| 43 | list_edges (verify) | Verify declared link (origin="declared", confidence 1.0, weight >= 1.0) | PASS/FAIL |
+| 44 | create_edge | Create test edge (weight 1.0 default; created or #1321 updated) | PASS/FAIL |
+| 45 | list_edges | List edges (origin exposed) | PASS/FAIL |
+| 46 | update_edge | Update edge weight | PASS/FAIL |
+| 47 | delete_edge | Delete edge | PASS/FAIL |
+| 48 | list_tags | List tags in context | PASS/FAIL |
+| 49 | list_tags | List tags with prefix filter | PASS/FAIL |
+| 50 | list_my_bindings | List owner-scoped API-key bindings | PASS/FAIL |
+| 51 | describe_binding | Describe a binding by key_id (or fake context_id → binding_not_found) | PASS/FAIL |
+| 52 | remember_batch | 3 items with tags_normalize + dedupe="off" (tag_normalized lint) | PASS/FAIL |
+| 53 | remember_batch | Refused atomic=true batch (batch_refused, nothing written) | PASS/FAIL |
+| 54 | recall (verify) | Untagged batch item has no tags key | PASS/FAIL |
+| 55 | list | Default order (updated_at desc), total=9 | PASS/FAIL |
+| 56 | list | tags filter (normalized spelling stored) | PASS/FAIL |
+| 57 | list | Paging with limit=1 + cursor | PASS/FAIL |
+| 58 | list | Refused filter (near → validation_error) | PASS/FAIL |
+| 59 | forget | Delete batch item 3 (seeds a forgotten change) | PASS/FAIL |
+| 60 | changes_since | Created / updated / forgotten kinds, oldest first | PASS/FAIL |
+| 61 | changes_since | kinds=["forgotten"] only | PASS/FAIL |
+| 62 | changes_since | until guard (until <= since → validation_error) | PASS/FAIL |
+| 63 | changes_since | Unused session_id → count=0 | PASS/FAIL |
+| 64 | bootstrap | Default: pinned + upcoming + changes, degraded=false | PASS/FAIL |
+| 65 | bootstrap | Narrowed include=["pinned"], since="1d" | PASS/FAIL |
+| 66 | create_context | Create merge target context | PASS/FAIL |
+| 67 | merge_contexts | Merge source into target | PASS/FAIL |
+| 68 | get_usage | Get workspace usage | PASS/FAIL |
+| 69 | list_analyses | List analysis runs (or gate error) | PASS/FAIL |
+| 70 | get_active_analysis | Get latest succeeded analysis (or gate error) | PASS/FAIL |
+| 71 | get_analysis | Fake run_id (run_not_found or gate error) + malformed id (invalid_uuid) | PASS/FAIL |
+| 72 | get_cluster | Fake run_id (cluster_not_found or gate error) + malformed id (invalid_uuid) | PASS/FAIL |
+| 73 | get_sleep_history | Get sleep maintenance history | PASS/FAIL |
+| 74 | get_sleep_report | Get sleep report (fake ID, error handling) | PASS/FAIL |
+| 75 | rollback_sleep_run | Rollback sleep run (fake ID, error handling) | PASS/FAIL |
+| 76 | lane_questions | List (empty: job off) + an answer without confirmed_by_user (unconfirmed, nothing recorded) | PASS/FAIL |
+| 77 | rollback_session | Unused session (session_not_found) + malformed id (validation_error) + empty window (no_writes_in_window) + both modes (validation_error) + changes_since(by_me) | PASS/FAIL |
+| 78 | update_memory | Unpin pinned memory (delivery_mode="on_recall") | PASS/FAIL |
+| 79 | forget | Delete guardrail memory | PASS/FAIL |
+| 80 | forget | Delete pinned memory | PASS/FAIL |
+| 81 | delete_context | Soft-delete merge target and its memories | PASS/FAIL |
+| 82 | forget | Delete memory 2 (help names restore_memory) | PASS/FAIL |
+| 83 | restore_memory | Bring memory 2 back (restored=true, edges_restored=false) | PASS/FAIL |
+| 84 | restore_memory | Again on the live memory (restored=false) | PASS/FAIL |
+| 85 | forget | Delete memory 2 again | PASS/FAIL |
+| 86 | delete_context | Soft-delete source context (agent-state + measurement series go unreachable) | PASS/FAIL |
 | A1 | register_agent | Register temporary agent (owner/admin only) | PASS/FAIL/SKIP |
 | A2 | list_agents | List registry and find temporary agent (owner/admin only) | PASS/FAIL/SKIP |
 | A3 | get_agent | Get temporary agent (owner/admin only) | PASS/FAIL/SKIP |
@@ -1025,18 +1049,18 @@ Print a summary table (numbers are illustrative; the executed order follows the 
 | P6 | (REST / Web UI) | Revoke the resource token, then list again → no active token (XL only) | PASS/FAIL/MANUAL/SKIP |
 | P7 | delete_context | Delete resource context (XL only) | PASS/FAIL/SKIP |
 
-**Result: N/84 main rows passed** (+ N/10 Agent Control Plane rows and N/7 XL resource rows
+**Result: N/86 main rows passed** (+ N/10 Agent Control Plane rows and N/7 XL resource rows
 passed, or SKIP when the corresponding gate is unavailable)
 
-Note: the 84 numbered rows are test *steps*, not distinct tools — several tools (describe_tools,
+Note: the 86 numbered rows are test *steps*, not distinct tools — several tools (describe_tools,
 guide, remember, remember_batch, recall, list, changes_since, bootstrap, update_memory, forget,
 restore_memory, delete_context, list_contexts, create_context, list_edges, list_tags, record_measurement,
-recall_series) are exercised in multiple rows. Distinct-tool coverage is reconciled in the
-Coverage cross-check (46 inline + 2 measurement + 10 owner/admin + 5 XL + 12 documented-skip = 75).
+recall_series, list_measurements) are exercised in multiple rows. Distinct-tool coverage is reconciled in the
+Coverage cross-check (46 inline + 4 measurement + 10 owner/admin + 5 XL + 12 documented-skip = 77).
 "Main rows" are the rows every run executes; the name is unrelated to the server's `core` profile.
 
 Test context: smoke-test-{timestamp} (cleaned up)
-Tool list: full (describe_tools: 75 listed, 0 hidden)
+Tool list: full (describe_tools: 77 listed, 0 hidden)
 Resource token: revoked | MANUAL — token_id rtok_..., resource_id smoke_test_{timestamp} still active | not created (resource rows skipped)
 
 Documented exclusions / gated-skip (see Coverage cross-check) — not counted as FAIL:
@@ -1047,7 +1071,7 @@ Documented exclusions / gated-skip (see Coverage cross-check) — not counted as
 - File tools: init_file_upload, complete_file_upload, get_file_download_url, delete_file, list_files (multipart S3/R2)
 - Secret tools: secret_register_pubkey, secret_put, secret_get, secret_list, secret_revoke_grant (zero-knowledge: age keypairs + owner approval + ciphertext)
 
-Registry reconciliation: 46 inline + 2 measurement + 10 owner/admin + 5 XL + 12 documented-skip = 75 tools in _definitions.py.
+Registry reconciliation: 46 inline + 4 measurement + 10 owner/admin + 5 XL + 12 documented-skip = 77 tools in _definitions.py.
 ```
 
 If any step fails:

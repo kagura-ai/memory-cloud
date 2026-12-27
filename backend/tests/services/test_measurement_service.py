@@ -9,20 +9,31 @@ index) is covered in tests/integration/test_e71_1333_measurements_migration.py.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import base64
+import json
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
 from services.measurement_service import (
+    CURSOR_MAX_CHARS,
     DEFAULT_WINDOW_DAYS,
     MAX_LOOKBACK_DAYS,
     METRIC_MAX_LEN,
+    UNIT_MODES,
     VALID_AGGS,
     VALID_PERIODS,
+    MeasurementFilter,
+    MeasurementReadScope,
     MeasurementService,
+    _decode_cursor,
+    _encode_cursor,
+    _fingerprint,
+    build_measurement_filter,
 )
 from utils.datetime import utcnow
 
@@ -268,3 +279,174 @@ class TestReviewHardening:
         service = MeasurementService(MagicMock())
         with pytest.raises(ValueError, match="finite"):
             await service.record(uuid4(), "metric", 10**400)
+
+
+FIXED_CTX = UUID("11111111-1111-4111-8111-111111111111")
+AT = datetime(2026, 3, 10, 8, 0, 0, 123456)
+
+
+class TestMeasurementFilter:
+    """#3344: the caller's filters, validated once for both surfaces."""
+
+    def test_unit_mode_defaults_from_unit(self):
+        assert build_measurement_filter().unit_mode == "all"
+        assert build_measurement_filter(unit="kg").unit_mode == "exact"
+        assert build_measurement_filter(unit_mode="exact", unit="kg").unit == "kg"
+        assert build_measurement_filter(unit_mode="unitless").unit is None
+
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            ({"unit_mode": "none"}, "Invalid unit_mode 'none'. Valid: all, unitless, exact"),
+            ({"unit_mode": []}, "Invalid unit_mode []. Valid: all, unitless, exact"),
+            ({"unit_mode": "exact"}, "'unit' is required when unit_mode is 'exact'"),
+            (
+                {"unit_mode": "all", "unit": "kg"},
+                "'unit' is only accepted with unit_mode 'exact'",
+            ),
+            (
+                {"unit_mode": "unitless", "unit": "kg"},
+                "'unit' is only accepted with unit_mode 'exact'",
+            ),
+            ({"unit": ""}, "'unit' must be a non-empty string when provided"),
+            ({"unit": "u" * 33}, "'unit' must be at most 32 characters"),
+            ({"metric": ""}, "'metric' must be a non-empty string"),
+            ({"metric": "m" * 65}, "'metric' must be at most 64 characters"),
+            ({"metric": "a\x00"}, "'metric' contains characters that cannot be stored"),
+            ({"unit": "\ud800"}, "'unit' contains characters that cannot be stored"),
+            ({"start": AT, "end": AT}, "'start' must be before 'end'"),
+            ({"start": AT, "end": AT - timedelta(seconds=1)}, "'start' must be before 'end'"),
+            ({"start": "2026-03-10"}, "'start' must be a datetime when provided"),
+            (
+                {"end": datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-9)))},
+                "'end' is out of range",
+            ),
+        ],
+    )
+    def test_refusals(self, kwargs, message):
+        with pytest.raises(ValueError) as exc:
+            build_measurement_filter(**kwargs)
+        assert type(exc.value) is ValueError  # the caller's error, not a server's
+        assert str(exc.value) == message
+
+    def test_bounds_are_normalized_to_naive_utc(self):
+        tokyo = timezone(timedelta(hours=9))
+        flt = build_measurement_filter(start=datetime(2026, 3, 10, 9, tzinfo=tokyo))
+        assert flt.start == datetime(2026, 3, 10)
+        assert flt.end is None
+
+
+class TestMeasurementCursor:
+    """#3344: opaque, and bound to the context, the operation and the filters."""
+
+    FLT = build_measurement_filter(metric="weight", unit="kg", start=AT, end=AT + timedelta(1))
+
+    def test_round_trip(self):
+        for unit in (None, "kg"):
+            token = _encode_cursor("m", FIXED_CTX, MeasurementFilter(), ("weight", unit))
+            assert _decode_cursor(token, "m", FIXED_CTX, MeasurementFilter()) == ("weight", unit)
+        row = uuid4()
+        token = _encode_cursor("o", FIXED_CTX, self.FLT, (AT.isoformat(), str(row)))
+        assert _decode_cursor(token, "o", FIXED_CTX, self.FLT) == (AT, row)
+
+    def test_the_fingerprint_of_an_unfiltered_question_is_pinned(self):
+        """A filter added later must not invalidate tokens that do not use it."""
+        assert _fingerprint("o", FIXED_CTX, MeasurementFilter()) == "d5e3eba6e4316efc"
+        assert _fingerprint("m", FIXED_CTX, MeasurementFilter()) == "deeb79d145e06781"
+        assert _fingerprint("o", FIXED_CTX, self.FLT) == "c35c02808efd6c5c"
+
+    @pytest.mark.parametrize(
+        "change",
+        [
+            {"metric": None},
+            {"metric": "Weight"},
+            {"unit": "KG"},
+            {"unit": None, "unit_mode": "all"},
+            {"unit": None, "unit_mode": "unitless"},
+            {"start": None},
+            {"start": AT + timedelta(microseconds=1)},
+            {"end": None},
+        ],
+    )
+    def test_refused_for_other_filters(self, change):
+        token = _encode_cursor("o", FIXED_CTX, self.FLT, (AT.isoformat(), str(uuid4())))
+        with pytest.raises(ValueError, match="same context and filters"):
+            _decode_cursor(token, "o", FIXED_CTX, replace(self.FLT, **change))
+
+    def test_refused_for_another_context_or_operation(self):
+        flt = MeasurementFilter()
+        token = _encode_cursor("o", FIXED_CTX, flt, (AT.isoformat(), str(uuid4())))
+        with pytest.raises(ValueError, match="previous list_measurements response"):
+            _decode_cursor(token, "o", uuid4(), flt)
+        with pytest.raises(ValueError, match="previous list_measurement_metrics response"):
+            _decode_cursor(token, "m", FIXED_CTX, flt)
+
+    def test_refuses_every_malformed_token(self):
+        flt = MeasurementFilter()
+        fp_o = _fingerprint("o", FIXED_CTX, flt)
+        fp_m = _fingerprint("m", FIXED_CTX, flt)
+        row = str(uuid4())
+
+        def token(parts: object) -> str:
+            return base64.urlsafe_b64encode(json.dumps(parts).encode()).decode().rstrip("=")
+
+        good = token([1, "o", fp_o, AT.isoformat(), row])
+        assert _decode_cursor(good, "o", FIXED_CTX, flt)
+        bad_o = [
+            "",
+            "garbage",
+            "日本語",
+            good + "!",
+            "A" * (CURSOR_MAX_CHARS + 1),
+            42,
+            None,
+            ["x"],
+            token({"v": 1}),
+            token([]),
+            token("x"),
+            token([2, "o", fp_o, AT.isoformat(), row]),
+            token([True, "o", fp_o, AT.isoformat(), row]),
+            token([1, "o", fp_o, AT.isoformat()]),
+            token([1, "o", fp_o, AT.isoformat(), row, "extra"]),
+            token([1, "o", "0" * 16, AT.isoformat(), row]),
+            token([1, "o", fp_o, AT.isoformat() + "+00:00", row]),
+            token([1, "o", fp_o, "yesterday", row]),
+            token([1, "o", fp_o, 1, row]),
+            token([1, "o", fp_o, AT.isoformat(), "not-a-uuid"]),
+            token([1, "o", fp_o, AT.isoformat(), None]),
+        ]
+        bad_m = [
+            token([1, "m", fp_m, None, None]),
+            token([1, "m", fp_m, "", None]),
+            token([1, "m", fp_m, "m" * 65, None]),
+            token([1, "m", fp_m, "a\x00", None]),
+            token([1, "m", fp_m, "\ud800", None]),
+            token([1, "m", fp_m, "m", "u" * 33]),
+            token([1, "m", fp_m, "m", 1]),
+        ]
+        for op, tokens in (("o", bad_o), ("m", bad_m)):
+            for value in tokens:
+                with pytest.raises(ValueError) as exc:
+                    _decode_cursor(value, op, FIXED_CTX, flt)
+                assert type(exc.value) is ValueError
+                assert str(exc.value).startswith("cursor must be the next_cursor of"), value
+
+
+class TestMetricSummaryFilters:
+    @pytest.mark.asyncio
+    async def test_metric_unit_and_time_filters_are_refused(self):
+        db = _db()
+        access = MeasurementReadScope(owner_user_id=None, binding=None)
+        for kwargs in ({"metric": "m"}, {"unit": "kg"}, {"unit_mode": "unitless"}, {"end": AT}):
+            with pytest.raises(ValueError, match="takes no metric, unit or time filter"):
+                await MeasurementService(db).list_metrics(
+                    CTX, build_measurement_filter(**kwargs), access
+                )
+        db.execute.assert_not_awaited()
+
+    def test_unit_modes_match_the_tool_schema(self):
+        from mcp_server.tools._definitions import get_tool_definitions
+
+        tools = {t["name"]: t for t in get_tool_definitions()}
+        props = tools["list_measurements"]["inputSchema"]["properties"]
+        assert tuple(props["unit_mode"]["enum"]) == UNIT_MODES

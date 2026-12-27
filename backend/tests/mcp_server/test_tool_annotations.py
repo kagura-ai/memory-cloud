@@ -193,6 +193,8 @@ CLEAR_READS = [
     "recall_nearby",
     "get_state",
     "recall_series",
+    "list_measurement_metrics",
+    "list_measurements",
     "get_usage",
     "list_files",
     "get_file_download_url",

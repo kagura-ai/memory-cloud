@@ -453,7 +453,12 @@ def _build_registry() -> dict[str, Any]:
     )
     from mcp_server.tools.guide import handle_guide
     from mcp_server.tools.listing import handle_changes_since, handle_list
-    from mcp_server.tools.measurement import handle_recall_series, handle_record_measurement
+    from mcp_server.tools.measurement import (
+        handle_list_measurement_metrics,
+        handle_list_measurements,
+        handle_recall_series,
+        handle_record_measurement,
+    )
     from mcp_server.tools.resource import (
         handle_get_resource_impact,
         handle_get_resource_schema,
@@ -510,6 +515,8 @@ def _build_registry() -> dict[str, Any]:
         # Issue #1333: HOW-MUCH measurement lane (append-only, recall-excluded)
         "record_measurement": handle_record_measurement,
         "recall_series": handle_recall_series,
+        "list_measurement_metrics": handle_list_measurement_metrics,  # #3344
+        "list_measurements": handle_list_measurements,  # #3344
         # Issue #888: retrieval feedback signal (append-only, recall-excluded)
         "feedback": handle_feedback,
         "get_context_info": handle_get_context_info,

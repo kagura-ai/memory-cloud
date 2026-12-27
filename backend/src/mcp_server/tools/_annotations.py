@@ -166,6 +166,8 @@ TOOL_ANNOTATIONS: dict[str, dict[str, Any]] = {
     "get_state": _read("Get Agent State"),
     "record_measurement": _additive("Record Measurement"),
     "recall_series": _read("Get Measurement Series"),
+    "list_measurement_metrics": _read("List Measurement Metrics"),  # #3344
+    "list_measurements": _read("List Measurements"),  # #3344
     "register_agent": _additive("Register Agent"),
     "list_agents": _read("List Agents"),
     "get_agent": _read("Get Agent"),

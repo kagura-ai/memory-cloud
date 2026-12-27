@@ -2130,6 +2130,68 @@
     }
   },
   {
+    "name": "list_measurement_metrics",
+    "readOnly": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "context_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "cursor": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_measurements",
+    "readOnly": true,
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "context_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "unit_mode": {
+          "type": "string",
+          "enum": [
+            "all",
+            "unitless",
+            "exact"
+          ]
+        },
+        "unit": {
+          "type": "string"
+        },
+        "start": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "limit": {
+          "type": "integer"
+        },
+        "cursor": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
     "name": "register_agent",
     "inputSchema": {
       "type": "object",

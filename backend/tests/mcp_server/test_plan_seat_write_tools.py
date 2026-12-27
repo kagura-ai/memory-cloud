@@ -28,6 +28,8 @@ WRITE_TOOLS = {
 READ_TOOLS = (
     state.handle_get_state,
     measurement.handle_recall_series,
+    measurement.handle_list_measurement_metrics,
+    measurement.handle_list_measurements,
     edge.handle_list_edges,
     edge.handle_delete_edge,
 )

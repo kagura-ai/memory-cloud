@@ -122,6 +122,7 @@ PAID_INTEGRATION_ROUTERS: dict[str, str | Guarded] = {
     "management_grants": NONE,
     "mcp": NONE,
     "mcp_notices": NONE,
+    "measurements": NONE,  # #3344
     "me_account": NONE,
     "me_oauth": NONE,
     "me_oauth_grants": NONE,
@@ -222,6 +223,8 @@ PAID_INTEGRATION_MCP_TOOLS: dict[str, str] = {
     "list_edges": NONE,
     "list_files": NONE,
     "list_my_bindings": NONE,
+    "list_measurement_metrics": NONE,
+    "list_measurements": NONE,
     "list_resource_tokens": NONE,
     "list_revisions": NONE,
     "list_tags": NONE,

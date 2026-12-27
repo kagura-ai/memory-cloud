@@ -50,6 +50,8 @@ CAPACITY_LOCK_BLOCKED_TOOLS: frozenset[str] = frozenset(
         "recall_upcoming",
         "recall_nearby",
         "recall_series",
+        "list_measurement_metrics",
+        "list_measurements",
         "reference",
         # #2043: a memory's edit history (the fields each edit changed);
         # parity with reference, which reads the earlier versions' text.
@@ -200,6 +202,8 @@ CAPACITY_LOCK_RESOLVER_GATED_TOOLS: frozenset[str] = frozenset(
         "get_state",
         "lane_questions",
         "list_edges",
+        "list_measurement_metrics",
+        "list_measurements",
         "merge_contexts",
         "recall_nearby",
         "recall_series",

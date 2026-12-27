@@ -78,6 +78,8 @@ DEFAULTED = {
     "get_state",
     "record_measurement",
     "recall_series",
+    "list_measurement_metrics",
+    "list_measurements",
     "recall",
 }
 

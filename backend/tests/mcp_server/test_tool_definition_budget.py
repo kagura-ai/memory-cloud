@@ -93,7 +93,9 @@ SKELETON_PATH = Path(__file__).parent / "fixtures" / "tool_schema_skeleton.json"
 # non-core: the core, write, Google and Microsoft lists do not change) and named
 # lane_ask and its three counters in rollback_sleep_run: full list 113,314
 # (+1,375). The ceiling rises by 1,400, over a need of 1,314 above the old one.
-FULL_LIST_BUDGET = 113_400  # (#3245 PR 5) was 112,000 (#3216), 111,000 (#2043, #2044)
+# #3344 added list_measurement_metrics and list_measurements (non-core: the core,
+# write, Google and Microsoft lists do not change): full list 115,616 (+2,302).
+FULL_LIST_BUDGET = 115_700  # (#3344) was 113,400 (#3245 PR 5), 112,000 (#3216)
 # #1973 added create_context / update_context / delete_context: core list 39,575.
 # #2353 added create_edge (1,398) and moved Returns detail of reference, remember
 # and bootstrap into the guide: core list 41,331 under an unchanged ceiling.
