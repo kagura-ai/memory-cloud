@@ -215,6 +215,7 @@ from services.erasure_details import (
 from services.erasure_write_guard import hold_recorded_account
 from services.force_transfer_erasure import erase_force_transfer_requests, subject_ids
 from services.memory_origin import clear_member_marks, marked_as
+from services.memory_source import delete_orphaned_sources
 from services.oauth_grant_revocation import revoke_oauth_grants
 from services.system_admin_service import SystemAdminService
 from services.user_deletion_service import (
@@ -3018,6 +3019,9 @@ class AccountErasureService:
         counts["memory_access_events_pseudonymized"] = await self._erase_memory_access_events(
             user_id
         )
+        # #3346: after the last credential and workspace delete above. Not counted:
+        # it also takes rows of credentials deleted before, whoever's they were.
+        await delete_orphaned_sources(self.db)
         from services.operation_history_erasure import erase_operation_history
 
         counts["operation_history_pseudonymized"] = await erase_operation_history(

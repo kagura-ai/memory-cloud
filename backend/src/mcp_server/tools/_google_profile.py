@@ -415,24 +415,25 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "list": {
         _D: (
-            "896000a331d60760",
+            "2bcf4beabc5e50f0",
             "List a context's live memories that match exact filters — every match, no ranking, "
             'stable pages, e.g. {"type": "task", "details.status": "open"}. Exact matches, not '
             "meaning.\n"
             "Returns: {status, memories: [{memory_id, summary, type, importance, scope, tags, "
-            "delivery_mode, source_type, created_at, updated_at, version, observed_at?, "
+            "delivery_mode, source_type, source_ref, created_at, updated_at, version, observed_at?, "
             "observed_weekday?, event_start?, event_end?, event_weekday?, details?}], count, "
             "total, has_more, next_cursor, order_by, direction, truncated?, details_omitted?, "
             f"{_RETURNS_CONTEXT}}}.",
         ),
         _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
         _p("filters"): (
-            "393378a9be66c404",
-            "Exact matches, ANDed: type, scope, source_type, delivery_mode, tags (+ tags_match "
+            "0360946ec3e05afb",
+            "Exact, ANDed: type, scope, source_type, delivery_mode, tags (+ tags_match "
             "any|all, tags_normalize), importance {gte|lte|gt|lt}, "
             "created_/updated_/observed_after/before, event_after/before (ISO 8601), "
-            "source_uri_prefix, trust_tier='trusted', details.<key> (scalar, same JSON type: 2 "
-            'is not 2.0 or "2"). near/within are not supported here.',
+            "source_uri_prefix, source_ref, trust_tier='trusted', "
+            "details.<key> (scalar, same JSON type: 2 "
+            'is not "2"). near/within are not supported here.',
         ),
     },
     "changes_since": {

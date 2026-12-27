@@ -51,6 +51,7 @@ from services.memory_listing import (
     pin_change_cursor,
     read_change_cursor,
 )
+from services.memory_source import public_source_ref
 from utils.datetime import to_utc_iso, utcnow
 from utils.event_dates import event_dates_from_details, event_fields
 from utils.observed_at import observed_at_from_details, observed_fields
@@ -73,6 +74,7 @@ def _memory_item(m: Any, *, include_details: bool) -> dict[str, Any]:
         "tags": m.tags or [],
         "delivery_mode": m.delivery_mode,
         "source_type": m.source_type,
+        "source_ref": public_source_ref(m.source_ref),  # #3346
         "created_at": to_utc_iso(m.created_at),
         "updated_at": to_utc_iso(m.updated_at),
         "version": m.version,  # #2043

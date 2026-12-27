@@ -1337,6 +1337,13 @@ class ReferenceResponse(TZAwareBaseModel):
     # memory would otherwise raise a Pydantic ValidationError. The *request*
     # schema (RememberRequest) intentionally omits it — the forge guard.
     source_type: Literal["file", "url", "vault", "api", "manual", "connector"] | None = None
+    # #3346: the client registration that created the memory, as an opaque
+    # reference; the last writer can be another one.
+    source_ref: str = Field(
+        default="unknown",
+        description="Opaque reference of the client that created the memory (`msrc_…`), or "
+        "`unknown`. Edits do not change it.",
+    )
     # Issue #440: declared_link references for the dialog "References" section.
     # Naming: outgoing_has_more / incoming_has_more matches MemoryListResponse.has_more
     # (codebase precedent for capped collections); the issue body's `*_truncated`

@@ -396,6 +396,7 @@ async def test_reference_bumps_context_but_not_on_memory_miss():
         client="mcp",
         source_uri=None,
         source_type=None,
+        source_ref="unknown",
         outgoing_links=[],
         outgoing_has_more=False,
         incoming_links=[],

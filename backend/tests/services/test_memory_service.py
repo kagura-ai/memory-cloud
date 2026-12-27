@@ -91,6 +91,7 @@ class TestRecall:
         mock_memory.context = None
         mock_memory.source_uri = None
         mock_memory.source_type = None
+        mock_memory.source_ref = None
 
         mock_scalars = MagicMock()
         mock_scalars.all.return_value = [mock_memory]
@@ -216,6 +217,7 @@ class TestReference:
             deleted_at=None,
             source_uri=None,
             source_type=None,
+            source_ref=None,
         )
         service.memory_repo.get = AsyncMock(return_value=mock_memory)
         service.memory_repo.update_access_stats = AsyncMock()
@@ -273,6 +275,7 @@ class TestReference:
             deleted_at=None,
             source_uri=None,
             source_type=None,
+            source_ref=None,
         )
         service.memory_repo.get = AsyncMock(return_value=mock_memory)
         service.memory_repo.update_access_stats = AsyncMock()
@@ -327,6 +330,7 @@ class TestReference:
             deleted_at=None,
             source_uri=None,
             source_type=None,
+            source_ref=None,
         )
         service.memory_repo.get = AsyncMock(return_value=mock_memory)
         service.memory_repo.update_access_stats = AsyncMock()
@@ -446,6 +450,7 @@ class TestReferenceWithLinks:
             deleted_at=None,
             source_uri=None,
             source_type=None,
+            source_ref=None,
         )
 
     @staticmethod
@@ -1671,6 +1676,7 @@ class TestExploreHints:
         m.context = None
         m.source_uri = None
         m.source_type = None
+        m.source_ref = None
         return m
 
     @pytest.mark.asyncio
@@ -2864,6 +2870,7 @@ class TestAccessEventEmission:
         memory.client = "test"
         memory.source_uri = None
         memory.source_type = None
+        memory.source_ref = None
         return memory
 
     @pytest.mark.asyncio

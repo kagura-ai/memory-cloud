@@ -2141,7 +2141,7 @@ Without names: {status, tools: [{name, title, summary}], count, listed, url, url
             "name": "list",
             "readOnly": True,
             "description": """List a context's live memories that match exact filters — every match, no ranking, stable pages, e.g. {"type": "task", "details.status": "open"}. recall() is for meaning.
-Returns: {status, memories: [{memory_id, summary, type, importance, scope, tags, delivery_mode, source_type, created_at, updated_at, version, observed_at?, observed_weekday?, event_start?, event_end?, event_weekday?, details?}], count, total, has_more, next_cursor, order_by, direction, truncated?, details_omitted?, context_{id, name, display_name, is_private, is_locked}}.
+Returns: {status, memories: [{memory_id, summary, type, importance, scope, tags, delivery_mode, source_type, source_ref, created_at, updated_at, version, observed_at?, observed_weekday?, event_start?, event_end?, event_weekday?, details?}], count, total, has_more, next_cursor, order_by, direction, truncated?, details_omitted?, context_{id, name, display_name, is_private, is_locked}}.
 Manual: guide(["list"]).""",
             "inputSchema": {
                 "type": "object",
@@ -2153,7 +2153,7 @@ Manual: guide(["list"]).""",
                     },
                     "filters": {
                         "type": "object",
-                        "description": 'Exact matches, ANDed: type, scope, source_type, delivery_mode, tags (+ tags_match any|all, tags_normalize), importance {gte|lte|gt|lt}, created_/updated_/observed_after/before, event_after/before (ISO 8601), source_uri_prefix, trust_tier=\'trusted\', details.<key> (scalar, same JSON type: 2 is not 2.0 or "2"). near/within: recall_nearby, outside the core profile (describe_tools(["recall_nearby"])).',
+                        "description": 'Exact, ANDed: type, scope, source_type, delivery_mode, tags (+ tags_match any|all, tags_normalize), importance {gte|lte|gt|lt}, created_/updated_/observed_after/before, event_after/before (ISO 8601), source_uri_prefix, source_ref, trust_tier=\'trusted\', details.<key> (scalar, same JSON type: 2 is not "2"). near/within: recall_nearby, outside the core profile (describe_tools(["recall_nearby"])).',
                     },
                     "order_by": {
                         "type": "string",
@@ -2462,6 +2462,10 @@ Returns: {status, metrics: [{metric, unit, count, latest_value, latest_measured_
                         "enum": ["any", "all"],
                         "description": "Default 'any'.",
                     },
+                    "source_ref": {
+                        "type": "string",
+                        "description": "Observations of memories with this source_ref, or 'unknown'.",
+                    },
                     "limit": {
                         "type": "integer",
                         "description": "Default 50, max 100.",
@@ -2518,6 +2522,10 @@ Returns: {status, measurements: [{id, metric, value, unit, measured_at, memory_i
                         "type": "string",
                         "enum": ["any", "all"],
                         "description": "Default 'any'.",
+                    },
+                    "source_ref": {
+                        "type": "string",
+                        "description": "Observations of memories with this source_ref, or 'unknown'.",
                     },
                     "limit": {
                         "type": "integer",

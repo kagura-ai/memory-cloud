@@ -120,6 +120,7 @@ from services.measurement_service import (
 )
 from services.memory_access_event_writer import ContextRow, emit_request_deny
 from services.memory_ownership import is_private_context, own_memory_predicate
+from services.memory_source import public_source_ref, resolve_source_ref
 from services.memory_versions import (
     check_expected_version,
     record_edit,
@@ -2172,6 +2173,9 @@ class MemoryService:
             # remember path can never forge external-ingestion provenance.
             # NULL coerces to 'manual' to satisfy the NOT NULL column.
             source_type=request.source_type or SOURCE_TYPE_MANUAL,
+            # #3346: from the verified credential. Resolved here, under the
+            # workspace row lock of the quota check and after every refusal.
+            source_ref=await resolve_source_ref(self.db, UUID(workspace_id_str)),
             # #1853 dedupe="off": no suggestion later either — the wildcard
             # tombstone tells the post-embed detection this write was declared
             # a non-duplicate (is_dismissed reads it as "still rejected").
@@ -3981,6 +3985,7 @@ class MemoryService:
             client=memory.client,
             source_uri=memory.source_uri,
             source_type=memory.source_type,
+            source_ref=public_source_ref(memory.source_ref),
             outgoing_links=outgoing_links,
             outgoing_has_more=outgoing_has_more,
             incoming_links=incoming_links,
@@ -4719,6 +4724,7 @@ class MemoryService:
             client=memory.client,
             source_uri=memory.source_uri,
             source_type=memory.source_type,
+            source_ref=public_source_ref(memory.source_ref),
             outgoing_links=outgoing_links,
             outgoing_has_more=outgoing_has_more,
             incoming_links=incoming_links,
@@ -4814,6 +4820,7 @@ class MemoryService:
             client=memory.client,
             source_uri=memory.source_uri,
             source_type=memory.source_type,
+            source_ref=public_source_ref(memory.source_ref),
         )
 
     async def _fetch_declared_link_refs(
@@ -8415,6 +8422,10 @@ class MemoryService:
         # Single Collection Migration: Validate required parameters
         if not current_workspace_id or not current_context_id:
             raise ValueError("recall() requires current_workspace_id and current_context_id")
+        # #3346: refused, where other keys recall does not know are ignored: it is
+        # a filter of ``list``, and a reply that ignored it would look filtered.
+        if request.filters and "source_ref" in request.filters:
+            raise ValueError("source_ref is a filter of list; recall does not filter by source")
         if selection_config is not None and not _is_trusted_recall(request):
             raise ValueError("selection evidence requires trusted-tier recall")
 

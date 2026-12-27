@@ -8225,6 +8225,30 @@ neither the column nor the new table and keeps working on the migrated schema.
   column and the receipts: every observation stays, as a standalone one, and
   a retry of an earlier combined write is a new write.
 
+## Creation source of memories — Issue #3346
+
+Migration `f98_3346_memory_source` (after `f97_3345_measurement_memory_link`)
+must run before the new code starts: every read of `memories` names the new
+column. The previous release does not name it and keeps working on the migrated
+schema; what it writes in between has an unknown source.
+
+- It adds `memories.source_ref`, nullable and without a default: no rewrite, a
+  brief `ACCESS EXCLUSIVE` lock on `memories`. Existing memories stay unknown;
+  nothing is backfilled or inferred.
+- It creates `memory_sources`, empty. Its foreign key takes a brief
+  `SHARE ROW EXCLUSIVE` lock on `workspaces`.
+- It builds `idx_memories_context_source_ref` with `CREATE INDEX CONCURRENTLY`
+  (writes go on). The index is partial and empty at that point, but the build
+  reads the table once and waits for transactions already open on it. An
+  interrupted upgrade is finished by running it again.
+- `memory_sources` maps the reference a memory carries to the client id, key id
+  or agent id behind it. The API returns only the reference. Account erasure and
+  user deletion delete the rows of credentials that no longer exist; revoking a
+  key keeps its row. There is no setting.
+- **Rollback.** `alembic downgrade f97_3345_measurement_memory_link` drops the
+  column and the table. Every recorded source is lost, and a later upgrade starts
+  from unknown.
+
 ## Migration lock timeout — Issue #2300
 
 `alembic upgrade` / `alembic downgrade` start every migration transaction with

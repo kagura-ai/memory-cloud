@@ -26,6 +26,7 @@ MOCK_USER = {"user_id": "test_user_123"}
 
 def _mock_memory_row():
     mem = MagicMock()
+    mem.source_ref = None
     mem.id = uuid4()
     mem.summary = "Test memory"
     mem.type = "note"

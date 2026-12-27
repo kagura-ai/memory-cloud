@@ -21,6 +21,7 @@ def _row(details):
     mem.location_lat = None
     mem.location_lon = None
     mem.details = details
+    mem.source_ref = None
     return mem
 
 

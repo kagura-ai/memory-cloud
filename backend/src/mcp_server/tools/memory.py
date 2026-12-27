@@ -3470,6 +3470,7 @@ async def handle_reference(
                 "client": result.client,
                 "source_uri": result.source_uri,
                 "source_type": result.source_type,
+                "source_ref": result.source_ref,  # #3346
                 # #3288: absent on the caller's own manual write.
                 **({"origin": origin} if origin else {}),
                 "outgoing_links": [ref.model_dump(mode="json") for ref in result.outgoing_links],

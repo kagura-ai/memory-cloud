@@ -488,6 +488,55 @@ class TestAdminForceEraseHappyPath:
             await db_session.commit()
 
     @pytest.mark.asyncio
+    async def test_the_sources_of_erased_credentials_go_with_the_erasure(
+        self, db_session: AsyncSession, erasure_scenario, patched_external_stores
+    ):
+        """#3346: the registry rows that name the person's deleted keys go with
+        them; the row of a key that stays is kept."""
+        from auth.api_keys import APIKeyManager
+        from models.auth import Workspace, WorkspaceMember
+        from models.memory_source import MemorySource
+        from utils.public_id import PublicIdPrefix, new_public_id
+
+        target, other = erasure_scenario["target_user_id"], erasure_scenario["other_user_id"]
+        workspace = Workspace(id=uuid4(), name=f"ws-{uuid4().hex[:8]}", owner_user_id=other)
+        db_session.add(workspace)
+        await db_session.flush()
+        db_session.add(WorkspaceMember(workspace_id=workspace.id, user_id=other, role="owner"))
+        keys = {}
+        for user in (target, other):
+            _, row = await APIKeyManager(db_session).create_key(
+                name="laptop", user_id=user, workspace_id=None
+            )
+            keys[user] = row.public_id
+        db_session.add_all(
+            MemorySource(
+                workspace_id=workspace.id,
+                kind="api_key",
+                subject=subject,
+                public_id=new_public_id(PublicIdPrefix.MEMORY_SOURCE),
+            )
+            for subject in keys.values()
+        )
+        await db_session.commit()
+        workspace_id, kept = workspace.id, keys[other]
+        try:
+            request = await AccountErasureService(db_session).admin_force_erase(
+                target_user_id=target,
+                initiator_user_id="admin-runner",
+                reason_code=REASON_USER_REQUEST_VIA_SUPPORT,
+            )
+            assert request.status == "complete"
+            left = await db_session.scalars(
+                select(MemorySource.subject).where(MemorySource.workspace_id == workspace_id)
+            )
+            assert left.all() == [kept]
+        finally:
+            await db_session.rollback()
+            await db_session.execute(delete(Workspace).where(Workspace.id == workspace_id))
+            await db_session.commit()
+
+    @pytest.mark.asyncio
     async def test_sign_up_traces_go_with_the_erasure(
         self, db_session: AsyncSession, erasure_scenario, patched_external_stores
     ):

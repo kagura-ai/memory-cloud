@@ -2189,6 +2189,9 @@
             "all"
           ]
         },
+        "source_ref": {
+          "type": "string"
+        },
         "limit": {
           "type": "integer"
         },
@@ -2242,6 +2245,9 @@
             "any",
             "all"
           ]
+        },
+        "source_ref": {
+          "type": "string"
         },
         "limit": {
           "type": "integer"

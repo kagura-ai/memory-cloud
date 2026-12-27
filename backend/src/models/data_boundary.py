@@ -241,6 +241,11 @@ OPERATIONAL_TABLES: frozenset[str] = frozenset(
         # content. Go with their memory; erasure and user deletion delete the
         # subject's rows.
         "memory_write_receipts",
+        # #3346: which verified client registration wrote in which workspace,
+        # behind the opaque memories.source_ref: ids of OAuth clients, API keys
+        # and agents, no secret and no content. Cascades with the workspace;
+        # erasure and user deletion delete the rows of deleted credentials.
+        "memory_sources",
         # #2768: operations status — the latest run of each scheduled job
         # (code-defined job ids, times, integer counts, exception class names)
         # and the platform LLM lanes as the scheduler leader sees them

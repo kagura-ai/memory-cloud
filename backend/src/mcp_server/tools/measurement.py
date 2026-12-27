@@ -312,7 +312,11 @@ async def handle_list_measurement_metrics(
     except BudgetArgumentError as exc:
         return _budget_error_response(exc)
     try:
-        flt = build_measurement_filter(tags=args.get("tags"), tags_match=args.get("tags_match"))
+        flt = build_measurement_filter(
+            tags=args.get("tags"),
+            tags_match=args.get("tags_match"),
+            source_ref=args.get("source_ref"),
+        )
     except ValueError as exc:
         return _error_response("validation_error", str(exc))
     page = await _read_measurement_page(
@@ -360,6 +364,7 @@ async def handle_list_measurements(
             end=_parse_iso_arg(args["end"], "end") if args.get("end") is not None else None,
             tags=args.get("tags"),
             tags_match=args.get("tags_match"),
+            source_ref=args.get("source_ref"),
         )
     except ValueError as exc:
         return _error_response("validation_error", str(exc))

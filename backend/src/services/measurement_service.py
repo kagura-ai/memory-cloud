@@ -19,7 +19,8 @@ caller may read; resolved again for every page, never part of the cursor).
 Visibility (#3345): an observation attached to a memory is read, by all three
 reads, only while the caller can read that memory now: a trashed memory hides
 its observations and a restore brings back those that are left. A tag filter
-matches the memory's current tags, so a standalone observation never matches it.
+matches the memory's current tags and a source filter (#3346) its creation
+source, so a standalone observation never matches either, ``unknown`` included.
 
 Retention (#1355): **unbounded by default** — series completeness is the
 lane's value, so nothing expires unless the operator opts in. Growth
@@ -64,6 +65,7 @@ from db.qdrant import _MAX_FILTER_TAGS
 from models.measurement import Measurement
 from models.memory import Memory
 from services.memory_listing import listing_scope
+from services.memory_source import parse_source_ref_filter, source_ref_predicate
 from utils.datetime import utcnow
 from utils.logger import get_logger
 
@@ -236,12 +238,13 @@ class MeasurementFilter:
     end: datetime | None = None  # naive UTC, exclusive
     tags: tuple[str, ...] = ()  # of the parent memory; sorted, no duplicates
     tags_match: str = "any"
+    source_ref: str | None = None  # of the parent memory; 'unknown' = none recorded
 
     @property
     def needs_parent(self) -> bool:
         """Whether a filter is about the memory an observation belongs to, so
         that a standalone observation cannot match it."""
-        return bool(self.tags)
+        return bool(self.tags) or self.source_ref is not None
 
 
 @dataclass(frozen=True, eq=False)
@@ -300,6 +303,7 @@ def build_measurement_filter(
     end: datetime | None = None,
     tags: Any = None,
     tags_match: Any = None,
+    source_ref: Any = None,
 ) -> MeasurementFilter:
     """Validate the caller's filters (MCP arguments or REST query parameters).
 
@@ -333,6 +337,7 @@ def build_measurement_filter(
         end=end_at,
         tags=tag_filter,
         tags_match=match,
+        source_ref=None if source_ref is None else parse_source_ref_filter(source_ref),
     )
 
 
@@ -356,6 +361,8 @@ def _fingerprint(op: str, context_id: UUID, flt: MeasurementFilter) -> str:
     if flt.tags:
         f["tags"] = list(flt.tags)
         f["tags_match"] = flt.tags_match
+    if flt.source_ref is not None:
+        f["source_ref"] = flt.source_ref
     raw = json.dumps(
         {"c": str(context_id), "op": op, "f": f},
         sort_keys=True,
@@ -442,6 +449,8 @@ def _readable_parent(
         where.append(
             Memory.tags.contains(tags) if flt.tags_match == "all" else Memory.tags.overlap(tags)
         )
+    if flt.source_ref is not None:
+        where.append(source_ref_predicate(flt.source_ref))
     return (
         select(literal_column("1"))
         .select_from(Memory)
@@ -674,7 +683,7 @@ class MeasurementService:
 
         Args:
             context_id: A context the caller has been resolved for.
-            flt: Tag filters. Metric, unit and time filters belong to
+            flt: Tag and source filters. Metric, unit and time filters belong to
                 :meth:`list_observations` and are refused.
             access: The caller's access facts.
             limit: Page size, clamped to 1..``MAX_PAGE_SIZE``.

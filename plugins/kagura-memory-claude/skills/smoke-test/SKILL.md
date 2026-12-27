@@ -533,7 +533,7 @@ list(context_id=...)
 -> Verify: total=9 on a clean run (5 from step 3, memory 2 from step 6, 3 batch items — the refused
    atomic batch added none) and count == total; has_more=false, next_cursor=null
 -> Verify: each item is {memory_id, summary, type, importance, scope, tags, delivery_mode,
-   source_type, created_at, updated_at} with no `details` (opt-in with include_details=true);
+   source_type, source_ref, created_at, updated_at} with no `details` (opt-in with include_details=true);
    unlike recall, `tags` is always present here ([] for batch_id_3)
 -> Verify: the item for <memory_id> has a non-null updated_at (edited in step 5); the three batch
    items have updated_at=null

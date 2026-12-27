@@ -10,7 +10,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -48,6 +48,11 @@ from services.identity_link_service import owned_by
 from services.memory_cap_refusal import is_memory_cap, memory_cap_fields, refusal_message
 from services.memory_listing import listing_scope
 from services.memory_service import MemoryService
+from services.memory_source import (
+    SOURCE_REF_FILTER_PATTERN,
+    public_source_ref,
+    source_ref_predicate,
+)
 from services.never_delivered import never_delivered_predicates
 from services.permission_service import PermissionService, reachable_memory_filter
 from services.sleep_jobs_policy import own_credential
@@ -1025,6 +1030,12 @@ class MemoryListItem(BaseModel):
     location: MemoryListItemLocation | None = None
     # #2330: when the fact held (details.observed_at: a date or a UTC datetime).
     observed_at: str | None = None
+    # #3346
+    source_ref: str = Field(
+        default="unknown",
+        description="Opaque reference of the client that created the memory (`msrc_…`), or "
+        "`unknown`. Edits do not change it.",
+    )
 
 
 class MemoryListResponse(BaseModel):
@@ -1333,6 +1344,7 @@ def _list_memory_item(m: Memory) -> MemoryListItem:
             else None
         ),
         observed_at=observed_at_from_details(m.details),
+        source_ref=public_source_ref(m.source_ref),
     )
 
 
@@ -1417,6 +1429,13 @@ async def list_memories(
         "another. Needs context_id. ANDs with the other filters; `total` is the count.",
     ),
     include_turns: bool = Query(False, description="Also list stored conversation turns."),
+    source_ref: str | None = Query(
+        None,
+        pattern=SOURCE_REF_FILTER_PATTERN,
+        description="Only memories created by this client: a memory's `source_ref`, or "
+        "`unknown` for memories without a recorded one. ANDs with the other filters and "
+        "grants nothing; `total` is the count.",
+    ),
 ):
     """List memories for the authenticated user.
 
@@ -1445,6 +1464,8 @@ async def list_memories(
             omits it passes the truthy ``Query`` default object.
         include_turns: #3091: stored conversation turns are left out unless
             this is true or ``type`` is ``conversation``.
+        source_ref: #3346: the creation source. Only a string is a filter: a
+            direct call that omits it passes the ``Query`` default object.
 
     Returns:
         Paginated list of memories
@@ -1552,6 +1573,9 @@ async def list_memories(
         if never_delivered is True:
             # #3022: the one predicate the MCP list and the count use too.
             filters.extend(never_delivered_predicates(user_id))
+        if isinstance(source_ref, str):
+            # #3346: the predicate the MCP list uses too.
+            filters.append(source_ref_predicate(source_ref))
 
         count_result = await db.execute(select(func.count(Memory.id)).where(*filters))
         total = count_result.scalar() or 0

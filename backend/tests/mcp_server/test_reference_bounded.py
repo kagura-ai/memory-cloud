@@ -180,6 +180,7 @@ def _legacy_text(result: ReferenceResponse) -> str:
         "client": result.client,
         "source_uri": result.source_uri,
         "source_type": result.source_type,
+        "source_ref": result.source_ref,
         "outgoing_links": [ref.model_dump(mode="json") for ref in result.outgoing_links],
         "outgoing_has_more": result.outgoing_has_more,
         "incoming_links": [ref.model_dump(mode="json") for ref in result.incoming_links],

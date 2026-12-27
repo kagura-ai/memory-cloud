@@ -558,6 +558,7 @@ Retrieve complete details (Layer 3) of a specific memory by ID.
   "updated_at": "2025-11-20T15:00:00Z",
   "observed_at": null,
   "version": 1,
+  "source_ref": "msrc_ExampleExampleExample1",
   "historical": false,
   "current_version": null,
   "unavailable_fields": null,
@@ -566,6 +567,8 @@ Retrieve complete details (Layer 3) of a specific memory by ID.
 ```
 
 `observed_at` ([#2330](https://github.com/kagura-ai/memory-cloud/issues/2330)) is `details.observed_at` (a date or a UTC datetime, when the fact held), or `null`; an earlier version shows its own value.
+
+`source_ref` ([#3346](https://github.com/kagura-ai/memory-cloud/issues/3346)) is the opaque reference of the client registration that created the memory, or `"unknown"`: see [creation source](mcp-tools.md#creation-source). Every version shows the same value. `GET /api/v1/memory/list` carries it on each row and takes it as a filter: `?source_ref=<reference>` or `?source_ref=unknown`, applied before `total` and the page, together with `context_id`, `tags` and the time filters; any other value is `422`. `POST /api/v1/memory/recall` does not filter by source: `filters.source_ref` there is `422`.
 
 `version` ([#2043](https://github.com/kagura-ai/memory-cloud/issues/2043)) is 1 when the memory is created and moves by one with each edit that changes `summary`, `context_summary`, `content`, `details`, `type`, `importance` or `tags`; `remember` and `recall` results carry it too. Pass it as `expected_version` to `PATCH` below.
 
@@ -1484,6 +1487,8 @@ The numeric series of a context (written with the `record_measurement` MCP tool,
 
 **Tags.** Both lists take `tags` (repeat the parameter: `?tags=run&tags=morning`) and `tags_match`, and match them against the tags the memory has now, before paging and counting. Editing the memory's tags moves its observations with it. An observation is counted once however many of its memory's tags match, units stay separate, and a standalone observation matches no tag filter.
 
+**Source.** `source_ref` ([#3346](https://github.com/kagura-ai/memory-cloud/issues/3346)) keeps the observations of memories whose [creation source](mcp-tools.md#creation-source) is the given reference, or with `unknown` of memories without a recorded one. It joins the other filters, before paging and counting. A standalone observation matches neither. Any other value is `422`.
+
 ### GET /api/v1/contexts/{context_id}/measurements/metrics
 
 What has been recorded: one row per exact `(metric, unit)` pair, sorted by metric then unit in byte order (`B` before `a`), unitless first. Units are never merged or converted: `kg`, `KG` and no unit are three rows. A row exists while at least one observation of the pair is retained.
@@ -1492,6 +1497,7 @@ What has been recorded: one row per exact `(metric, unit)` pair, sorted by metri
 |-----------------|------|-------------|
 | `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
 | `tags_match` | string | `any` (default) or `all`; needs `tags` |
+| `source_ref` | string | Only observations of memories with this creation source, or `unknown` |
 | `limit` | integer | 1–100, default 50 |
 | `cursor` | string | `next_cursor` of the previous page |
 
@@ -1529,6 +1535,7 @@ Single observations, newest first; equal times by descending id. Without filters
 | `end` | datetime | ISO 8601, exclusive; naive is UTC |
 | `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
 | `tags_match` | string | `any` (default) or `all`; needs `tags` |
+| `source_ref` | string | Only observations of memories with this creation source, or `unknown` |
 | `limit` | integer | 1–100, default 50 |
 | `cursor` | string | `next_cursor` of the previous page |
 

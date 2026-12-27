@@ -45,7 +45,7 @@ feature-development time, not discovered at export time.
 
 | Table | What it holds |
 |-------|---------------|
-| `memories` | L1 `summary`, L2 `context_summary`, L3 `content`/`details`, `tags`, `type`, `scope`, user-set `importance`/`confidence`, provenance (`source`, `source_type`, `source_uri`, the last writer's `agent_id` / `session_id`), timestamps, `version` |
+| `memories` | L1 `summary`, L2 `context_summary`, L3 `content`/`details`, `tags`, `type`, `scope`, user-set `importance`/`confidence`, provenance (`source`, `source_type`, `source_uri`, the creating client's `source_ref`, the last writer's `agent_id` / `session_id`), timestamps, `version` |
 | `memory_revisions` | A memory's write events (#2043): the overwritten values of each edit's changed fields, the version, and who wrote it (caller, agent, session — #2044) |
 | `attachments` | User file metadata (filename, content type, size) |
 | `file_objects` | R2 object records for user uploads (#485) |
@@ -144,6 +144,13 @@ They contain no private signing keys or plaintext access credentials and never
 enter memory exports. Workspace/installation erasure cascades token verifiers;
 global service keys/clients and short-lived replay receipts follow their own
 operator revocation and expiry cleanup policy.
+
+The creation sources of memories (`memory_sources`, #3346) are operational
+attribution: one row per client registration and workspace, mapping its client,
+key or agent id to the opaque reference `memories.source_ref` carries. It holds
+no credential, display name or content and never enters exports. The rows
+cascade with workspace deletion, and account erasure and user deletion remove
+those of credentials that no longer exist.
 
 The workspace-wide seven-day budget of anonymous public calls
 (`public_usage_budgets`, #2805) is operational quota state: one row per

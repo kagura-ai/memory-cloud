@@ -1568,6 +1568,9 @@ class ContextService:
                 # context clears the other half of that gate at the same moment.
                 source_type=mem.source_type,
                 source_uri=mem.source_uri,
+                # #3346: a reference belongs to its workspace, which both
+                # contexts share (checked above).
+                source_ref=mem.source_ref,
                 delivery_mode=mem.delivery_mode,
                 # #1497: a row with no vector is copied as `pending` so the #1496
                 # sweep embeds it into its NEW home — process_pending_embedding

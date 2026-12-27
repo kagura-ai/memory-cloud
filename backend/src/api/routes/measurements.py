@@ -130,6 +130,14 @@ Tags = Annotated[
 TagsMatch = Annotated[
     str | None, Query(description="`any` (default) or `all` of `tags`; needs `tags`")
 ]
+SourceRef = Annotated[
+    str | None,
+    Query(
+        description="Observations stored with a memory of this creation source (its "
+        "`source_ref`), or `unknown`: of a memory without a recorded one. A standalone "
+        "observation never matches."
+    ),
+]
 Limit = Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE, description="Rows per page")]
 
 
@@ -159,6 +167,7 @@ async def list_measurement_metrics(
     context_id: UUID,
     tags: Tags = None,
     tags_match: TagsMatch = None,
+    source_ref: SourceRef = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
     cursor: str | None = Query(
         None, description="next_cursor of the previous page, same context and filters"
@@ -170,11 +179,12 @@ async def list_measurement_metrics(
 
     One row per exact `(metric, unit)` pair, sorted by metric then unit in byte
     order, unitless first. Units are never merged or converted. `count` and the
-    latest value are of the observations the caller can read that match `tags`.
+    latest value are of the observations the caller can read that match `tags`
+    and `source_ref`.
     Takes no metric, unit or time filter.
     """
     try:
-        flt = build_measurement_filter(tags=tags, tags_match=tags_match)
+        flt = build_measurement_filter(tags=tags, tags_match=tags_match, source_ref=source_ref)
         page = await service.list_metrics(context_id, flt, access, limit=limit, cursor=cursor)
     except Exception as e:
         raise _failure(context_id, e) from e
@@ -202,6 +212,7 @@ async def list_measurements(
     end: datetime | None = Query(None, description="ISO 8601, exclusive; naive = UTC"),
     tags: Tags = None,
     tags_match: TagsMatch = None,
+    source_ref: SourceRef = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
     cursor: str | None = Query(
         None, description="next_cursor of the previous page, same context and filters"
@@ -224,6 +235,7 @@ async def list_measurements(
             end=end,
             tags=tags,
             tags_match=tags_match,
+            source_ref=source_ref,
         )
         page = await service.list_observations(context_id, flt, access, limit=limit, cursor=cursor)
     except Exception as e:

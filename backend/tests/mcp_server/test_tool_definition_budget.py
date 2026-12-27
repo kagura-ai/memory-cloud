@@ -97,7 +97,9 @@ SKELETON_PATH = Path(__file__).parent / "fixtures" / "tool_schema_skeleton.json"
 # write, Google and Microsoft lists do not change): full list 115,616 (+2,302).
 # #3345 added remember's observations / idempotency_key (+458) and the tag filter and
 # memory_id of the two measurement lists: full list 116,806.
-FULL_LIST_BUDGET = 116_900  # (#3345) was 115,700 (#3344), 113,400 (#3245 PR 5)
+# #3346 added source_ref to the two measurement lists and to list's filters and Returns
+# line (core list 42,087, under its unchanged ceiling): full list 117,031.
+FULL_LIST_BUDGET = 117_100  # (#3346) was 116,900 (#3345), 115,700 (#3344)
 # #1973 added create_context / update_context / delete_context: core list 39,575.
 # #2353 added create_edge (1,398) and moved Returns detail of reference, remember
 # and bootstrap into the guide: core list 41,331 under an unchanged ceiling.

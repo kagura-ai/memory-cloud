@@ -71,6 +71,7 @@ from services.identity_link_service import (
     lock_identity_links,
     predict_private_context_takeovers,
 )
+from services.memory_source import delete_orphaned_sources
 from services.workspace_ownership_service import WorkspaceOwnershipService
 from utils.logger import get_logger
 
@@ -1051,6 +1052,8 @@ async def delete_user_rows(
             delete(OperationHistory).where(OperationHistory.workspace_id.in_(workspace_ids))
         )
         await db.execute(delete(Workspace).where(Workspace.id.in_(workspace_ids)))
+    # #3346: after the last credential and workspace delete above.
+    await delete_orphaned_sources(db)
     from services.erasure_details import erasure_pseudonym
     from services.operation_history_erasure import erase_operation_history
 

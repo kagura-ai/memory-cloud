@@ -9003,6 +9003,10 @@
           "scope": {
             "type": "string"
           },
+          "source_ref": {
+            "default": "unknown",
+            "type": "string"
+          },
           "summary": {
             "type": "string"
           },
@@ -12866,6 +12870,7 @@
           "outgoing_links": {},
           "partially_unavailable_fields": {},
           "scope": {},
+          "source_ref": {},
           "source_type": {},
           "source_uri": {},
           "summary": {},
@@ -30561,6 +30566,21 @@
           },
           {
             "in": "query",
+            "name": "source_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -30660,6 +30680,21 @@
           {
             "in": "query",
             "name": "tags_match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_ref",
             "required": false,
             "schema": {
               "anyOf": [
@@ -35500,6 +35535,22 @@
             "schema": {
               "default": false,
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^unknown$|^msrc_[0-9A-Za-z]{22}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           {
