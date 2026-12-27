@@ -289,8 +289,16 @@ async def test_observations_newest_first_without_details(world: World) -> None:
             "value": 9000.0,
             "unit": None,
             "measured_at": T0 + timedelta(hours=1),
+            "memory_id": None,
         },
-        {"id": str(old), "metric": "weight", "value": 70.5, "unit": "kg", "measured_at": T0},
+        {
+            "id": str(old),
+            "metric": "weight",
+            "value": 70.5,
+            "unit": "kg",
+            "measured_at": T0,
+            "memory_id": None,
+        },
     ]
 
 

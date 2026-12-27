@@ -8406,6 +8406,7 @@
         "properties": {
           "id": {},
           "measured_at": {},
+          "memory_id": {},
           "metric": {},
           "unit": {},
           "value": {}
@@ -8413,6 +8414,7 @@
         "required": [
           "id",
           "measured_at",
+          "memory_id",
           "metric",
           "unit",
           "value"
@@ -10067,6 +10069,43 @@
             "type": "integer"
           }
         },
+        "type": "object"
+      },
+      "ObservationItem": {
+        "additionalProperties": false,
+        "properties": {
+          "measured_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metric": {
+            "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "metric",
+          "value"
+        ],
         "type": "object"
       },
       "ObservedCertificate": {
@@ -13143,6 +13182,19 @@
               }
             ]
           },
+          "idempotency_key": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9._:-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "importance": {
             "default": 0.5,
             "maximum": 1.0,
@@ -13169,6 +13221,21 @@
                 "items": {
                   "type": "string"
                 },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "observations": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ObservationItem"
+                },
+                "maxItems": 50,
+                "minItems": 1,
                 "type": "array"
               },
               {
@@ -13269,6 +13336,13 @@
             },
             "type": "array"
           },
+          "measurement_ids": {
+            "items": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "type": "array"
+          },
           "memory_id": {
             "format": "uuid",
             "type": "string"
@@ -13282,6 +13356,10 @@
                 "type": "null"
               }
             ]
+          },
+          "replayed": {
+            "default": false,
+            "type": "boolean"
           },
           "scope": {
             "type": "string"
@@ -30450,6 +30528,39 @@
           },
           {
             "in": "query",
+            "name": "tags",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags_match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -30526,6 +30637,39 @@
             "schema": {
               "format": "uuid",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags_match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           {

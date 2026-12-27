@@ -8201,6 +8201,30 @@ With it set, Sleep's judge calls on the managed lane also pass
 not deleted for you: each workspace owner can still list and delete their own
 stored keys (#1613).
 
+## Observations stored with a memory — Issue #3345
+
+Migration `f97_3345_measurement_memory_link` (after
+`f96_3344_measurements_time_idx`) must run before the new code starts: every
+read of the measurement lane names the new column. The previous release names
+neither the column nor the new table and keeps working on the migrated schema.
+
+- It adds `measurements.memory_id`, nullable and without a default: no rewrite,
+  a brief `ACCESS EXCLUSIVE` lock on `measurements`. Every existing observation
+  stays standalone; no link is inferred.
+- It creates `memory_write_receipts`, empty. Its foreign key takes a brief
+  `SHARE ROW EXCLUSIVE` lock on `memories`.
+- It builds `idx_measurements_memory_id` with `CREATE INDEX CONCURRENTLY`
+  (writes go on) and then adds the foreign key to `memories`, `NOT VALID` first
+  (a brief `SHARE ROW EXCLUSIVE` lock on both tables), validated in a
+  transaction of its own. An interrupted upgrade is finished by running it
+  again.
+- A receipt is as long-lived as its memory; there is no sweep and no setting.
+- **Rollback.** Observations stay visible to the previous release whatever the
+  state of their memory: one of a memory in the trash reappears in
+  `recall_series`. `alembic downgrade f96_3344_measurements_time_idx` drops the
+  column and the receipts: every observation stays, as a standalone one, and
+  a retry of an earlier combined write is a new write.
+
 ## Migration lock timeout — Issue #2300
 
 `alembic upgrade` / `alembic downgrade` start every migration transaction with

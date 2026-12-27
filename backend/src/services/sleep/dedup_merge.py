@@ -43,6 +43,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
 from db.qdrant import retrieve_dense_vectors, search_memories_qdrant
+from models.measurement import no_observations_predicate
 from models.memory import (
     DELETED_BY_SLEEP_MERGE,
     MEMORY_TYPE_TIME,
@@ -136,7 +137,8 @@ def dedup_eligible(
     The run's user's live rows in the run's workspace and context, minus the
     deterministic lanes: pinned rows (#1519, ``load_pinned()``), tool
     guardrails (``load_guardrails``), time memories (#1524,
-    ``recall_upcoming``) and rows the resource indexer owns (#2996). The
+    ``recall_upcoming``) and rows the resource indexer owns (#2996); and minus
+    memories with attached observations (#3345). The
     window fetch, the check of a search hit outside the window and the load
     of a cluster's outside members all build their WHERE from this function,
     so a row the window would exclude can never come in as a neighbour. No
@@ -160,6 +162,9 @@ def dedup_eligible(
         # #3091: a stored conversation turn has its own pool and retention;
         # two turns that read alike are two turns.
         not_turn_row_predicate(),
+        # #3345: a memory with attached observations is their only anchor;
+        # merged away, it would hide its series and take it to the purge.
+        no_observations_predicate(),
         Memory.workspace_id == UUID(workspace_id) if workspace_id else true(),
         Memory.context_id == UUID(context_id) if context_id else true(),
     )

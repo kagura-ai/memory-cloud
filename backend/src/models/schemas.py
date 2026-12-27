@@ -25,6 +25,7 @@ from pydantic import (
 from auth.admission import AdmittedVia, InviteIssuer
 from auth.connector_keys import reject_reserved_key_name
 from auth.workspace_roles import ContextRole, WorkspaceRole
+from config.constants import MAX_OBSERVATIONS_PER_MEMORY
 from models.api_base import TZAwareBaseModel
 from utils.hybrid_weights import validate_hybrid_weights
 from utils.public_id import PublicIdPrefix, public_id_pattern
@@ -138,6 +139,47 @@ class TokenIntrospectionResponse(BaseModel):
 # ============================================================================
 
 
+class ObservationItem(BaseModel):
+    """One numeric observation stored with a new memory (#3345).
+
+    The value rules (metric and unit length, a finite number) are
+    ``services.measurement_service.validate_observation``'s, the same for every
+    write path. A field not listed here is refused rather than dropped.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    metric: str = Field(description="Series name, max 64 characters")
+    value: float = Field(description="A finite number")
+    unit: str | None = Field(default=None, description="Unit, max 32 characters")
+    measured_at: datetime | None = Field(
+        default=None,
+        description="ISO 8601 observation time; naive = UTC. Default: when the memory is stored",
+    )
+
+    @field_validator("value", mode="before")
+    @classmethod
+    def _no_boolean(cls, v: Any) -> Any:
+        """``true`` would be read as 1.0."""
+        if isinstance(v, bool):
+            raise ValueError("'value' must be a number")
+        return v
+
+    @field_validator("measured_at", mode="before")
+    @classmethod
+    def _iso_only(cls, v: Any) -> Any:
+        """An ISO 8601 string, read as ``record_measurement`` reads it: a number
+        would be taken as a Unix time."""
+        if v is None or isinstance(v, datetime):
+            return v
+        if not isinstance(v, str):
+            raise ValueError("'measured_at' must be an ISO 8601 datetime string")
+        try:
+            return datetime.fromisoformat(v.replace("Z", "+00:00"))
+        except ValueError:
+            raise ValueError(f"'measured_at' is not a valid ISO 8601 datetime: {v!r}") from None
+
+
 class RememberRequest(BaseModel):
     """Request schema for remember() API.
 
@@ -226,6 +268,24 @@ class RememberRequest(BaseModel):
         max_length=40,
         description="When the fact held or the event happened (ISO 8601 date or datetime); "
         "stored as details.observed_at",
+    )
+    # #3345: a memory and its observations in one transaction. The service
+    # checks what the two fields require of each other.
+    observations: list[ObservationItem] | None = Field(
+        default=None,
+        min_length=1,
+        max_length=MAX_OBSERVATIONS_PER_MEMORY,
+        description="1-50 numeric observations stored with this memory, all or nothing. "
+        "Needs idempotency_key. Not for type 'conversation'.",
+    )
+    idempotency_key: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=128,
+        pattern=r"^[A-Za-z0-9._:-]+$",
+        description="Required with observations and only accepted with them: 1-128 characters "
+        "of A-Z a-z 0-9 . _ : -, scoped to the caller and the context. The same key with the "
+        "same request returns the ids of the first write; with another request it is a 409.",
     )
 
     @field_validator("tags")
@@ -380,6 +440,16 @@ class RememberResponse(BaseModel):
     event_start: str | None = Field(default=None, exclude=True)
     event_end: str | None = Field(default=None, exclude=True)
     event_phrase: str | None = Field(default=None, exclude=True)
+    # #3345: a write with observations.
+    measurement_ids: list[UUID] = Field(
+        default_factory=list,
+        description="Ids of the observations stored with the memory, in request order",
+    )
+    replayed: bool = Field(
+        default=False,
+        description="True when idempotency_key named an earlier identical request: the ids are "
+        "that write's and nothing was written now",
+    )
 
 
 class RecallRequest(BaseModel):

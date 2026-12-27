@@ -14,6 +14,7 @@ import hashlib
 import math
 import os
 import statistics
+import string
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -21,14 +22,15 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, and_, exists, func, or_, select, tuple_
+from sqlalchemy import ColumnElement, and_, exists, func, or_, select, tuple_, update
 from sqlalchemy import inspect as sa_inspect
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import NoInspectionAvailable
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.credential_delegation import credential_is_connector
 from auth.workspace_roles import ACCESS_READ, ACCESS_WRITE, Access
-from config.constants import CONTENT_KEYWORD_INDEX_CHARS
+from config.constants import CONTENT_KEYWORD_INDEX_CHARS, MAX_OBSERVATIONS_PER_MEMORY
 from config.retention import should_promote_to_persistent
 from db.graph_learning_lock import try_lock_graph_learning
 from db.qdrant import (
@@ -37,6 +39,7 @@ from db.qdrant import (
     update_memory_payload_in_qdrant,
 )
 from models.auth import CONTEXT_TRUST_TIER_TRUSTED, Context
+from models.management_schemas import digest
 from models.memory import (
     CONNECTOR_WRITE_SOURCE,
     DELIVERY_MODE_ALWAYS,
@@ -59,6 +62,7 @@ from models.memory import (
     tool_triggered_predicate,
     turn_row_predicate,
 )
+from models.memory_write_receipt import MemoryWriteReceipt
 from models.schemas import (
     MEMORY_TAGS_MAX_COUNT,
     PATCH_TAGS_MAX_COUNT,
@@ -109,6 +113,11 @@ from services.context_routing import resolve_collection_name
 from services.context_service import ContextService
 from services.embedding_service import EmbeddingService
 from services.identity_link_service import link_set_reads, owned_by
+from services.measurement_service import (
+    MeasurementService,
+    ObservationInput,
+    validate_observation,
+)
 from services.memory_access_event_writer import ContextRow, emit_request_deny
 from services.memory_ownership import is_private_context, own_memory_predicate
 from services.memory_versions import (
@@ -150,6 +159,8 @@ from utils.exceptions import (
     EmbeddingSpendCapExceeded,
     ExternalServiceError,
     FeatureNotAvailableError,
+    IdempotencyKeyReusedError,
+    LockBusyError,
     ManagedDataLockedError,
     MemoryCloudException,
     MemoryGoneError,
@@ -626,6 +637,89 @@ class BatchCommittedError(Exception):
     def __init__(self, responses: list[RememberResponse]):
         super().__init__(f"batch of {len(responses)} committed before the cancellation")
         self.responses = responses
+
+
+# #3345: the key of a combined write (``MemoryWriteReceipt.idempotency_key``).
+_IDEMPOTENCY_KEY_MAX = 128
+_IDEMPOTENCY_KEY_CHARS = frozenset(string.ascii_letters + string.digits + "._:-")
+_WRITE_HASH_VERSION = 1
+
+
+def _validate_combined_write(request: RememberRequest) -> tuple[str, list[ObservationInput]]:
+    """The key and the validated observations of a combined write (#3345).
+
+    Raises:
+        ValueError: Either field without the other, or an invalid value.
+    """
+    key, items = request.idempotency_key, request.observations
+    if items is None:
+        raise ValueError("idempotency_key is only accepted together with observations")
+    if not 1 <= len(items) <= MAX_OBSERVATIONS_PER_MEMORY:
+        raise ValueError(f"observations must hold 1 to {MAX_OBSERVATIONS_PER_MEMORY} items")
+    if key is None:
+        raise ValueError("idempotency_key is required with observations")
+    if not 1 <= len(key) <= _IDEMPOTENCY_KEY_MAX or not _IDEMPOTENCY_KEY_CHARS.issuperset(key):
+        raise ValueError(
+            "idempotency_key must be 1-128 characters: letters, digits, '.', '_', ':' or '-'"
+        )
+    if request.type == MEMORY_TYPE_CONVERSATION:
+        # A stored turn has its own pool and retention, which would take the
+        # observations with it.
+        raise ValueError(f"observations are not accepted with type '{MEMORY_TYPE_CONVERSATION}'")
+    observations: list[ObservationInput] = []
+    for index, item in enumerate(items):
+        try:
+            observations.append(
+                validate_observation(
+                    item.metric, item.value, unit=item.unit, measured_at=item.measured_at
+                )
+            )
+        except ValueError as exc:
+            raise ValueError(f"observations[{index}]: {exc}") from exc
+    return key, observations
+
+
+def _combined_write_hash(
+    request: RememberRequest,
+    observations: list[ObservationInput],
+    *,
+    context_id: UUID | None,
+    tags_normalize: bool,
+    dedupe: str,
+) -> str:
+    """The digest that tells a retry from another request under the same key (#3345).
+
+    Taken before preparation rewrites ``request.details`` and the tags. A field
+    left at its default counts as left out, so a field added to the request
+    later does not change the digest of an earlier write. ``context.context_id``
+    naming the target is left out as well: REST names the context there, MCP
+    in an argument of its own, and the receipt is the context's already.
+    """
+    payload = request.model_dump(
+        mode="json", exclude_defaults=True, exclude={"idempotency_key", "observations"}
+    )
+    extra = dict(payload.pop("context", None) or {})
+    if str(extra.get("context_id", "")).lower() == str(context_id):
+        del extra["context_id"]
+    if extra:
+        payload["context"] = extra
+    return digest(
+        {
+            "v": _WRITE_HASH_VERSION,
+            "request": payload,
+            "observations": [
+                [
+                    item.metric,
+                    item.value,
+                    item.unit,
+                    item.measured_at.isoformat() if item.measured_at is not None else None,
+                ]
+                for item in observations
+            ],
+            "tags_normalize": tags_normalize,
+            "dedupe": dedupe,
+        }
+    )
 
 
 @dataclass
@@ -1488,6 +1582,9 @@ class MemoryService:
                 leaves those still live out of the count, as the upsert
                 forgets them once this row is committed.
 
+        A request with ``observations`` (#3345) is a combined write:
+        :meth:`_remember_with_observations`.
+
         Returns:
             RememberResponse with memory_id and scope
 
@@ -1498,6 +1595,19 @@ class MemoryService:
             >>> result.scope
             'working'
         """
+        if request.observations is not None or request.idempotency_key is not None:
+            return await self._remember_with_observations(
+                request,
+                user_id,
+                client=client,
+                current_context_id=current_context_id,
+                current_workspace_id=current_workspace_id,
+                key_workspace_id=key_workspace_id,
+                private_workspace_id=private_workspace_id,
+                tags_normalize=tags_normalize,
+                dedupe=dedupe,
+                tag_canonical=tag_canonical,
+            )
         prepared = await self._prepare_remember(
             request,
             user_id,
@@ -1537,6 +1647,208 @@ class MemoryService:
                 error=str(e),
             )
             raise
+
+    async def _remember_with_observations(
+        self,
+        request: RememberRequest,
+        user_id: str,
+        *,
+        client: str,
+        current_context_id: UUID | None,
+        current_workspace_id: UUID | None,
+        key_workspace_id: UUID | None,
+        private_workspace_id: UUID | None,
+        tags_normalize: bool,
+        dedupe: str,
+        tag_canonical: dict[str, list[tuple[str, int]]] | None,
+    ) -> RememberResponse:
+        """``remember`` with observations: one memory and its measurements in one
+        transaction, once per idempotency key (#3345).
+
+        The receipt row is claimed first, by an INSERT on ``(context, caller,
+        key)``: a concurrent request with the same key waits there until this
+        transaction ends, then answers with its ids, or takes over when it was
+        rolled back. Every access check runs before the claim, so a retry is
+        authorized like a first request; the duplicate check and both quotas
+        run after it, so a retry meets neither. Nothing between the claim and
+        the commit may commit the session.
+
+        The observations are not charged; the memory is charged once, as a
+        reservation that every failure gives back.
+
+        A replay writes nothing. That includes the declared links, which a
+        first attempt creates after its commit: an attempt cut off in between
+        leaves them missing, and a replay does not add them (it could bring
+        back a link deleted since).
+
+        Raises:
+            ValueError: An invalid key, observation or combination.
+            IdempotencyKeyReusedError: The key belongs to another request.
+            LockBusyError: Other requests with this key keep being rolled back.
+        """
+        from services.erasure_write_guard import hold_remember_author
+        from services.quota_service import QuotaService
+
+        key, observations = _validate_combined_write(request)
+        request_hash = _combined_write_hash(
+            request,
+            observations,
+            context_id=current_context_id,
+            tags_normalize=tags_normalize,
+            dedupe=dedupe,
+        )
+        await hold_remember_author(self.db, user_id)
+        isolation = await self._get_context_isolation_params(
+            user_id,
+            current_context_id,
+            access="write",
+            key_workspace_id=key_workspace_id,
+            operation="remember",
+        )
+        _context, workspace_id_str, context_id_str = isolation
+        if not workspace_id_str or not context_id_str:
+            raise ValueError("remember() requires current_context_id")
+        if private_workspace_id is not None:
+            await self._check_private_target(
+                user_id, current_context_id, current_workspace_id, private_workspace_id
+            )
+        await self._ensure_capacity(
+            user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
+        )
+        context_id = UUID(context_id_str)
+        receipt = await self._claim_write_receipt(context_id, user_id, key, request_hash)
+        if receipt is not None:
+            return await self._replay_response(receipt)
+
+        quota_service = QuotaService(self.db)
+        reservation = None
+        try:
+            if dedupe == DEDUPE_CHECK:
+                # As for a batch: before the quota, and not under the workspace
+                # row lock that preparation takes.
+                await self._refuse_duplicate(
+                    request,
+                    user_id=user_id,
+                    workspace_id_str=workspace_id_str,
+                    context_id_str=context_id_str,
+                )
+                dedupe = DEDUPE_SUGGEST  # checked; the row carries no tombstone
+            reservation = await quota_service.reserve_memories_per_day(UUID(workspace_id_str), 1)
+            prepared = await self._prepare_remember(
+                request,
+                user_id,
+                client=client,
+                current_context_id=current_context_id,
+                current_workspace_id=current_workspace_id,
+                key_workspace_id=key_workspace_id,
+                _skip_daily_quota=True,  # reserved above
+                tags_normalize=tags_normalize,
+                dedupe=dedupe,
+                isolation=isolation,
+                tag_canonical=tag_canonical,
+            )
+            if private_workspace_id is not None:
+                await self._check_private_target(
+                    user_id,
+                    current_context_id,
+                    current_workspace_id,
+                    private_workspace_id,
+                    lock=True,
+                )
+            memory = prepared.memory
+            await self.memory_repo.create(memory)
+            record_revision(
+                self.db,
+                memory,
+                kind=REVISION_KIND_CREATED,
+                actor_user_id=user_id,
+                at=memory.created_at,
+            )
+            measurement_ids = await MeasurementService(self.db).add_observations(
+                context_id, memory.id, observations, now=memory.created_at
+            )
+            await self.db.execute(
+                update(MemoryWriteReceipt)
+                .where(
+                    MemoryWriteReceipt.context_id == context_id,
+                    MemoryWriteReceipt.user_id == user_id,
+                    MemoryWriteReceipt.idempotency_key == key,
+                )
+                .values(memory_id=memory.id, measurement_ids=measurement_ids)
+            )
+            cancelled = await self._commit_shielded()
+        except BaseException:  # a timeout's CancelledError must roll back too
+            await self.db.rollback()
+            await self._release_daily_reservation(quota_service, reservation)
+            raise
+        # Committed: whatever happens now, the row gets its embedding task, and
+        # a caller that is cut off learns the ids from a retry.
+        try:
+            if cancelled:
+                raise asyncio.CancelledError
+            response = await self._finish_remember(prepared)
+        except asyncio.CancelledError:
+            self._schedule_embedding(prepared)
+            raise
+        except Exception as exc:
+            logger.error(
+                "remember_finish_failed",
+                memory_id=str(prepared.memory.id),
+                error=str(exc),
+                exc_info=True,
+            )
+            self._schedule_embedding(prepared)
+            response = self._bare_response(prepared)
+        response.measurement_ids = measurement_ids
+        return response
+
+    async def _claim_write_receipt(
+        self, context_id: UUID, user_id: str, key: str, request_hash: str
+    ) -> MemoryWriteReceipt | None:
+        """Take ``key`` for this transaction, or the receipt of the write that has it (#3345).
+
+        Returns:
+            None when this transaction is the writer now (its receipt row is
+            inserted, uncommitted); else the committed receipt of an identical
+            request.
+
+        Raises:
+            IdempotencyKeyReusedError: The committed receipt is of another request.
+            LockBusyError: The receipt was there for the insert and gone for the
+                read, twice.
+            RuntimeError: A committed receipt without a memory, which no write leaves.
+        """
+        scope = {"context_id": context_id, "user_id": user_id, "idempotency_key": key}
+        for _attempt in range(2):
+            claimed = await self.db.scalar(
+                pg_insert(MemoryWriteReceipt)
+                .values(**scope, request_hash=request_hash)
+                .on_conflict_do_nothing()
+                .returning(MemoryWriteReceipt.idempotency_key)
+            )
+            if claimed is not None:
+                return None
+            receipt = await self.db.scalar(select(MemoryWriteReceipt).filter_by(**scope))
+            if receipt is None:
+                continue  # its memory was deleted in between
+            if receipt.request_hash != request_hash:
+                raise IdempotencyKeyReusedError()
+            if receipt.memory_id is None:
+                raise RuntimeError("memory write receipt without a memory")
+            return receipt
+        raise LockBusyError("idempotency_key is in use by another request; retry")
+
+    async def _replay_response(self, receipt: MemoryWriteReceipt) -> RememberResponse:
+        """The answer to a retry of a committed combined write (#3345): its ids and
+        the memory's state now, also when the memory is in the trash since."""
+        memory = await self.db.scalar(select(Memory).where(Memory.id == receipt.memory_id))
+        if memory is None:  # hard-deleted between the two reads
+            raise LockBusyError("The memory of idempotency_key was just deleted; retry")
+        response = self._row_response(memory, lint=[])
+        response.measurement_ids = list(receipt.measurement_ids)
+        response.replayed = True
+        logger.info("remember_replayed", memory_id=str(memory.id))
+        return response
 
     async def _check_private_target(
         self,
@@ -2024,6 +2336,8 @@ class MemoryService:
         """
         from services.erasure_write_guard import hold_remember_author
 
+        if any(r.observations is not None or r.idempotency_key is not None for r in requests):
+            raise ValueError("observations and idempotency_key are not accepted in a batch")
         await hold_remember_author(self.db, user_id)
         # Resolved once for the whole batch (same write gate as remember; the
         # audit identity stays "remember" — the items are remembers).
@@ -2221,7 +2535,10 @@ class MemoryService:
     def _bare_response(self, prepared: _PreparedRemember) -> RememberResponse:
         """The response for a committed row whose post-commit steps failed:
         id, scope and persistence only — no lint, nothing that needs the session."""
-        memory = prepared.memory
+        return self._row_response(prepared.memory, lint=self._bare_lint(prepared))
+
+    def _row_response(self, memory: Memory, *, lint: list[WriteLintHint]) -> RememberResponse:
+        """A response read off the memory row alone."""
         return RememberResponse(
             memory_id=memory.id,
             scope=memory.scope,
@@ -2233,7 +2550,7 @@ class MemoryService:
                 pinned=memory.is_pinned,
                 tool_triggered=self._carries_tool_trigger(memory.details),
             ),
-            lint=self._bare_lint(prepared),
+            lint=lint,
         )
 
     @staticmethod

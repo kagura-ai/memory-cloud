@@ -171,6 +171,7 @@ from models.erasure import (
     ErasureRequest,
 )
 from models.memory import MEMORY_TYPE_TIME, Memory, MemoryRevision
+from models.memory_write_receipt import MemoryWriteReceipt
 from models.observation_credential import ObservationCredential
 from models.public_mcp import PublicMcpEndpoint
 from services.billing_contract import (
@@ -2964,6 +2965,11 @@ class AccountErasureService:
         from services.lane_picks import erase_subject
 
         counts.update(await erase_subject(self.db, user_id, actor_user_id=self._pseudonym(user_id)))
+        # #3345: the subject's receipts of combined writes. After its memories
+        # are locked: a memory delete takes the memory row, then the receipt.
+        counts["memory_write_receipts"] = await self._count_and_delete(
+            MemoryWriteReceipt, MemoryWriteReceipt.user_id == user_id
+        )
         # #3245: the topic bundles whose seed the subject wrote and the topic
         # bundle actions under its Sleep reports, before the scrub below
         # replaces the surviving rows' user_id (a bundle's author is its seed's).

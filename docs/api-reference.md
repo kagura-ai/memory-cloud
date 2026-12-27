@@ -213,10 +213,42 @@ Store a new memory with 3-layer architecture (summary, context_summary, details)
 | `details` | object | No | Structured metadata (JSON) |
 | `importance` | float | No | Importance score 0.0-1.0 (default: 0.5) |
 | `observed_at` | string | No | When the fact held or the event happened ([#2330](https://github.com/kagura-ai/memory-cloud/issues/2330)): an ISO 8601 date (`2024-03-07`) or datetime, stored in UTC as `details.observed_at`. If `details.observed_at` is also given, the two must agree. An invalid value is `422` |
+| `observations` | array[object] | No | 1–50 numbers stored with the memory, all or nothing ([#3345](https://github.com/kagura-ai/memory-cloud/issues/3345)): see [Observations with a memory](#observations-with-a-memory) |
+| `idempotency_key` | string | With `observations` | 1–128 characters of `A-Z a-z 0-9 . _ : -`; only accepted together with `observations` |
 
 A relative date in `details.event_phrase` ("last weekend", 先週の土曜日) is resolved from the `observed_at` day into `details.event_start` / `details.event_end` for English and Japanese phrases ([#3213](https://github.com/kagura-ai/memory-cloud/issues/3213); rules in [MCP tools](mcp-tools.md)); for any other phrase (another language, or a Japanese one the rules leave open such as 今度の土曜日) send `event_start` / `event_end` yourself: the pair is kept when the phrase does not resolve and replaced when it does. This response does not echo the resolved days (the MCP `remember` reply does, with `event_weekday`); they are stored in `details`, where reads return them.
 
 The response's `lint` holds advisory hints about the write (see [Write lint](mcp-tools.md)); among them `observed_at_no_offset` when `observed_at` has a time without an offset (it was read as UTC; send the offset, for example `+09:00`, or the date alone — only the date alone when the memory has a `details.event_phrase`) and `supersedes_shorter` when a `supersedes` write is under half as long as the memory it replaces ([#3218](https://github.com/kagura-ai/memory-cloud/issues/3218)), and `event_unresolved` when `details.event_phrase` did not resolve ([#3229](https://github.com/kagura-ai/memory-cloud/issues/3229)): send the days as `event_start` / `event_end` in a `details_patch`, or, without `observed_at`, send that; and `content_long` when `content` is longer than the 2,000 characters keyword search indexes ([#3306](https://github.com/kagura-ai/memory-cloud/issues/3306)): the content is stored whole, so split it by topic or put the key terms of the rest in `summary`. `PATCH /api/v1/memory/{memory_id}` returns the memory and carries no `lint`.
+
+#### Observations with a memory
+
+`observations` and `idempotency_key` ([#3345](https://github.com/kagura-ai/memory-cloud/issues/3345)) store a memory and the numbers that belong to it in one transaction: both are there, or neither is.
+
+```json
+{
+  "summary": "Morning weigh-in after the long run.",
+  "content": "Slept well, 16 km before breakfast.",
+  "type": "note",
+  "tags": ["training"],
+  "context": {"context_id": "<context uuid>"},
+  "observations": [
+    {"metric": "weight", "value": 70.5, "unit": "kg", "measured_at": "2026-03-10T08:00:00+09:00"},
+    {"metric": "distance", "value": 16, "unit": "km"}
+  ],
+  "idempotency_key": "weigh-in-2026-03-10"
+}
+```
+
+- **An observation** follows the rules of `record_measurement`: `metric` 1–64 characters, `value` a finite number (or a numeric string), `unit` 1–32 characters or absent, `measured_at` ISO 8601, a naive time read as UTC. Without `measured_at` it is dated when the memory is created. No other field is taken; `details` is not accepted here.
+- **The reply** adds `measurement_ids`, in the order of the request, and `replayed` (`false` on a first write). A write without observations answers `[]` and `false`.
+- **Retry.** After a timeout or a lost reply, send the same request again. The key belongs to the caller and the context: an identical request returns the first write's `memory_id` and `measurement_ids` with `replayed: true`, and stores, charges and embeds nothing, also when both arrive at the same time. A retry is authorized like a first request. It is answered before the duplicate check and the limits, and does not repeat the links: when the first attempt stored the memory but not its `supersedes` or `linked_memory_ids` link, the link stays missing.
+- **Another request under the key** is `409` (`RES-002`, `details.reason: "idempotency_key_reused"`) and writes nothing. Every field counts, and the order of the observations; a default spelled out and an equivalent form of a value (`"70.5"`, the same instant with another offset) do not make another request.
+- **How long a key holds:** as long as its memory exists, in the trash included. When the memory is purged, the key is free.
+- **Refused** with `422`, nothing written: one of the two fields without the other, more than 50 observations, an invalid one (the message names it, `observations[1]: ...`), and the type `conversation`.
+- **Limits.** The memory counts once against the memory and daily limits, the observations do not. A write a limit refuses stores no observation.
+- **MCP and REST** share keys: a write of one surface is replayed on the other when both send the same fields, the MCP call leaves `tags_normalize` and `dedupe` at their defaults and its summary was short enough not to be cut.
+
+What happens to the observations afterwards: [Measurement APIs](#measurement-apis).
 
 **Response:**
 
@@ -1446,7 +1478,11 @@ Delete one entry.
 
 ## Measurement APIs
 
-The numeric series of a context (written with the `record_measurement` MCP tool), kept apart from memories and never returned by `recall()`. The two routes are the REST companions of the `list_measurement_metrics` and `list_measurements` MCP tools. Both require `Viewer`, the access `recall_series` asks for; it is checked on every page, before the cursor is read. A context the caller cannot read is `404`, whatever the cursor.
+The numeric series of a context (written with the `record_measurement` MCP tool, or with a memory: [Observations with a memory](#observations-with-a-memory)), kept apart from memories and never returned by `recall()`. The two routes are the REST companions of the `list_measurement_metrics` and `list_measurements` MCP tools. Both require `Viewer`, the access `recall_series` asks for; it is checked on every page, before the cursor is read. A context the caller cannot read is `404`, whatever the cursor.
+
+**Observations of a memory** ([#3345](https://github.com/kagura-ai/memory-cloud/issues/3345)). An observation stored with a memory carries its `memory_id`; one from `record_measurement` is standalone (`null`), as is every observation from before this release: no link is inferred. An attached observation is read only while the caller can read its memory now. It leaves the lists, their counts, `latest_value` and `recall_series` while the memory is in the trash, and for an agent whose binding does not show it the memory; restoring the memory brings back the observations that measurement retention left. Purging the memory deletes them. Standalone observations depend on the context alone. An attached observation stays with its memory: Sleep does not merge a memory that has some, and an `external_id` replacement, which is a new memory, starts without.
+
+**Tags.** Both lists take `tags` (repeat the parameter: `?tags=run&tags=morning`) and `tags_match`, and match them against the tags the memory has now, before paging and counting. Editing the memory's tags moves its observations with it. An observation is counted once however many of its memory's tags match, units stay separate, and a standalone observation matches no tag filter.
 
 ### GET /api/v1/contexts/{context_id}/measurements/metrics
 
@@ -1454,6 +1490,8 @@ What has been recorded: one row per exact `(metric, unit)` pair, sorted by metri
 
 | Query parameter | Type | Description |
 |-----------------|------|-------------|
+| `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
+| `tags_match` | string | `any` (default) or `all`; needs `tags` |
 | `limit` | integer | 1–100, default 50 |
 | `cursor` | string | `next_cursor` of the previous page |
 
@@ -1489,6 +1527,8 @@ Single observations, newest first; equal times by descending id. Without filters
 | `unit` | string | Exact unit as recorded: case-sensitive, no alias, no conversion |
 | `start` | datetime | ISO 8601, inclusive; naive is UTC |
 | `end` | datetime | ISO 8601, exclusive; naive is UTC |
+| `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
+| `tags_match` | string | `any` (default) or `all`; needs `tags` |
 | `limit` | integer | 1–100, default 50 |
 | `cursor` | string | `next_cursor` of the previous page |
 
@@ -1502,7 +1542,8 @@ Single observations, newest first; equal times by descending id. Without filters
       "metric": "weight",
       "value": 71.2,
       "unit": "kg",
-      "measured_at": "2026-03-10T08:00:00Z"
+      "measured_at": "2026-03-10T08:00:00Z",
+      "memory_id": null
     }
   ],
   "count": 1,
@@ -1511,13 +1552,14 @@ Single observations, newest first; equal times by descending id. Without filters
 }
 ```
 
-**Cursors.** `next_cursor` is opaque and belongs to one context, one of the two lists and one set of filters: repeat the same filters with it. `limit` may change between pages. A cursor of another question, or one that is not a cursor, is `422` (`VAL-001`), as are `start >= end` and a `unit_mode` that does not fit `unit`. A valid question with no match is an empty list. Observations recorded while a client pages never shift a page; one that is newer than the page already read is seen on a new first page.
+**Cursors.** `next_cursor` is opaque and belongs to one context, one of the two lists and one set of filters: repeat the same filters with it. `limit` may change between pages. A cursor of another question, or one that is not a cursor, is `422` (`VAL-001`), as are `start >= end`, a `unit_mode` that does not fit `unit` and a `tags_match` without `tags`. A valid question with no match is an empty list. Observations recorded while a client pages never shift a page; one that is newer than the page already read is seen on a new first page.
 
 **REST and MCP.** Rows, order, field names, validation messages and cursors are the same, and a cursor of one surface continues on the other. The differences:
 
 | | REST | MCP |
 |---|------|-----|
 | `limit` outside 1–100 | `422` | clamped |
+| `tags` | the parameter repeated; none given is no filter | a list; an empty one is `validation_error` |
 | An argument the list does not take | ignored | `invalid_argument` |
 | Envelope | the body above | the same keys plus `status` |
 | Context the caller cannot read | `404` | `context_not_found` |

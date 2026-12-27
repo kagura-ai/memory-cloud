@@ -62,7 +62,7 @@ Facts about the user: store each item as its own memory: a condition, constraint
 Named speakers: start summaries with the subject's name; record both people and direction; attribute facts to their speaker; check subjects against speaker labels.
 Dates: observed_at is always the material's date (ISO YYYY-MM-DD, when the fact was stated), never the write time. A relative date ('last weekend') goes as stated in details.event_phrase; the server resolves listed English/Japanese ones from observed_at into event_start/event_end (else event_unresolved); for any other phrase pass them too.
 SECURITY: never store secrets, credentials or PII: refuse and ask the user to redact; coordinates go only in details.location, never in context.
-Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?, session_id?, context_{id, name, display_name, is_private, is_locked}}; dedupe='check': {status: 'duplicate_candidate', candidate}. Committed before return. Errors: quota_exceeded, payload_too_large (>1,000,000 chars: split), validation_error. Manual: guide(["remember"]).""",
+Returns: {status, memory_id, scope, version, measurement_ids?, replayed?, persistence?, lint?, plan_headroom?, session_id?, context_{id, name, display_name, is_private, is_locked}}; dedupe='check': {status: 'duplicate_candidate', candidate}. Committed before return. Errors: quota_exceeded, payload_too_large (>1,000,000 chars: split), validation_error. Manual: guide(["remember"]).""",
             "inputSchema": {
                 "type": "object",
                 "required": ["summary", "content", "type"],
@@ -151,12 +151,33 @@ Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?
                         "format": "uuid",
                         "description": "ID of the outdated memory this one replaces (shadowed from default recall, not deleted; deleting the edge restores it): restate here all that still holds.",
                     },
+                    "observations": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "metric": {"type": "string"},
+                                "value": {"anyOf": [{"type": "number"}, {"type": "string"}]},
+                                "unit": {"type": "string"},
+                                "measured_at": {"type": "string"},
+                            },
+                            "required": ["metric", "value"],
+                            "additionalProperties": False,
+                        },
+                        "description": "Numbers stored with this memory, all or nothing (measured_at: ISO 8601, default now). Needs idempotency_key.",
+                    },
+                    "idempotency_key": {
+                        "type": "string",
+                        "description": "Only with observations: a retry with the same key and arguments returns the same ids.",
+                    },
                 },
             },
         },
         {
             "name": "remember_batch",
-            "description": """Store up to 50 memories in one call (the end-of-session save); dedupe, tags_normalize and verbose are batch-level, and an item that repeats one with the batch's value is accepted (one only items set, all alike, applies to the whole batch). Items take remember's other arguments and limits; an unknown item key fails only that item (invalid_argument). atomic=true: all or nothing; default false: each item on its own. Relative dates as in remember: details.event_phrase plus observed_at (listed English/Japanese; else add event_start/event_end).
+            "description": """Store up to 50 memories in one call (the end-of-session save); dedupe, tags_normalize and verbose are batch-level, and an item that repeats one with the batch's value is accepted (one only items set, all alike, applies to the whole batch). Items take remember's other arguments (not observations) and limits; an unknown item key fails only that item (invalid_argument). atomic=true: all or nothing; default false: each item on its own. Relative dates as in remember: details.event_phrase plus observed_at (listed English/Japanese; else add event_start/event_end).
 Returns: {status: success|partial|duplicate_candidate, results: [{index, status: success|error|skipped|duplicate_candidate, memory_id?, scope?, persistence?, lint?, error?, message?, candidate?}], count, succeeded, candidates, failed, skipped, lint?, plan_headroom?, session_id?, context_{id, name, display_name, is_private, is_locked}}.
 Manual: guide(["remember_batch"]).""",
             "inputSchema": {
@@ -2431,13 +2452,23 @@ Returns: {status, metrics: [{metric, unit, count, latest_value, latest_measured_
                         "format": "uuid",
                         "description": "Target context UUID.",
                     },
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Observations of memories with these tags now (exact).",
+                    },
+                    "tags_match": {
+                        "type": "string",
+                        "enum": ["any", "all"],
+                        "description": "Default 'any'.",
+                    },
                     "limit": {
                         "type": "integer",
                         "description": "Default 50, max 100.",
                     },
                     "cursor": {
                         "type": "string",
-                        "description": "next_cursor from the previous page, same context.",
+                        "description": "next_cursor from the previous page, same context and filters.",
                     },
                 },
                 "required": [],
@@ -2446,9 +2477,9 @@ Returns: {status, metrics: [{metric, unit, count, latest_value, latest_measured_
         {
             "name": "list_measurements",
             "readOnly": True,
-            "description": """List single observations, newest first (equal times by descending id); recall_series aggregates instead. Without filters it pages through every retained observation the caller can read. details are not returned.
+            "description": """List single observations, newest first (equal times by descending id); recall_series aggregates instead. Without filters it pages through every retained observation the caller can read. memory_id names the memory one was stored with (null: standalone); while that memory is in the trash it is not listed. details are not returned.
 
-Returns: {status, measurements: [{id, metric, value, unit, measured_at}], count, has_more, next_cursor}.""",
+Returns: {status, measurements: [{id, metric, value, unit, measured_at, memory_id}], count, has_more, next_cursor}.""",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -2477,6 +2508,16 @@ Returns: {status, measurements: [{id, metric, value, unit, measured_at}], count,
                     "end": {
                         "type": "string",
                         "description": "ISO 8601, exclusive; naive = UTC.",
+                    },
+                    "tags": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Observations of memories with these tags now (exact, max 50); never a standalone one.",
+                    },
+                    "tags_match": {
+                        "type": "string",
+                        "enum": ["any", "all"],
+                        "description": "Default 'any'.",
                     },
                     "limit": {
                         "type": "integer",

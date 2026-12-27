@@ -70,6 +70,17 @@ def _parse_iso_arg(raw: Any, field: str) -> datetime:
         raise ValueError(f"'{field}' is not a valid ISO 8601 datetime: {raw!r}") from None
 
 
+async def _read_scope(db: Any, user_id: str, context: Any) -> "MeasurementReadScope":
+    """The caller's access facts for the lane's reads, once ``context`` is resolved (#3345)."""
+    from services.agent_binding_service import binding_memory_sql_predicate
+    from services.measurement_service import MeasurementReadScope
+
+    return MeasurementReadScope(
+        owner_user_id=user_id if context.is_private else None,
+        binding=await binding_memory_sql_predicate(db),
+    )
+
+
 async def handle_record_measurement(
     args: dict[str, Any], user_id: str, workspace_id: UUID | None
 ) -> list[TextContent]:
@@ -209,14 +220,16 @@ async def handle_recall_series(
         except ValueError as exc:
             return _error_response("invalid_context_id_format", str(exc))
         try:
-            await _resolve_context_for_read(db, user_id, context_id)
+            context = await _resolve_context_for_read(db, user_id, context_id)
         except _ContextNotFoundError as exc:
             return exc.to_response()
+        access = await _read_scope(db, user_id, context)
 
         try:
             series = await MeasurementService(db).recall_series(
                 context_id,
                 metric,
+                access,
                 period=period,
                 agg=agg,
                 start=start,
@@ -257,8 +270,7 @@ async def _read_measurement_page(
     not-found whatever the cursor says. Returns the error envelope on a refusal.
     """
     from db.base import get_db
-    from services.agent_binding_service import binding_memory_sql_predicate
-    from services.measurement_service import MeasurementReadScope, MeasurementService
+    from services.measurement_service import MeasurementService
 
     async for db in get_db():
         # Defense-in-depth context_id guard (see handle_record_measurement).
@@ -273,10 +285,7 @@ async def _read_measurement_page(
             context = await _resolve_context_for_read(db, user_id, context_id)
         except _ContextNotFoundError as exc:
             return exc.to_response()
-        access = MeasurementReadScope(
-            owner_user_id=user_id if context.is_private else None,
-            binding=await binding_memory_sql_predicate(db),
-        )
+        access = await _read_scope(db, user_id, context)
         try:
             return await read(MeasurementService(db), context_id, access)
         except ValueError as exc:
@@ -302,7 +311,10 @@ async def handle_list_measurement_metrics(
         limit = parse_limit(args.get("limit"), default=DEFAULT_PAGE_SIZE, maximum=MAX_PAGE_SIZE)
     except BudgetArgumentError as exc:
         return _budget_error_response(exc)
-    flt = build_measurement_filter()
+    try:
+        flt = build_measurement_filter(tags=args.get("tags"), tags_match=args.get("tags_match"))
+    except ValueError as exc:
+        return _error_response("validation_error", str(exc))
     page = await _read_measurement_page(
         "list_measurement_metrics",
         args,
@@ -346,6 +358,8 @@ async def handle_list_measurements(
             unit=args.get("unit"),
             start=_parse_iso_arg(args["start"], "start") if args.get("start") is not None else None,
             end=_parse_iso_arg(args["end"], "end") if args.get("end") is not None else None,
+            tags=args.get("tags"),
+            tags_match=args.get("tags_match"),
         )
     except ValueError as exc:
         return _error_response("validation_error", str(exc))

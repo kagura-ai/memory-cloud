@@ -48,7 +48,7 @@ DELIBERATELY NOT CLAIMED — this is not a retention SLA:
   either, #1524, since the Time Memory lane serves them by trigger window, not
   summary; tool guardrails; and, since #2996, rows the resource indexer owns,
   which are persistent from creation and whose lifecycle belongs to their
-  source). An unpinned, non-time memory written minutes ago can lose a merge
+  source, and since #3345 memories with attached observations). An unpinned, non-time memory written minutes ago can lose a merge
   the same night (its tags and edges transfer to the winner, but its id stops
   resolving), and since #3019 a memory of any age can lose a merge to a newly
   written near-duplicate (a search hit outside the night's window is compared

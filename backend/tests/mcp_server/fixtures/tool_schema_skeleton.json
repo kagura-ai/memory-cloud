@@ -121,6 +121,43 @@
         "supersedes": {
           "type": "string",
           "format": "uuid"
+        },
+        "observations": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "metric": {
+                "type": "string"
+              },
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "string"
+                  }
+                ]
+              },
+              "unit": {
+                "type": "string"
+              },
+              "measured_at": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "metric",
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "idempotency_key": {
+          "type": "string"
         }
       },
       "additionalProperties": false
@@ -2139,6 +2176,19 @@
           "type": "string",
           "format": "uuid"
         },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tags_match": {
+          "type": "string",
+          "enum": [
+            "any",
+            "all"
+          ]
+        },
         "limit": {
           "type": "integer"
         },
@@ -2179,6 +2229,19 @@
         },
         "end": {
           "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tags_match": {
+          "type": "string",
+          "enum": [
+            "any",
+            "all"
+          ]
         },
         "limit": {
           "type": "integer"

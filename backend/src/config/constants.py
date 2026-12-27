@@ -100,6 +100,9 @@ def is_valid_resource_id(value: object) -> bool:
 #            1MB is sufficient for most use cases while preventing abuse.
 MAX_CONTENT_SIZE = 1_000_000  # bytes (1MB)
 
+# Observations one remember call stores with its memory (#3345).
+MAX_OBSERVATIONS_PER_MEMORY = 50
+
 # ============================================================================
 # Neural Memory / Graph Parameters
 # ============================================================================

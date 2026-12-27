@@ -49,7 +49,7 @@ The server receives what the client puts in a JSON-RPC request and nothing else.
 | `create_context`, `update_context` | context metadata, including `summary` and `usage_guide` | stored as the owner wrote it |
 | `ingest_events` | events for a resource the caller names | the indexer stamps the resulting memories `source_type="connector"` (`services/resource_indexer.py`) |
 | `set_state` | key, value, optional TTL | agent state; excluded from recall |
-| `record_measurement` | metric, value, time, unit, details | a numeric series; excluded from recall |
+| `record_measurement` | metric, value, time, unit, details | a numeric series; excluded from recall. `remember` takes such numbers as `observations`, without details |
 | `secret_put` | an age-encrypted ciphertext, recipient fingerprints, grant list | the server stores ciphertext and public keys and never decrypts |
 | `init_file_upload` + `complete_file_upload` | file metadata (name, size, SHA-256, media type) | `init_file_upload` returns a presigned PUT URL and the client uploads the bytes straight to object storage. They never pass through the MCP server. `complete_file_upload` makes one `head_object` call to confirm the upload. The storage interface (`backend/src/storage/protocol.py`) can write, head, delete and presign an object but has no read method. The server does not open, parse, embed or index uploaded files. |
 

@@ -6,6 +6,8 @@ table — a numeric time-series lane structurally excluded from ``recall()``
 untouchable by Sleep consolidation.
 
 ``record`` is a plain INSERT (no upsert — a series is history, not state).
+``add_observations`` (#3345) adds the observations a new memory was stored with,
+inside that memory's transaction (``MemoryService.remember``).
 ``recall_series`` buckets with PostgreSQL ``date_trunc`` and aggregates with
 an allowlist-gated aggregate, capped to a bounded lookback window.
 ``list_metrics`` / ``list_observations`` (#3344) enumerate what a context
@@ -13,6 +15,11 @@ holds, keyset-paged and without a lookback window: every page is bounded by
 its row limit. Both take one ``MeasurementFilter`` (what the caller chose; it
 is fingerprinted into the cursor) and one ``MeasurementReadScope`` (what the
 caller may read; resolved again for every page, never part of the cursor).
+
+Visibility (#3345): an observation attached to a memory is read, by all three
+reads, only while the caller can read that memory now: a trashed memory hides
+its observations and a restore brings back those that are left. A tag filter
+matches the memory's current tags, so a standalone observation never matches it.
 
 Retention (#1355): **unbounded by default** — series completeness is the
 lane's value, so nothing expires unless the operator opts in. Growth
@@ -30,10 +37,11 @@ import base64
 import hashlib
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import (
     BigInteger,
@@ -43,16 +51,19 @@ from sqlalchemy import (
     cast,
     func,
     literal,
+    literal_column,
     or_,
     select,
-    text,
     tuple_,
 )
 from sqlalchemy.dialects.postgresql import DOUBLE_PRECISION, aggregate_order_by
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from db.qdrant import _MAX_FILTER_TAGS
 from models.measurement import Measurement
+from models.memory import Memory
+from services.memory_listing import listing_scope
 from utils.datetime import utcnow
 from utils.logger import get_logger
 
@@ -95,6 +106,8 @@ DEFAULT_WINDOW_DAYS = 30
 # Page size of the row reads (#3344).
 DEFAULT_PAGE_SIZE = 50
 MAX_PAGE_SIZE = 100
+
+TAGS_MATCH_MODES: tuple[str, ...] = ("any", "all")
 
 # ``all``: any unit; ``unitless``: rows recorded without one; ``exact``: the
 # given unit, compared as stored (no trimming, case folding or conversion).
@@ -167,6 +180,48 @@ def _validate_bound(value: datetime | None, field: str) -> datetime | None:
 
 
 @dataclass(frozen=True)
+class ObservationInput:
+    """One validated observation; ``measured_at`` is naive UTC, or None for "now"."""
+
+    metric: str
+    value: float
+    unit: str | None
+    measured_at: datetime | None
+
+
+def validate_observation(
+    metric: Any, value: Any, *, unit: Any = None, measured_at: Any = None
+) -> ObservationInput:
+    """The rules of one observation, the same for every write path.
+
+    Raises:
+        ValueError: On any invalid argument.
+    """
+    _require_storable(_validate_metric(metric), "metric")
+    # bool is an int subclass — reject explicitly before the isinstance
+    # check; NaN/inf are numbers but poison every aggregate.
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError("'value' must be a number")
+    try:
+        finite = math.isfinite(value)
+    except OverflowError as exc:
+        # A JSON integer is arbitrary-precision; one beyond float range
+        # makes isfinite() raise OverflowError, which the MCP boundary
+        # does not map — normalize to the documented validation error.
+        raise ValueError("'value' must be finite (NaN and infinity are rejected)") from exc
+    if not finite:
+        raise ValueError("'value' must be finite (NaN and infinity are rejected)")
+    if unit is not None:
+        _require_storable(_validate_unit(unit), "unit")
+    return ObservationInput(
+        metric=metric,
+        value=float(value),
+        unit=unit,
+        measured_at=_validate_bound(measured_at, "measured_at"),
+    )
+
+
+@dataclass(frozen=True)
 class MeasurementFilter:
     """What the caller asked for; build it with :func:`build_measurement_filter`.
 
@@ -179,6 +234,14 @@ class MeasurementFilter:
     unit: str | None = None
     start: datetime | None = None  # naive UTC, inclusive
     end: datetime | None = None  # naive UTC, exclusive
+    tags: tuple[str, ...] = ()  # of the parent memory; sorted, no duplicates
+    tags_match: str = "any"
+
+    @property
+    def needs_parent(self) -> bool:
+        """Whether a filter is about the memory an observation belongs to, so
+        that a standalone observation cannot match it."""
+        return bool(self.tags)
 
 
 @dataclass(frozen=True, eq=False)
@@ -208,6 +271,26 @@ class MeasurementPage:
         return self.next_cursor is not None
 
 
+def _validate_tags(tags: Any, tags_match: Any) -> tuple[tuple[str, ...], str]:
+    """The tag filter as ``(sorted distinct tags, match mode)``.
+
+    Exact spelling, as recall's and the list's ``tags`` filter without
+    ``tags_normalize``.
+    """
+    if tags_match is not None and tags_match not in TAGS_MATCH_MODES:
+        raise ValueError("tags_match must be 'any' or 'all'")
+    if tags is None:
+        if tags_match is not None:
+            raise ValueError("tags_match needs a tags filter to apply to")
+        return (), "any"
+    if not isinstance(tags, list) or not tags or not all(isinstance(t, str) and t for t in tags):
+        raise ValueError("tags must be a non-empty list of non-empty strings")
+    distinct = sorted({_require_storable(tag, "tags") for tag in tags})
+    if len(distinct) > _MAX_FILTER_TAGS:
+        raise ValueError(f"tags holds {len(distinct)} tags; the limit is {_MAX_FILTER_TAGS}")
+    return tuple(distinct), tags_match or "any"
+
+
 def build_measurement_filter(
     *,
     metric: Any = None,
@@ -215,6 +298,8 @@ def build_measurement_filter(
     unit: Any = None,
     start: datetime | None = None,
     end: datetime | None = None,
+    tags: Any = None,
+    tags_match: Any = None,
 ) -> MeasurementFilter:
     """Validate the caller's filters (MCP arguments or REST query parameters).
 
@@ -239,8 +324,15 @@ def build_measurement_filter(
     end_at = _validate_bound(end, "end")
     if start_at is not None and end_at is not None and start_at >= end_at:
         raise ValueError("'start' must be before 'end'")
+    tag_filter, match = _validate_tags(tags, tags_match)
     return MeasurementFilter(
-        metric=metric, unit_mode=unit_mode, unit=unit, start=start_at, end=end_at
+        metric=metric,
+        unit_mode=unit_mode,
+        unit=unit,
+        start=start_at,
+        end=end_at,
+        tags=tag_filter,
+        tags_match=match,
     )
 
 
@@ -261,6 +353,9 @@ def _fingerprint(op: str, context_id: UUID, flt: MeasurementFilter) -> str:
         f["start"] = flt.start.isoformat()
     if flt.end is not None:
         f["end"] = flt.end.isoformat()
+    if flt.tags:
+        f["tags"] = list(flt.tags)
+        f["tags_match"] = flt.tags_match
     raw = json.dumps(
         {"c": str(context_id), "op": op, "f": f},
         sort_keys=True,
@@ -324,17 +419,54 @@ def _decode_cursor(
         ) from exc
 
 
+def _readable_parent(
+    context_id: UUID, flt: MeasurementFilter, access: MeasurementReadScope
+) -> ColumnElement[bool]:
+    """The observation's memory exists in this context, the caller can read it
+    now, and it matches the filters about it.
+
+    An ``EXISTS``, so a memory that matches several tags still counts each of
+    its observations once.
+    """
+    where = [
+        Memory.id == Measurement.memory_id,
+        *listing_scope(
+            context_id=context_id,
+            owner_user_id=access.owner_user_id,
+            binding=access.binding,
+            include_turns=True,
+        ),
+    ]
+    if flt.tags:
+        tags = cast(list(flt.tags), Memory.tags.type)
+        where.append(
+            Memory.tags.contains(tags) if flt.tags_match == "all" else Memory.tags.overlap(tags)
+        )
+    return (
+        select(literal_column("1"))
+        .select_from(Memory)
+        .where(*where)
+        .correlate(Measurement)
+        .exists()
+    )
+
+
 def _scope(
     context_id: UUID, flt: MeasurementFilter, access: MeasurementReadScope
 ) -> list[ColumnElement[bool]]:
-    """The rows both paged reads run over, before the page position.
+    """The rows every read of the lane runs over, before the page position.
 
     The one place a filter or a visibility rule becomes SQL, so the metric
-    summary counts exactly the rows the observation list shows. ``access``
-    restricts rows that belong to a memory; an observation with none is
-    governed by the context alone, which the caller has already resolved.
+    summary counts exactly the rows the observation list shows and
+    ``recall_series`` aggregates. ``access`` restricts rows that belong to a
+    memory; an observation with none is governed by the context alone, which
+    the caller has already resolved.
     """
-    where: list[ColumnElement[bool]] = [Measurement.context_id == context_id]
+    parent = _readable_parent(context_id, flt, access)
+    where: list[ColumnElement[bool]] = [
+        Measurement.context_id == context_id,
+        parent if flt.needs_parent else or_(Measurement.memory_id.is_(None), parent),
+    ]
     if flt.metric is not None:
         where.append(Measurement.metric == flt.metric)
     if flt.unit_mode == "unitless":
@@ -385,31 +517,14 @@ class MeasurementService:
         Raises:
             ValueError: On any invalid argument.
         """
-        _validate_metric(metric)
-        # bool is an int subclass — reject explicitly before the isinstance
-        # check; NaN/inf are numbers but poison every aggregate.
-        if isinstance(value, bool) or not isinstance(value, int | float):
-            raise ValueError("'value' must be a number")
-        try:
-            finite = math.isfinite(value)
-        except OverflowError as exc:
-            # A JSON integer is arbitrary-precision; one beyond float range
-            # makes isfinite() raise OverflowError, which the MCP boundary
-            # does not map — normalize to the documented validation error.
-            raise ValueError("'value' must be finite (NaN and infinity are rejected)") from exc
-        if not finite:
-            raise ValueError("'value' must be finite (NaN and infinity are rejected)")
-        if unit is not None:
-            _validate_unit(unit)
+        observation = validate_observation(metric, value, unit=unit, measured_at=measured_at)
         if details is not None and not isinstance(details, dict):
             raise ValueError("'details' must be an object when provided")
-        if measured_at is not None and not isinstance(measured_at, datetime):
-            raise ValueError("'measured_at' must be a datetime when provided")
 
         row = Measurement(
             context_id=context_id,
             metric=metric,
-            measured_at=_to_naive_utc(measured_at) if measured_at is not None else utcnow(),
+            measured_at=observation.measured_at or utcnow(),
             value=value,
             unit=unit,
             details=details,
@@ -425,10 +540,52 @@ class MeasurementService:
         )
         return row
 
+    async def add_observations(
+        self,
+        context_id: UUID,
+        memory_id: UUID,
+        items: Sequence[ObservationInput],
+        *,
+        now: datetime,
+    ) -> list[UUID]:
+        """Add the observations a new memory is stored with (#3345); no commit.
+
+        Args:
+            context_id: The memory's context.
+            memory_id: The memory, flushed in this transaction.
+            items: Observations from :func:`validate_observation`.
+            now: Observation time of the items without one (naive UTC).
+
+        Returns:
+            The new ids, in the order of ``items``.
+        """
+        rows = [
+            Measurement(
+                id=uuid4(),
+                context_id=context_id,
+                memory_id=memory_id,
+                metric=item.metric,
+                measured_at=item.measured_at or now,
+                value=item.value,
+                unit=item.unit,
+            )
+            for item in items
+        ]
+        self.db.add_all(rows)
+        await self.db.flush()
+        logger.info(
+            "observations_recorded",
+            context_id=str(context_id),
+            memory_id=str(memory_id),
+            count=len(rows),
+        )
+        return [row.id for row in rows]
+
     async def recall_series(
         self,
         context_id: UUID,
         metric: str,
+        access: MeasurementReadScope,
         *,
         period: str = "day",
         agg: str = "avg",
@@ -440,6 +597,8 @@ class MeasurementService:
         Args:
             context_id: Owning context.
             metric: Series name to aggregate.
+            access: The caller's access facts; observations of a memory the
+                caller cannot read now are left out of every bucket.
             period: Bucket size — one of ``VALID_PERIODS``.
             agg: Aggregate — one of ``VALID_AGGS`` (``last`` = most recent
                 value in the bucket by ``measured_at``).
@@ -474,28 +633,27 @@ class MeasurementService:
         # The aggregate fragment comes from the module-constant _AGG_SQL map
         # keyed by the allowlisted ``agg`` — never from user input. Everything
         # user-controlled (period, metric, window, context) is a bind param.
-        sql = (
-            "SELECT date_trunc(:period, measured_at) AS bucket, "
-            + _AGG_SQL[agg]
-            + " AS value, COUNT(*)::bigint AS count "
-            "FROM measurements "
-            "WHERE context_id = :context_id AND metric = :metric "
-            "AND measured_at >= :start AND measured_at < :end "
-            "GROUP BY bucket ORDER BY bucket ASC"
-        )
+        # Grouped by the column alias: a second ``date_trunc`` would bind
+        # ``period`` again, and PostgreSQL does not take the two as equal.
         rows = (
             await self.db.execute(
-                text(sql),
-                {
-                    "period": period,
-                    "context_id": context_id,
-                    "metric": metric,
-                    "start": start_at,
-                    "end": end_at,
-                },
+                select(
+                    func.date_trunc(period, Measurement.measured_at).label("bucket"),
+                    literal_column(_AGG_SQL[agg]).label("value"),
+                    cast(func.count(), BigInteger).label("row_count"),
+                )
+                .where(
+                    *_scope(
+                        context_id,
+                        MeasurementFilter(metric=metric, start=start_at, end=end_at),
+                        access,
+                    )
+                )
+                .group_by(literal_column("bucket"))
+                .order_by(literal_column("bucket").asc())
             )
         ).all()
-        return [{"bucket": row.bucket, "value": row.value, "count": row.count} for row in rows]
+        return [{"bucket": row.bucket, "value": row.value, "count": row.row_count} for row in rows]
 
     async def list_metrics(
         self,
@@ -516,8 +674,8 @@ class MeasurementService:
 
         Args:
             context_id: A context the caller has been resolved for.
-            flt: Filters of the summary. Metric, unit and time filters belong
-                to :meth:`list_observations` and are refused.
+            flt: Tag filters. Metric, unit and time filters belong to
+                :meth:`list_observations` and are refused.
             access: The caller's access facts.
             limit: Page size, clamped to 1..``MAX_PAGE_SIZE``.
             cursor: ``next_cursor`` of the previous page.
@@ -603,14 +761,15 @@ class MeasurementService:
 
         Args:
             context_id: A context the caller has been resolved for.
-            flt: Metric, unit and time filters.
+            flt: Metric, unit, time and tag filters.
             access: The caller's access facts.
             limit: Page size, clamped to 1..``MAX_PAGE_SIZE``.
             cursor: ``next_cursor`` of the previous page.
 
         Returns:
-            Items ``{id, metric, value, unit, measured_at}``; ``unit`` is
-            ``None`` for an observation recorded without one.
+            Items ``{id, metric, value, unit, measured_at, memory_id}``;
+            ``unit`` is ``None`` for an observation recorded without one,
+            ``memory_id`` for a standalone one.
 
         Raises:
             ValueError: On a cursor of another question.
@@ -631,6 +790,7 @@ class MeasurementService:
                     cast(Measurement.value, DOUBLE_PRECISION).label("value"),
                     Measurement.unit,
                     Measurement.measured_at,
+                    Measurement.memory_id,
                 )
                 .where(*where)
                 .order_by(Measurement.measured_at.desc(), Measurement.id.desc())
@@ -652,6 +812,7 @@ class MeasurementService:
                     "value": row.value,
                     "unit": row.unit,
                     "measured_at": row.measured_at,
+                    "memory_id": str(row.memory_id) if row.memory_id is not None else None,
                 }
                 for row in kept
             ],

@@ -69,6 +69,7 @@ from utils.exceptions import (
     ConflictError,
     ContentSizeExceededError,
     FeatureNotAvailableError,
+    IdempotencyKeyReusedError,
     NotFoundException,
     QuotaExceededError,
     SupersedeEdgeConflictError,
@@ -332,7 +333,21 @@ def remember_request_from_args(args: dict[str, Any]) -> Any:
         linked_source_uris=args.get("linked_source_uris"),
         supersedes=args.get("supersedes"),  # #1208
         observed_at=args.get("observed_at"),  # #2330
+        observations=args.get("observations"),  # #3345 (remember only)
+        idempotency_key=args.get("idempotency_key"),
     )
+
+
+def observations_write_fields(result: Any) -> dict[str, Any]:
+    """``measurement_ids`` of a write with observations, and ``replayed: true``
+    when it answered a retry (#3345); nothing for any other write."""
+    ids = getattr(result, "measurement_ids", None)
+    if not isinstance(ids, list) or not ids:
+        return {}
+    return {
+        "measurement_ids": [str(mid) for mid in ids],
+        **({"replayed": True} if result.replayed else {}),
+    }
 
 
 def parse_write_options(args: dict[str, Any]) -> tuple[bool, str]:
@@ -407,6 +422,9 @@ async def handle_remember(
             current_context = await _resolve_context(
                 db, user_id, current_context_id, operation="remember", write_role="create memories"
             )
+            # Read now: a refused write with observations rolls the session
+            # back, which expires this instance.
+            context_fields = _context_response_fields(current_context)
 
             service = MemoryService(db)
             result = await execute_with_timeout(
@@ -441,6 +459,7 @@ async def handle_remember(
                             "memory_id": str(result.memory_id),
                             "scope": result.scope,
                             "version": result.version,  # #2043
+                            **observations_write_fields(result),  # #3345
                             # #2689: the stored observed_at and its weekday, so
                             # the writer can check a resolved relative date.
                             **observed_fields(getattr(result, "observed_at", None)),
@@ -460,7 +479,7 @@ async def handle_remember(
                             # absent below it, and hourly per level.
                             **headroom,
                             **_session_response_field(),  # #2044
-                            **_context_response_fields(current_context),
+                            **context_fields,
                         }
                     ),
                 )
@@ -469,9 +488,6 @@ async def handle_remember(
             # #1853 dedupe="check": a decision for the caller, not an error —
             # nothing was written. Store with supersedes=<id>, update the
             # existing memory, or repeat with dedupe="off".
-            context_fields = _context_response_fields(
-                current_context
-            )  # before the rollback expires it
             await db.rollback()
             await _log_tool_usage(
                 db, user_id, "remember", start_time, 200, current_context_id, workspace_id
@@ -562,6 +578,13 @@ async def handle_remember(
             if e.reason == VIEWER_READ_ONLY_REASON:
                 return _viewer_read_only_response("create memories")
             return _guardrail_author_denied("mark a memory as a tool guardrail")
+        except IdempotencyKeyReusedError as e:
+            # #3345: the key of an earlier write with another payload; nothing written.
+            await db.rollback()
+            await _log_tool_usage(
+                db, user_id, "remember", start_time, 409, args.get("context_id"), workspace_id
+            )
+            return _error_response(e.REASON, e.message)
         except (FeatureNotAvailableError, ConflictError) as e:
             # #3091: a conversation write to a context whose stored turns are
             # paused, or one a concurrent turn-off overtook. Others re-raise.

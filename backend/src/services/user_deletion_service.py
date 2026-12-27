@@ -56,6 +56,7 @@ from models.auth import (
     WorkspaceMember,
 )
 from models.memory import Memory
+from models.memory_write_receipt import MemoryWriteReceipt
 from models.signup_gate import SignupAllowlistEntry
 from services.billing_contract import ensure_no_billing_contract, workspaces_under_contract
 from services.connector_contexts import (
@@ -925,6 +926,9 @@ async def delete_user_rows(
     from services.lane_picks import erase_subject
 
     await erase_subject(db, user_id, actor_user_id=None)
+    # #3345: receipts of combined writes go with their memory; this takes any
+    # whose memory another account owns by now.
+    await db.execute(delete(MemoryWriteReceipt).where(MemoryWriteReceipt.user_id == user_id))
     keys = await db.execute(
         delete(APIKey).where(APIKey.id.in_(locked_ids(APIKey, lambda k: (k.user_id == user_id,))))
     )

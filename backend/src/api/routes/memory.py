@@ -139,6 +139,12 @@ async def remember(
     ``consolidation_archive_min_age_days`` is always null — see
     ``services.persistence``.
 
+    ``observations`` with an ``idempotency_key`` (#3345) stores 1-50 numbers
+    with the memory in one transaction. The response adds their ids in
+    ``measurement_ids``; the same request again returns the same ids with
+    ``replayed: true`` and writes nothing, another request under the key is
+    409 (``RES-002``, reason ``idempotency_key_reused``).
+
     Example:
         POST /api/v1/memory/remember
         Authorization: Bearer <session_token>

@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from services.measurement_service import (
     CURSOR_MAX_CHARS,
@@ -38,6 +39,14 @@ from services.measurement_service import (
 from utils.datetime import utcnow
 
 CTX = uuid4()
+SHARED = MeasurementReadScope(owner_user_id=None, binding=None)
+
+
+def _compiled(db: MagicMock) -> tuple[str, list]:
+    """The one statement sent, as PostgreSQL gets it: SQL text, bound values."""
+    (statement,) = db.execute.await_args.args
+    compiled = statement.compile(dialect=postgresql.dialect())
+    return " ".join(str(compiled).split()), list(compiled.params.values())
 
 
 def _db(rows: list | None = None) -> MagicMock:
@@ -126,7 +135,7 @@ class TestRecallSeriesValidation:
         svc = MeasurementService(db)
         for bad in ("hour", "DAY", "day; DROP TABLE measurements", ""):
             with pytest.raises(ValueError):
-                await svc.recall_series(CTX, "weight_kg", period=bad)
+                await svc.recall_series(CTX, "weight_kg", SHARED, period=bad)
         db.execute.assert_not_called()
 
     @pytest.mark.asyncio
@@ -135,14 +144,14 @@ class TestRecallSeriesValidation:
         svc = MeasurementService(db)
         for bad in ("median", "AVG", "avg)--", ""):
             with pytest.raises(ValueError):
-                await svc.recall_series(CTX, "weight_kg", agg=bad)
+                await svc.recall_series(CTX, "weight_kg", SHARED, agg=bad)
         db.execute.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_rejects_bad_metric(self):
         db = _db()
         with pytest.raises(ValueError):
-            await MeasurementService(db).recall_series(CTX, "m" * (METRIC_MAX_LEN + 1))
+            await MeasurementService(db).recall_series(CTX, "m" * (METRIC_MAX_LEN + 1), SHARED)
         db.execute.assert_not_called()
 
     @pytest.mark.asyncio
@@ -151,7 +160,7 @@ class TestRecallSeriesValidation:
         end = utcnow()
         with pytest.raises(ValueError):
             await MeasurementService(db).recall_series(
-                CTX, "weight_kg", start=end, end=end - timedelta(days=1)
+                CTX, "weight_kg", SHARED, start=end, end=end - timedelta(days=1)
             )
         db.execute.assert_not_called()
 
@@ -161,7 +170,11 @@ class TestRecallSeriesValidation:
         end = utcnow()
         with pytest.raises(ValueError):
             await MeasurementService(db).recall_series(
-                CTX, "weight_kg", start=end - timedelta(days=MAX_LOOKBACK_DAYS, seconds=1), end=end
+                CTX,
+                "weight_kg",
+                SHARED,
+                start=end - timedelta(days=MAX_LOOKBACK_DAYS, seconds=1),
+                end=end,
             )
         db.execute.assert_not_called()
 
@@ -170,7 +183,7 @@ class TestRecallSeriesValidation:
         db = _db()
         end = utcnow()
         await MeasurementService(db).recall_series(
-            CTX, "weight_kg", start=end - timedelta(days=MAX_LOOKBACK_DAYS), end=end
+            CTX, "weight_kg", SHARED, start=end - timedelta(days=MAX_LOOKBACK_DAYS), end=end
         )
         db.execute.assert_awaited_once()
 
@@ -183,39 +196,36 @@ class TestRecallSeriesSQL:
     @pytest.mark.asyncio
     async def test_sql_shape_and_bound_params(self):
         db = _db()
-        await MeasurementService(db).recall_series(CTX, "weight_kg", period="week", agg="max")
-        stmt, params = db.execute.await_args.args
-        sql = str(stmt)
+        await MeasurementService(db).recall_series(
+            CTX, "weight_kg", SHARED, period="week", agg="max"
+        )
+        sql, values = _compiled(db)
         # date_trunc bucketing with the period BOUND (allowlist-gated), not
-        # interpolated; grouped and ordered by bucket.
-        assert "date_trunc(:period" in sql
-        assert "GROUP BY" in sql
-        assert "ORDER BY" in sql
+        # interpolated, and once: grouped and ordered by the alias.
+        assert "measurements.measured_at) AS bucket" in sql
+        assert sql.count("date_trunc(") == 1
+        assert sql.endswith("GROUP BY bucket ORDER BY bucket ASC")
         # every dynamic piece is a bind param — the metric never appears in SQL
-        assert "weight_kg" not in sql
-        assert ":metric" in sql and ":context_id" in sql
-        assert ":start" in sql and ":end" in sql
-        assert params["period"] == "week"
-        assert params["metric"] == "weight_kg"
-        assert params["context_id"] == CTX
-        assert "MAX" in sql.upper()
+        assert "weight_kg" not in sql and str(CTX) not in sql
+        assert "week" in values and "weight_kg" in values and CTX in values
+        assert "MAX(value)::float8 AS value" in sql
 
     @pytest.mark.asyncio
     async def test_default_window_is_30_days_ending_now(self):
         db = _db()
-        await MeasurementService(db).recall_series(CTX, "weight_kg")
-        _, params = db.execute.await_args.args
-        assert params["end"] - params["start"] == timedelta(days=DEFAULT_WINDOW_DAYS)
-        assert abs((utcnow() - params["end"]).total_seconds()) < 5
+        await MeasurementService(db).recall_series(CTX, "weight_kg", SHARED)
+        start, end = sorted(v for v in _compiled(db)[1] if isinstance(v, datetime))
+        assert end - start == timedelta(days=DEFAULT_WINDOW_DAYS)
+        assert abs((utcnow() - end).total_seconds()) < 5
 
     @pytest.mark.asyncio
     async def test_rows_map_to_bucket_value_count(self):
         rows = [
-            SimpleNamespace(bucket=datetime(2026, 7, 1), value=71.2, count=3),
-            SimpleNamespace(bucket=datetime(2026, 7, 2), value=70.8, count=1),
+            SimpleNamespace(bucket=datetime(2026, 7, 1), value=71.2, row_count=3),
+            SimpleNamespace(bucket=datetime(2026, 7, 2), value=70.8, row_count=1),
         ]
         db = _db(rows)
-        series = await MeasurementService(db).recall_series(CTX, "weight_kg")
+        series = await MeasurementService(db).recall_series(CTX, "weight_kg", SHARED)
         assert series == [
             {"bucket": datetime(2026, 7, 1), "value": 71.2, "count": 3},
             {"bucket": datetime(2026, 7, 2), "value": 70.8, "count": 1},
@@ -226,11 +236,9 @@ class TestRecallSeriesSQL:
         db = _db()
         start = datetime(2026, 6, 1, tzinfo=UTC)
         end = datetime(2026, 7, 1, tzinfo=UTC)
-        await MeasurementService(db).recall_series(CTX, "weight_kg", start=start, end=end)
-        _, params = db.execute.await_args.args
-        assert params["start"] == datetime(2026, 6, 1)
-        assert params["start"].tzinfo is None
-        assert params["end"] == datetime(2026, 7, 1)
+        await MeasurementService(db).recall_series(CTX, "weight_kg", SHARED, start=start, end=end)
+        bounds = sorted(v for v in _compiled(db)[1] if isinstance(v, datetime))
+        assert bounds == [datetime(2026, 6, 1), datetime(2026, 7, 1)]
 
 
 class TestCrossModulePins:

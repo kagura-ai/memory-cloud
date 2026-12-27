@@ -451,6 +451,43 @@ class TestAdminForceEraseHappyPath:
         assert (new_audit.ip_address, new_audit.user_agent) == (None, None)
 
     @pytest.mark.asyncio
+    async def test_the_receipts_of_combined_writes_go_with_the_erasure(
+        self, db_session: AsyncSession, erasure_scenario, patched_external_stores
+    ):
+        """#3345: a receipt names its caller, so it goes also where no memory
+        cascade takes it; another person's stays."""
+        from models.memory_write_receipt import MemoryWriteReceipt
+
+        target, other = erasure_scenario["target_user_id"], erasure_scenario["other_user_id"]
+        context_id = uuid4()
+        db_session.add_all(
+            MemoryWriteReceipt(
+                context_id=context_id, user_id=user, idempotency_key="k", request_hash="h"
+            )
+            for user in (target, other)
+        )
+        await db_session.commit()
+        try:
+            request = await AccountErasureService(db_session).admin_force_erase(
+                target_user_id=target,
+                initiator_user_id="admin-runner",
+                reason_code=REASON_USER_REQUEST_VIA_SUPPORT,
+            )
+            assert request.status == "complete"
+            left = await db_session.scalars(
+                select(MemoryWriteReceipt.user_id).where(
+                    MemoryWriteReceipt.context_id == context_id
+                )
+            )
+            assert left.all() == [other]
+        finally:
+            await db_session.rollback()
+            await db_session.execute(
+                delete(MemoryWriteReceipt).where(MemoryWriteReceipt.context_id == context_id)
+            )
+            await db_session.commit()
+
+    @pytest.mark.asyncio
     async def test_sign_up_traces_go_with_the_erasure(
         self, db_session: AsyncSession, erasure_scenario, patched_external_stores
     ):

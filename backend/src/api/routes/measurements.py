@@ -66,6 +66,9 @@ class MeasurementItem(TZAwareBaseModel):
     value: float
     unit: str | None = Field(description="null: recorded without a unit")
     measured_at: datetime
+    memory_id: UUID | None = Field(
+        description="The memory the observation was stored with; null: a standalone observation"
+    )
 
 
 class _PageFields(BaseModel):
@@ -117,6 +120,16 @@ async def get_measurement_access(
     )
 
 
+Tags = Annotated[
+    list[str] | None,
+    Query(
+        description="Observations stored with a memory that has these tags now (exact spelling, "
+        "repeat the parameter, at most 50). A standalone observation never matches."
+    ),
+]
+TagsMatch = Annotated[
+    str | None, Query(description="`any` (default) or `all` of `tags`; needs `tags`")
+]
 Limit = Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE, description="Rows per page")]
 
 
@@ -144,21 +157,25 @@ def _failure(context_id: UUID, error: Exception) -> Exception:
 )
 async def list_measurement_metrics(
     context_id: UUID,
+    tags: Tags = None,
+    tags_match: TagsMatch = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
-    cursor: str | None = Query(None, description="next_cursor of the previous page, same context"),
+    cursor: str | None = Query(
+        None, description="next_cursor of the previous page, same context and filters"
+    ),
     access: MeasurementReadScope = Depends(get_measurement_access),
     service: MeasurementService = Depends(get_measurement_service),
 ) -> Any:
     """List the metrics recorded in a context.
 
     One row per exact `(metric, unit)` pair, sorted by metric then unit in byte
-    order, unitless first. Units are never merged or converted. Takes no metric,
-    unit or time filter.
+    order, unitless first. Units are never merged or converted. `count` and the
+    latest value are of the observations the caller can read that match `tags`.
+    Takes no metric, unit or time filter.
     """
     try:
-        page = await service.list_metrics(
-            context_id, build_measurement_filter(), access, limit=limit, cursor=cursor
-        )
+        flt = build_measurement_filter(tags=tags, tags_match=tags_match)
+        page = await service.list_metrics(context_id, flt, access, limit=limit, cursor=cursor)
     except Exception as e:
         raise _failure(context_id, e) from e
     return MeasurementMetricListResponse(
@@ -183,6 +200,8 @@ async def list_measurements(
     ),
     start: datetime | None = Query(None, description="ISO 8601, inclusive; naive = UTC"),
     end: datetime | None = Query(None, description="ISO 8601, exclusive; naive = UTC"),
+    tags: Tags = None,
+    tags_match: TagsMatch = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
     cursor: str | None = Query(
         None, description="next_cursor of the previous page, same context and filters"
@@ -193,11 +212,18 @@ async def list_measurements(
     """List the raw observations of a context, newest first.
 
     Equal times are ordered by descending id. Without filters the pages cover
-    every retained observation the caller can read. `details` are not returned.
+    every retained observation the caller can read; the observations of a memory
+    in the trash are not among them. `details` are not returned.
     """
     try:
         flt = build_measurement_filter(
-            metric=metric, unit_mode=unit_mode, unit=unit, start=start, end=end
+            metric=metric,
+            unit_mode=unit_mode,
+            unit=unit,
+            start=start,
+            end=end,
+            tags=tags,
+            tags_match=tags_match,
         )
         page = await service.list_observations(context_id, flt, access, limit=limit, cursor=cursor)
     except Exception as e:

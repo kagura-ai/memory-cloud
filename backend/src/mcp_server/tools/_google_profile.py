@@ -80,7 +80,7 @@ _RETURNS_CONTEXT = "context_{id, name, display_name, is_private, is_locked}"
 GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     "remember": {
         _D: (
-            "c779e1f98abac800",
+            "9262dde7b0641cc8",
             "Store a new memory; to replace an outdated fact, pass supersedes=<old_memory_id>.\n"
             "People: start summaries with the subject's name; attribute each fact to the person "
             "who stated it.\n"
@@ -91,7 +91,8 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
             "phrase pass them too.\n"
             "SECURITY: never store secrets, credentials or PII: refuse and ask the user to "
             "redact; coordinates go only in details.location, never in context.\n"
-            "Returns: {status, memory_id, scope, version, persistence?, lint?, plan_headroom?, "
+            "Returns: {status, memory_id, scope, version, measurement_ids?, replayed?, "
+            "persistence?, lint?, plan_headroom?, "
             f"session_id?, {_RETURNS_CONTEXT}}}; dedupe='check': {{status: "
             "'duplicate_candidate', candidate}. Committed before return. Errors: "
             "quota_exceeded, payload_too_large (>1,000,000 chars: split), validation_error.",
@@ -131,7 +132,7 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "remember_batch": {
         _D: (
-            "e1088448b4f42dab",
+            "60915f84f882b69a",
             "Store up to 50 memories the user asks to keep in one call; dedupe, tags_normalize "
             "and verbose are batch-level, and an item that repeats one with the batch's value is "
             "accepted (one only items set, all alike, applies to the whole batch). Each item is "

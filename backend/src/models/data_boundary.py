@@ -236,6 +236,11 @@ OPERATIONAL_TABLES: frozenset[str] = frozenset(
         # #2476: vector point deletes forget deferred behind a point writer;
         # opaque memory/point UUIDs and a collection name, no content.
         "deferred_point_deletes",
+        # #3345: receipts of combined writes (a memory with its observations):
+        # the ids made under a caller's idempotency key and a request digest, no
+        # content. Go with their memory; erasure and user deletion delete the
+        # subject's rows.
+        "memory_write_receipts",
         # #2768: operations status — the latest run of each scheduled job
         # (code-defined job ids, times, integer counts, exception class names)
         # and the platform LLM lanes as the scheduler leader sees them
