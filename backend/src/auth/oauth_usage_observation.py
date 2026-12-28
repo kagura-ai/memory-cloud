@@ -56,7 +56,8 @@ from utils.logger import get_logger
 logger = get_logger(__name__)
 
 ROUTE_FAMILIES = ("rest", "mcp")
-AUDIENCE_CLASSES = ("none", "mcp", "other")
+# The classes of ``auth.mcp_resource.audience_class``, the one classifier.
+AUDIENCE_CLASSES = mcp_resource.AUDIENCE_CLASSES
 SCOPE_CLASSES = ("memory", "no_memory")
 CLIENT_CLASSES = (
     "deployment",
@@ -87,32 +88,22 @@ _SCOPE_SEPARATORS = re.compile(r"[\s,]+")
 # Classifiers
 # ============================================================================
 
-# Tried in order; the first rule that matches names the class. A further
-# class (another published resource) is one more entry here and one more name
-# in ``AUDIENCE_CLASSES``.
-_AUDIENCE_RULES: tuple[tuple[str, Callable[[str], bool]], ...] = (
-    ("mcp", lambda value: mcp_resource.is_same_mcp_resource(value)),
-)
-
 
 def classify_audience(resource: object) -> str:
     """The audience class of a token's stored ``resource``.
+
+    The class is the one ``auth.mcp_resource.audience_class`` gives, so a
+    count names an audience the way the validators do.
 
     Args:
         resource: The stored value, or ``None``.
 
     Returns:
         ``none`` for a token bound to no resource, ``mcp`` for any form of
-        this server's MCP resource, ``other`` for everything else.
+        this server's MCP resource, ``surface`` for the value that names the
+        REST API and the MCP endpoint together, ``other`` for everything else.
     """
-    if not resource:
-        return "none"
-    if not isinstance(resource, str):
-        return "other"
-    for name, matches in _AUDIENCE_RULES:
-        if matches(resource):
-            return name
-    return "other"
+    return mcp_resource.audience_class(resource)
 
 
 def classify_scope(scope: object) -> str:

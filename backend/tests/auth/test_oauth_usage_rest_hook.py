@@ -30,11 +30,13 @@ from auth import oauth_usage_observation as obs  # noqa: E402
 from auth.api_keys import APIKeyManager, VerifiedKey  # noqa: E402
 from auth.dependencies import get_user_from_api_key_or_session  # noqa: E402
 from auth.history_principal import get_history_principal  # noqa: E402
+from auth.mcp_resource import SURFACE_RESOURCE_PATH  # noqa: E402
 from auth.oauth_usage_observation import OAuthUsageObserver  # noqa: E402
 from db.base import get_db  # noqa: E402
 
 _WORKSPACE = UUID("0b7f2c1e-4d3a-4e5f-9a8b-1c2d3e4f5a6b")
 _MCP = "https://memory.example.com/mcp"
+_SURFACE = f"https://memory.example.com{SURFACE_RESOURCE_PATH}"
 _BEARER = {"Authorization": "Bearer opaque-oauth-token"}
 MODES = ["off", "on", "record_raises", "classifier_raises", "context_raises"]
 
@@ -208,6 +210,8 @@ _CASES: list[tuple[str, dict[str, Any], int, int]] = [
     ("valid_mcp_audience", {"token": _token(resource=_MCP)}, 200, 1),
     ("valid_mcp_variant", {"token": _token(resource=f"{_MCP}/w/3f1c?profile=core")}, 200, 1),
     ("valid_other_audience", {"token": _token(resource="https://other.example/api")}, 200, 1),
+    ("valid_surface_audience", {"token": _token(resource=_SURFACE)}, 200, 1),
+    ("valid_surface_variant", {"token": _token(resource=f"{_SURFACE}/")}, 200, 1),
     ("valid_write", {"token": _token(), "method": "POST", "path": "/_t/write"}, 200, 1),
     ("valid_declared_twice", {"token": _token(), "path": "/_t/twice"}, 200, 1),
     ("unknown_token", {"token": None}, 401, 0),
@@ -292,6 +296,8 @@ def test_counted_under_the_tokens_client_audience_and_scope(monkeypatch):
         _token(client_id="client-a"),
         _token(client_id="client-b", resource=_MCP, scope="memory:read"),
         _token(client_id="client-c", resource="https://other.example/api"),
+        _token(client_id="client-d", resource=_SURFACE),
+        _token(client_id="client-d", resource=f"{_SURFACE}/"),
     ):
         client = TestClient(_app(_SpyDb(token)))
         assert client.get("/_t/read", headers=_BEARER).status_code == 200
@@ -300,6 +306,8 @@ def test_counted_under_the_tokens_client_audience_and_scope(monkeypatch):
         ("rest", "client-a", "none", "memory"): 2,
         ("rest", "client-b", "mcp", "memory"): 1,
         ("rest", "client-c", "other", "memory"): 1,
+        ("rest", "client-d", "surface", "memory"): 1,
+        ("rest", "client-d", "other", "memory"): 1,
     }
 
 

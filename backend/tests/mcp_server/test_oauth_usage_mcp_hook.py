@@ -22,6 +22,7 @@ import mcp_server.tools as tools_mod
 import mcp_server.transport as transport
 from auth import oauth_usage_observation as obs
 from auth.history_principal import get_history_principal
+from auth.mcp_resource import SURFACE_RESOURCE_PATH
 from auth.oauth_usage_observation import OAuthUsageObserver
 from mcp_server.auth import (
     OAuthGrant,
@@ -34,6 +35,7 @@ from mcp_server.transport import mcp_asgi_app
 
 ORIGIN = "https://memory.example.com"
 _MCP = f"{ORIGIN}/mcp"
+_SURFACE = f"{ORIGIN}{SURFACE_RESOURCE_PATH}"
 _DEFAULT_CONTEXT = UUID("0b7f2c1e-4d3a-4e5f-9a8b-1c2d3e4f5a6b")
 _SESSION_COOKIE = ("kagura" + "_session" + "=sid000").encode()
 MODES = ["off", "on", "record_raises", "classifier_raises"]
@@ -172,6 +174,8 @@ _CASES: list[tuple[str, dict[str, Any], Any, int]] = [
     ("no_audience", {"token": _token(resource=None)}, _ACCEPTED, 1),
     ("empty_audience", {"token": _token(resource="")}, _ACCEPTED, 1),
     ("mcp_variant", {"token": _token(resource=f"{_MCP}/w/3f1c?profile=core")}, _ACCEPTED, 1),
+    ("surface_audience", {"token": _token(resource=_SURFACE)}, _ACCEPTED, 1),
+    ("surface_variant", {"token": _token(resource=f"{_SURFACE}/")}, "InvalidTokenError", 0),
     ("no_memory_scope", {"token": _token(scope="openid offline_access")}, _ACCEPTED, 1),
     ("no_scope", {"token": _token(scope=None)}, _ACCEPTED, 1),
     (
@@ -242,6 +246,7 @@ async def test_counted_under_the_tokens_client_audience_and_scope(monkeypatch):
         OAuthGrant("user-2", "memory:read memory:write", f"{_MCP}/", client_id="client-a"),
         OAuthGrant("user-1", "openid", None, client_id="client-b"),
         OAuthGrant("user-1", "memory:read", None),
+        OAuthGrant("user-3", "memory:read", _SURFACE, client_id="client-c"),
     ]
     for grant in grants:
 
@@ -255,6 +260,7 @@ async def test_counted_under_the_tokens_client_audience_and_scope(monkeypatch):
         ("mcp", "client-a", "mcp", "memory"): 2,
         ("mcp", "client-b", "none", "no_memory"): 1,
         ("mcp", None, "none", "memory"): 1,
+        ("mcp", "client-c", "surface", "memory"): 1,
     }
 
 

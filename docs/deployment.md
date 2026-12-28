@@ -3176,7 +3176,7 @@ occurred in the window:
 |---|---|
 | `route_family` | `rest` (the REST API), `mcp` (the MCP endpoint) |
 | `client_class` | `deployment` (defined in `OAUTH_DEPLOYMENT_CLIENTS`), `cli_seeded` (the public command-line client every deployment has), `dcr_operator` (registered dynamically from an entry an operator added), `dcr_builtin` (registered dynamically by a built-in client), `user_created` (created by a person in the web UI), `legacy_unowned` (no owner and no recognised provider), `unknown` (the client row is gone), `overflow` (see below) |
-| `audience_class` | `none` (the token is bound to no resource), `mcp` (bound to this server's MCP resource, in any accepted form), `other` |
+| `audience_class` | `none` (the token is bound to no resource), `mcp` (bound to this server's MCP resource, in any accepted form), `surface` (bound to the value that names the REST API and the MCP endpoint together: the public base URL followed by `/resource/api-mcp`, exact match), `other` |
 | `scope_class` | `memory` (the token's scope names a `memory:*` scope), `no_memory` |
 | `count` | Requests in the window |
 | `window_seconds` | Length of the window |
@@ -3202,6 +3202,11 @@ occurred in the window:
   process that is killed loses it.
 - If the counters cannot be started, the API starts without them and logs one
   `oauth_bearer_usage_observer_failed` warning with the error type.
+
+- No token is issued with the `surface` audience, so its count is zero. The
+  class does not exist when `MCP_BASE_PATH` is `/` or a path above
+  `/resource/api-mcp`: such a value is then a form of the MCP resource and
+  counted as `mcp`.
 
 Set the variable the same way on every API process, then restart.
 

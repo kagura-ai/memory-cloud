@@ -23,6 +23,7 @@ _BACKEND_SRC = Path(__file__).resolve().parents[2] / "src"
 if str(_BACKEND_SRC) not in sys.path:
     sys.path.insert(0, str(_BACKEND_SRC))
 
+from auth import mcp_resource  # noqa: E402
 from auth import oauth_usage_observation as obs  # noqa: E402
 from auth.oauth_usage_observation import (  # noqa: E402
     AUDIENCE_CLASSES,
@@ -39,6 +40,8 @@ from auth.oauth_usage_observation import (  # noqa: E402
 from config.settings import get_settings  # noqa: E402
 
 _MCP = "https://memory.example.com/mcp"
+# The audience that names the REST API and the MCP endpoint together.
+_SURFACE = f"https://memory.example.com{mcp_resource.SURFACE_RESOURCE_PATH}"
 
 
 @pytest.fixture(autouse=True)
@@ -119,22 +122,61 @@ def _usage(logs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ("https://memory.example.com/api/v1", "other"),
         ("not a url", "other"),
         (12345, "other"),
+        (_SURFACE, "surface"),
+        (f"https://MEMORY.example.com:443{mcp_resource.SURFACE_RESOURCE_PATH}", "surface"),
+        (f"{_SURFACE}/", "other"),
+        (f"{_SURFACE}?profile=core", "other"),
+        (f"{_SURFACE}/w/3f1c", "other"),
+        (f"https://other.example{mcp_resource.SURFACE_RESOURCE_PATH}", "other"),
+        (f"https://user@memory.example.com{mcp_resource.SURFACE_RESOURCE_PATH}", "other"),
     ],
 )
 def test_audience_classes(resource, expected):
     assert classify_audience(resource) == expected
 
 
-def test_audience_rules_take_further_classes(monkeypatch):
-    """A new class is one more ``(name, predicate)`` rule, tried in order."""
-    monkeypatch.setattr(
-        obs,
-        "_AUDIENCE_RULES",
-        (*obs._AUDIENCE_RULES, ("api", lambda value: value.endswith("/api/v1"))),
-    )
-    assert classify_audience("https://memory.example.com/api/v1") == "api"
-    assert classify_audience(_MCP) == "mcp"
-    assert classify_audience("https://other.example/x") == "other"
+def test_audience_class_names():
+    """``none``, ``mcp`` and ``other`` as before; ``surface`` added."""
+    assert AUDIENCE_CLASSES == ("none", "mcp", "surface", "other")
+    assert AUDIENCE_CLASSES is mcp_resource.AUDIENCE_CLASSES
+
+
+def test_the_counters_use_the_one_audience_classifier(monkeypatch):
+    """What the validators call an audience class is what is counted."""
+    seen: list[object] = []
+
+    def audience_class(value: object) -> str:
+        seen.append(value)
+        return "surface"
+
+    monkeypatch.setattr(mcp_resource, "audience_class", audience_class)
+    assert classify_audience("anything") == "surface"
+
+    observer = _observer()
+    observer.record("mcp", "c-1", "a stored value", "memory:read")
+    assert observer._counts == {("mcp", "c-1", "surface", "memory"): 1}
+    assert seen == ["anything", "a stored value"]
+
+
+def test_no_surface_class_when_the_mcp_endpoint_is_at_the_root(monkeypatch):
+    monkeypatch.setenv("MCP_BASE_PATH", "/")
+    assert classify_audience(_SURFACE) == "mcp"
+
+
+async def test_surface_audience_is_counted_as_its_own_class():
+    observer = _observer(_Sessions([_facts(client_id="c-1", provider="claude")]))
+    observer.record("mcp", "c-1", _SURFACE, "memory:read")
+    observer.record("rest", "c-1", _SURFACE, "memory:read")
+    observer.record("rest", "c-1", _SURFACE, "memory:read")
+    observer.record("rest", "c-1", f"{_SURFACE}/", "memory:read")
+
+    with structlog.testing.capture_logs() as logs:
+        await observer.flush()
+
+    events = {(e["route_family"], e["audience_class"], e["count"]) for e in _usage(logs)}
+    assert events == {("mcp", "surface", 1), ("rest", "surface", 2), ("rest", "other", 1)}
+    assert _SURFACE not in json.dumps(logs, default=str)
+    assert mcp_resource.SURFACE_RESOURCE_PATH not in json.dumps(logs, default=str)
 
 
 @pytest.mark.parametrize(
