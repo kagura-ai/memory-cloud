@@ -3124,6 +3124,8 @@ occurred in the window:
   `oauth_bearer_usage_flush_failed` warning carries the error type and the
   number of requests (`dropped`). The last window is reported at shutdown; a
   process that is killed loses it.
+- If the counters cannot be started, the API starts without them and logs one
+  `oauth_bearer_usage_observer_failed` warning with the error type.
 
 Set the variable the same way on every API process, then restart.
 

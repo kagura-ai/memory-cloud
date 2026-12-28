@@ -249,9 +249,11 @@ class OAuthUsageObserver:
     def start(self) -> None:
         """Start the reporting task on the running loop."""
         if self._task is None:
+            # Raises without a running loop, before the coroutine is created.
+            loop = asyncio.get_running_loop()
             self._stop = asyncio.Event()
             self._window_started = time.monotonic()
-            self._task = asyncio.create_task(self._run(), name="oauth_usage_observer")
+            self._task = loop.create_task(self._run(), name="oauth_usage_observer")
 
     async def stop(self, timeout: float = 5.0) -> None:
         """Report the last window within ``timeout``; what is left is lost."""
@@ -444,11 +446,16 @@ def start_oauth_usage_observation(
 ) -> OAuthUsageObserver | None:
     """Start the process's observer when ``OAUTH_USAGE_OBSERVATION_ENABLED`` is on.
 
+    A failure to start is reported with one warning (the exception type only)
+    and leaves the observation off: the counters never stop the API from
+    starting.
+
     Args:
         session_factory: Session factory (the application's by default).
 
     Returns:
-        The running observer, or ``None`` when the observation is off.
+        The running observer, or ``None`` when the observation is off or
+        could not be started.
     """
     global _observer
     from config.settings import get_settings
@@ -457,12 +464,17 @@ def start_oauth_usage_observation(
         return None
     if _observer is not None:
         return _observer
-    if session_factory is None:
-        from db.base import _get_session_factory
+    try:
+        if session_factory is None:
+            from db.base import _get_session_factory
 
-        session_factory = _get_session_factory()
-    observer = OAuthUsageObserver(session_factory=session_factory)
-    observer.start()
+            session_factory = _get_session_factory()
+        observer = OAuthUsageObserver(session_factory=session_factory)
+        observer.start()
+    except Exception as exc:  # noqa: BLE001 - the API starts without the counters
+        # The type only: a configuration error message can quote a connection URL.
+        logger.warning("oauth_bearer_usage_observer_failed", error_type=type(exc).__name__)
+        return None
     _observer = observer
     return observer
 

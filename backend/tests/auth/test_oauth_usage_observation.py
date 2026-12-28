@@ -535,6 +535,40 @@ async def test_start_and_stop_with_the_setting_on(monkeypatch):
     assert observer.pending() == 0
 
 
+def test_start_failure_leaves_the_observation_off(monkeypatch):
+    """No running loop to hold the task: the API starts without the counters."""
+    monkeypatch.setattr(get_settings(), "oauth_usage_observation_enabled", True)
+    with structlog.testing.capture_logs() as logs:
+        assert obs.start_oauth_usage_observation(session_factory=_Sessions()) is None
+    assert obs.get_oauth_usage_observer() is None
+    assert logs == [
+        {
+            "event": "oauth_bearer_usage_observer_failed",
+            "log_level": "warning",
+            "error_type": "RuntimeError",
+        }
+    ]
+    # The hook stays a no-op.
+    assert observe_oauth_accept("rest", "c-1", None, "memory:read") is None
+
+
+async def test_start_failure_of_the_session_factory_leaves_the_observation_off(monkeypatch):
+    """A session factory that cannot be built does not stop the API from starting."""
+    import db.base
+
+    def boom() -> Any:
+        raise ValueError("postgresql://user:SENTINEL-password@db.example/app")
+
+    monkeypatch.setattr(get_settings(), "oauth_usage_observation_enabled", True)
+    monkeypatch.setattr(db.base, "_get_session_factory", boom)
+    with structlog.testing.capture_logs() as logs:
+        assert obs.start_oauth_usage_observation() is None
+    assert obs.get_oauth_usage_observer() is None
+    assert [e["event"] for e in logs] == ["oauth_bearer_usage_observer_failed"]
+    assert logs[0]["error_type"] == "ValueError"
+    assert "SENTINEL" not in json.dumps(logs, default=str)
+
+
 def test_lifespan_starts_and_stops_the_observation():
     """The API lifespan owns the flusher (it starts only with the setting on)."""
     source = (_BACKEND_SRC / "api" / "main.py").read_text()
