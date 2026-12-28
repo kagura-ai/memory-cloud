@@ -2812,6 +2812,20 @@ class Settings(BaseSettings):
         ),
     )
 
+    # Issue #3356: aggregate counters of the requests accepted with an OAuth
+    # Bearer access token, written as ``oauth_bearer_usage`` log events once a
+    # minute per process (route family, client class, audience class, scope
+    # class, count). No identifier is logged and no acceptance rule changes.
+    # Off by default. See ``auth/oauth_usage_observation.py``.
+    oauth_usage_observation_enabled: bool = Field(
+        default=False,
+        description=(
+            "Log aggregate counts of the requests accepted with an OAuth Bearer "
+            "access token (oauth_bearer_usage, one event per class combination and "
+            "minute, per process; no identifiers)"
+        ),
+    )
+
     # Issue #3162: the switch for password sign-in. False refuses the password
     # step, both second steps of a password sign-in and the emailed password
     # links (403 AUTH-312), ends every session opened with a password, and

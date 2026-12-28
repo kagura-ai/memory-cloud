@@ -241,6 +241,13 @@ async def lifespan(app: FastAPI):
 
     app.state.public_mcp_usage_writer = start_usage_writer()
 
+    # #3356: counters of accepted OAuth Bearer requests, reported once a
+    # minute by a task of this process (only when
+    # OAUTH_USAGE_OBSERVATION_ENABLED). Held on app.state for a strong reference.
+    from auth.oauth_usage_observation import start_oauth_usage_observation
+
+    app.state.oauth_usage_observer = start_oauth_usage_observation()
+
     # WHERE axis (#1332): one-shot geo payload backfill for points embedded
     # before the location payload existed. Best-effort, one process at a time
     # under a Postgres advisory lock (#2459) — but hold a strong reference on
@@ -333,6 +340,12 @@ async def lifespan(app: FastAPI):
     from services.public_mcp_usage_writer import stop_usage_writer
 
     await stop_usage_writer(timeout=5.0)
+
+    # Report this worker's last window of OAuth usage counters (#3356); the
+    # report reads the database, closed below.
+    from auth.oauth_usage_observation import stop_oauth_usage_observation
+
+    await stop_oauth_usage_observation(timeout=5.0)
 
     # Wait briefly for this worker's pending sign-in rows (#3164); they use
     # Redis and the database, both closed below.

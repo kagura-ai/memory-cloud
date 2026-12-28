@@ -3161,6 +3161,50 @@ already has such a name is suspended (`reserved`) by its next check.
 
 No migration. Removing an entry and restarting removes its effect.
 
+## OAuth Bearer usage counters (Issue #3356)
+
+`OAUTH_USAGE_OBSERVATION_ENABLED=true` (default `false`) makes every API
+process count the requests it accepts with an OAuth Bearer access token and
+log the totals once a minute. Which requests are accepted does not change, and
+the request itself does no extra database or Redis work: it adds one to a
+table in memory.
+
+One `oauth_bearer_usage` event (level `info`) is written per combination that
+occurred in the window:
+
+| Field | Values |
+|---|---|
+| `route_family` | `rest` (the REST API), `mcp` (the MCP endpoint) |
+| `client_class` | `deployment` (defined in `OAUTH_DEPLOYMENT_CLIENTS`), `cli_seeded` (the public command-line client every deployment has), `dcr_operator` (registered dynamically from an entry an operator added), `dcr_builtin` (registered dynamically by a built-in client), `user_created` (created by a person in the web UI), `legacy_unowned` (no owner and no recognised provider), `unknown` (the client row is gone), `overflow` (see below) |
+| `audience_class` | `none` (the token is bound to no resource), `mcp` (bound to this server's MCP resource, in any accepted form), `other` |
+| `scope_class` | `memory` (the token's scope names a `memory:*` scope), `no_memory` |
+| `count` | Requests in the window |
+| `window_seconds` | Length of the window |
+
+- The unit is an authenticated HTTP request, not a tool call. `GET` and
+  `DELETE` on the MCP endpoint are counted, and a JSON-RPC batch is one
+  request. A request that is refused afterwards for authorization (not a member
+  of the workspace, a tool the scope does not cover) is counted.
+- Not counted: API keys, web sessions, identity tokens of the OpenID provider,
+  rejected tokens (`401`), a REST request refused for its scope (`403
+  insufficient_scope`), and a token bound to another resource on the MCP
+  endpoint.
+- The events carry no token, client id or name, user, workspace, address, user
+  agent, path, resource value or scope string. Client ids are held in memory
+  for at most one window and resolved to a class with one read of
+  `oauth_clients`.
+- Counts are per process: sum the events of all API processes. A process holds
+  at most 2,048 distinct combinations per window; requests beyond that are
+  reported with `client_class: overflow`.
+- A window whose client lookup fails is not reported: one
+  `oauth_bearer_usage_flush_failed` warning carries the error type and the
+  number of requests (`dropped`). The last window is reported at shutdown; a
+  process that is killed loses it.
+- If the counters cannot be started, the API starts without them and logs one
+  `oauth_bearer_usage_observer_failed` warning with the error type.
+
+Set the variable the same way on every API process, then restart.
+
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 
 After a memory is embedded, one step reads its nearest neighbours. Two features

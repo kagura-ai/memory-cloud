@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from auth.mcp_resource import is_same_mcp_resource
+from auth.oauth_usage_observation import observe_oauth_accept
 from auth.session import SESSION_COOKIE_NAME
 from utils.exceptions import AuthenticationError, InvalidTokenError
 
@@ -329,6 +330,8 @@ async def authenticate_mcp_request(
             set_mcp_credential_default_context(grant.default_context_id)
             set_history_principal("oauth", client_id=grant.client_id)
             _mcp_notice_eligible.set(True)
+            # #3356: one accepted HTTP request (no I/O, never raises).
+            observe_oauth_accept("mcp", grant.client_id, grant.resource, grant.scope)
             logger.debug("MCP auth success: method=oauth2, user=%s", grant.user_id)
             # Issue #245: context_id is now required in tool args, not from auth
             return (grant.user_id, None, None)
