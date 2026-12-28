@@ -87,7 +87,8 @@ async def verify_oauth_bearer_token(
     set_history_principal("oauth", client_id=token.client_id)
     # #3356: kept for the usage counter; the caller counts the request once it
     # is accepted. The return value stays ``(user_id, scope)``.
-    note_accepted_oauth_token(token.client_id, token.resource)
+    # Read with getattr: the counters must not fail a request over a missing attribute.
+    note_accepted_oauth_token(getattr(token, "client_id", None), getattr(token, "resource", None))
     return (token.user_id, token.scope)
 
 

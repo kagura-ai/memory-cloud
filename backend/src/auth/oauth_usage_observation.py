@@ -269,6 +269,7 @@ class OAuthUsageObserver:
             try:
                 await asyncio.wait_for(stop.wait(), timeout=self._flush_interval)
             except TimeoutError:
+                # The window elapsed without a stop request: flush and wait again.
                 pass
             await self.flush()
             if stop.is_set():
