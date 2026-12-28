@@ -81,7 +81,7 @@ from db.base import Base
 # ``pytest backend/tests/test_schema_drift.py`` in isolation.
 #
 # Done via ``importlib.import_module`` rather than ``import models.X`` so
-# static analyzers (``F401``-aware linters like ruff respect ``# noqa: F401``,
+# static analyzers (``F401``-aware linters like ruff respect a ``noqa`` for ``F401``,
 # but the github-code-quality "unused import" check does not) don't flag
 # each line — the imports ARE used (their import-time side effect populates
 # ``Base.metadata``) but no attribute on the imported module is dereferenced

@@ -112,12 +112,12 @@ async def apply_pending(worker, monkeypatch):
             )
         ).all()
         indexer = resource_indexer.ResourceIndexer(db)
-        for event in events:
-            if await guard_sync_event(db, event, context):
-                if event.op == "upsert":
-                    await indexer._apply_upsert(event, schema, context, "test-collection", embed)
+        for ev in events:
+            if await guard_sync_event(db, ev, context):
+                if ev.op == "upsert":
+                    await indexer._apply_upsert(ev, schema, context, "test-collection", embed)
                 else:
-                    await indexer._apply_delete(event, context, "test-collection")
+                    await indexer._apply_delete(ev, context, "test-collection")
         state = await db.scalar(
             select(IndexerState).where(
                 IndexerState.resource_pk == schema.resource_pk,
