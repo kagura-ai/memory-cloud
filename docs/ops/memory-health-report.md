@@ -174,6 +174,6 @@ message catalogs localize it, and the table above documents it.
 ## Relationship to the eval CI gates (#1210)
 
 This report is the *runtime* half of the post-eval hardening pair: it grades
-what production emits, continuously and label-free. The nightly eval workflow
+what production emits, continuously and label-free. The eval workflow, started by hand,
 grades what a frozen labeled corpus proves (update-correctness, placebo
 compounding). A regression can trip either first; neither replaces the other.

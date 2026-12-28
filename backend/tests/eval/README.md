@@ -21,23 +21,24 @@ An **offline harness** for detecting hybrid-search (dense + BM25) retrieval-qual
 | `tools/stratify.py` | Difficulty stratification (IDF-spec, BM25-rank, corpus-overlap) | ✅ (`test_stratification.py`) |
 | `test_corpus_schema.py` | Structural contract (buckets, labels, sources) | ✅ |
 | `compounding.py` | Pure #969 experiment logic: replay plan, companion-recovery metric, lift table, gate audit | ✅ (`test_compounding.py`) |
-| `test_retrieval_quality.py` + `runner.py` | **Live** multi-arm P@5/MRR/nDCG measurement → `results/<date>.json` | 🌙 nightly (`eval-nightly.yml`) |
+| `test_retrieval_quality.py` + `runner.py` | **Live** multi-arm P@5/MRR/nDCG measurement → `results/<date>.json` | 🖐 by hand (`eval-nightly.yml`) |
 | `test_compounding_live.py` + `replay_runner.py` | **Live** cold→replay→warm compounding experiment (#969) → `results/compounding-<date>.json` | ❌ skip-guarded |
-| `update_runner.py` | **Live** H4 update-correctness experiment (update-slice) → `results/<label>-<date>.json` | 🌙 nightly (`eval-nightly.yml`) |
+| `update_runner.py` | **Live** H4 update-correctness experiment (update-slice) → `results/<label>-<date>.json` | 🖐 by hand (`eval-nightly.yml`) |
 | `stemming_runner.py` + `stemming_variants.py` | **Live** English stemming in keyword search, T0 / T1 / T2 on the same stored points (#3308, [write-up](../../../docs/eval/english-stemming.md)) → `results/stemming-<split>-<date>.json` | ❌ manual, needs a Qdrant of its own |
-| `ci_gates.py` + `fixtures/ci_baseline.json` | #1210 contract gates over live results (claims → contracts) | ✅ (`test_ci_gates.py`) + 🌙 nightly |
-| `lost_documents.py` | #3341 report of golden documents a run lost (informational, never fails) | ✅ (`test_lost_documents.py`) + 🌙 nightly |
+| `ci_gates.py` + `fixtures/ci_baseline.json` | #1210 contract gates over live results (claims → contracts) | ✅ (`test_ci_gates.py`) + 🖐 by hand |
+| `lost_documents.py` | #3341 report of golden documents a run lost (informational, never fails) | ✅ (`test_lost_documents.py`) + 🖐 by hand |
 
 The deterministic layer (everything but the live rows) is pure token analysis and
 runs in normal CI (`backend-unit`). The live measurements need Postgres + Qdrant +
 Redis + an embedding provider + Sudachi; since #1210 the update-slice and
-retrieval slices run **nightly** via `.github/workflows/eval-nightly.yml`
-(secret-gated on `OPENAI_API_KEY`; fork clones and secret-less runs exit neutral).
+retrieval slices run in `.github/workflows/eval-nightly.yml`, started by hand
+(`gh workflow run eval-nightly.yml`; no schedule since #3349). It is secret-gated
+on `OPENAI_API_KEY`: a run without the secret fails at its first step.
 Locally they remain skip-guarded behind `KAGURA_EVAL_LIVE=1`.
 
 ## Claims → contracts (#1210)
 
-Every headline number from the eval program is a standing contract the nightly
+Every headline number from the eval program is a standing contract the
 workflow re-measures. Defined in `ci_gates.py`, bounded by
 `fixtures/ci_baseline.json`:
 
@@ -61,8 +62,8 @@ Rules:
   normal PR that justifies the intentional change and links its issue. CI
   never rewrites the baseline — auto-updating teaches the gate to accept
   regressions as the new normal.
-- Breaches/infra auto-file (or comment on) a tracking issue labeled
-  `eval-regression` / `eval-infra` — nightly failures must not depend on
+- Breaches/infra of a run on the default branch auto-file (or comment on) a tracking issue labeled
+  `eval-regression` / `eval-infra` — a failed run must not depend on
   someone watching the Actions tab.
 
 ### Lost documents (#3341)
@@ -79,7 +80,7 @@ corpus **without splits** (the golden corpus) carry two more keys:
 A corpus with splits (kagura_L) keeps the five-key record
 (`query_id`, `bucket`, `split`, `p@5`, `rr@10`).
 
-`lost_documents.py` turns those keys into a section of the nightly step
+`lost_documents.py` turns those keys into a section of the workflow's step
 summary (step "Report lost documents"):
 
 - **Missed**: every query with a relevant document outside the top 5 of the

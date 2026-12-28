@@ -27,7 +27,7 @@ Reference file (``fixtures/golden_reference.json``)::
 
 ``k`` is the number of ranks kept per query. Governance mirrors
 ``fixtures/ci_baseline.json``: the file changes only through a normal PR, with
-rows taken from a real nightly run's results file (``--print-reference`` prints
+rows taken from a real workflow run's results file (``--print-reference`` prints
 them); CI never rewrites it.
 
 Usage::

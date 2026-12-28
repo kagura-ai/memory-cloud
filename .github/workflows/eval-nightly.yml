@@ -1,30 +1,32 @@
-# Nightly eval contract gates (#1210) — claims become contracts.
+# Eval contract gates (#1210) — claims become contracts. Started by hand (#3349).
 #
 # The kagura-memory-eval program's headline numbers (update_success@10,
 # stale_only 0 post-#1198) were protected by nothing but memory. This
-# workflow re-measures them on the frozen corpora every night and fails
+# workflow re-measures them on the frozen corpora when someone starts it
+# (Actions tab or `gh workflow run eval-nightly.yml`) and fails
 # on contract breach (see backend/tests/eval/ci_gates.py for the contract
 # definitions and backend/tests/eval/fixtures/ci_baseline.json for the
 # pinned baseline + its governance rule).
 #
 # Design (gate1/COO, #1210):
 # - Secret-gated: needs OPENAI_API_KEY (embeddings + a small Sleep judge).
-#   Scheduled runs on main have repo secrets; fork PRs never trigger this
-#   workflow. Without the secret the run exits neutral with a notice.
+#   Runs started on this repository have repo secrets; fork PRs never
+#   trigger this workflow. Without the secret the run fails at the first
+#   step with an error and a job summary line: it measured nothing.
+# - No schedule (#3349): the nightly cron ran without the secret and measured
+#   nothing. The file keeps its name because other files refer to it.
 # - Three-value gate: PASS / BREACH (red) / INFRA (measurement unavailable —
 #   warn + file an infra issue, never a false red).
 # - Staged promotion (#336 pattern): the gate mode comes from the repo
 #   variable EVAL_GATES_MODE (advisory | blocking), default advisory for the
 #   first soak week. Flip the variable to "blocking" after flakiness < 1%.
 # - Failure visibility: breaches/infra auto-file (or comment on) a tracking
-#   issue — scheduled failures must not rely on someone watching the Actions
+#   issue — a failed run must not rely on someone watching the Actions
 #   tab.
 
 name: eval-nightly
 
 on:
-  schedule:
-    - cron: "17 17 * * *" # 02:17 JST
   workflow_dispatch:
     inputs:
       mode:
@@ -44,7 +46,7 @@ permissions:
 
 jobs:
   eval-nightly:
-    # Fork clones inherit the schedule; never run (or burn minutes) there.
+    # Never run (or burn minutes) on a fork.
     if: github.repository == 'kagura-ai/memory-cloud'
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -97,10 +99,13 @@ jobs:
         id: check
         run: |
           if [ -z "$OPENAI_API_KEY" ]; then
-            echo "::warning title=eval-nightly skipped::OPENAI_API_KEY not available — no evaluation ran (secret-gated)."
-            echo "### eval-nightly skipped" >> "$GITHUB_STEP_SUMMARY"
+            # Every run is one a person started (#3349): a run that measured
+            # nothing must not end green.
+            echo "::error title=eval-nightly did not run::OPENAI_API_KEY not available — no evaluation ran (secret-gated)."
+            echo "### eval-nightly did not run" >> "$GITHUB_STEP_SUMMARY"
             echo "OPENAI_API_KEY is not available to this run, so no evaluation ran." >> "$GITHUB_STEP_SUMMARY"
             echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 1
           else
             echo "ok=true" >> "$GITHUB_OUTPUT"
           fi
@@ -187,8 +192,8 @@ jobs:
           UPDATE_RESULT: ${{ steps.update.outputs.result }}
           RETRIEVAL_RESULT: ${{ steps.retrieval.outputs.result }}
           # use-repo-var (the dispatch default) falls through to the repo
-          # variable, which falls through to advisory. Schedule events have no
-          # inputs (null-safe: the != comparison is false, chain falls through).
+          # variable, which falls through to advisory (null-safe: with no
+          # input the != comparison is false and the chain falls through).
           GATE_MODE: ${{ (github.event.inputs.mode != 'use-repo-var' && github.event.inputs.mode) || vars.EVAL_GATES_MODE || 'advisory' }}
         run: |
           cd backend
@@ -241,8 +246,12 @@ jobs:
         # INFRA, or an ADVISORY breach (exit 0 but breach output true) — the
         # visibility contract: breaches never rely on someone watching the
         # Actions tab, even during the advisory soak week.
+        # Default branch only (#3349): a run started on another ref judges a
+        # proposal, and its result must not be filed as a regression of main.
+        # Such a run is read from its own summary and linked from its PR.
         if: >-
           always() && steps.check.outputs.ok == 'true' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
           (failure() || steps.gates.outputs.infra == 'true' ||
            steps.gates.outputs.breach == 'true')
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
@@ -263,7 +272,7 @@ jobs:
               ? 'eval-nightly: contract breach'
               : 'eval-nightly: measurement unavailable (infra)';
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
-            const body = `Scheduled eval run: ${runUrl}\n\nSee the run's step summary for the contract table (#1210).`;
+            const body = `Eval run: ${runUrl}\nRef: \`${context.ref}\` at ${context.sha}\n\nSee the run's step summary for the contract table (#1210).`;
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner, repo: context.repo.repo,
               state: 'open', labels: label, per_page: 1,
@@ -279,3 +288,18 @@ jobs:
                 title, body, labels: [label],
               });
             }
+
+      - name: Fail a run on another ref that breached or measured nothing
+        # No tracking issue is filed off the default branch (above), and an
+        # advisory breach or an INFRA result leaves the gates step green. A
+        # run that judges a proposal must not look clean in that case (#3349).
+        if: >-
+          always() && steps.check.outputs.ok == 'true' &&
+          github.ref != format('refs/heads/{0}', github.event.repository.default_branch) &&
+          (steps.gates.outputs.infra == 'true' || steps.gates.outputs.breach == 'true')
+        env:
+          GATES_INFRA: ${{ steps.gates.outputs.infra }}
+          GATES_BREACH: ${{ steps.gates.outputs.breach }}
+        run: |
+          echo "::error title=eval-nightly on ${GITHUB_REF_NAME}::breach=${GATES_BREACH:-false} infra=${GATES_INFRA:-false} — see the step summary for the contract table."
+          exit 1
