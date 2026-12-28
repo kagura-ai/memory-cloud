@@ -97,7 +97,9 @@ jobs:
         id: check
         run: |
           if [ -z "$OPENAI_API_KEY" ]; then
-            echo "::notice::OPENAI_API_KEY not available — eval-nightly skipped (secret-gated)."
+            echo "::warning title=eval-nightly skipped::OPENAI_API_KEY not available — no evaluation ran (secret-gated)."
+            echo "### eval-nightly skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "OPENAI_API_KEY is not available to this run, so no evaluation ran." >> "$GITHUB_STEP_SUMMARY"
             echo "ok=false" >> "$GITHUB_OUTPUT"
           else
             echo "ok=true" >> "$GITHUB_OUTPUT"
