@@ -12,9 +12,11 @@ A Bearer token is looked up in the one credential store its shape names
 Authentication is always required. No anonymous access is allowed.
 
 OAuth2 access tokens (#1686): a token bound to an RFC 8707 resource must be
-bound to this server's MCP resource (``auth.mcp_resource.is_same_mcp_resource``),
-and its granted scopes are recorded per request for the ``tools/call`` scope
-check (``mcp_server.tools._scopes``).
+bound to this server's MCP resource (``auth.mcp_resource.is_same_mcp_resource``)
+or to the surface value that names the REST API and the MCP endpoint together
+(``auth.mcp_resource.is_surface_resource``, exact match), and its granted
+scopes are recorded per request for the ``tools/call`` scope check
+(``mcp_server.tools._scopes``).
 
 Adapted from v4.4.0 mcp_auth.py for memory-cloud architecture.
 """
@@ -27,7 +29,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from auth.mcp_resource import is_same_mcp_resource
+from auth.mcp_resource import is_same_mcp_resource, is_surface_resource
 from auth.oauth_usage_observation import observe_oauth_accept
 from auth.session import SESSION_COOKIE_NAME
 from utils.exceptions import AuthenticationError, InvalidTokenError
@@ -314,7 +316,13 @@ async def authenticate_mcp_request(
             # #1686: RFC 8707 audience — any form of this server's MCP resource
             # (``/mcp``, ``/mcp/w/<id>``, default port, host case; query ignored).
             # A token issued without ``resource`` carries no audience and is accepted.
-            if grant.resource and not is_same_mcp_resource(grant.resource):
+            # So is the surface value (REST API and MCP endpoint together), by
+            # exact match and whatever the settings are.
+            if (
+                grant.resource
+                and not is_same_mcp_resource(grant.resource)
+                and not is_surface_resource(grant.resource)
+            ):
                 logger.warning("MCP auth failed: method=oauth2, reason=audience_mismatch")
                 raise InvalidTokenError(
                     "The access token was issued for a different resource. "
