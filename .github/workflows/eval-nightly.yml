@@ -11,8 +11,8 @@
 # Design (gate1/COO, #1210):
 # - Secret-gated: needs OPENAI_API_KEY (embeddings + a small Sleep judge).
 #   Runs started on this repository have repo secrets; fork PRs never
-#   trigger this workflow. Without the secret the run ends early with a
-#   warning and a job summary line.
+#   trigger this workflow. Without the secret the run fails at the first
+#   step with an error and a job summary line: it measured nothing.
 # - No schedule (#3349): the nightly cron ran without the secret and measured
 #   nothing. The file keeps its name because other files refer to it.
 # - Three-value gate: PASS / BREACH (red) / INFRA (measurement unavailable —
@@ -99,10 +99,13 @@ jobs:
         id: check
         run: |
           if [ -z "$OPENAI_API_KEY" ]; then
-            echo "::warning title=eval-nightly skipped::OPENAI_API_KEY not available — no evaluation ran (secret-gated)."
-            echo "### eval-nightly skipped" >> "$GITHUB_STEP_SUMMARY"
+            # Every run is one a person started (#3349): a run that measured
+            # nothing must not end green.
+            echo "::error title=eval-nightly did not run::OPENAI_API_KEY not available — no evaluation ran (secret-gated)."
+            echo "### eval-nightly did not run" >> "$GITHUB_STEP_SUMMARY"
             echo "OPENAI_API_KEY is not available to this run, so no evaluation ran." >> "$GITHUB_STEP_SUMMARY"
             echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 1
           else
             echo "ok=true" >> "$GITHUB_OUTPUT"
           fi

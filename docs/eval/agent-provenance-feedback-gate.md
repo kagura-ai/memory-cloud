@@ -217,8 +217,10 @@ rejected for P0) — unless **all** of:
    committed under `backend/tests/eval/results/` (`agent-provenance-<date>.json`), following
    the house convention that runners exit non-zero on FAIL.
 2. **The #344 harness stays green**: the deterministic CI layer (leakage, corpus schema,
-   stratification, metric tests) on the PR, and the nightly contract gates (`ci_gates.py` +
-   `fixtures/ci_baseline.json`) showing no `BREACH`.
+   stratification, metric tests) on the PR, and the contract gates (`ci_gates.py` +
+   `fixtures/ci_baseline.json`) showing no `BREACH` in a run of `eval-nightly.yml` started by
+   hand on the commit being judged (the workflow has no schedule, so no run means not
+   measured); the PR links that run.
 3. **The proposal PR links the evidence**: the committed result files, which arm justifies the
    flip, and the measured AGENT-arm forgery uplift (the residual being accepted or removed).
 4. **Staged rollout, never a blanket rewrite**: defaults apply to newly created config rows
@@ -272,7 +274,7 @@ before the golden retrieval eval gate (#344) is green. Agent-provenance feedback
 - **Rollback is a config write, not a deploy**: flip the per-context setting back via
   `update_search_config`; the re-rank is fail-safe by construction, so disabling it can never
   break recall.
-- **If a shipped default flip regresses** (nightly `BREACH`, or live starvation/ratchet
+- **If a shipped default flip regresses** (a `BREACH` in a hand-started `eval-nightly.yml` run, or live starvation/ratchet
   signatures): revert the column default in a fix PR. Because defaults never rewrite stored
   rows, the blast radius of a default revert is contexts created since the flip — enumerate
   and correct them explicitly in the revert PR.
@@ -292,6 +294,6 @@ before the golden retrieval eval gate (#344) is green. Agent-provenance feedback
       feedback term, so auto-referencing fleets should prefer `reinforce_enabled=false`; Gate B
       replays the loop and quantifies both the feedback ratchet and the adoption-only residual.
 - [x] **Any P1 reinforcement-default flip is gated** — Gate C: green Gate A + Gate B runs with
-      committed result JSONs, the #344 deterministic layer and nightly contract gates clean,
+      committed result JSONs, the #344 deterministic layer and the contract gates clean in a hand-started run,
       evidence linked in the proposal PR, and staged context-by-context rollout with no blanket
       rewrite of stored config rows.

@@ -2,8 +2,8 @@
 
 The kagura-memory-eval program's headline numbers (update_success@10 0.92-0.96
 vs vanilla 0.54-0.56, ``stale_only`` 0/50 post-#1198) were protected by nothing
-but memory. This module turns them into standing contracts a scheduled
-workflow evaluates every night against fresh live-run results.
+but memory. This module turns them into standing contracts a workflow
+started by hand evaluates against fresh live-run results.
 
 Three-value exit model (COO gate1 design for #1210):
 

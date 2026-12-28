@@ -33,7 +33,7 @@ runs in normal CI (`backend-unit`). The live measurements need Postgres + Qdrant
 Redis + an embedding provider + Sudachi; since #1210 the update-slice and
 retrieval slices run in `.github/workflows/eval-nightly.yml`, started by hand
 (`gh workflow run eval-nightly.yml`; no schedule since #3349). It is secret-gated
-on `OPENAI_API_KEY`: a run without the secret ends early with a warning.
+on `OPENAI_API_KEY`: a run without the secret fails at its first step.
 Locally they remain skip-guarded behind `KAGURA_EVAL_LIVE=1`.
 
 ## Claims → contracts (#1210)
