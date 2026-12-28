@@ -4,6 +4,21 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.226.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.226.0) — 2026-12-28
+
+Dependency updates, one alignment of the MCP `remember` reply with REST, and the eval workflow becomes a manual run.
+
+### Changed
+- **The eval workflow is started by hand** ([#3349](https://github.com/kagura-ai/memory-cloud/issues/3349)). `eval-nightly` has no schedule: the nightly run had no key and measured nothing. A run without the key fails at its first step, a run on a branch fails on a contract breach or an unavailable measurement, and the tracking issue is filed for default-branch runs only, naming the ref and the commit. The gate documents ask for a hand-started run on the commit being judged.
+- **Dependencies** ([#3348](https://github.com/kagura-ai/memory-cloud/pull/3348)). 11 backend packages, among them `fastapi` 0.168.0, `anthropic` 2.20.0, `openai` 3.68.0, `google-genai` 3.9.0 and `ruff` 0.17.7.
+
+### Fixed
+- **MCP `remember` with observations answers `replayed: false` on a first write** ([#3351](https://github.com/kagura-ai/memory-cloud/issues/3351)), as REST does. It answered the key only as `true` on a repeat. A write without observations still answers neither `measurement_ids` nor `replayed`.
+
+### Notes
+- No migration, no new environment variables, no operator action.
+- A check of v0.225.0 against a running server (REST paging of the measurement lists, the 77 tools of the full MCP profile, round trips through both SDKs) is recorded in [#3350](https://github.com/kagura-ai/memory-cloud/issues/3350).
+
 ## [v0.225.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.225.0) — 2026-12-27
 
 Measurements can be listed, stored together with a memory, and filtered by the memory's tags; memories keep the client that created them.
