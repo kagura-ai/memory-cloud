@@ -35,6 +35,7 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 from structlog.testing import capture_logs  # noqa: E402
 
 from api.main import app  # noqa: E402
+from auth.mcp_resource import SURFACE_RESOURCE_PATH  # noqa: E402
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE  # noqa: E402
 from auth.oauth_token_storage import hash_oauth_token  # noqa: E402
 from models.auth import (  # noqa: E402
@@ -50,6 +51,8 @@ from utils.datetime import utcnow  # noqa: E402
 
 FRONTEND = "https://memory.example.test"
 MCP_RESOURCE = f"{FRONTEND}/mcp"
+# The audience that names the REST API and the MCP endpoint together.
+SURFACE_RESOURCE = f"{FRONTEND}{SURFACE_RESOURCE_PATH}"
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 CLI_CLIENT = "device-scope-test-cli"
 CLI_SCOPE = "memory:read memory:write offline_access"
@@ -301,6 +304,105 @@ class TestDeviceResource:
         # Not authorization_pending: the resource is checked first.
         assert token.status_code == 400
         assert token.json()["error"] == "invalid_target"
+
+
+_SURFACE_FORMS = pytest.mark.parametrize(
+    "resource",
+    [SURFACE_RESOURCE, f"HTTPS://Memory.Example.Test:443{SURFACE_RESOURCE_PATH}"],
+    ids=["as-built", "other-spelling"],
+)
+
+
+class TestDeviceSurfaceAudience:
+    """The surface value cannot be requested on the device token request."""
+
+    @_SURFACE_FORMS
+    def test_surface_resource_is_invalid_target(
+        self, api: TestClient, db_factory: sessionmaker, resource: str
+    ) -> None:
+        grant = _authorize(api, scope="memory:read").json()
+        _approve(api, db_factory, grant)
+
+        token = _poll(api, grant, resource=resource)
+
+        assert token.status_code == 400
+        assert token.json()["error"] == "invalid_target"
+        with db_factory() as db:
+            assert db.query(OAuth2Token).count() == 0
+            # The device code is still there, and still approved.
+            assert db.query(OAuth2DeviceCode).count() == 1
+
+    @_SURFACE_FORMS
+    def test_surface_resource_before_approval_is_invalid_target(
+        self, api: TestClient, db_factory: sessionmaker, resource: str
+    ) -> None:
+        grant = _authorize(api, scope="memory:read").json()
+
+        token = _poll(api, grant, resource=resource)
+
+        # Not authorization_pending: the resource is checked first.
+        assert token.status_code == 400
+        assert token.json()["error"] == "invalid_target"
+        with db_factory() as db:
+            assert db.query(OAuth2Token).count() == 0
+
+    def test_surface_resource_beside_the_mcp_resource_is_invalid_target(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        grant = _authorize(api, scope="memory:read").json()
+        _approve(api, db_factory, grant)
+        pairs = [
+            ("grant_type", DEVICE_GRANT),
+            ("device_code", grant["device_code"]),
+            ("client_id", CLI_CLIENT),
+            ("resource", MCP_RESOURCE),
+            ("resource", SURFACE_RESOURCE),
+        ]
+
+        token = api.post(
+            "/api/v1/oauth/token",
+            content=urlencode(pairs),
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+
+        assert token.status_code == 400
+        assert token.json()["error"] == "invalid_target"
+        with db_factory() as db:
+            assert db.query(OAuth2Token).count() == 0
+
+    def test_a_refused_poll_leaves_the_grant_usable_without_an_audience(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        grant = _authorize(api, scope="memory:read").json()
+        _approve(api, db_factory, grant)
+        assert _poll(api, grant, resource=SURFACE_RESOURCE).status_code == 400
+        with db_factory() as db:
+            row = db.query(OAuth2DeviceCode).filter_by(user_code=grant["user_code"]).one()
+            row.last_polled_at = utcnow() - timedelta(seconds=grant["interval"] + 1)
+            db.commit()
+
+        token = _poll(api, grant)
+
+        assert token.status_code == 200, token.text
+        with db_factory() as db:
+            assert [row.resource for row in db.query(OAuth2Token).all()] == [None]
+
+    def test_device_authorization_ignores_a_resource(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        """The device authorization endpoint reads no ``resource``, as before."""
+        response = api.post(
+            "/api/v1/oauth/device/authorize",
+            data={"client_id": CLI_CLIENT, "scope": "memory:read", "resource": SURFACE_RESOURCE},
+        )
+
+        assert response.status_code == 200, response.text
+        grant = response.json()
+        _approve(api, db_factory, grant)
+        token = _poll(api, grant)
+        assert token.status_code == 200, token.text
+        with db_factory() as db:
+            assert [row.resource for row in db.query(OAuth2Token).all()] == [None]
 
 
 class TestDeviceConfirmLogging:
