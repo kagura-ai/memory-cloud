@@ -3203,8 +3203,9 @@ occurred in the window:
 - If the counters cannot be started, the API starts without them and logs one
   `oauth_bearer_usage_observer_failed` warning with the error type.
 
-- No token is issued with the `surface` audience, so its count is zero. The
-  class does not exist when `MCP_BASE_PATH` is `/` or a path above
+- No token is issued with the `surface` audience, so a count for it is not
+  expected; one appears only for a stored token that already holds that
+  value. The class does not exist when `MCP_BASE_PATH` is `/` or a path above
   `/resource/api-mcp`: such a value is then a form of the MCP resource and
   counted as `mcp`.
 
