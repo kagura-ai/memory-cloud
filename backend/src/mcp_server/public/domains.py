@@ -14,8 +14,9 @@ what a request's Host is:
 and which names may be claimed: a normalised name that is not special-use,
 not equal to or under an application host, the billing origin, a CORS or MCP
 browser origin, the routing target, the CNAME proof zone
-(``MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE``, #2979), or an entry of
-``MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES``.
+(``MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE``, #2979), an entry of
+``MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES``, or a host listed in
+``HOST_PROFILES`` (#3355).
 
 It also derives a claim's two proof records from its token: the TXT record
 and, while the CNAME proof zone is set, the row's CNAME target.
@@ -34,6 +35,7 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import urlsplit
 
+from config.host_profiles import parse_host_profiles
 from config.settings import get_settings
 from models.public_mcp_domain import (
     CHALLENGE_LABEL,
@@ -118,6 +120,7 @@ def _sources() -> tuple[str, ...]:
         s.mcp_public_domains_app_hosts,
         s.mcp_public_domains_reserved_suffixes,
         s.mcp_public_domains_cname_proof_zone,
+        s.host_profiles,
     )
 
 
@@ -136,6 +139,7 @@ def _host_sets(sources: tuple[str, ...]) -> _HostSets:
         app_hosts,
         reserved_suffixes,
         cname_proof_zone,
+        host_profiles,
     ) = sources
 
     exact: set[str] = set()
@@ -166,6 +170,11 @@ def _host_sets(sources: tuple[str, ...]) -> _HostSets:
     reserved.update(_names(reserved_suffixes))
     # #2979: the CNAME targets live in the zone; none of its names is a domain.
     reserved.update(_names(cname_proof_zone))
+    # #3355: a listed additional host of the deployment is never a custom
+    # domain. Reserved only: it is not an application host, so the Host guard
+    # does not pass it through.
+    for profile in parse_host_profiles(host_profiles):
+        reserved.update(profile.hosts)
     return _HostSets(application=application, reserved=HostSet(zones=frozenset(reserved)))
 
 
@@ -183,8 +192,9 @@ def is_reserved(name: str) -> bool:
 
     Special-use; or equal to or under an application host, the billing
     origin's host, a ``CORS_ORIGINS`` / ``MCP_ALLOWED_ORIGINS`` host, the
-    routing target, the CNAME proof zone, or an entry of
-    ``MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES``.
+    routing target, the CNAME proof zone, an entry of
+    ``MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES``, or a host listed in
+    ``HOST_PROFILES``.
     """
     return is_reserved_special_use(name) or _current().reserved.matches(name)
 

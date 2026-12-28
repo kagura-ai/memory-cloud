@@ -3085,6 +3085,82 @@ refusals: [API reference](api-reference.md#oauth-registration-clients).
   DELETE FROM oauth_clients WHERE client_id = '<client id>';
   ```
 
+## Additional public host names (Issue #3355)
+
+A deployment has one public base URL, `FRONTEND_URL`: every link, redirect and
+discovery document is built from it. `HOST_PROFILES` lists further host names
+the deployment is reachable under. **No listed host can be enabled in this
+release.** Listing a host does one thing: the API answers every request for it
+with a constant `404`, so such a request is never handled as a request for the
+default host. Empty (the default) lists none, and nothing changes: no
+middleware is added.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`. Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+
+The keys:
+
+- `id`: 1 to 64 characters of `a-z 0-9 . _ -`, starting with a letter or
+  digit, unique among the entries. `default` is reserved: it names the host of
+  `FRONTEND_URL`, which is never listed here.
+- `hosts`: 1 to 20 DNS host names of two or more labels, without scheme, port
+  or wildcard, outside the special-use suffixes (`localhost`, `local`,
+  `internal`, `invalid`, `test`, `example`, `home`, `lan`, `corp`, `arpa`,
+  `onion`). Compared in lower case without a trailing dot. No name may be
+  listed twice, in one entry or in two.
+- `base_url`: an `https` origin (`https://host` or `https://host:port`)
+  without user info, path, query or fragment, whose host is one of the entry's
+  `hosts`. Nothing reads it in this release.
+- `enabled`: `false`. `true` fails startup.
+
+The setting holds no secret. Startup also fails when a listed host is equal to
+or under a name the deployment already uses: the host of `FRONTEND_URL`,
+`API_URL`, `OIDC_ISSUER` or `KMC_MCP_URL`, an entry of
+`MCP_PUBLIC_DOMAINS_APP_HOSTS`, `MCP_PUBLIC_DOMAINS_ROUTING_TARGET`,
+`MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE`, or an entry of
+`MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES`. The settings are loaded by the API,
+the CLI commands and the workers, so a malformed value stops each of them, as
+`OAUTH_DEPLOYMENT_CLIENTS` does.
+
+Example (placeholders only):
+
+```bash
+HOST_PROFILES='[{"id":"second","hosts":["second.example.org","www.second.example.org"],"base_url":"https://second.example.org","enabled":false}]'
+```
+
+**What a listed host gets.** While the setting lists a host, a gate runs
+before every other step of the API (outside the custom-domain Host guard, the
+request log, the rate limit, the session and CORS):
+
+- a request whose `Host` header names a listed host (any letter case, with or
+  without a port or a trailing dot) is answered `404` with the JSON body of
+  the [custom-domain](#public-mcp-custom-domains--issue-2809) not-published
+  answer and `Cache-Control: no-store`, on every path and method (`/health`,
+  `/.well-known/*`, `/mcp`, `/api/*` included); a WebSocket is closed (`1008`);
+- the answer carries no cookie, no CORS header and no redirect, and the
+  request causes no database or Redis access and no log line;
+- a request with more than one `Host` header is refused with `400`, whatever
+  the hosts are;
+- every other request is handled as before.
+
+A listed host, and every name under it, can also not be added as a
+[public MCP custom domain](public-mcp-domains.md); a custom domain that
+already has such a name is suspended (`reserved`) by its next check.
+
+**What the operator provides.**
+
+- The gate reads only the `Host` header the API receives; `X-Forwarded-Host`
+  and `Forwarded` are never read. The reverse proxy has to pass the client's
+  `Host` through unchanged. If it rewrites `Host`, the gate does not match and
+  the request is handled as one for the default host.
+- The web UI is another container, which the gate does not cover: block a
+  listed host at the proxy as well (do not route it to the web UI).
+- An external monitor that probes a listed host gets the `404`; health probes
+  that address the API by an internal name are not affected.
+
+No migration. Removing an entry and restarting removes its effect.
+
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 
 After a memory is embedded, one step reads its nearest neighbours. Two features
