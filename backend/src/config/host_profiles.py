@@ -219,7 +219,9 @@ def parse_host_profiles(raw: str | None) -> tuple[HostProfile, ...]:
         return ()
     try:
         data = json.loads(raw)
-    except (json.JSONDecodeError, RecursionError):
+    except (ValueError, RecursionError):
+        # ValueError: a JSON syntax error, or a number too long to convert
+        # (the interpreter's own message for that does not name the setting).
         raise ValueError(f"{ENV_NAME} is not valid JSON") from None
     if not isinstance(data, list):
         raise ValueError(f"{ENV_NAME} must be a JSON array of objects")

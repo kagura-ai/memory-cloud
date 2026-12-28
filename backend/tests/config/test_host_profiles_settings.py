@@ -170,7 +170,19 @@ def test_id_accepted(profile_id: str) -> None:
 # ---------------------------------------------------------------- refused: shape
 
 
-@pytest.mark.parametrize("raw", ["{", "not json", "[" * 100_000])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "{",
+        "not json",
+        "[" * 100_000,
+        # A number too long for the interpreter's integer conversion, at the
+        # top level and as a value inside an entry.
+        "[" + "9" * 5000 + "]",
+        '[{"id": ' + "9" * 5000 + "}]",
+    ],
+    ids=["brace", "text", "deep", "long-number", "long-number-in-entry"],
+)
 def test_not_json(raw: str) -> None:
     with pytest.raises(ValueError) as excinfo:
         parse_host_profiles(raw)
