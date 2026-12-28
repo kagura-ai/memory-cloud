@@ -59,6 +59,7 @@ UNAUDITED_READ_SITES = {
     # Measurement series live in their own table, not in memories.
     ("measurement.py", "handle_record_measurement"),
     ("measurement.py", "handle_recall_series"),
+    ("measurement.py", "_read_measurement_page"),  # #3344: both lists
     # A Sleep run's own reports and actions, not memory rows.
     ("sleep.py", "handle_get_sleep_history"),
     ("sleep.py", "_authorize_report_read"),

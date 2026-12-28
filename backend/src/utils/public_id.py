@@ -42,6 +42,7 @@ class PublicIdPrefix(StrEnum):
     INVITATION = "winv"
     PUBLIC_MCP = "pmcp"  # #2675: anonymous public MCP endpoint address
     OBSERVATION_KEY = "obsk"  # #2679: read-only observability credential
+    MEMORY_SOURCE = "msrc"  # #3346: creation source of a memory (memories.source_ref)
 
 
 def new_public_id(prefix: PublicIdPrefix) -> str:

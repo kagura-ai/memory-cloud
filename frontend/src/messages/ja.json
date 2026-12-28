@@ -6038,6 +6038,14 @@
       "title": "数値の推移",
       "description": "測定値を期間ごとに集計して取得します。"
     },
+    "list_measurement_metrics": {
+      "title": "記録された指標の一覧",
+      "description": "コンテキストに記録された指標を、単位・件数・最新値とともに一覧にします。"
+    },
+    "list_measurements": {
+      "title": "測定値の一覧",
+      "description": "個々の測定値を新しい順に一覧にします。"
+    },
     "register_agent": {
       "title": "エージェントを登録",
       "description": "ワークスペースにAIエージェントを登録します。"

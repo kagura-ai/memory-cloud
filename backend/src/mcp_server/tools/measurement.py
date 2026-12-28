@@ -1,6 +1,7 @@
-"""MCP tools for the HOW-MUCH measurement lane (Issue #1333).
+"""MCP tools for the HOW-MUCH measurement lane (Issues #1333, #3344).
 
-``record_measurement`` / ``recall_series`` over the dedicated ``measurements``
+``record_measurement`` / ``recall_series`` / ``list_measurement_metrics`` /
+``list_measurements`` over the dedicated ``measurements``
 table — an append-only numeric time-series lane that is structurally excluded
 from ``recall()`` and untouchable by Sleep consolidation.
 
@@ -11,14 +12,16 @@ Access control composes the same proven helpers as the state lane (#889):
 subtractive agent-binding WRITE gate.
 """
 
+from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from mcp.types import TextContent
 
 from mcp_server.tools._errors import _tool_exception_response, is_caller_value_error
 from mcp_server.tools._helpers import (
+    _budget_error_response,
     _check_viewer_permission,
     _ContextNotFoundError,
     _error_response,
@@ -31,7 +34,16 @@ from services import plan_seats
 # Matches the measurements.metric column length (VARCHAR(64)). Enforced in the
 # handlers too so an overlong metric returns a structured error, not a DB 500.
 from services.measurement_service import METRIC_MAX_LEN as _METRIC_MAX_LEN
+from services.measurement_service import parse_iso_argument
 from utils.datetime import to_utc_iso
+from utils.response_budget import BudgetArgumentError, parse_limit
+
+if TYPE_CHECKING:
+    from services.measurement_service import (
+        MeasurementPage,
+        MeasurementReadScope,
+        MeasurementService,
+    )
 
 
 def _validate_metric_arg(metric: Any) -> list[TextContent] | None:
@@ -45,18 +57,15 @@ def _validate_metric_arg(metric: Any) -> list[TextContent] | None:
     return None
 
 
-def _parse_iso_arg(raw: Any, field: str) -> datetime:
-    """Parse an ISO-8601 argument (``Z`` suffix accepted).
+async def _read_scope(db: Any, user_id: str, context: Any) -> "MeasurementReadScope":
+    """The caller's access facts for the lane's reads, once ``context`` is resolved (#3345)."""
+    from services.agent_binding_service import binding_memory_sql_predicate
+    from services.measurement_service import MeasurementReadScope
 
-    Raises:
-        ValueError: When the value is not a parseable ISO-8601 string.
-    """
-    if not isinstance(raw, str):
-        raise ValueError(f"'{field}' must be an ISO 8601 datetime string")
-    try:
-        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except ValueError:
-        raise ValueError(f"'{field}' is not a valid ISO 8601 datetime: {raw!r}") from None
+    return MeasurementReadScope(
+        owner_user_id=user_id if context.is_private else None,
+        binding=await binding_memory_sql_predicate(db),
+    )
 
 
 async def handle_record_measurement(
@@ -86,7 +95,7 @@ async def handle_record_measurement(
     measured_at: datetime | None = None
     if args.get("measured_at") is not None:
         try:
-            measured_at = _parse_iso_arg(args["measured_at"], "measured_at")
+            measured_at = parse_iso_argument(args["measured_at"], "measured_at")
         except ValueError as exc:
             return _error_response("validation_error", str(exc))
     unit = args.get("unit")
@@ -179,9 +188,9 @@ async def handle_recall_series(
     end: datetime | None = None
     try:
         if args.get("start") is not None:
-            start = _parse_iso_arg(args["start"], "start")
+            start = parse_iso_argument(args["start"], "start")
         if args.get("end") is not None:
-            end = _parse_iso_arg(args["end"], "end")
+            end = parse_iso_argument(args["end"], "end")
     except ValueError as exc:
         return _error_response("validation_error", str(exc))
 
@@ -198,14 +207,16 @@ async def handle_recall_series(
         except ValueError as exc:
             return _error_response("invalid_context_id_format", str(exc))
         try:
-            await _resolve_context_for_read(db, user_id, context_id)
+            context = await _resolve_context_for_read(db, user_id, context_id)
         except _ContextNotFoundError as exc:
             return exc.to_response()
+        access = await _read_scope(db, user_id, context)
 
         try:
             series = await MeasurementService(db).recall_series(
                 context_id,
                 metric,
+                access,
                 period=period,
                 agg=agg,
                 start=start,
@@ -231,3 +242,136 @@ async def handle_recall_series(
         )
 
     return _error_response("internal_error", "Database session unavailable")
+
+
+async def _read_measurement_page(
+    tool: str,
+    args: dict[str, Any],
+    user_id: str,
+    read: "Callable[[MeasurementService, UUID, MeasurementReadScope], Awaitable[MeasurementPage]]",
+) -> "MeasurementPage | list[TextContent]":
+    """Resolve the caller's access, then read one page with ``read``.
+
+    Runs for every page, a follow-up with a cursor included, and before the
+    cursor is looked at: a context the caller cannot reach answers the uniform
+    not-found whatever the cursor says. Returns the error envelope on a refusal.
+    """
+    from db.base import get_db
+    from services.measurement_service import MeasurementService
+
+    async for db in get_db():
+        # Defense-in-depth context_id guard (see handle_record_measurement).
+        raw_ctx = args.get("context_id")
+        if not raw_ctx:
+            return _error_response("missing_fields", "Missing required field: context_id")
+        try:
+            context_id = _resolve_context_id(str(raw_ctx))
+        except ValueError as exc:
+            return _error_response("invalid_context_id_format", str(exc))
+        try:
+            context = await _resolve_context_for_read(db, user_id, context_id)
+        except _ContextNotFoundError as exc:
+            return exc.to_response()
+        access = await _read_scope(db, user_id, context)
+        try:
+            return await read(MeasurementService(db), context_id, access)
+        except ValueError as exc:
+            if not is_caller_value_error(exc):  # #1742: see handle_record_measurement
+                return _tool_exception_response(tool, exc)
+            return _error_response("validation_error", str(exc))
+
+    return _error_response("internal_error", "Database session unavailable")
+
+
+async def handle_list_measurement_metrics(
+    args: dict[str, Any], user_id: str, workspace_id: UUID | None
+) -> list[TextContent]:
+    """List the exact (metric, unit) pairs of a context with count and latest value (#3344)."""
+    from services.measurement_service import (
+        DEFAULT_PAGE_SIZE,
+        MAX_PAGE_SIZE,
+        MeasurementPage,
+        build_measurement_filter,
+    )
+
+    try:
+        limit = parse_limit(args.get("limit"), default=DEFAULT_PAGE_SIZE, maximum=MAX_PAGE_SIZE)
+    except BudgetArgumentError as exc:
+        return _budget_error_response(exc)
+    try:
+        flt = build_measurement_filter(
+            tags=args.get("tags"),
+            tags_match=args.get("tags_match"),
+            source_ref=args.get("source_ref"),
+        )
+    except ValueError as exc:
+        return _error_response("validation_error", str(exc))
+    page = await _read_measurement_page(
+        "list_measurement_metrics",
+        args,
+        user_id,
+        lambda service, context_id, access: service.list_metrics(
+            context_id, flt, access, limit=limit, cursor=args.get("cursor")
+        ),
+    )
+    if not isinstance(page, MeasurementPage):
+        return page
+    return _success_response(
+        metrics=[
+            {**item, "latest_measured_at": to_utc_iso(item["latest_measured_at"])}
+            for item in page.items
+        ],
+        count=len(page.items),
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+    )
+
+
+async def handle_list_measurements(
+    args: dict[str, Any], user_id: str, workspace_id: UUID | None
+) -> list[TextContent]:
+    """List the raw observations of a context, newest first (#3344)."""
+    from services.measurement_service import (
+        DEFAULT_PAGE_SIZE,
+        MAX_PAGE_SIZE,
+        MeasurementPage,
+        build_measurement_filter,
+    )
+
+    try:
+        limit = parse_limit(args.get("limit"), default=DEFAULT_PAGE_SIZE, maximum=MAX_PAGE_SIZE)
+    except BudgetArgumentError as exc:
+        return _budget_error_response(exc)
+    try:
+        flt = build_measurement_filter(
+            metric=args.get("metric"),
+            unit_mode=args.get("unit_mode"),
+            unit=args.get("unit"),
+            start=parse_iso_argument(args["start"], "start")
+            if args.get("start") is not None
+            else None,
+            end=parse_iso_argument(args["end"], "end") if args.get("end") is not None else None,
+            tags=args.get("tags"),
+            tags_match=args.get("tags_match"),
+            source_ref=args.get("source_ref"),
+        )
+    except ValueError as exc:
+        return _error_response("validation_error", str(exc))
+    page = await _read_measurement_page(
+        "list_measurements",
+        args,
+        user_id,
+        lambda service, context_id, access: service.list_observations(
+            context_id, flt, access, limit=limit, cursor=args.get("cursor")
+        ),
+    )
+    if not isinstance(page, MeasurementPage):
+        return page
+    return _success_response(
+        measurements=[
+            {**item, "measured_at": to_utc_iso(item["measured_at"])} for item in page.items
+        ],
+        count=len(page.items),
+        has_more=page.has_more,
+        next_cursor=page.next_cursor,
+    )

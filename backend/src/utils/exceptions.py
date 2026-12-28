@@ -407,6 +407,24 @@ class VersionConflictError(ConflictError):
         self.current_version = current_version
 
 
+class IdempotencyKeyReusedError(ConflictError):
+    """The key of a combined write belongs to a different request (409, #3345).
+
+    ``remember`` with ``observations`` is retried with the same key and the same
+    request; the same key with another payload writes nothing.
+    ``details.reason`` is ``idempotency_key_reused``.
+    """
+
+    REASON = "idempotency_key_reused"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "idempotency_key was already used with a different request. Nothing was "
+            "written; send a new key for a new memory.",
+            reason=self.REASON,
+        )
+
+
 class SupersedeEdgeConflictError(ConflictError):
     """Accepting a supersede suggestion met a different declared edge (409, #2308).
 

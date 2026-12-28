@@ -5107,7 +5107,7 @@ whose `resource_id` a live context now serves. The restore is an admin action:
 it does not count against memory quotas, and the workspace's context cap does
 not refuse it (the dry run warns when the workspace goes over). Restoring the
 source of a merge (`merge_contexts` with `delete_source`) brings back memories
-the target context already holds a copy of.
+and observations the target context already holds a copy of.
 
 From v0.90.0 a context and the memories deleted with it share one deletion
 time, and the restore takes exactly those. Memories deleted with a context
@@ -8200,6 +8200,62 @@ With it set, Sleep's judge calls on the managed lane also pass
 `platform_only`; without it Sleep keeps BYOK-then-env. The ignored rows are
 not deleted for you: each workspace owner can still list and delete their own
 stored keys (#1613).
+
+## Observations stored with a memory — Issue #3345
+
+Migration `f97_3345_measurement_memory_link` (after
+`f96_3344_measurements_time_idx`) must run before the new code starts: every
+read of the measurement lane names the new column. The previous release names
+neither the column nor the new table and keeps working on the migrated schema.
+
+- It adds `measurements.memory_id`, nullable and without a default: no rewrite,
+  a brief `ACCESS EXCLUSIVE` lock on `measurements`. Every existing observation
+  stays standalone; no link is inferred.
+- It creates `memory_write_receipts`, empty. Its foreign key takes a brief
+  `SHARE ROW EXCLUSIVE` lock on `memories`.
+- It builds `idx_measurements_memory_id` with `CREATE INDEX CONCURRENTLY`
+  (writes go on) and then adds the foreign key to `memories`, `NOT VALID` first
+  (a brief `ACCESS EXCLUSIVE` lock on `measurements` and `SHARE ROW EXCLUSIVE`
+  on `memories`, bounded by the
+  [migration lock timeout](#migration-lock-timeout--issue-2300)), validated in a
+  transaction of its own. An interrupted upgrade is finished by running it
+  again.
+- A receipt is as long-lived as its memory; there is no sweep and no setting.
+- **Rollback.** Observations stay visible to the previous release whatever the
+  state of their memory: one of a memory in the trash reappears in
+  `recall_series`. `alembic downgrade f96_3344_measurements_time_idx` drops the
+  column and the receipts: every observation stays, as a standalone one, and
+  a retry of an earlier combined write is a new write. While the previous
+  release runs on the migrated schema (a rolling update, or a rollback of the
+  code alone), its Sleep dedup can merge a memory that has observations, the
+  later purge of that memory deletes them, and its reads return the attached
+  observations of memories the caller cannot read: stop the previous release's
+  workers before combined writes are possible, or downgrade first when rolling
+  back.
+
+## Creation source of memories — Issue #3346
+
+Migration `f98_3346_memory_source` (after `f97_3345_measurement_memory_link`)
+must run before the new code starts: every read of `memories` names the new
+column. The previous release does not name it and keeps working on the migrated
+schema; what it writes in between has an unknown source.
+
+- It adds `memories.source_ref`, nullable and without a default: no rewrite, a
+  brief `ACCESS EXCLUSIVE` lock on `memories`. Existing memories stay unknown;
+  nothing is backfilled or inferred.
+- It creates `memory_sources`, empty. Its foreign key takes a brief
+  `SHARE ROW EXCLUSIVE` lock on `workspaces`.
+- It builds `idx_memories_context_source_ref` with `CREATE INDEX CONCURRENTLY`
+  (writes go on). The index is partial and empty at that point, but the build
+  reads the table once and waits for transactions already open on it. An
+  interrupted upgrade is finished by running it again.
+- `memory_sources` maps the reference a memory carries to the client id, key id
+  or agent id behind it. The API returns only the reference. Account erasure and
+  user deletion delete the rows of credentials that no longer exist; revoking a
+  key keeps its row. There is no setting.
+- **Rollback.** `alembic downgrade f97_3345_measurement_memory_link` drops the
+  column and the table. Every recorded source is lost, and a later upgrade starts
+  from unknown.
 
 ## Migration lock timeout — Issue #2300
 

@@ -49,6 +49,7 @@ from models.memory import (
 )
 from services.agent_binding_service import binding_memory_sql_predicate
 from services.identity_link_service import owned_by
+from services.memory_source import source_ref_predicate
 from services.never_delivered import never_delivered_predicates
 from services.write_provenance import SessionPrincipal, principal_predicate
 from utils.datetime import parse_datetime_filter, to_utc_iso
@@ -121,6 +122,7 @@ _KNOWN_FILTERS = {
     "tags_normalize",
     "importance",
     "source_uri_prefix",
+    "source_ref",
     "trust_tier",
     "never_delivered",
     *_TIME_FILTERS,
@@ -253,7 +255,8 @@ def compile_memory_filters(
     event_start..event_end overlaps the window, after inclusive, before
     exclusive; a datetime event_after is its UTC day, a datetime event_before
     past midnight the day after it; a memory without an event date never
-    matches); source_uri_prefix; trust_tier='trusted';
+    matches); source_uri_prefix; source_ref (#3346: one creation source, or
+    'unknown'); trust_tier='trusted';
     never_delivered=true (#3022: the viewer's own memories past the age
     threshold that were never delivered, ``services.never_delivered``; it
     needs ``viewer_user_id``, so a caller that passes none, recall's related
@@ -332,6 +335,8 @@ def compile_memory_filters(
             if not isinstance(value, str) or not value:
                 raise ValueError("source_uri_prefix must be a non-empty string")
             out.append(Memory.source_uri.startswith(value, autoescape=True))
+        elif key == "source_ref":
+            out.append(source_ref_predicate(value))
         elif key == "trust_tier":
             if value != "trusted":
                 raise ValueError("trust_tier accepts 'trusted' only")

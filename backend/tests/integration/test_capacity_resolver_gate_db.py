@@ -201,6 +201,8 @@ def _args(tool: str, ctx, second) -> dict:
         "get_state": {"context_id": c},
         "lane_questions": {"context_id": c},
         "list_edges": {"context_id": c, "memory_id": str(uuid4())},
+        "list_measurement_metrics": {"context_id": c},
+        "list_measurements": {"context_id": c},
         "merge_contexts": {"source_context_id": c, "target_context_id": str(second.id)},
         "recall_nearby": {"context_id": c, "lat": 35.0, "lon": 139.0},
         "recall_series": {"context_id": c, "metric": "weight"},

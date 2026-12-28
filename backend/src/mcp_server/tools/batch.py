@@ -79,9 +79,12 @@ logger = get_logger(__name__)
 _REQUIRED = ("summary", "content", "type")
 # remember arguments that are set once, on the batch, and not per item.
 _BATCH_LEVEL = ("dedupe", "tags_normalize", "verbose")
+# remember arguments a batch does not take (#3345): a memory with observations is
+# one transaction and one idempotency key of its own.
+_SINGLE_ONLY = ("idempotency_key", "observations")
 # What an item may carry: remember's declared arguments minus the batch-level
 # ones. context_id stays in (accepted when it repeats the batch's).
-_ITEM_KEYS = frozenset(_TOOL_SCHEMAS["remember"]) - frozenset(_BATCH_LEVEL)
+_ITEM_KEYS = frozenset(_TOOL_SCHEMAS["remember"]) - frozenset(_BATCH_LEVEL + _SINGLE_ONLY)
 
 
 def _valid_batch_value(key: str, value: Any) -> bool:
@@ -184,6 +187,9 @@ def _undeclared_keys(
         shown = _shown_name(name)
         if name in _BATCH_LEVEL:
             parts.append(f"{shown} (batch-level)")
+            continue
+        if name in _SINGLE_ONLY:
+            parts.append(f"{shown} (single remember only)")
             continue
         close = difflib.get_close_matches(name, allowed, n=1, cutoff=0.6)
         parts.append(f"{shown} (did you mean '{close[0]}'?)" if close else shown)

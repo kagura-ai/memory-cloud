@@ -93,7 +93,15 @@ SKELETON_PATH = Path(__file__).parent / "fixtures" / "tool_schema_skeleton.json"
 # non-core: the core, write, Google and Microsoft lists do not change) and named
 # lane_ask and its three counters in rollback_sleep_run: full list 113,314
 # (+1,375). The ceiling rises by 1,400, over a need of 1,314 above the old one.
-FULL_LIST_BUDGET = 113_400  # (#3245 PR 5) was 112,000 (#3216), 111,000 (#2043, #2044)
+# #3344 added list_measurement_metrics and list_measurements (non-core: the core,
+# write, Google and Microsoft lists do not change): full list 115,616 (+2,302).
+# #3345 added remember's observations / idempotency_key (+458) and the tag filter and
+# memory_id of the two measurement lists: full list 116,806.
+# #3346 added source_ref to the two measurement lists and to list's filters and Returns
+# line (core list 42,087, under its unchanged ceiling): full list 117,031.
+# #3345 named the observations in merge_contexts' text and Returns line (non-core):
+# full list 117,068, under its unchanged ceiling.
+FULL_LIST_BUDGET = 117_100  # (#3346) was 116,900 (#3345), 115,700 (#3344)
 # #1973 added create_context / update_context / delete_context: core list 39,575.
 # #2353 added create_edge (1,398) and moved Returns detail of reference, remember
 # and bootstrap into the guide: core list 41,331 under an unchanged ceiling.
@@ -116,11 +124,13 @@ FULL_LIST_BUDGET = 113_400  # (#3245 PR 5) was 112,000 (#3216), 111,000 (#2043, 
 # one line of meaning; owner decision to take them on MCP recall): core list 40,407.
 # #3216 added restore_memory to core so a client that just ran forget can call it
 # (owner decision on the raise): core list 41,476.
-CORE_LIST_BUDGET = 41_500  # (#3216) was 40,500 (#3149); 22 core tools
+# #3345 added remember's observations / idempotency_key: core list 42,078.
+CORE_LIST_BUDGET = 42_150  # (#3345) was 41,500 (#3216), 40,500 (#3149); 22 core tools
 # #3107: the ``write`` profile (remember, remember_batch, update_memory, forget),
 # measured 12,199. Pinned so that the four tools a write-only agent pays for do
 # not grow unnoticed.
-WRITE_LIST_BUDGET = 12_400  # (#3107) 4 write tools
+# #3345 (remember's two parameters): 12,779.
+WRITE_LIST_BUDGET = 12_850  # (#3345) was 12,400 (#3107); 4 write tools
 # #2755 named the event fields in recall's Returns line (+49) and added the
 # within-row date rule (+141, already tightened); the rest of the text is pinned
 # or carries meaning, so recall is 4,174 and the core list stays under its
@@ -137,8 +147,11 @@ WRITE_LIST_BUDGET = 12_400  # (#3107) 4 write tools
 # the core list 40,499, under its unchanged ceiling.
 RECALL_BUDGET = 4_720  # (#3155) was 4,650 (#3149), 4,400 (#3015, #3014), 4,200 (#2755)
 # #3013 added the user-conversation line (+198): remember is 4,938.
-REMEMBER_BUDGET = 5_000  # (#3013) was 4,800 (#1853)
-PER_TOOL_BUDGET = 5_000  # (#3013) the largest definition (remember)
+# #3345 added observations (an array of objects: most of it schema) and
+# idempotency_key, one line of text each; the contract is guide(["remember"]):
+# remember is 5,458.
+REMEMBER_BUDGET = 5_500  # (#3345) was 5,000 (#3013), 4,800 (#1853)
+PER_TOOL_BUDGET = 5_500  # (#3345) the largest definition (remember)
 
 # A ceiling more than this far above the measured size is a stale constant.
 MAX_SLACK = 0.15

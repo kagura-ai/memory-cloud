@@ -12,7 +12,7 @@ from typing import Literal, get_args
 # Application Version (single source of truth for runtime)
 # ============================================================================
 
-APP_VERSION = "0.224.0"
+APP_VERSION = "0.225.0"
 
 # ============================================================================
 # Blue-green deploy colors (#1482)
@@ -99,6 +99,9 @@ def is_valid_resource_id(value: object) -> bool:
 #            to prevent DoS attacks and ensure reasonable memory sizes.
 #            1MB is sufficient for most use cases while preventing abuse.
 MAX_CONTENT_SIZE = 1_000_000  # bytes (1MB)
+
+# Observations one remember call stores with its memory (#3345).
+MAX_OBSERVATIONS_PER_MEMORY = 50
 
 # ============================================================================
 # Neural Memory / Graph Parameters

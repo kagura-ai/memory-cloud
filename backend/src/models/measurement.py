@@ -9,6 +9,10 @@ structurally excluded from recall by living in their own table.
 One row per observation of ``(context_id, metric)`` at ``measured_at``.
 Milestone-marker memories ("hit goal weight") remain a caller concern via
 ``remember()`` — this lane stores only the raw numbers.
+
+An observation may belong to a memory (#3345): ``remember`` stored both in one
+transaction and ``memory_id`` names it. It is read while that memory is
+readable, and deleted with it. The others are standalone: ``memory_id`` NULL.
 """
 
 from __future__ import annotations
@@ -18,12 +22,24 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, Numeric, String, func, text
+from sqlalchemy import (
+    ColumnElement,
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    String,
+    func,
+    literal,
+    select,
+    text,
+)
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db.base import Base
 from models.json_types import NullableJSONB
+from models.memory import Memory
 
 
 class Measurement(Base):
@@ -48,6 +64,15 @@ class Measurement(Base):
         ForeignKey("contexts.id", ondelete="CASCADE"),
         nullable=False,
     )
+    # The memory this observation was stored with (#3345); NULL: standalone. Set
+    # at insert by the server and never changed: a Sleep merge or a replace does
+    # not move an observation to another memory. A context merge copies it, under
+    # the copy of its memory.
+    memory_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("memories.id", name="fk_measurements_memory", ondelete="CASCADE"),
+        nullable=True,
+    )
     metric: Mapped[str] = mapped_column(String(64), nullable=False)
     # Naive UTC by convention (TIMESTAMP WITHOUT TIME ZONE); the engine pins
     # the session to UTC so utils.datetime.utcnow() values round-trip
@@ -70,4 +95,27 @@ class Measurement(Base):
             "metric",
             "measured_at",
         ),
+        # Observation list without a metric filter (#3344): newest first by
+        # (measured_at, id), read backwards.
+        Index(
+            "idx_measurements_context_measured_at_id",
+            "context_id",
+            "measured_at",
+            "id",
+        ),
+        # The observations of one memory (#3345), and the cascade of its delete.
+        Index(
+            "idx_measurements_memory_id",
+            "memory_id",
+            postgresql_where=text("memory_id IS NOT NULL"),
+        ),
     )
+
+
+def no_observations_predicate() -> ColumnElement[bool]:
+    """``Memory`` rows without attached observations (#3345).
+
+    Sleep's dedup rule (``dedup_eligible``) takes it: merging such a memory away
+    would hide its series, and the tombstone sweep would then delete it.
+    """
+    return ~select(literal(1)).where(Measurement.memory_id == Memory.id).exists()

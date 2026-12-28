@@ -6038,6 +6038,14 @@
       "title": "Read a measurement series",
       "description": "Read and aggregate measurements over time."
     },
+    "list_measurement_metrics": {
+      "title": "List recorded metrics",
+      "description": "List the metrics of a context with their units, counts and latest values."
+    },
+    "list_measurements": {
+      "title": "List measurements",
+      "description": "List single observations, newest first."
+    },
     "register_agent": {
       "title": "Register an agent",
       "description": "Register an AI agent in the workspace."

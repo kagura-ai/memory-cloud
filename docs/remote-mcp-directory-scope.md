@@ -10,7 +10,7 @@ Policy version referred to: Anthropic Software Directory Policy, 2026-04-15.
 |---|---|
 | Endpoint | `https://<your-domain>/mcp` — Streamable HTTP in both eras the server speaks: the legacy session era (`initialize` → `Mcp-Session-Id`; protocol versions `2025-03-26`, `2024-11-05`) and the stateless per-request era (MCP `2026-07-28`: `server/discover`, per-request `_meta`, no session). No query parameters. |
 | Authorization | OAuth 2.0 authorization code flow with Dynamic Client Registration (RFC 7591, `registration_endpoint` `/api/v1/oauth/register`) and PKCE. `/.well-known/oauth-protected-resource` names the authorization server. Its metadata (`/.well-known/oauth-authorization-server`, `/.well-known/openid-configuration`) advertises `code_challenge_methods_supported: ["S256"]`. How the flow is verified end to end: [Remote OAuth Verification](ops/remote-oauth-verification.md). |
-| Tools | The full list, all 75 tools — the directory's Server URL carries `?profile=full`; since v0.93.0 the bare `/mcp` lists the core profile instead (the 22-tool core profile today) and `describe_tools` returns the rest on request. Each definition carries a `title` and the standard `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) since [#1683](https://github.com/kagura-ai/memory-cloud/issues/1683). Reference: [MCP Tools](mcp-tools.md). |
+| Tools | The full list, all 77 tools — the directory's Server URL carries `?profile=full`; since v0.93.0 the bare `/mcp` lists the core profile instead (the 22-tool core profile today) and `describe_tools` returns the rest on request. Each definition carries a `title` and the standard `annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) since [#1683](https://github.com/kagura-ai/memory-cloud/issues/1683). Reference: [MCP Tools](mcp-tools.md). |
 | Server instructions | Static text, identical for every caller (quoted below). |
 | Owner-written text and stored notes | Owner-written context fields (`summary`, `usage_guide`) are returned only as data inside tool results (below). Stored notes (tool guardrails) can also be appended to the server instructions as a labelled digest, but only when the URL selects it (`?guardrails=`) or the credential is an agent-bound key — never for a connector with the plain URL ([§3](#3-guardrail-and-pinned-memory-delivery)). A deployment can opt in to a third trigger (`MCP_GUARDRAIL_DIGEST_LAST_USED_FALLBACK=true`, off by default): the digest of the context the user credential used last. The deployment described here keeps the default. |
 | Excluded | The companion Claude Code / Codex plugins, skills (`plugins/kagura-memory-claude/skills/`, `plugins/kagura-memory/skills/`) and hooks (`plugins/kagura-memory-claude/hooks/`, `plugins/kagura-memory/hooks/`), the SDK / CLI, and the Web UI beyond the sign-in and OAuth consent pages the flow uses. None of them is needed to use the endpoint. |
@@ -49,7 +49,7 @@ The server receives what the client puts in a JSON-RPC request and nothing else.
 | `create_context`, `update_context` | context metadata, including `summary` and `usage_guide` | stored as the owner wrote it |
 | `ingest_events` | events for a resource the caller names | the indexer stamps the resulting memories `source_type="connector"` (`services/resource_indexer.py`) |
 | `set_state` | key, value, optional TTL | agent state; excluded from recall |
-| `record_measurement` | metric, value, time, unit, details | a numeric series; excluded from recall |
+| `record_measurement` | metric, value, time, unit, details | a numeric series; excluded from recall. `remember` takes such numbers as `observations`, without details |
 | `secret_put` | an age-encrypted ciphertext, recipient fingerprints, grant list | the server stores ciphertext and public keys and never decrypts |
 | `init_file_upload` + `complete_file_upload` | file metadata (name, size, SHA-256, media type) | `init_file_upload` returns a presigned PUT URL and the client uploads the bytes straight to object storage. They never pass through the MCP server. `complete_file_upload` makes one `head_object` call to confirm the upload. The storage interface (`backend/src/storage/protocol.py`) can write, head, delete and presign an object but has no read method. The server does not open, parse, embed or index uploaded files. |
 
@@ -59,7 +59,7 @@ The server receives what the client puts in a JSON-RPC request and nothing else.
 
 ### What is read back
 
-`recall`, `reference`, `explore`, `load_pinned`, `load_guardrails`, `recall_upcoming`, `recall_nearby`, `get_state`, `recall_series`, `get_context_info`, `list_contexts` and `get_agent_bootstrap` return stored data. `list_files` returns file metadata, `get_file_download_url` a presigned GET URL, and `secret_get` ciphertext only. Nothing is returned unless a tool is called.
+`recall`, `reference`, `explore`, `load_pinned`, `load_guardrails`, `recall_upcoming`, `recall_nearby`, `get_state`, `recall_series`, `list_measurement_metrics`, `list_measurements`, `get_context_info`, `list_contexts` and `get_agent_bootstrap` return stored data. `list_files` returns file metadata, `get_file_download_url` a presigned GET URL, and `secret_get` ciphertext only. Nothing is returned unless a tool is called.
 
 ### Outbound calls made while serving a tool call
 

@@ -35,7 +35,7 @@ Karpathy's pattern describes any "living knowledge base" as 5 layers. Kagura's i
                               ↓
 ┌──────────────────────┬──────────────────────────────────────┐
 │   MCP Server (HTTP)  │          REST API (FastAPI)          │
-│  - 75 MCP Tools      │  - Memory CRUD                       │
+│  - 77 MCP Tools      │  - Memory CRUD                       │
 │    (22 listed by     │                                      │
 │     default: `core`) │                                      │
 │    (memory / agent   │  - OAuth2 endpoints                  │
@@ -354,7 +354,9 @@ Tables are grouped by domain. The authoritative list lives in `backend/src/model
 - **graph_memory** — Legacy per-user row, still written on each Hebbian pass for decay bookkeeping; edges themselves live in `neural_memory_edges`
 - **memory_revisions** / **memory_session_rollbacks** — The revision log behind `list_revisions` / `reference(version=N)` and the record of `rollback_session` runs
 - **memory_access_events** — Append-only access audit for the agent control plane
-- **measurements** — The `record_measurement` / `recall_series` time series
+- **measurements** — The numeric time series behind `record_measurement`, `recall_series`, `list_measurement_metrics` and `list_measurements`; `memory_id` names the memory an observation was stored with
+- **memory_write_receipts** — What a `remember` with observations wrote under its idempotency key, so that a retry returns the same ids; deleted with the memory
+- **memory_sources** — One row per client registration (OAuth client, API key or agent) and workspace that created a memory, with the opaque id `memories.source_ref` carries; a row goes with its deleted credential, the references on the memories stay
 - **memory_analyses** / **memory_analysis_clusters** / **memory_analysis_assignments** — Memory Analysis runs and their clusters
 
 **Agent memory substrate** (epic #885, v0.24.0 / v0.25.0 — see [Agent Memory Substrate Lanes](#agent-memory-substrate-lanes))

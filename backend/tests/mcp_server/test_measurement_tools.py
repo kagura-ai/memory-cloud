@@ -19,7 +19,13 @@ from uuid import uuid4
 import pytest
 
 from mcp_server.tools._helpers import _ContextNotFoundError, _error_response
-from mcp_server.tools.measurement import handle_recall_series, handle_record_measurement
+from mcp_server.tools.measurement import (
+    handle_list_measurement_metrics,
+    handle_list_measurements,
+    handle_recall_series,
+    handle_record_measurement,
+)
+from services.measurement_service import MeasurementPage
 
 CTX = str(uuid4())
 
@@ -383,6 +389,155 @@ class TestRecallSeries:
         assert kwargs["end"] is None
 
 
+LISTS = [
+    pytest.param(handle_list_measurement_metrics, "list_metrics", id="metrics"),
+    pytest.param(handle_list_measurements, "list_observations", id="observations"),
+]
+
+
+def _list_service(**methods) -> MagicMock:
+    empty = AsyncMock(return_value=MeasurementPage(items=[], next_cursor=None))
+    return MagicMock(**{"list_metrics": empty, "list_observations": empty, **methods})
+
+
+class TestMeasurementLists:
+    """#3344: the two paged lists. Rows and access are covered on Postgres in
+    tests/integration/test_measurement_listing_db.py."""
+
+    @pytest.mark.asyncio
+    async def test_metrics_envelope(self):
+        item = {
+            "metric": "weight",
+            "unit": None,
+            "count": 2,
+            "latest_value": 71.2,
+            "latest_measured_at": datetime(2026, 7, 1, 8),
+        }
+        svc = _list_service(
+            list_metrics=AsyncMock(return_value=MeasurementPage(items=[item], next_cursor="next"))
+        )
+        with ExitStack() as stack:
+            _enter(stack, service=svc)
+            result = await handle_list_measurement_metrics({"context_id": CTX}, "u", None)
+        assert _payload(result) == {
+            "status": "success",
+            "metrics": [{**item, "latest_measured_at": "2026-07-01T08:00:00Z"}],
+            "count": 1,
+            "has_more": True,
+            "next_cursor": "next",
+        }
+        assert svc.list_metrics.call_args.kwargs == {"limit": 50, "cursor": None}
+
+    @pytest.mark.asyncio
+    async def test_observations_envelope_and_filters(self):
+        item = {
+            "id": str(uuid4()),
+            "metric": "weight",
+            "value": 71.2,
+            "unit": "kg",
+            "measured_at": datetime(2026, 7, 1, 8),
+        }
+        svc = _list_service(
+            list_observations=AsyncMock(return_value=MeasurementPage([item], next_cursor=None))
+        )
+        with ExitStack() as stack:
+            _enter(stack, service=svc)
+            result = await handle_list_measurements(
+                {
+                    "context_id": CTX,
+                    "metric": "weight",
+                    "unit": "kg",
+                    "start": "2026-07-01T00:00:00Z",
+                    "limit": 500,
+                    "cursor": "c",
+                },
+                "u",
+                None,
+            )
+        assert _payload(result) == {
+            "status": "success",
+            "measurements": [{**item, "measured_at": "2026-07-01T08:00:00Z"}],
+            "count": 1,
+            "has_more": False,
+            "next_cursor": None,
+        }
+        flt = svc.list_observations.call_args.args[1]
+        assert (flt.metric, flt.unit_mode, flt.unit) == ("weight", "exact", "kg")
+        assert (flt.start, flt.end) == (datetime(2026, 7, 1), None)
+        assert svc.list_observations.call_args.kwargs == {"limit": 100, "cursor": "c"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("handler", "method"), LISTS)
+    async def test_access_is_resolved_on_every_page_before_the_service(self, handler, method):
+        denied = _ContextNotFoundError(uuid4(), "Context not found or you don't have access to it.")
+        for extra in ({}, {"cursor": "any"}):
+            svc = _list_service()
+            with ExitStack() as stack:
+                _enter(stack, service=svc, resolve_raises=denied)
+                result = await handler({"context_id": CTX, **extra}, "u", None)
+            assert _payload(result)["error"] == "context_not_found"
+            getattr(svc, method).assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("handler", "method"), LISTS)
+    @pytest.mark.parametrize("private", [True, False])
+    async def test_access_facts_reach_the_service(self, handler, method, private):
+        svc = _list_service()
+        binding = object()
+        with ExitStack() as stack:
+            _enter(stack, service=svc)
+            stack.enter_context(
+                patch(
+                    "mcp_server.tools.measurement._resolve_context_for_read",
+                    new=AsyncMock(return_value=MagicMock(is_private=private)),
+                )
+            )
+            stack.enter_context(
+                patch(
+                    "services.agent_binding_service.binding_memory_sql_predicate",
+                    new=AsyncMock(return_value=binding),
+                )
+            )
+            await handler({"context_id": CTX}, "u", None)
+        access = getattr(svc, method).call_args.args[2]
+        assert access.owner_user_id == ("u" if private else None)
+        assert access.binding is binding
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("handler", "method"), LISTS)
+    async def test_argument_errors(self, handler, method):
+        svc = _list_service(**{method: AsyncMock(side_effect=ValueError("cursor must be ..."))})
+        with ExitStack() as stack:
+            _enter(stack, service=svc)
+            missing = _payload(await handler({}, "u", None))
+            malformed = _payload(await handler({"context_id": "nope"}, "u", None))
+            limit = _payload(await handler({"context_id": CTX, "limit": "ten"}, "u", None))
+            getattr(svc, method).assert_not_called()
+            cursor = _payload(await handler({"context_id": CTX, "cursor": "x"}, "u", None))
+        assert missing["error"] == "missing_fields"
+        assert malformed["error"] == "invalid_context_id_format"
+        assert (limit["error"], limit["argument"]) == ("validation_error", "limit")
+        assert (cursor["error"], cursor["message"]) == ("validation_error", "cursor must be ...")
+
+    @pytest.mark.asyncio
+    async def test_bad_filters_do_not_reach_the_database(self):
+        svc = _list_service()
+        with ExitStack() as stack:
+            _enter(stack, service=svc)
+            for bad in (
+                {"start": "yesterday"},
+                {"end": 5},
+                {"unit_mode": "exact"},
+                {"metric": ""},
+                {"start": "2026-07-02T00:00:00Z", "end": "2026-07-01T00:00:00Z"},
+            ):
+                body = _payload(
+                    await handle_list_measurements({"context_id": CTX, **bad}, "u", None)
+                )
+                assert body["error"] == "validation_error", bad
+        svc.list_observations.assert_not_called()
+
+
 class TestRegistration:
     def test_tools_are_defined_and_dispatchable(self):
         from mcp_server.tools import _build_registry
@@ -393,18 +548,26 @@ class TestRegistration:
         registry = _build_registry()
         assert registry["record_measurement"] is handle_record_measurement
         assert registry["recall_series"] is handle_recall_series
+        assert registry["list_measurement_metrics"] is handle_list_measurement_metrics
+        assert registry["list_measurements"] is handle_list_measurements
 
     def test_recall_series_is_read_only(self):
         from mcp_server.tools._definitions import get_tool_definitions
 
         by_name = {d["name"]: d for d in get_tool_definitions()}
-        assert by_name["recall_series"].get("readOnly") is True
+        for name in ("recall_series", "list_measurement_metrics", "list_measurements"):
+            assert by_name[name].get("readOnly") is True
         assert by_name["record_measurement"].get("readOnly") is not True
 
     def test_tools_require_context_id_and_are_rate_limited(self):
         from mcp_server.tools import _RATE_LIMIT_EXEMPT_TOOLS, _TOOLS_WITHOUT_CONTEXT_ID
 
-        for name in ("record_measurement", "recall_series"):
+        for name in (
+            "record_measurement",
+            "recall_series",
+            "list_measurement_metrics",
+            "list_measurements",
+        ):
             assert name not in _TOOLS_WITHOUT_CONTEXT_ID
             assert name not in _RATE_LIMIT_EXEMPT_TOOLS
 

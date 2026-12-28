@@ -171,6 +171,7 @@ from models.erasure import (
     ErasureRequest,
 )
 from models.memory import MEMORY_TYPE_TIME, Memory, MemoryRevision
+from models.memory_write_receipt import MemoryWriteReceipt
 from models.observation_credential import ObservationCredential
 from models.public_mcp import PublicMcpEndpoint
 from services.billing_contract import (
@@ -214,6 +215,7 @@ from services.erasure_details import (
 from services.erasure_write_guard import hold_recorded_account
 from services.force_transfer_erasure import erase_force_transfer_requests, subject_ids
 from services.memory_origin import clear_member_marks, marked_as
+from services.memory_source import delete_orphaned_sources
 from services.oauth_grant_revocation import revoke_oauth_grants
 from services.system_admin_service import SystemAdminService
 from services.user_deletion_service import (
@@ -2964,6 +2966,11 @@ class AccountErasureService:
         from services.lane_picks import erase_subject
 
         counts.update(await erase_subject(self.db, user_id, actor_user_id=self._pseudonym(user_id)))
+        # #3345: the subject's receipts of combined writes. After its memories
+        # are locked: a memory delete takes the memory row, then the receipt.
+        counts["memory_write_receipts"] = await self._count_and_delete(
+            MemoryWriteReceipt, MemoryWriteReceipt.user_id == user_id
+        )
         # #3245: the topic bundles whose seed the subject wrote and the topic
         # bundle actions under its Sleep reports, before the scrub below
         # replaces the surviving rows' user_id (a bundle's author is its seed's).
@@ -3012,6 +3019,9 @@ class AccountErasureService:
         counts["memory_access_events_pseudonymized"] = await self._erase_memory_access_events(
             user_id
         )
+        # #3346: after the last credential and workspace delete above. Not counted:
+        # it also takes rows of credentials deleted before, whoever's they were.
+        await delete_orphaned_sources(self.db)
         from services.operation_history_erasure import erase_operation_history
 
         counts["operation_history_pseudonymized"] = await erase_operation_history(

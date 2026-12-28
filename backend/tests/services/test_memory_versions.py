@@ -661,6 +661,7 @@ def test_mcp_projections_carry_the_version() -> None:
         tags=None,
         delivery_mode="on_recall",
         source_type="manual",
+        source_ref="unknown",
         created_at=_STAMP,
         updated_at=None,
         version=2,

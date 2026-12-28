@@ -1,8 +1,9 @@
 """#3091: the usage row of a ``remember`` refused by a conflict or a feature gate.
 
 A stored-turn refusal is answered with its own status; any other
-``ConflictError`` / ``FeatureNotAvailableError`` re-raises as before and still
-leaves its 500 usage row.
+``ConflictError`` / ``FeatureNotAvailableError`` re-raises. A conflict leaves its
+own status in the usage row (#3345: the combined write's ``LockBusyError`` is a
+refusal to retry, not a server failure), a feature gate still a 500.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from uuid import uuid4
 import pytest
 
 from services import turn_store
-from utils.exceptions import ConflictError
+from utils.exceptions import ConflictError, FeatureNotAvailableError, LockBusyError
 
 
 async def _remember(exc: Exception) -> tuple[AsyncMock, object]:
@@ -76,7 +77,23 @@ async def test_an_off_context_refusal_is_answered_and_logged_with_its_status():
 
 
 @pytest.mark.asyncio
-async def test_another_conflict_re_raises_and_keeps_its_500_usage_row():
-    usage, reply = await _remember(ConflictError("workspace changed", reason="workspace_changed"))
-    assert isinstance(reply, ConflictError)
+@pytest.mark.parametrize(
+    "exc",
+    [
+        ConflictError("workspace changed", reason="workspace_changed"),
+        LockBusyError("the memory of this key is being deleted"),
+    ],
+    ids=["conflict", "lock-busy"],
+)
+async def test_another_conflict_re_raises_and_is_logged_with_its_status(exc):
+    usage, reply = await _remember(exc)
+    assert reply is exc
+    assert _status(usage) == 409
+
+
+@pytest.mark.asyncio
+async def test_a_feature_gate_re_raises_and_keeps_its_500_usage_row():
+    exc = FeatureNotAvailableError("Stored conversation turns")
+    usage, reply = await _remember(exc)
+    assert reply is exc
     assert _status(usage) == 500

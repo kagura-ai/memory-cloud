@@ -56,6 +56,7 @@ from models.auth import (
     WorkspaceMember,
 )
 from models.memory import Memory
+from models.memory_write_receipt import MemoryWriteReceipt
 from models.signup_gate import SignupAllowlistEntry
 from services.billing_contract import ensure_no_billing_contract, workspaces_under_contract
 from services.connector_contexts import (
@@ -70,6 +71,7 @@ from services.identity_link_service import (
     lock_identity_links,
     predict_private_context_takeovers,
 )
+from services.memory_source import delete_orphaned_sources
 from services.workspace_ownership_service import WorkspaceOwnershipService
 from utils.logger import get_logger
 
@@ -925,6 +927,9 @@ async def delete_user_rows(
     from services.lane_picks import erase_subject
 
     await erase_subject(db, user_id, actor_user_id=None)
+    # #3345: receipts of combined writes go with their memory; this takes any
+    # whose memory another account owns by now.
+    await db.execute(delete(MemoryWriteReceipt).where(MemoryWriteReceipt.user_id == user_id))
     keys = await db.execute(
         delete(APIKey).where(APIKey.id.in_(locked_ids(APIKey, lambda k: (k.user_id == user_id,))))
     )
@@ -1047,6 +1052,8 @@ async def delete_user_rows(
             delete(OperationHistory).where(OperationHistory.workspace_id.in_(workspace_ids))
         )
         await db.execute(delete(Workspace).where(Workspace.id.in_(workspace_ids)))
+    # #3346: after the last credential and workspace delete above.
+    await delete_orphaned_sources(db)
     from services.erasure_details import erasure_pseudonym
     from services.operation_history_erasure import erase_operation_history
 

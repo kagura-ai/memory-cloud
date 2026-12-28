@@ -538,6 +538,14 @@ openapi_tags = [
         ),
     },
     {
+        "name": "measurements",
+        "description": (
+            "The numeric measurement series of a context: the recorded (metric, unit) "
+            "pairs and the raw observations, keyset-paged. REST companion to the "
+            "list_measurement_metrics / list_measurements MCP tools."
+        ),
+    },
+    {
         "name": "retrieval-feedback",
         "description": (
             "Agent Memory Substrate (epic #885): append-only retrieval-helpful "
@@ -1068,6 +1076,7 @@ from api.routes import (  # noqa: E402
     me_terms,  # Issue #1665: terms-of-service re-acceptance
     me_workspace_slots,  # Issue #2918: the owner's workspace slots (experimental)
     me_workspaces,  # #2793: identity-only membership and effective access inspection
+    measurements,  # Issue #3344: recorded metrics and raw observations of a context
     member_credentials,
     memory,
     memory_health,  # Issue #1211 / #2764: per-context memory-health report
@@ -1302,6 +1311,9 @@ app.include_router(context_lane.router)
 
 # Agent session-state lane REST routes (Issue #906, follow-up to #889 — router carries its own prefix)
 app.include_router(agent_state.router)
+
+# Issue #3344: measurement lists (/api/v1/contexts/{id}/measurements)
+app.include_router(measurements.router)
 
 # Retrieval feedback signal route (Issue #888 — router carries its own /api/v1/contexts prefix)
 app.include_router(feedback.router)

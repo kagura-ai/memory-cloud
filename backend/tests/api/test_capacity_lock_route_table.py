@@ -255,6 +255,9 @@ ROUTES: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/contexts/{context_id}/state"): BLOCKED,
     ("GET", "/api/v1/contexts/{context_id}/state/{key}"): BLOCKED,
     ("DELETE", "/api/v1/contexts/{context_id}/state/{key}"): ALLOWED,
+    # measurement lists — MCP list_measurement_metrics / list_measurements (#3344)
+    ("GET", "/api/v1/contexts/{context_id}/measurements/metrics"): BLOCKED,
+    ("GET", "/api/v1/contexts/{context_id}/measurements"): BLOCKED,
     # feedback — MCP feedback
     ("POST", "/api/v1/contexts/{context_id}/feedback"): BLOCKED,
     ("POST", "/api/v1/contexts/{context_id}/host-feedback"): BLOCKED,
@@ -427,6 +430,7 @@ CONTENT_ROUTERS = {
     "contexts",
     "graph",
     "agent_state",
+    "measurements",  # #3344
     "feedback",
     "context_search_config",
     "context_store_turns",
@@ -624,6 +628,11 @@ def test_the_blocked_set_matches_the_mcp_decisions() -> None:
         ("POST", "/api/v1/graph/edges"): "create_edge",
         ("PUT", "/api/v1/contexts/{context_id}/state/{key}"): "set_state",
         ("GET", "/api/v1/contexts/{context_id}/state/{key}"): "get_state",
+        (
+            "GET",
+            "/api/v1/contexts/{context_id}/measurements/metrics",
+        ): "list_measurement_metrics",
+        ("GET", "/api/v1/contexts/{context_id}/measurements"): "list_measurements",
         ("POST", "/api/v1/contexts/{context_id}/feedback"): "feedback",
         ("PUT", "/api/v1/contexts/{context_id}/search-config"): "update_search_config",
         ("POST", "/api/v1/contexts/{context_id}/analyses"): "analyze_context",
