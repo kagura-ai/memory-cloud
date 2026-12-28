@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.api_keys import VerifiedKey
 from auth.oauth2_bearer import is_oauth_bearer_token, verify_oauth_bearer_token
+from auth.oauth_usage_observation import clear_noted_oauth_token, observe_rest_oauth_accept
 from auth.sign_in_policy import refuse_gated_request
 from auth.single_authorization import sole_authorization
 from auth.system_admin_mode import (
@@ -759,6 +760,7 @@ async def get_user_from_api_key_or_session(
     # lookup for ``kagura_*`` API keys (and vice versa), so each Bearer
     # request hits only one of the two stores.
     if api_key and is_oauth_bearer_token(api_key):
+        clear_noted_oauth_token()
         result = await verify_oauth_bearer_token(api_key, db)
         if result is None:
             logger.warning("invalid_oauth_bearer_attempt")
@@ -788,7 +790,10 @@ async def get_user_from_api_key_or_session(
                 },
             )
 
-        return await _build_oauth_user_dict(user_id, granted_scope, db)
+        oauth_user = await _build_oauth_user_dict(user_id, granted_scope, db)
+        # #3356: the request is accepted; count it (no I/O, never raises).
+        observe_rest_oauth_accept(granted_scope)
+        return oauth_user
 
     # Priority 1: API Key authentication
     if api_key:
