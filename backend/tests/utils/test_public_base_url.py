@@ -389,3 +389,94 @@ def test_the_helper_reads_the_variable_once_and_imports_only_os() -> None:
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module or "")
     assert imported == {"__future__", "os"}
+
+
+# --- every call site, by function --------------------------------------------
+#
+# The sites the URL pins above do not call directly (they need a session, a
+# database or a request) are pinned here by shape: which function calls the
+# helper, and whether it drops a trailing slash. A site that gains or loses
+# the flag changes a URL for a value that ends in ``/``.
+
+_CALL_SITES = {
+    ("auth/mcp_resource.py", "mcp_resource_identifier"): True,
+    ("services/invitation_service.py", "build_invitation_url"): False,
+    ("services/beta_invite_service.py", "build_beta_invite_url"): True,
+    ("services/signup_gate_service.py", "_blocked_response"): False,
+    ("api/routes/well_known.py", "oauth_protected_resource"): True,
+    ("api/routes/well_known.py", "openid_configuration"): True,
+    ("api/routes/well_known.py", "oauth_authorization_server"): True,
+    ("api/routes/oauth.py", "oauth_authorize_get"): False,
+    ("api/routes/auth.py", "_check_registration_allowed._run"): False,
+    ("api/routes/auth.py", "_email_in_use_redirect"): False,
+    ("api/routes/auth.py", "_refresh_expired_answer"): False,
+    ("api/routes/auth.py", "_refresh_mismatch_answer"): False,
+    ("api/routes/auth.py", "_maybe_refresh_redirect"): False,
+    ("api/routes/auth.py", "_maybe_link_redirect"): False,
+    ("api/routes/auth.py", "_oauth_error_redirect"): True,
+    ("api/routes/auth.py", "_oauth_cancel_redirect"): True,
+    ("api/routes/auth.py", "_invite_terms_bounce"): True,
+    ("api/routes/auth.py", "_terms_required_redirect"): True,
+    ("api/routes/auth.py", "_safe_redirect_url"): False,
+}
+
+
+def _helper_calls(tree: ast.AST) -> list[tuple[str, bool]]:
+    """``(enclosing function, strips)`` of every call of the helper in ``tree``.
+
+    A nested function is named ``outer.inner``.
+    """
+    calls: list[tuple[str, bool]] = []
+
+    def visit(node: ast.AST, function: str) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = f"{function}.{node.name}" if function else node.name
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if name == "frontend_base_url":
+                assert not node.args, "the flag is keyword-only"
+                flags = {kw.arg: kw.value for kw in node.keywords}
+                assert set(flags) <= {"strip_trailing_slash"}
+                value = flags.get("strip_trailing_slash")
+                # A literal only: a computed flag would hide the site's choice.
+                assert value is None or isinstance(value, ast.Constant)
+                calls.append((function, value is not None and value.value is True))
+        for child in ast.iter_child_nodes(node):
+            visit(child, function)
+
+    visit(tree, "")
+    return calls
+
+
+def test_the_call_sites_and_their_slash_handling_are_the_known_ones() -> None:
+    found: dict[tuple[str, str], bool] = {}
+    for path in sorted(_SRC.rglob("*.py")):
+        if path == _HELPER:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for function, strips in _helper_calls(tree):
+            key = (path.relative_to(_SRC).as_posix(), function)
+            assert key not in found, f"two calls in {key}"
+            found[key] = strips
+    assert found == _CALL_SITES
+    assert len(found) == 19
+    assert sum(found.values()) == 9
+
+
+def test_no_call_site_strips_the_value_again() -> None:
+    """The flag is the one place a trailing slash is dropped at these sites."""
+    offenders: list[str] = []
+    for path in sorted(_SRC.rglob("*.py")):
+        if path == _HELPER:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Call)
+                and getattr(node.func.value.func, "id", "") == "frontend_base_url"
+            ):
+                offenders.append(f"{path.relative_to(_SRC)}:{node.lineno}")
+    assert offenders == []
