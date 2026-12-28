@@ -339,14 +339,14 @@ def remember_request_from_args(args: dict[str, Any]) -> Any:
 
 
 def observations_write_fields(result: Any) -> dict[str, Any]:
-    """``measurement_ids`` of a write with observations, and ``replayed: true``
+    """``measurement_ids`` of a write with observations and ``replayed``, true
     when it answered a retry (#3345); nothing for any other write."""
     ids = getattr(result, "measurement_ids", None)
     if not isinstance(ids, list) or not ids:
         return {}
     return {
         "measurement_ids": [str(mid) for mid in ids],
-        **({"replayed": True} if result.replayed else {}),
+        "replayed": bool(result.replayed),
     }
 
 

@@ -569,7 +569,7 @@ ARGS: dict[str, Any] = {
 async def test_an_mcp_write_is_replayed_over_rest(world: TurnWorld, surfaces: Surfaces) -> None:
     owner, ws, ctx = await _setup(world)
     first = await surfaces.mcp("remember", owner, ws, ctx, **ARGS)
-    assert first["status"] == "success" and "replayed" not in first
+    assert first["status"] == "success" and first["replayed"] is False
     assert len(first["measurement_ids"]) == 3
     # A client that sends the array as a JSON string is the same request.
     again = await surfaces.mcp(
