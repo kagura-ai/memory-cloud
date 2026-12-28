@@ -29,7 +29,11 @@ from authlib.oauth2.rfc7636 import create_s256_code_challenge  # noqa: E402
 
 from api.routes.well_known import oauth_protected_resource  # noqa: E402
 from auth import oauth2_server as mod  # noqa: E402
-from auth.mcp_resource import is_same_mcp_resource, mcp_resource_identifier  # noqa: E402
+from auth.mcp_resource import (  # noqa: E402
+    SURFACE_RESOURCE_PATH,
+    is_same_mcp_resource,
+    mcp_resource_identifier,
+)
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE  # noqa: E402
 from auth.oauth2_server import (  # noqa: E402
     AUTHORIZATION_REQUEST_SINGLE_VALUED,
@@ -53,6 +57,8 @@ from models.auth import OAuth2Client  # noqa: E402
 MCP = "https://memory.example.test/mcp"
 WORKSPACE_ID = "3f2b8c1e-5d6a-4b7c-9e0f-1a2b3c4d5e6f"
 FOREIGN = "https://other.example/mcp"
+# The audience that names the REST API and the MCP endpoint together.
+SURFACE = f"https://memory.example.test{SURFACE_RESOURCE_PATH}"
 
 
 @pytest.fixture(autouse=True)
@@ -347,6 +353,33 @@ class TestRequestedResource:
         with pytest.raises(InvalidTargetError):
             requested_resource(_multi_payload(resource=[MCP, FOREIGN]))
 
+    @pytest.mark.parametrize(
+        "value",
+        [
+            SURFACE,
+            f"https://MEMORY.example.test:443{SURFACE_RESOURCE_PATH}",
+            f"{SURFACE}/",
+            f"{SURFACE}?profile=core",
+        ],
+    )
+    def test_the_surface_value_cannot_be_requested(self, value: str) -> None:
+        with pytest.raises(InvalidTargetError) as excinfo:
+            requested_resource(_payload(resource=value))
+        assert excinfo.value.error == "invalid_target"
+
+    @pytest.mark.parametrize("values", [[MCP, SURFACE], [SURFACE, MCP], [SURFACE, SURFACE]])
+    def test_the_surface_value_beside_another_resource(self, values: list[str]) -> None:
+        with pytest.raises(InvalidTargetError):
+            requested_resource(_multi_payload(resource=values))
+
+    def test_the_surface_value_is_requestable_only_as_a_path_of_a_root_mcp_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # ``MCP_BASE_PATH=/``: every path of the origin names the MCP resource,
+        # as before, and the published identifier is what is stored.
+        monkeypatch.setenv("MCP_BASE_PATH", "/")
+        assert requested_resource(_payload(resource=SURFACE)) == "https://memory.example.test/"
+
 
 class TestSettleAudience:
     """Audience of a token from a code or a refresh token (``settle_audience``)."""
@@ -366,6 +399,15 @@ class TestSettleAudience:
             (MCP, f"{MCP}/", MCP),
             # A bound foreign audience is kept when the request names none.
             (None, FOREIGN, FOREIGN),
+            # So is the surface value, as it is stored.
+            (None, SURFACE, SURFACE),
+            (
+                None,
+                f"https://MEMORY.example.test:443{SURFACE_RESOURCE_PATH}",
+                f"https://MEMORY.example.test:443{SURFACE_RESOURCE_PATH}",
+            ),
+            # A variant of the surface value is another bound value.
+            (None, f"{SURFACE}/", f"{SURFACE}/"),
         ],
     )
     def test_audience(self, requested: str | None, bound: str | None, audience: str | None) -> None:
@@ -374,6 +416,46 @@ class TestSettleAudience:
     def test_request_naming_the_mcp_resource_against_a_foreign_audience(self) -> None:
         with pytest.raises(InvalidTargetError):
             settle_audience(MCP, FOREIGN)
+
+    @pytest.mark.parametrize("requested", [MCP, SURFACE, FOREIGN])
+    def test_request_naming_a_resource_against_the_surface_audience(self, requested: str) -> None:
+        with pytest.raises(InvalidTargetError) as excinfo:
+            settle_audience(requested, SURFACE)
+        assert excinfo.value.error == "invalid_target"
+
+    def test_the_surface_audience_has_a_rule_of_its_own(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The surface branch decides, not the rule for another bound value."""
+        seen: list[str] = []
+
+        def is_surface(value: str) -> bool:
+            seen.append(value)
+            return value == "opaque-surface-marker"
+
+        monkeypatch.setattr(mod, "is_surface_resource", is_surface)
+
+        assert settle_audience(None, "opaque-surface-marker") == "opaque-surface-marker"
+        with pytest.raises(InvalidTargetError, match="cannot be requested"):
+            settle_audience(MCP, "opaque-surface-marker")
+        # The MCP resource is settled before the surface rule is asked.
+        assert settle_audience(MCP, MCP) == MCP
+        assert seen == ["opaque-surface-marker", "opaque-surface-marker"]
+
+    def test_a_surface_audience_is_never_produced_from_a_request(self) -> None:
+        # Nothing bound: the result is the request's resource, which
+        # ``requested_resource`` never lets be the surface value.
+        for requested in (None, MCP):
+            for bound in (None, "", MCP, f"{MCP}/w/x"):
+                assert settle_audience(requested, bound) in (None, MCP)
+
+    def test_surface_value_under_a_root_mcp_endpoint_is_an_mcp_audience(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("MCP_BASE_PATH", "/")
+        published = "https://memory.example.test/"
+        assert settle_audience(None, SURFACE) == published
+        assert settle_audience(published, SURFACE) == published
 
 
 # ---------------------------------------------------------------------------

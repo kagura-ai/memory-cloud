@@ -27,7 +27,6 @@ CLI's CSV export) — never a log line, an audit row or an exception message.
 
 from __future__ import annotations
 
-import os
 import re
 import secrets
 import uuid
@@ -55,6 +54,7 @@ from utils.exceptions import (
 )
 from utils.hashing import sha256_hex
 from utils.logger import get_logger
+from utils.public_base_url import frontend_base_url
 
 logger = get_logger(__name__)
 
@@ -140,7 +140,7 @@ def build_beta_invite_url(token: str) -> str:
     Returns:
         ``f"{FRONTEND_URL}/join/{token}"``.
     """
-    base_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    base_url = frontend_base_url(strip_trailing_slash=True)
     return f"{base_url}/join/{token}"
 
 

@@ -3085,6 +3085,132 @@ refusals: [API reference](api-reference.md#oauth-registration-clients).
   DELETE FROM oauth_clients WHERE client_id = '<client id>';
   ```
 
+## Additional public host names (Issue #3355)
+
+A deployment has one public base URL, `FRONTEND_URL`: every link, redirect and
+discovery document is built from it. `HOST_PROFILES` lists further host names
+the deployment is reachable under. **No listed host can be enabled in this
+release.** Listing a host does one thing: the API answers every request for it
+with a constant `404`, so such a request is never handled as a request for the
+default host. Empty (the default) lists none, and nothing changes: no
+middleware is added.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`. Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+
+The keys:
+
+- `id`: 1 to 64 characters of `a-z 0-9 . _ -`, starting with a letter or
+  digit, unique among the entries. `default` is reserved: it names the host of
+  `FRONTEND_URL`, which is never listed here.
+- `hosts`: 1 to 20 DNS host names of two or more labels, without scheme, port
+  or wildcard, outside the special-use suffixes (`localhost`, `local`,
+  `internal`, `invalid`, `test`, `example`, `home`, `lan`, `corp`, `arpa`,
+  `onion`). Compared in lower case without a trailing dot. No name may be
+  listed twice, in one entry or in two.
+- `base_url`: an `https` origin (`https://host` or `https://host:port`)
+  without user info, path, query or fragment, whose host is one of the entry's
+  `hosts`. Nothing reads it in this release.
+- `enabled`: `false`. `true` fails startup.
+
+The setting holds no secret. Startup also fails when a listed host is equal to
+or under a name the deployment already uses: the host of `FRONTEND_URL`,
+`API_URL`, `OIDC_ISSUER` or `KMC_MCP_URL`, an entry of
+`MCP_PUBLIC_DOMAINS_APP_HOSTS`, `MCP_PUBLIC_DOMAINS_ROUTING_TARGET`,
+`MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE`, or an entry of
+`MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES`. The settings are loaded by the API,
+the CLI commands and the workers, so a malformed value stops each of them, as
+`OAUTH_DEPLOYMENT_CLIENTS` does.
+
+Example (placeholders only):
+
+```bash
+HOST_PROFILES='[{"id":"second","hosts":["second.example.org","www.second.example.org"],"base_url":"https://second.example.org","enabled":false}]'
+```
+
+**What a listed host gets.** While the setting lists a host, a gate runs
+before every other step of the API (outside the custom-domain Host guard, the
+request log, the rate limit, the session and CORS):
+
+- a request whose `Host` header names a listed host (any letter case, with or
+  without a port or a trailing dot) is answered `404` with the JSON body of
+  the [custom-domain](#public-mcp-custom-domains--issue-2809) not-published
+  answer and `Cache-Control: no-store`, on every path and method (`/health`,
+  `/.well-known/*`, `/mcp`, `/api/*` included); a WebSocket is closed (`1008`);
+- the answer carries no cookie, no CORS header and no redirect, and the
+  request causes no database or Redis access and no log line;
+- a request with more than one `Host` header is refused with `400`, whatever
+  the hosts are;
+- every other request is handled as before.
+
+A listed host, and every name under it, can also not be added as a
+[public MCP custom domain](public-mcp-domains.md); a custom domain that
+already has such a name is suspended (`reserved`) by its next check.
+
+**What the operator provides.**
+
+- The gate reads only the `Host` header the API receives; `X-Forwarded-Host`
+  and `Forwarded` are never read. The reverse proxy has to pass the client's
+  `Host` through unchanged. If it rewrites `Host`, the gate does not match and
+  the request is handled as one for the default host.
+- The web UI is another container, which the gate does not cover: block a
+  listed host at the proxy as well (do not route it to the web UI).
+- An external monitor that probes a listed host gets the `404`; health probes
+  that address the API by an internal name are not affected.
+
+No migration. Removing an entry and restarting removes its effect.
+
+## OAuth Bearer usage counters (Issue #3356)
+
+`OAUTH_USAGE_OBSERVATION_ENABLED=true` (default `false`) makes every API
+process count the requests it accepts with an OAuth Bearer access token and
+log the totals once a minute. Which requests are accepted does not change, and
+the request itself does no extra database or Redis work: it adds one to a
+table in memory.
+
+One `oauth_bearer_usage` event (level `info`) is written per combination that
+occurred in the window:
+
+| Field | Values |
+|---|---|
+| `route_family` | `rest` (the REST API), `mcp` (the MCP endpoint) |
+| `client_class` | `deployment` (defined in `OAUTH_DEPLOYMENT_CLIENTS`), `cli_seeded` (the public command-line client every deployment has), `dcr_operator` (registered dynamically from an entry an operator added), `dcr_builtin` (registered dynamically by a built-in client), `user_created` (created by a person in the web UI), `legacy_unowned` (no owner and no recognised provider), `unknown` (the client row is gone), `overflow` (see below) |
+| `audience_class` | `none` (the token is bound to no resource), `mcp` (bound to this server's MCP resource, in any accepted form), `surface` (bound to the value that names the REST API and the MCP endpoint together: the public base URL followed by `/resource/api-mcp`, exact match), `other` |
+| `scope_class` | `memory` (the token's scope names a `memory:*` scope), `no_memory` |
+| `count` | Requests in the window |
+| `window_seconds` | Length of the window |
+
+- The unit is an authenticated HTTP request, not a tool call. `GET` and
+  `DELETE` on the MCP endpoint are counted, and a JSON-RPC batch is one
+  request. A request that is refused afterwards for authorization (not a member
+  of the workspace, a tool the scope does not cover) is counted.
+- Not counted: API keys, web sessions, identity tokens of the OpenID provider,
+  rejected tokens (`401`), a REST request refused for its scope (`403
+  insufficient_scope`), and a token bound to another resource on the MCP
+  endpoint.
+- The events carry no token, client id or name, user, workspace, address, user
+  agent, path, resource value or scope string. Client ids are held in memory
+  for at most one window and resolved to a class with one read of
+  `oauth_clients`.
+- Counts are per process: sum the events of all API processes. A process holds
+  at most 2,048 distinct combinations per window; requests beyond that are
+  reported with `client_class: overflow`.
+- A window whose client lookup fails is not reported: one
+  `oauth_bearer_usage_flush_failed` warning carries the error type and the
+  number of requests (`dropped`). The last window is reported at shutdown; a
+  process that is killed loses it.
+- If the counters cannot be started, the API starts without them and logs one
+  `oauth_bearer_usage_observer_failed` warning with the error type.
+
+- No token is issued with the `surface` audience, so a count for it is not
+  expected; one appears only for a stored token that already holds that
+  value. The class does not exist when `MCP_BASE_PATH` is `/` or a path above
+  `/resource/api-mcp`: such a value is then a form of the MCP resource and
+  counted as `mcp`.
+
+Set the variable the same way on every API process, then restart.
+
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 
 After a memory is embedded, one step reads its nearest neighbours. Two features

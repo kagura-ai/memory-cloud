@@ -7,6 +7,13 @@ parameter; a configured URL may be a path beneath the endpoint
 (``/mcp/w/<workspace-id>``, ``/mcp/sse``) or carry a query (``?profile=core``).
 Every such value names the same resource. Codes and tokens store the
 published identifier, so one comparison decides an audience everywhere (#1686).
+
+A second audience, the surface value, names the REST API and the MCP endpoint
+of the deployment together: the same base URL plus ``SURFACE_RESOURCE_PATH``.
+It is assigned by the server, never requested by a client, and matches by
+exact path only. This module defines and recognises it; nothing here or
+elsewhere issues it. ``audience_class`` is the one classifier of a stored
+audience.
 """
 
 from __future__ import annotations
@@ -14,8 +21,18 @@ from __future__ import annotations
 import os
 from urllib.parse import SplitResult, unquote, urlsplit
 
+from utils.public_base_url import frontend_base_url
+
 # Ports that a URL may leave out for its scheme.
 _DEFAULT_PORTS = {"https": 443, "http": 80}
+
+# Path of the surface audience under the public base URL. No route is served
+# there and no client was ever told to send it. The value is compared with
+# stored audiences, so it stays as it is once a version issues it.
+SURFACE_RESOURCE_PATH = "/resource/api-mcp"
+
+# What ``audience_class`` returns.
+AUDIENCE_CLASSES = ("none", "mcp", "surface", "other")
 
 
 def mcp_base_path() -> str:
@@ -33,7 +50,7 @@ def mcp_resource_identifier() -> str:
         ``FRONTEND_URL`` (without a trailing slash) followed by
         ``MCP_BASE_PATH``, e.g. ``https://memory.example.com/mcp``.
     """
-    base_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    base_url = frontend_base_url(strip_trailing_slash=True)
     return f"{base_url}{mcp_base_path()}"
 
 
@@ -92,3 +109,79 @@ def is_same_mcp_resource(value: str) -> bool:
         return False
     base = published.path.rstrip("/")
     return path == base or path.startswith(f"{base}/")
+
+
+def surface_resource_identifier() -> str | None:
+    """The audience that names the REST API and the MCP endpoint together.
+
+    Built from the base URL :func:`mcp_resource_identifier` uses, so the two
+    identifiers always share an origin.
+
+    Returns:
+        ``FRONTEND_URL`` (without a trailing slash) followed by
+        ``SURFACE_RESOURCE_PATH``, e.g.
+        ``https://memory.example.com/resource/api-mcp``; ``None`` when that
+        value would itself name the MCP resource (``MCP_BASE_PATH`` is ``/``
+        or a path above it), in which case no surface audience exists.
+    """
+    base_url = frontend_base_url(strip_trailing_slash=True)
+    identifier = f"{base_url}{SURFACE_RESOURCE_PATH}"
+    if is_same_mcp_resource(identifier):
+        return None
+    return identifier
+
+
+def is_surface_resource(value: str) -> bool:
+    """Whether a stored audience is this deployment's surface value.
+
+    The origin is compared as :func:`is_same_mcp_resource` compares it (scheme
+    and host case, the scheme's default port, one trailing dot, IDNA). The
+    path must equal the identifier's exactly: no trailing slash, no path
+    beneath it, no percent-encoded spelling. A value with a query, a fragment,
+    user information or whitespace does not match.
+
+    Args:
+        value: The audience stored on a token or an authorization code.
+
+    Returns:
+        True when ``value`` is the surface value; always False when
+        :func:`surface_resource_identifier` is ``None``.
+    """
+    identifier = surface_resource_identifier()
+    if identifier is None or not isinstance(value, str):
+        return False
+    # ``urlsplit`` drops some whitespace and control characters; none is valid here.
+    if "?" in value or "#" in value or any(ch.isspace() or not ch.isprintable() for ch in value):
+        return False
+    try:
+        candidate = urlsplit(value)
+        published = urlsplit(identifier)
+        if candidate.username is not None or candidate.password is not None:
+            return False
+        if not candidate.hostname or _origin(candidate) != _origin(published):
+            return False
+    except ValueError:  # an invalid port, a malformed IPv6 host or an invalid IDNA name
+        return False
+    return candidate.path == published.path
+
+
+def audience_class(value: object) -> str:
+    """The class of the audience stored on a token.
+
+    Args:
+        value: The stored ``resource``, or ``None``.
+
+    Returns:
+        One of ``AUDIENCE_CLASSES``: ``none`` for a missing or empty value,
+        ``mcp`` for any form of the MCP resource, ``surface`` for the surface
+        value, ``other`` for everything else.
+    """
+    if not value:
+        return "none"
+    if not isinstance(value, str):
+        return "other"
+    if is_same_mcp_resource(value):
+        return "mcp"
+    if is_surface_resource(value):
+        return "surface"
+    return "other"

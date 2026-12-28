@@ -64,7 +64,11 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from auth.deployment_clients import deployment_check
 from auth.google_connected_apps import keeps_refresh_token
-from auth.mcp_resource import is_same_mcp_resource, mcp_resource_identifier
+from auth.mcp_resource import (
+    is_same_mcp_resource,
+    is_surface_resource,
+    mcp_resource_identifier,
+)
 from auth.oauth_scope import client_registered_scope, granted_scope
 from auth.oauth_token_storage import hash_oauth_token, issuance_storage_mode, token_lookup_values
 from auth.session import get_session_manager
@@ -160,6 +164,9 @@ def requested_resource(payload: Any) -> str | None:
     codes and tokens always store the discoverable value. A parameter sent
     without a value counts as omitted (RFC 6749 §3.1).
 
+    The surface value (:func:`auth.mcp_resource.is_surface_resource`) is not
+    a form of the MCP resource: a client cannot request it.
+
     Args:
         payload: The request payload (``data`` and ``datalist``).
 
@@ -195,15 +202,30 @@ def settle_audience(requested: str | None, bound: str | None) -> str | None:
         The published identifier when ``bound`` names the MCP resource in any
         form :func:`auth.mcp_resource.is_same_mcp_resource` accepts;
         ``requested`` when nothing is bound; otherwise ``bound`` unchanged.
+        The last case includes the surface value
+        (:func:`auth.mcp_resource.is_surface_resource`): a grant bound to it
+        stays bound to it. This function never turns another audience into
+        the surface value.
 
     Raises:
-        InvalidTargetError: ``bound`` names another resource and the request
-            names one too.
+        InvalidTargetError: ``bound`` is the surface value or names another
+            resource, and the request names a resource.
     """
     if not bound:
         return requested
     if is_same_mcp_resource(bound):
         return mcp_resource_identifier()
+    if is_surface_resource(bound):
+        # Assigned by the server: kept as stored, and no ``resource`` of a
+        # request can narrow or replace it.
+        if requested is not None:
+            raise InvalidTargetError(
+                description=(
+                    "This grant is bound to a resource that cannot be requested. "
+                    "Send the request without a resource."
+                )
+            )
+        return bound
     if requested is not None:
         raise InvalidTargetError(
             description="The resource differs from the one this grant is bound to."

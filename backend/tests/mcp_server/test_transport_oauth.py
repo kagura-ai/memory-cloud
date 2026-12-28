@@ -37,7 +37,11 @@ import pytest
 import mcp_server.auth as mcp_auth
 import mcp_server.tools as tools_mod
 import mcp_server.transport as transport
-from auth.mcp_resource import mcp_resource_identifier
+from auth.mcp_resource import (
+    SURFACE_RESOURCE_PATH,
+    mcp_resource_identifier,
+    surface_resource_identifier,
+)
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE
 from mcp_server.auth import (
     MissingCredentialsError,
@@ -49,6 +53,8 @@ from mcp_server.transport import mcp_asgi_app
 from utils.exceptions import AuthenticationError, InvalidTokenError
 
 ORIGIN = "https://memory.example.com"
+# The audience that names the REST API and the MCP endpoint together.
+SURFACE = f"{ORIGIN}{SURFACE_RESOURCE_PATH}"
 MODERN = "2026-07-28"
 PV_KEY = "io.modelcontextprotocol/protocolVersion"
 # An id in the server-minted format: only those are re-adopted (#1740).
@@ -245,6 +251,9 @@ async def test_the_mcp_resource_is_what_the_well_known_document_publishes():
         f"{ORIGIN}/mcp?profile=core",
         "https://memory.example.com:443/mcp",
         "https://Memory.Example.COM/mcp",
+        SURFACE,
+        f"https://memory.example.com:443{SURFACE_RESOURCE_PATH}",
+        f"https://Memory.Example.COM{SURFACE_RESOURCE_PATH}",
     ],
 )
 async def test_a_token_for_this_resource_or_without_one_is_accepted(monkeypatch, resource):
@@ -267,6 +276,18 @@ async def test_a_token_for_this_resource_or_without_one_is_accepted(monkeypatch,
         "http://memory.example.com/mcp",
         "https://memory.example.com:8443/mcp",
         "https://user@memory.example.com/mcp",
+        # Variants of the surface value: only the exact value is accepted.
+        f"{SURFACE}?profile=core",
+        f"{SURFACE}#fragment",
+        f"{SURFACE}/",
+        f"{SURFACE}/w/0b7f2c1e-4d3a-4e5f-9a8b-1c2d3e4f5a6b",
+        f"{SURFACE}x",
+        f"{ORIGIN}/resource",
+        f"https://other.example.com{SURFACE_RESOURCE_PATH}",
+        f"http://memory.example.com{SURFACE_RESOURCE_PATH}",
+        f"https://memory.example.com:8443{SURFACE_RESOURCE_PATH}",
+        f"https://user@memory.example.com{SURFACE_RESOURCE_PATH}",
+        f" {SURFACE}",
     ],
 )
 async def test_a_token_for_another_resource_is_an_invalid_token(monkeypatch, resource):
@@ -277,6 +298,45 @@ async def test_a_token_for_another_resource_is_an_invalid_token(monkeypatch, res
     with pytest.raises(InvalidTokenError, match="different resource"):
         await authenticate_mcp_request("Bearer tok")
     assert get_mcp_oauth_scopes() is None
+
+
+def test_the_surface_value_is_the_one_the_helper_builds():
+    assert surface_resource_identifier() == SURFACE
+
+
+@pytest.mark.asyncio
+async def test_the_surface_value_names_the_mcp_resource_when_the_endpoint_is_at_the_root(
+    monkeypatch,
+):
+    """``MCP_BASE_PATH=/``: no surface class; the value is accepted as before, as MCP."""
+    monkeypatch.setenv("MCP_BASE_PATH", "/")
+    grant = OAuthGrant("user-1", "memory:read", SURFACE)
+    monkeypatch.setattr(mcp_auth, "_verify_api_key", _unreachable)
+    monkeypatch.setattr(mcp_auth, "_verify_oauth2_token", _returning(grant))
+
+    assert surface_resource_identifier() is None
+    assert await authenticate_mcp_request("Bearer tok") == ("user-1", None, None)
+
+
+@pytest.mark.asyncio
+async def test_surface_audience_is_served_on_the_wire_with_the_tokens_scope(app):
+    """A surface-bound token is scoped like any other OAuth token."""
+    app.grant = OAuthGrant("user-1", "memory:read", SURFACE)
+
+    assert (await app.call(_rpc("initialize"))).status == 200
+    refused = await app.call(_rpc("tools/call", name="remember", arguments={}))
+    assert refused.status == 403
+    assert refused.challenge["error"] == "insufficient_scope"
+
+
+@pytest.mark.asyncio
+async def test_a_variant_of_the_surface_audience_is_a_401_on_the_wire(app):
+    app.grant = OAuthGrant("user-1", "memory:read memory:write", f"{SURFACE}/")
+    send = await app.call(_rpc("initialize"))
+
+    assert send.status == 401
+    assert send.challenge["error"] == "invalid_token"
+    assert app.sessions.calls == []
 
 
 @pytest.mark.asyncio

@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.api_keys import API_KEY_PREFIX
 from auth.oauth_token_storage import token_lookup_values
+from auth.oauth_usage_observation import note_accepted_oauth_token
 from models.auth import OAuth2Token
 from utils.logger import get_logger
 
@@ -84,6 +85,10 @@ async def verify_oauth_bearer_token(
     from auth.history_principal import set_history_principal
 
     set_history_principal("oauth", client_id=token.client_id)
+    # #3356: kept for the usage counter; the caller counts the request once it
+    # is accepted. The return value stays ``(user_id, scope)``.
+    # Read with getattr: the counters must not fail a request over a missing attribute.
+    note_accepted_oauth_token(getattr(token, "client_id", None), getattr(token, "resource", None))
     return (token.user_id, token.scope)
 
 

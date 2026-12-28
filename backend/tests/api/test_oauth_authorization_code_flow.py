@@ -46,6 +46,7 @@ from structlog.testing import capture_logs  # noqa: E402
 from api.main import app  # noqa: E402
 from api.routes.oauth import _CONSENT_CSRF_DESCRIPTION  # noqa: E402
 from auth.consent_csrf import consent_csrf_token  # noqa: E402
+from auth.mcp_resource import SURFACE_RESOURCE_PATH  # noqa: E402
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE  # noqa: E402
 from auth.oauth2_server import _OAuthUser  # noqa: E402
 from auth.oauth_token_storage import hash_oauth_token, token_lookup_values  # noqa: E402
@@ -66,6 +67,8 @@ MCP_RESOURCE = f"{FRONTEND}/mcp"
 REDIRECT_URI = "http://127.0.0.1:53682/callback"
 WORKSPACE_ID = "3f2b8c1e-5d6a-4b7c-9e0f-1a2b3c4d5e6f"
 FOREIGN_RESOURCE = "https://other.example/mcp"
+# The audience that names the REST API and the MCP endpoint together.
+SURFACE_RESOURCE = f"{FRONTEND}{SURFACE_RESOURCE_PATH}"
 PUBLIC_CLIENT = "oauth_flow_public"
 NO_MEMORY_CLIENT = "oauth_flow_no_memory_scope"
 LEGACY_DCR_CLIENT = "oauth_flow_dcr_claudeai"
@@ -874,6 +877,209 @@ class TestResourceBinding:
         assert narrowed.status_code == 200, narrowed.text
         stored = _stored_token(db_factory, narrowed.json()["access_token"])
         assert stored.resource == MCP_RESOURCE
+
+
+def _token_rows(db_factory: sessionmaker) -> list[tuple[int, str | None, bool]]:
+    """``(id, resource, revoked)`` of every token row, in id order."""
+    with db_factory() as db:
+        rows = db.query(OAuth2Token).order_by(OAuth2Token.id).all()
+        return [(row.id, row.resource, bool(row.revoked)) for row in rows]
+
+
+def _bind(db_factory: sessionmaker, access_token: str, resource: str) -> None:
+    """Store ``resource`` on the row of ``access_token``, as a later version would."""
+    with db_factory() as db:
+        row = (
+            db.query(OAuth2Token)
+            .filter(OAuth2Token.access_token.in_(token_lookup_values(access_token)))
+            .one()
+        )
+        row.resource = resource
+        db.commit()
+
+
+_SURFACE_FORMS = pytest.mark.parametrize(
+    "resource",
+    [SURFACE_RESOURCE, f"HTTPS://Memory.Example.Test:443{SURFACE_RESOURCE_PATH}"],
+    ids=["as-built", "other-spelling"],
+)
+
+
+class TestSurfaceAudienceCannotBeRequested:
+    """A request naming the surface value is ``invalid_target`` and writes nothing."""
+
+    @_SURFACE_FORMS
+    def test_authorization_request(
+        self, api: TestClient, db_factory: sessionmaker, resource: str
+    ) -> None:
+        _, challenge = _pkce()
+        response = api.get(
+            "/api/v1/oauth/authorize",
+            params=_authorize_params(challenge=challenge, resource=resource),
+            follow_redirects=False,
+        )
+
+        _assert_error_page(response, "invalid_target")
+        assert _codes(db_factory) == 0
+
+    @_SURFACE_FORMS
+    def test_consent_submission(
+        self, api: TestClient, db_factory: sessionmaker, resource: str
+    ) -> None:
+        _, challenge = _pkce()
+        response = _submit_consent(api, _authorize_params(challenge=challenge, resource=resource))
+
+        assert response.status_code == 303
+        assert _redirect_params(response)["error"] == "invalid_target"
+        assert _codes(db_factory) == 0
+
+    @pytest.mark.parametrize("code_resource", [None, MCP_RESOURCE], ids=["unbound", "mcp"])
+    @_SURFACE_FORMS
+    def test_code_exchange(
+        self,
+        api: TestClient,
+        db_factory: sessionmaker,
+        resource: str,
+        code_resource: str | None,
+    ) -> None:
+        verifier, challenge = _pkce()
+        redirect = _consent(api, _authorize_params(challenge=challenge, resource=code_resource))
+
+        refused = _token(
+            api,
+            {
+                "grant_type": "authorization_code",
+                "code": redirect["code"],
+                "redirect_uri": REDIRECT_URI,
+                "client_id": PUBLIC_CLIENT,
+                "code_verifier": verifier,
+                "resource": resource,
+            },
+        )
+
+        assert refused.status_code == 400
+        assert refused.json()["error"] == "invalid_target"
+        assert _token_rows(db_factory) == []
+        # The refused request did not consume the code.
+        assert _codes(db_factory) == 1
+        tokens = _exchange(api, redirect["code"], verifier)
+        assert _stored_token(db_factory, tokens["access_token"]).resource == code_resource
+
+    @pytest.mark.parametrize("bound", [None, MCP_RESOURCE], ids=["unbound", "mcp"])
+    @_SURFACE_FORMS
+    def test_refresh(
+        self, api: TestClient, db_factory: sessionmaker, resource: str, bound: str | None
+    ) -> None:
+        tokens = _public_tokens(api, resource=bound)
+        before = _token_rows(db_factory)
+
+        refused = _refresh(api, tokens["refresh_token"], resource=resource)
+
+        assert refused.status_code == 400
+        assert refused.json()["error"] == "invalid_target"
+        assert _token_rows(db_factory) == before
+        # The refresh token was not consumed.
+        refreshed = _refresh(api, tokens["refresh_token"])
+        assert refreshed.status_code == 200, refreshed.text
+        assert _stored_token(db_factory, refreshed.json()["access_token"]).resource == bound
+
+    def test_no_row_holds_the_surface_value_after_the_flows(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        for resource in (None, MCP_RESOURCE):
+            tokens = _public_tokens(api, resource=resource)
+            _refresh(api, tokens["refresh_token"], resource=SURFACE_RESOURCE)
+            assert _refresh(api, tokens["refresh_token"]).status_code == 200
+
+        with db_factory() as db:
+            stored = {row.resource for row in db.query(OAuth2Token).all()}
+            stored |= {row.resource for row in db.query(OAuth2AuthorizationCode).all()}
+        assert stored == {None, MCP_RESOURCE}
+
+
+class TestSurfaceBoundToken:
+    """A token bound to the surface value (none is issued; the row is edited)."""
+
+    def test_refresh_without_resource_keeps_the_surface_value(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        tokens = _public_tokens(api, resource=None)
+        _bind(db_factory, tokens["access_token"], SURFACE_RESOURCE)
+
+        refreshed = _refresh(api, tokens["refresh_token"])
+
+        assert refreshed.status_code == 200, refreshed.text
+        stored = _stored_token(db_factory, refreshed.json()["access_token"])
+        assert stored.resource == SURFACE_RESOURCE
+        # And again, from the refreshed token.
+        again = _refresh(api, refreshed.json()["refresh_token"])
+        assert again.status_code == 200, again.text
+        assert _stored_token(db_factory, again.json()["access_token"]).resource == (
+            SURFACE_RESOURCE
+        )
+
+    @pytest.mark.parametrize(
+        "resource",
+        [MCP_RESOURCE, f"{MCP_RESOURCE}/w/{WORKSPACE_ID}", SURFACE_RESOURCE, FOREIGN_RESOURCE],
+        ids=["mcp", "mcp-workspace", "surface", "foreign"],
+    )
+    def test_refresh_naming_a_resource_is_invalid_target_and_consumes_nothing(
+        self, api: TestClient, db_factory: sessionmaker, resource: str
+    ) -> None:
+        tokens = _public_tokens(api, resource=None)
+        _bind(db_factory, tokens["access_token"], SURFACE_RESOURCE)
+        before = _token_rows(db_factory)
+
+        refused = _refresh(api, tokens["refresh_token"], resource=resource)
+
+        assert refused.status_code == 400
+        assert refused.json()["error"] == "invalid_target"
+        assert _token_rows(db_factory) == before
+        refreshed = _refresh(api, tokens["refresh_token"])
+        assert refreshed.status_code == 200, refreshed.text
+        assert _stored_token(db_factory, refreshed.json()["access_token"]).resource == (
+            SURFACE_RESOURCE
+        )
+
+    def test_code_bound_to_the_surface_value(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        """No code is stored with it; a row that held it would keep it."""
+        verifier, challenge = _pkce()
+        with db_factory() as db:
+            db.add(
+                OAuth2AuthorizationCode(
+                    code="surface-bound-code",
+                    client_id=PUBLIC_CLIENT,
+                    user_id=USER_ID,
+                    redirect_uri=REDIRECT_URI,
+                    scope="memory:read",
+                    code_challenge=challenge,
+                    code_challenge_method="S256",
+                    resource=SURFACE_RESOURCE,
+                    auth_time=utcnow(),
+                    expires_at=utcnow() + timedelta(seconds=600),
+                )
+            )
+            db.commit()
+
+        refused = _token(
+            api,
+            {
+                "grant_type": "authorization_code",
+                "code": "surface-bound-code",
+                "redirect_uri": REDIRECT_URI,
+                "client_id": PUBLIC_CLIENT,
+                "code_verifier": verifier,
+                "resource": MCP_RESOURCE,
+            },
+        )
+        assert refused.status_code == 400
+        assert refused.json()["error"] == "invalid_target"
+        assert _token_rows(db_factory) == []
+
+        tokens = _exchange(api, "surface-bound-code", verifier)
+        assert _stored_token(db_factory, tokens["access_token"]).resource == SURFACE_RESOURCE
 
 
 class TestResourceForms:

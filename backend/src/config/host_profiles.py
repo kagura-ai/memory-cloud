@@ -1,0 +1,246 @@
+"""Settings parsing for additional public host names (#3355).
+
+A deployment has one public base URL, ``FRONTEND_URL``. ``HOST_PROFILES``
+lists further host names the deployment is reachable under, each as a
+profile. In this release no profile can be enabled: a request for a listed
+host gets one constant answer at the entry of the application
+(``api/middleware/host_profile_gate.py``) and is never handled as the default
+host.
+
+``HOST_PROFILES`` is a JSON **array** of objects::
+
+    [{"id": "second",
+      "hosts": ["second.example.org", "www.second.example.org"],
+      "base_url": "https://second.example.org",
+      "enabled": false}]
+
+Keys (all required, any other key is refused):
+
+- ``id``: 1 to 64 characters of ``[a-z0-9._-]``, starting with a letter or
+  digit, unique among the entries. ``default`` is reserved: it names the host
+  of ``FRONTEND_URL``, which is never listed here.
+- ``hosts``: 1 to ``MAX_HOSTS_PER_PROFILE`` DNS host names (two or more
+  labels, no scheme, port or wildcard), outside the special-use suffixes.
+  Stored in their normal form (``utils.public_hostname.normalize_hostname``);
+  no name may be listed twice, in one entry or across entries.
+- ``base_url``: an ``https`` origin (``https://host`` or ``https://host:port``)
+  without user info, path, query or fragment, whose host is one of ``hosts``.
+  Stored with the host in its normal form and without the port 443.
+- ``enabled``: a JSON boolean. Only ``false`` is accepted in this release.
+
+The setting holds no secret. A malformed value refuses startup; the error
+names the entry by position and the key by name and never contains a value.
+The checks that need other settings (no listed host may be a name the
+deployment already uses) are in ``config.settings``.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from typing import Any
+from urllib.parse import urlsplit
+
+from utils.public_hostname import is_reserved_special_use, normalize_hostname
+
+ENV_NAME = "HOST_PROFILES"
+
+#: The id of the host of ``FRONTEND_URL``; never an entry of the setting.
+DEFAULT_PROFILE_ID = "default"
+
+MAX_HOSTS_PER_PROFILE = 20
+
+# The pattern of ``DEPLOYMENT_ID``.
+_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+# Unknown key names are echoed only when they look like a key name.
+_KEY_NAME_RE = re.compile(r"[A-Za-z0-9_]{1,40}")
+
+_KEYS = frozenset({"id", "hosts", "base_url", "enabled"})
+_DEFAULT_HTTPS_PORT = 443
+
+
+@dataclass(frozen=True)
+class HostProfile:
+    """One validated ``HOST_PROFILES`` entry."""
+
+    id: str
+    hosts: tuple[str, ...]
+    base_url: str
+    enabled: bool
+
+
+def entry_error(position: int, message: str) -> ValueError:
+    """The refusal of entry ``position`` (one-based); ``message`` holds no value."""
+    return ValueError(f"{ENV_NAME}: entry {position} {message}")
+
+
+def _id(value: Any, position: int) -> str:
+    if not isinstance(value, str) or not _ID_RE.fullmatch(value):
+        raise entry_error(
+            position,
+            "has an invalid 'id' (1 to 64 characters of a-z, 0-9, '.', '_' or '-', "
+            "starting with a letter or digit)",
+        )
+    if value == DEFAULT_PROFILE_ID:
+        raise entry_error(
+            position,
+            f"has an invalid 'id' (the id {DEFAULT_PROFILE_ID!r} is reserved for the host "
+            "of FRONTEND_URL, which is not listed)",
+        )
+    return value
+
+
+def _hosts(value: Any, position: int) -> tuple[str, ...]:
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_HOSTS_PER_PROFILE:
+        raise entry_error(
+            position,
+            f"has an invalid 'hosts' (a list of 1 to {MAX_HOSTS_PER_PROFILE} host names required)",
+        )
+    names: list[str] = []
+    for item, raw in enumerate(value, start=1):
+        name = normalize_hostname(raw) if isinstance(raw, str) else None
+        if name is None:
+            raise entry_error(
+                position,
+                f"has an invalid 'hosts' item {item} (a DNS host name of two or more labels, "
+                "without scheme, port or wildcard, is required)",
+            )
+        if is_reserved_special_use(name):
+            raise entry_error(position, f"has an invalid 'hosts' item {item} (a special-use name)")
+        names.append(name)
+    if len(set(names)) != len(names):
+        raise entry_error(position, "has an invalid 'hosts' (a host is listed twice)")
+    return tuple(names)
+
+
+def _origin_problem(url: Any) -> str | None:
+    """Why ``url`` is not an https origin without path, or None when it is."""
+    if not isinstance(url, str):
+        return "not a string"
+    if not url.isascii() or "\\" in url or any(not c.isprintable() or c.isspace() for c in url):
+        return "whitespace, a backslash, a control or a non-ASCII character"
+    if not url.startswith("https://"):
+        return "not https://"
+    if "?" in url or "#" in url:
+        return "a path, query or fragment"
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "no host name"
+    if "@" in parts.netloc:
+        return "user info"
+    if parts.path:
+        return "a path, query or fragment"
+    try:
+        port = parts.port
+    except ValueError:
+        return "a bad port"
+    if port == 0:
+        return "a bad port"
+    if not parts.hostname or normalize_hostname(parts.hostname) is None:
+        return "no host name"
+    return None
+
+
+def _base_url(value: Any, hosts: tuple[str, ...], position: int) -> str:
+    problem = _origin_problem(value)
+    if problem is not None:
+        raise entry_error(
+            position,
+            f"has an invalid 'base_url' ({problem}; an https origin without path is required)",
+        )
+    parts = urlsplit(value)
+    host = normalize_hostname(parts.hostname or "")
+    if host is None or host not in hosts:
+        raise entry_error(
+            position, "has an invalid 'base_url' (its host is not one of the entry's 'hosts')"
+        )
+    port = parts.port
+    if port is None or port == _DEFAULT_HTTPS_PORT:
+        return f"https://{host}"
+    return f"https://{host}:{port}"
+
+
+def _enabled(value: Any, position: int) -> bool:
+    if not isinstance(value, bool):
+        raise entry_error(position, "has an invalid 'enabled' (true or false required)")
+    if value:
+        raise entry_error(
+            position,
+            "has an invalid 'enabled' (this release serves no additional host; only false "
+            "is accepted)",
+        )
+    return value
+
+
+def _parse_entry(entry: Any, position: int) -> HostProfile:
+    if not isinstance(entry, dict):
+        raise entry_error(position, "is not a JSON object")
+    keys = set(entry)
+    missing = sorted(_KEYS - keys)
+    if missing:
+        raise entry_error(position, f"is missing required key(s): {', '.join(missing)}")
+    unknown = keys - _KEYS
+    if unknown:
+        named = sorted(k for k in unknown if _KEY_NAME_RE.fullmatch(k))
+        listed = ", ".join(named) if len(named) == len(unknown) else "an unnamed key"
+        raise entry_error(position, f"has unknown key(s): {listed}")
+    hosts = _hosts(entry["hosts"], position)
+    return HostProfile(
+        id=_id(entry["id"], position),
+        hosts=hosts,
+        base_url=_base_url(entry["base_url"], hosts, position),
+        enabled=_enabled(entry["enabled"], position),
+    )
+
+
+@lru_cache(maxsize=8)
+def parse_host_profiles(raw: str | None) -> tuple[HostProfile, ...]:
+    """Parse and validate ``HOST_PROFILES``.
+
+    Cached per raw value (the result is immutable).
+
+    Args:
+        raw: The env value as read by Settings. Blank means no profile.
+
+    Returns:
+        The validated entries in input order.
+
+    Raises:
+        ValueError: Not JSON, not an array, an entry that is not an object,
+            a missing or unknown key, an invalid value (see the module
+            docstring), an id or a host given twice, or ``enabled: true``.
+            The message names ``HOST_PROFILES``, the one-based entry position
+            and the key, never a value.
+    """
+    if raw is None or not raw.strip():
+        return ()
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        # ValueError: a JSON syntax error, or a number too long to convert
+        # (the interpreter's own message for that does not name the setting).
+        raise ValueError(f"{ENV_NAME} is not valid JSON") from None
+    if not isinstance(data, list):
+        raise ValueError(f"{ENV_NAME} must be a JSON array of objects")
+    profiles: list[HostProfile] = []
+    ids: dict[str, int] = {}
+    hosts: dict[str, int] = {}
+    for position, entry in enumerate(data, start=1):
+        profile = _parse_entry(entry, position)
+        first = ids.setdefault(profile.id, position)
+        if first != position:
+            raise entry_error(position, f"has the same 'id' as entry {first}")
+        for host in profile.hosts:
+            first = hosts.setdefault(host, position)
+            if first != position:
+                raise entry_error(position, f"has a 'hosts' item that entry {first} also lists")
+        profiles.append(profile)
+    return tuple(profiles)
+
+
+def not_enabled_hosts(profiles: tuple[HostProfile, ...]) -> frozenset[str]:
+    """The host names of the profiles that are not enabled (normal form)."""
+    return frozenset(host for profile in profiles if not profile.enabled for host in profile.hosts)
