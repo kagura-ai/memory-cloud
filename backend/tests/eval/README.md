@@ -62,7 +62,7 @@ Rules:
   normal PR that justifies the intentional change and links its issue. CI
   never rewrites the baseline — auto-updating teaches the gate to accept
   regressions as the new normal.
-- Breaches/infra auto-file (or comment on) a tracking issue labeled
+- Breaches/infra of a run on the default branch auto-file (or comment on) a tracking issue labeled
   `eval-regression` / `eval-infra` — a failed run must not depend on
   someone watching the Actions tab.
 
