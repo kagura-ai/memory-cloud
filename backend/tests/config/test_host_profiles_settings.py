@@ -1,0 +1,547 @@
+"""HOST_PROFILES (#3355): strict parsing, refused at startup.
+
+The setting lists additional public host names of the deployment. Empty (the
+default) lists none. A malformed value, a duplicate, a collision with a name
+the deployment already uses, or ``enabled: true`` stops the process; the
+message names the entry by position and the key by name and never repeats a
+configured value. Every case uses placeholder names.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from config.host_profiles import (
+    DEFAULT_PROFILE_ID,
+    MAX_HOSTS_PER_PROFILE,
+    HostProfile,
+    not_enabled_hosts,
+    parse_host_profiles,
+)
+from config.settings import Settings
+
+ENV = "HOST_PROFILES"
+HOST = "second.example.org"
+BASE_URL = f"https://{HOST}"
+
+_SOURCE = Path(__file__).resolve().parents[2] / "src" / "config" / "host_profiles.py"
+
+_ENV_KEYS = [
+    ENV,
+    "MCP_PUBLIC_DOMAINS_ENABLED",
+    "MCP_PUBLIC_DOMAINS_ROUTING_TARGET",
+    "MCP_PUBLIC_DOMAINS_APP_HOSTS",
+    "MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES",
+    "MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE",
+    "FRONTEND_URL",
+    "OIDC_ISSUER",
+    "KMC_MCP_URL",
+    "API_URL",
+]
+
+_DROP = object()
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    for key in _ENV_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    return monkeypatch
+
+
+def _entry(**overrides: Any) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": "second",
+        "hosts": [HOST],
+        "base_url": BASE_URL,
+        "enabled": False,
+    }
+    for key, value in overrides.items():
+        if value is _DROP:
+            entry.pop(key, None)
+        else:
+            entry[key] = value
+    return entry
+
+
+def _parse(*entries: Any) -> tuple[HostProfile, ...]:
+    return parse_host_profiles(json.dumps(list(entries)))
+
+
+def _refused(*entries: Any) -> str:
+    with pytest.raises(ValueError) as excinfo:
+        _parse(*entries)
+    return str(excinfo.value)
+
+
+def _settings_refused(clean_env, *entries: Any) -> str:
+    clean_env.setenv(ENV, json.dumps(list(entries)))
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(_env_file=None)
+    return str(excinfo.value)
+
+
+# ---------------------------------------------------------------- accepted
+
+
+@pytest.mark.parametrize("raw", ["", "   ", None])
+def test_blank_lists_no_profile(raw) -> None:
+    assert parse_host_profiles(raw) == ()
+    assert not_enabled_hosts(parse_host_profiles(raw)) == frozenset()
+
+
+def test_default_setting_lists_no_profile(clean_env) -> None:
+    s = Settings(_env_file=None)
+    assert s.host_profiles == ""
+    assert s.host_profile_list == ()
+
+
+def test_empty_array_lists_no_profile(clean_env) -> None:
+    clean_env.setenv(ENV, "[]")
+    assert Settings(_env_file=None).host_profile_list == ()
+
+
+def test_one_entry() -> None:
+    (profile,) = _parse(_entry())
+    assert profile == HostProfile(id="second", hosts=(HOST,), base_url=BASE_URL, enabled=False)
+
+
+def test_the_profile_is_immutable() -> None:
+    (profile,) = _parse(_entry())
+    with pytest.raises(AttributeError):
+        profile.enabled = True  # type: ignore[misc]
+
+
+def test_hosts_and_base_url_are_normalised() -> None:
+    (profile,) = _parse(
+        _entry(
+            hosts=[" Second.Example.ORG. ", "www.second.example.org"],
+            base_url="https://WWW.Second.Example.org",
+        )
+    )
+    assert profile.hosts == ("second.example.org", "www.second.example.org")
+    assert profile.base_url == "https://www.second.example.org"
+
+
+@pytest.mark.parametrize(
+    ("given", "stored"),
+    [
+        ("https://second.example.org:443", "https://second.example.org"),
+        ("https://second.example.org:8443", "https://second.example.org:8443"),
+    ],
+)
+def test_base_url_port(given: str, stored: str) -> None:
+    (profile,) = _parse(_entry(base_url=given))
+    assert profile.base_url == stored
+
+
+def test_several_entries_keep_their_order(clean_env) -> None:
+    raw = json.dumps(
+        [
+            _entry(),
+            _entry(
+                id="third.site_3", hosts=["third.example.net"], base_url="https://third.example.net"
+            ),
+        ]
+    )
+    clean_env.setenv(ENV, raw)
+    s = Settings(_env_file=None)
+    assert [p.id for p in s.host_profile_list] == ["second", "third.site_3"]
+    assert not_enabled_hosts(s.host_profile_list) == frozenset({HOST, "third.example.net"})
+
+
+def test_the_parse_is_cached_per_raw_value() -> None:
+    raw = json.dumps([_entry()])
+    assert parse_host_profiles(raw) is parse_host_profiles(raw)
+
+
+@pytest.mark.parametrize("profile_id", ["a", "0", "a" * 64, "a.b_c-d", "9lives"])
+def test_id_accepted(profile_id: str) -> None:
+    (profile,) = _parse(_entry(id=profile_id))
+    assert profile.id == profile_id
+
+
+# ---------------------------------------------------------------- refused: shape
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "{",
+        "not json",
+        "[" * 100_000,
+        # A number too long for the interpreter's integer conversion, at the
+        # top level and as a value inside an entry.
+        "[" + "9" * 5000 + "]",
+        '[{"id": ' + "9" * 5000 + "}]",
+    ],
+    ids=["brace", "text", "deep", "long-number", "long-number-in-entry"],
+)
+def test_not_json(raw: str) -> None:
+    with pytest.raises(ValueError) as excinfo:
+        parse_host_profiles(raw)
+    assert str(excinfo.value) == "HOST_PROFILES is not valid JSON"
+
+
+@pytest.mark.parametrize("raw", ["{}", '"text"', "1", "null", "true"])
+def test_not_an_array(raw: str) -> None:
+    with pytest.raises(ValueError) as excinfo:
+        parse_host_profiles(raw)
+    assert str(excinfo.value) == "HOST_PROFILES must be a JSON array of objects"
+
+
+@pytest.mark.parametrize("entry", ["text", 1, None, [], True])
+def test_entry_is_not_an_object(entry: Any) -> None:
+    assert _refused(_entry(), entry) == "HOST_PROFILES: entry 2 is not a JSON object"
+
+
+@pytest.mark.parametrize("key", ["id", "hosts", "base_url", "enabled"])
+def test_missing_key(key: str) -> None:
+    message = _refused(_entry(**{key: _DROP}))
+    assert message == f"HOST_PROFILES: entry 1 is missing required key(s): {key}"
+
+
+def test_unknown_key_is_named() -> None:
+    message = _refused(_entry(issuer="https://second.example.org", secret="s3cr3t-value"))
+    assert message == "HOST_PROFILES: entry 1 has unknown key(s): issuer, secret"
+    assert "s3cr3t-value" not in message
+
+
+def test_unknown_key_that_is_not_a_key_name_is_not_echoed() -> None:
+    message = _refused(_entry(**{"https://second.example.org/x": 1}))
+    assert message == "HOST_PROFILES: entry 1 has unknown key(s): an unnamed key"
+
+
+# ---------------------------------------------------------------- refused: id
+
+
+@pytest.mark.parametrize(
+    "profile_id",
+    ["", "A", "Second", "-a", ".a", "_a", "a" * 65, "a b", "a/b", "é", 1, None, ["a"]],
+)
+def test_id_refused(profile_id: Any) -> None:
+    message = _refused(_entry(id=profile_id))
+    assert message.startswith("HOST_PROFILES: entry 1 has an invalid 'id' (")
+    if isinstance(profile_id, str) and len(profile_id) > 3:
+        assert profile_id not in message
+
+
+def test_the_default_id_is_reserved() -> None:
+    assert DEFAULT_PROFILE_ID == "default"
+    message = _refused(_entry(id="default"))
+    assert message == (
+        "HOST_PROFILES: entry 1 has an invalid 'id' (the id 'default' is reserved for the "
+        "host of FRONTEND_URL, which is not listed)"
+    )
+
+
+def test_duplicate_id() -> None:
+    message = _refused(
+        _entry(),
+        _entry(hosts=["third.example.net"], base_url="https://third.example.net"),
+    )
+    assert message == "HOST_PROFILES: entry 2 has the same 'id' as entry 1"
+
+
+# ---------------------------------------------------------------- refused: hosts
+
+
+@pytest.mark.parametrize("hosts", [[], "second.example.org", None, {"a": 1}, 1])
+def test_hosts_must_be_a_non_empty_list(hosts: Any) -> None:
+    message = _refused(_entry(hosts=hosts))
+    assert message == (
+        f"HOST_PROFILES: entry 1 has an invalid 'hosts' (a list of 1 to {MAX_HOSTS_PER_PROFILE} "
+        "host names required)"
+    )
+
+
+def test_too_many_hosts() -> None:
+    hosts = [f"h{i}.example.org" for i in range(MAX_HOSTS_PER_PROFILE + 1)]
+    message = _refused(_entry(hosts=hosts, base_url="https://h0.example.org"))
+    assert message.startswith("HOST_PROFILES: entry 1 has an invalid 'hosts' (a list of 1 to")
+    assert len(_parse(_entry(hosts=hosts[:-1], base_url="https://h0.example.org"))[0].hosts) == (
+        MAX_HOSTS_PER_PROFILE
+    )
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "",
+        "second",
+        "second.example.org:443",
+        "https://second.example.org",
+        "*.example.org",
+        "under_score.example.org",
+        "1.2.3.4",
+        "[::1]",
+        "second..example.org",
+        "sécond.example.org",
+        "second.example.org/path",
+        1,
+        None,
+        ["second.example.org"],
+    ],
+)
+def test_host_that_is_not_a_host_name(host: Any) -> None:
+    message = _refused(_entry(hosts=[HOST, host]))
+    assert message == (
+        "HOST_PROFILES: entry 1 has an invalid 'hosts' item 2 (a DNS host name of two or more "
+        "labels, without scheme, port or wildcard, is required)"
+    )
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "app.localhost",
+        "second.internal",
+        "second.test",
+        "second.example",
+        "second.invalid",
+        "nas.home.arpa",
+        "x.ip6.arpa",
+        "second.onion",
+        "second.lan",
+    ],
+)
+def test_special_use_host(host: str) -> None:
+    message = _refused(_entry(hosts=[host], base_url=f"https://{host}"))
+    assert message == "HOST_PROFILES: entry 1 has an invalid 'hosts' item 1 (a special-use name)"
+    assert host not in message
+
+
+@pytest.mark.parametrize("second", [HOST, "SECOND.example.org", "second.example.org."])
+def test_host_listed_twice_in_one_entry(second: str) -> None:
+    message = _refused(_entry(hosts=[HOST, second]))
+    assert message == "HOST_PROFILES: entry 1 has an invalid 'hosts' (a host is listed twice)"
+
+
+def test_host_listed_in_two_entries() -> None:
+    message = _refused(
+        _entry(),
+        _entry(
+            id="third",
+            hosts=["third.example.net", "Second.Example.org"],
+            base_url="https://third.example.net",
+        ),
+    )
+    assert message == "HOST_PROFILES: entry 2 has a 'hosts' item that entry 1 also lists"
+    assert "example" not in message
+
+
+# ---------------------------------------------------------------- refused: base_url
+
+
+@pytest.mark.parametrize(
+    ("base_url", "problem"),
+    [
+        (1, "not a string"),
+        (None, "not a string"),
+        ("http://second.example.org", "not https://"),
+        ("second.example.org", "not https://"),
+        ("//second.example.org", "not https://"),
+        ("HTTPS://second.example.org", "not https://"),
+        ("https://second.example.org/", "a path, query or fragment"),
+        ("https://second.example.org/app", "a path, query or fragment"),
+        ("https://second.example.org?x=1", "a path, query or fragment"),
+        ("https://second.example.org?", "a path, query or fragment"),
+        ("https://second.example.org#top", "a path, query or fragment"),
+        ("https://user@second.example.org", "user info"),
+        ("https://user:pw@second.example.org", "user info"),
+        ("https://", "no host name"),
+        ("https://:8443", "no host name"),
+        ("https://1.2.3.4", "no host name"),
+        ("https://[::1]", "no host name"),
+        ("https://second.example.org:0", "a bad port"),
+        ("https://second.example.org:99999", "a bad port"),
+        ("https://second.example.org:port", "a bad port"),
+        (
+            "https://second.example.org ",
+            "whitespace, a backslash, a control or a non-ASCII character",
+        ),
+        (
+            "https://second.example.org\\",
+            "whitespace, a backslash, a control or a non-ASCII character",
+        ),
+        (
+            "https://sécond.example.org",
+            "whitespace, a backslash, a control or a non-ASCII character",
+        ),
+        (
+            "https://second.example.org\n",
+            "whitespace, a backslash, a control or a non-ASCII character",
+        ),
+    ],
+)
+def test_base_url_refused(base_url: Any, problem: str) -> None:
+    message = _refused(_entry(base_url=base_url))
+    assert message == (
+        f"HOST_PROFILES: entry 1 has an invalid 'base_url' ({problem}; an https origin "
+        "without path is required)"
+    )
+
+
+def test_base_url_host_must_be_one_of_the_hosts() -> None:
+    message = _refused(_entry(base_url="https://elsewhere.example.net"))
+    assert message == (
+        "HOST_PROFILES: entry 1 has an invalid 'base_url' (its host is not one of the "
+        "entry's 'hosts')"
+    )
+    assert "elsewhere" not in message
+
+
+# ---------------------------------------------------------------- refused: enabled
+
+
+@pytest.mark.parametrize("enabled", ["false", "true", 0, 1, None, [], "no"])
+def test_enabled_must_be_a_boolean(enabled: Any) -> None:
+    message = _refused(_entry(enabled=enabled))
+    assert message == "HOST_PROFILES: entry 1 has an invalid 'enabled' (true or false required)"
+
+
+def test_enabled_true_is_refused() -> None:
+    message = _refused(_entry(enabled=True))
+    assert message == (
+        "HOST_PROFILES: entry 1 has an invalid 'enabled' (this release serves no additional "
+        "host; only false is accepted)"
+    )
+
+
+def test_enabled_true_stops_startup(clean_env) -> None:
+    message = _settings_refused(clean_env, _entry(enabled=True))
+    assert "HOST_PROFILES: entry 1 has an invalid 'enabled'" in message
+    assert HOST not in message
+
+
+# ---------------------------------------------------------------- startup
+
+
+def test_malformed_value_stops_startup_without_repeating_it(clean_env) -> None:
+    clean_env.setenv(ENV, '[{"id": "second", "hosts": ["marker-host.example.org"]')
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(_env_file=None)
+    message = str(excinfo.value)
+    assert "HOST_PROFILES is not valid JSON" in message
+    assert "marker-host" not in message
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        [_entry(id="Marker-Id")],
+        [_entry(hosts=["marker_host.example.org"])],
+        [_entry(base_url="https://marker-host.example.net")],
+        [_entry(base_url="https://second.example.org/marker-path")],
+        [_entry(enabled="marker-enabled")],
+        [_entry(), _entry(id="marker-id", hosts=[HOST])],
+        [_entry(**{"marker-key": 1})],
+    ],
+)
+def test_no_refusal_repeats_a_configured_value(clean_env, entries: list[dict]) -> None:
+    message = _settings_refused(clean_env, *entries)
+    assert "HOST_PROFILES" in message
+    assert "marker" not in message.lower()
+    assert HOST not in message
+
+
+@pytest.mark.parametrize(
+    ("env", "value", "host"),
+    [
+        ("FRONTEND_URL", "https://app.example.com", "app.example.com"),
+        ("FRONTEND_URL", "https://app.example.com", "second.app.example.com"),
+        ("FRONTEND_URL", "https://APP.example.com:8443/", "app.example.com"),
+        ("API_URL", "https://api.example.com", "api.example.com"),
+        ("API_URL", "https://api.example.com", "x.api.example.com"),
+        ("OIDC_ISSUER", "https://id.example.com/oidc", "id.example.com"),
+        ("KMC_MCP_URL", "https://mcp.example.com/mcp", "mcp.example.com"),
+        ("MCP_PUBLIC_DOMAINS_APP_HOSTS", "edge.example.com", "edge.example.com"),
+        ("MCP_PUBLIC_DOMAINS_APP_HOSTS", ".apps.example.com", "second.apps.example.com"),
+        ("MCP_PUBLIC_DOMAINS_ROUTING_TARGET", "routing.example.net", "routing.example.net"),
+        ("MCP_PUBLIC_DOMAINS_ROUTING_TARGET", "routing.example.net", "x.routing.example.net"),
+        ("MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE", "proof.example.net", "proof.example.net"),
+        ("MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE", "proof.example.net", "a1.proof.example.net"),
+        ("MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES", "held.example.org", "held.example.org"),
+        ("MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES", "held.example.org", "x.held.example.org"),
+    ],
+)
+def test_collision_with_a_name_the_deployment_uses_stops_startup(
+    clean_env, env: str, value: str, host: str
+) -> None:
+    clean_env.setenv(env, value)
+    other = "other.example.org"
+    message = _settings_refused(
+        clean_env,
+        _entry(id="other", hosts=[other], base_url=f"https://{other}"),
+        _entry(hosts=["www.second.example.org", host], base_url="https://www.second.example.org"),
+    )
+    assert "HOST_PROFILES: entry 2 has a 'hosts' item that is, or is under, " in message
+    assert host not in message
+    assert value not in message
+    assert other not in message
+
+
+def test_a_host_beside_the_names_the_deployment_uses_is_accepted(clean_env) -> None:
+    clean_env.setenv("FRONTEND_URL", "https://app.example.com")
+    clean_env.setenv("API_URL", "https://api.example.com")
+    clean_env.setenv("OIDC_ISSUER", "https://id.example.com/oidc")
+    clean_env.setenv("KMC_MCP_URL", "https://app.example.com/mcp")
+    clean_env.setenv("MCP_PUBLIC_DOMAINS_APP_HOSTS", ".apps.example.com")
+    clean_env.setenv("MCP_PUBLIC_DOMAINS_ROUTING_TARGET", "routing.example.net")
+    clean_env.setenv("MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE", "proof.example.net")
+    clean_env.setenv("MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES", "held.example.org")
+    # A sibling of an application host and the parent of one are not collisions.
+    clean_env.setenv(
+        ENV,
+        json.dumps(
+            [
+                _entry(hosts=["app2.example.com", "example.com"], base_url="https://example.com"),
+                _entry(
+                    id="third", hosts=["xheld.example.org"], base_url="https://xheld.example.org"
+                ),
+            ]
+        ),
+    )
+    s = Settings(_env_file=None)
+    assert [p.id for p in s.host_profile_list] == ["second", "third"]
+
+
+def test_local_defaults_do_not_collide(clean_env) -> None:
+    """The development defaults (single-label hosts) never match a listed name."""
+    clean_env.setenv(ENV, json.dumps([_entry()]))
+    assert len(Settings(_env_file=None).host_profile_list) == 1
+
+
+# ---------------------------------------------------------------- structure
+
+
+def test_the_parser_is_pure() -> None:
+    """No settings, application or logging import: the settings import it."""
+    tree = ast.parse(_SOURCE.read_text(encoding="utf-8"))
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            imported.add(node.module or "")
+    assert imported == {
+        "__future__",
+        "dataclasses",
+        "functools",
+        "json",
+        "re",
+        "typing",
+        "urllib.parse",
+        "utils.public_hostname",
+    }
+
+
+def test_the_setting_is_one_field() -> None:
+    names = {n for n in Settings.model_fields if "host_profile" in n}
+    assert names == {"host_profiles"}

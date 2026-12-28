@@ -785,6 +785,17 @@ from api.middleware.public_mcp_domain_host import PublicMcpDomainHostGuard  # no
 app.add_middleware(PublicMcpDomainHostGuard)
 logger.info("public_mcp_domain_host_guard_registered")
 
+# Gate of listed, not enabled hosts (#3355). Registered only while
+# HOST_PROFILES lists a host, and then after the guard above, so that it wraps
+# every middleware: a request for such a host gets a constant 404 before the
+# custom-domain guard, the session or a route can treat it as the default
+# host. With HOST_PROFILES empty nothing is added and the guard stays the
+# outermost middleware. Keep this after the last add_middleware.
+from api.middleware.host_profile_gate import register_host_profile_gate  # noqa: E402
+
+if register_host_profile_gate(app, settings):
+    logger.info("host_profile_gate_registered")
+
 
 # ============================================================================
 # Exception Handlers

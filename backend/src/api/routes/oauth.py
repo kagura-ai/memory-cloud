@@ -26,7 +26,6 @@ import hashlib
 import ipaddress
 import itertools
 import json
-import os
 import re
 import secrets
 import unicodedata
@@ -120,6 +119,7 @@ from utils.exceptions import AuthenticationError, AuthorizationError, RedisError
 from utils.logger import get_logger
 from utils.oauth_errors import rfc6749_error_response
 from utils.oauth_messages import get_oauth_messages
+from utils.public_base_url import frontend_base_url
 from utils.redirect_uri import (
     is_loopback_redirect_uri,
     is_single_path_segment,
@@ -2501,7 +2501,7 @@ async def oauth_authorize_get(
         from urllib.parse import quote
 
         return_to = quote(str(request.url), safe="")
-        frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+        frontend_url = frontend_base_url()
         return RedirectResponse(f"{frontend_url}/login?return_to={return_to}")
 
     csrf_token = consent_csrf_token(user.session_id)

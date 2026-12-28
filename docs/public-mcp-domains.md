@@ -191,7 +191,9 @@ A name is **reserved** (never claimable) when it is under a special-use suffix
   `MCP_ALLOWED_ORIGINS` entry;
 - `MCP_PUBLIC_DOMAINS_ROUTING_TARGET`;
 - `MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE` (when set);
-- an entry of `MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES`.
+- an entry of `MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES`;
+- a host listed in `HOST_PROFILES`
+  ([Additional public host names](deployment.md#additional-public-host-names-issue-3355)).
 
 Malformed and reserved names get the same answer (`422`
 `public_mcp_domain_hostname_not_allowed`).

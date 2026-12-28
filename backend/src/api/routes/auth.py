@@ -126,6 +126,7 @@ from utils.exceptions import (
 )
 from utils.hashing import SHA256_HEX_PATTERN, sha256_hex
 from utils.logger import get_logger
+from utils.public_base_url import frontend_base_url
 from utils.redis_lock import (
     acquire_lock_sync,
     execute_watched_sync,
@@ -300,7 +301,7 @@ async def _check_registration_allowed(
         # carry stranded PII.
         from utils.hashing import hmac_sha256_hex
 
-        frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+        frontend_url = frontend_base_url()
         logger.warning(
             "registration_blocked",
             email_hmac=hmac_sha256_hex(email, settings.audit_hmac_key),
@@ -333,7 +334,7 @@ def _email_in_use_redirect() -> RedirectResponse:
     URL is built from the fixed ``FRONTEND_URL`` origin and passed through
     ``_safe_redirect_url`` (CWE-601 defense-in-depth, edge case 5).
     """
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    frontend_url = frontend_base_url()
     return RedirectResponse(
         _safe_redirect_url(f"{frontend_url}/login?error=email_in_use&link_hint=true"),
         status_code=303,
@@ -561,7 +562,7 @@ def _offer_link_confirmation(
 
 def _refresh_expired_answer() -> RedirectResponse:
     """A refresh whose starting account record is gone (``refresh_state_expired``)."""
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    frontend_url = frontend_base_url()
     return RedirectResponse(f"{frontend_url}/profile?error=refresh_state_expired", status_code=303)
 
 
@@ -572,7 +573,7 @@ def _refresh_mismatch_answer(*, expected_user_id: str, user_id: str) -> Redirect
     empty when the identity owns nothing here.
     """
     logger.warning("refresh_user_mismatch", expected_user_id=expected_user_id, user_id=user_id)
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    frontend_url = frontend_base_url()
     return RedirectResponse(f"{frontend_url}/profile?error=refresh_user_mismatch", status_code=303)
 
 
@@ -627,7 +628,7 @@ async def _maybe_refresh_redirect(
     if return_to_url:
         redis.delete(f"oauth2_return_to:{state}")
 
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    frontend_url = frontend_base_url()
 
     if not expected_user_id:
         # The originating user_id record expired (TTL ran out between
@@ -781,7 +782,7 @@ async def _maybe_link_redirect(
     if return_to_url:
         redis.delete(f"oauth2_return_to:{state}")
 
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    frontend_url = frontend_base_url()
 
     if not user_id:
         # The initiating session's user_id record expired (TTL ran out between
@@ -1161,7 +1162,7 @@ def _oauth_error_redirect(provider: str, reason: str) -> RedirectResponse:
 
     if reason not in _OAUTH_ERROR_REASONS:
         reason = "oauth_failed"
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     return RedirectResponse(
         f"{frontend_url}/login?error={reason}&provider={quote(provider, safe='')}",
         status_code=303,
@@ -1186,7 +1187,7 @@ def _oauth_cancel_redirect(provider: str, error: str | None, state: str | None) 
     """
     from urllib.parse import quote
 
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
 
     # Charset restriction is the primary defense against query-string
     # injection (``&``/``#``/CRLF); quote() below is belt-and-suspenders in
@@ -2420,7 +2421,7 @@ def _invite_terms_bounce(
         return None
     if not _BETA_INVITE_TOKEN_RE.fullmatch(invite):
         return None
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     url = f"{frontend_url}/join/{quote(invite, safe='')}?error=terms_required"
     if _safe_redirect_url(return_to) == return_to:
         url += f"&return_to={quote(return_to, safe='')}"
@@ -2438,7 +2439,7 @@ def _terms_required_redirect(provider: str, return_to: str | None) -> RedirectRe
     """
     from urllib.parse import quote
 
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     url = f"{frontend_url}/login?error=terms_required&provider={quote(provider, safe='')}"
     if return_to and _safe_redirect_url(return_to) == return_to:
         url += f"&return_to={quote(return_to, safe='')}"
@@ -3840,7 +3841,7 @@ def _safe_redirect_url(return_to: str | None) -> str:
     """
     from urllib.parse import urlparse
 
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    frontend_url = frontend_base_url()
     default = f"{frontend_url}/workspace/dashboard"
 
     if not return_to:

@@ -23,6 +23,7 @@ from config.google_connected_apps import (
 from config.google_connected_apps import (
     parse_verification_tokens as parse_google_connected_apps_verification_tokens,
 )
+from config.host_profiles import HostProfile, entry_error, parse_host_profiles
 from config.muse_challenge import parse_challenge_tokens as parse_muse_challenge_tokens
 from config.oauth_deployment_clients import DeploymentClient, parse_deployment_clients
 from config.retention import (
@@ -431,6 +432,34 @@ class Settings(BaseSettings):
     def oauth_deployment_client_list(self) -> tuple[DeploymentClient, ...]:
         """Parsed ``oauth_deployment_clients`` (cached per raw value)."""
         return parse_deployment_clients(self.oauth_deployment_clients)
+
+    # #3355: additional public host names of the deployment
+    # (config/host_profiles.py). JSON array; empty (the default) lists none
+    # and adds no middleware. No entry can be enabled in this release: a
+    # request for a listed host gets one constant answer at the entry of the
+    # application. A malformed value refuses startup; the error names entry
+    # and key, never a value.
+    host_profiles: str = Field(
+        default="",
+        description=(
+            "JSON array of additional public host names (#3355), each "
+            '{"id", "hosts", "base_url", "enabled"}. The host of FRONTEND_URL is '
+            'not listed. Only "enabled": false is accepted: a request for a '
+            "listed host is answered 404 before any other step. Empty lists none."
+        ),
+    )
+
+    @field_validator("host_profiles")
+    @classmethod
+    def _validate_host_profiles(cls, value: str) -> str:
+        """Refuse a malformed entry, a duplicate or an enabled entry at startup."""
+        parse_host_profiles(value)
+        return value
+
+    @property
+    def host_profile_list(self) -> tuple[HostProfile, ...]:
+        """Parsed ``host_profiles`` (cached per raw value)."""
+        return parse_host_profiles(self.host_profiles)
 
     oauth_device_code_retention_seconds: int = Field(
         default=3600,
@@ -1200,10 +1229,10 @@ class Settings(BaseSettings):
             "confirmation link delivered to OAuth users in Issue #469). "
             "Set FRONTEND_URL to the deployed origin in production. The "
             "field is plain ``str`` rather than ``HttpUrl`` to match the "
-            "existing ``os.getenv('FRONTEND_URL')`` call sites in "
-            "``api/routes/auth.py`` and avoid f-string serialization "
-            "differences — those raw call sites can be migrated in a "
-            "separate cleanup once this field is established."
+            "readers of the process environment "
+            "(``utils.public_base_url.frontend_base_url``, e.g. in "
+            "``api/routes/auth.py``) and avoid f-string serialization "
+            "differences — those call sites do not read this field."
         ),
     )
 
@@ -1775,16 +1804,11 @@ class Settings(BaseSettings):
             )
         return name
 
-    @model_validator(mode="after")
-    def _cname_proof_zone_outside_the_application(self) -> "Settings":
-        """The CNAME proof zone is not an application host nor under one.
+    def _application_host_names(self) -> list[str]:
+        """The hosts of the application URLs and ``MCP_PUBLIC_DOMAINS_APP_HOSTS``.
 
-        Names in the zone are reserved; one that were also an application
-        host would reach the application. Only the variable is named.
+        Normal form; a zone entry (``.name``) is returned without its dot.
         """
-        zone = self.mcp_public_domains_cname_proof_zone
-        if not zone:
-            return self
         hosts: list[str] = []
         for url in (
             self.frontend_url,
@@ -1805,12 +1829,56 @@ class Settings(BaseSettings):
         hosts.extend(
             entry.lstrip(".") for entry in self.mcp_public_domains_app_hosts.split(",") if entry
         )
+        return hosts
+
+    @model_validator(mode="after")
+    def _cname_proof_zone_outside_the_application(self) -> "Settings":
+        """The CNAME proof zone is not an application host nor under one.
+
+        Names in the zone are reserved; one that were also an application
+        host would reach the application. Only the variable is named.
+        """
+        zone = self.mcp_public_domains_cname_proof_zone
+        if not zone:
+            return self
+        hosts = self._application_host_names()
         if any(zone == host or zone.endswith("." + host) for host in hosts):
             raise ValueError(
                 "MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE must not be an application host "
                 "(FRONTEND_URL, API_URL, OIDC_ISSUER, KMC_MCP_URL, "
                 "MCP_PUBLIC_DOMAINS_APP_HOSTS) or a name under one"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _host_profiles_beside_the_names_in_use(self) -> "Settings":
+        """#3355: no ``HOST_PROFILES`` host is a name the deployment already uses.
+
+        Refused: a host equal to or under an application host, the routing
+        target of custom domains, their CNAME proof zone, or a reserved
+        suffix. The message names the entry and the variables, never a value.
+        """
+        profiles = self.host_profile_list
+        if not profiles:
+            return self
+        taken = self._application_host_names()
+        for value in (
+            self.mcp_public_domains_routing_target,
+            self.mcp_public_domains_cname_proof_zone,
+            self.mcp_public_domains_reserved_suffixes,
+        ):
+            taken.extend(entry for entry in value.split(",") if entry)
+        for position, profile in enumerate(profiles, start=1):
+            for host in profile.hosts:
+                if any(host == name or host.endswith("." + name) for name in taken):
+                    raise entry_error(
+                        position,
+                        "has a 'hosts' item that is, or is under, an application host "
+                        "(FRONTEND_URL, API_URL, OIDC_ISSUER, KMC_MCP_URL, "
+                        "MCP_PUBLIC_DOMAINS_APP_HOSTS), MCP_PUBLIC_DOMAINS_ROUTING_TARGET, "
+                        "MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE or an entry of "
+                        "MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES",
+                    )
         return self
 
     @model_validator(mode="after")

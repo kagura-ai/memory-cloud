@@ -4,8 +4,6 @@ Implements RFC 8414 OAuth 2.0 Authorization Server Metadata
 and OpenAI Apps SDK requirements.
 """
 
-import os
-
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.responses import PlainTextResponse
 
@@ -14,6 +12,7 @@ from auth.mcp_scopes import ALL_ADVERTISED_SCOPES
 from config.settings import get_settings
 from models.sync_contract import SyncConfigurationV1
 from services.sync_contract import sync_configuration
+from utils.public_base_url import frontend_base_url
 
 router = APIRouter(tags=["well-known"])
 
@@ -50,7 +49,7 @@ async def oauth_protected_resource():
         Protected resource metadata
     """
     # Get configuration from environment
-    base_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    base_url = frontend_base_url(strip_trailing_slash=True)
     # MCP server canonical URL: FRONTEND_URL + MCP_BASE_PATH. The authorization
     # server binds token audiences to this same value (#1686).
     mcp_base = mcp_resource_identifier()
@@ -103,7 +102,7 @@ async def openid_configuration(request: Request):
     """
     # Get base URL from environment (required for reverse proxy setups)
     # Using request.base_url would give http:// behind Caddy reverse proxy
-    base_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    base_url = frontend_base_url(strip_trailing_slash=True)
 
     return {
         "issuer": base_url,
@@ -169,7 +168,7 @@ async def oauth_authorization_server(request: Request):
     """
     # Get base URL from environment (required for reverse proxy setups)
     # Using request.base_url would give http:// behind Caddy reverse proxy
-    base_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    base_url = frontend_base_url(strip_trailing_slash=True)
 
     return {
         "issuer": base_url,
