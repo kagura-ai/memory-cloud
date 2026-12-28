@@ -4,6 +4,23 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.228.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.228.0) — 2026-12-28
+
+Groundwork for deployments that answer on more than one public host, and counters that show how OAuth bearer tokens are used. With the new settings at their defaults, request handling is unchanged.
+
+### Added
+- **`HOST_PROFILES` setting and a gate for listed hosts** ([#3355](https://github.com/kagura-ai/memory-cloud/issues/3355)). A JSON array (empty by default) names additional public hosts; it is validated at startup and a bad value stops the process without echoing a configured value. A request for a listed host gets a constant `404` with `Cache-Control: no-store` on every path, before sessions, cookies, the database or Redis. No listed host can be enabled in this release (`enabled: true` is refused), and listed hosts cannot be registered as a custom MCP domain. The gate is registered only when the setting is non-empty.
+- **Aggregate counters for accepted OAuth bearer requests** ([#3356](https://github.com/kagura-ai/memory-cloud/issues/3356)). With `OAUTH_USAGE_OBSERVATION_ENABLED=true` the API writes one `oauth_bearer_usage` log event per window and class: route family (REST or MCP), client class, audience class, scope class and a count. No token, audience value, client id, user id, address or path is written. Acceptance rules do not change, and a failure of the counters never fails a request or startup.
+- **A server-assigned audience for the API and MCP endpoints together is accepted** ([#3358](https://github.com/kagura-ai/memory-cloud/pull/3358)). The MCP endpoint accepts a token whose audience is `<public base URL>/resource/api-mcp`, and a refresh keeps that value. Nothing issues it and a client that requests it gets `invalid_target`; this release only accepts the value so that a later release can start issuing it and still be rolled back to this one.
+
+### Changed
+- The public base URL is read through one helper ([#3355](https://github.com/kagura-ai/memory-cloud/issues/3355)). Every URL built from `FRONTEND_URL` is the same string as before, and a change of the environment variable is still seen on the next call.
+
+### Notes
+- No migration. Two new settings, `HOST_PROFILES` (empty) and `OAUTH_USAGE_OBSERVATION_ENABLED` (off); no operator action is needed to keep today's behaviour. Both are described in `docs/deployment.md`.
+- When `HOST_PROFILES` is set: the reverse proxy must pass the client's `Host` header through unchanged, a request with more than one `Host` header is answered `400`, and a malformed value stops every process that loads the settings (API, CLI, workers).
+- The counters are per process; with several API processes the events are summed by the log pipeline.
+
 ## [v0.226.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.226.0) — 2026-12-28
 
 Dependency updates, one alignment of the MCP `remember` reply with REST, and the eval workflow becomes a manual run.
