@@ -10,7 +10,6 @@ This service handles the core business logic for workspace invitations:
 - Expiration management
 """
 
-import os
 import secrets
 from datetime import timedelta
 from uuid import UUID
@@ -32,6 +31,7 @@ from utils.exceptions import (
     ValidationError,
 )
 from utils.logger import get_logger
+from utils.public_base_url import frontend_base_url
 
 logger = get_logger(__name__)
 
@@ -75,7 +75,7 @@ def build_invitation_url(token: str) -> str:
     Returns:
         ``f"{FRONTEND_URL}/invite/{token}"``.
     """
-    base_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    base_url = frontend_base_url()
     return f"{base_url}/invite/{token}"
 
 

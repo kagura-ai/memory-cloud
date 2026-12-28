@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 from urllib.parse import SplitResult, unquote, urlsplit
 
+from utils.public_base_url import frontend_base_url
+
 # Ports that a URL may leave out for its scheme.
 _DEFAULT_PORTS = {"https": 443, "http": 80}
 
@@ -33,7 +35,7 @@ def mcp_resource_identifier() -> str:
         ``FRONTEND_URL`` (without a trailing slash) followed by
         ``MCP_BASE_PATH``, e.g. ``https://memory.example.com/mcp``.
     """
-    base_url = os.getenv("FRONTEND_URL", "http://localhost:3000").rstrip("/")
+    base_url = frontend_base_url(strip_trailing_slash=True)
     return f"{base_url}{mcp_base_path()}"
 
 

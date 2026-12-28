@@ -32,7 +32,6 @@ redeemed with (columns only, never the label), any other row ``allowlist``.
 """
 
 import hashlib
-import os
 from collections.abc import Awaitable, Callable
 from typing import Literal, cast
 from urllib.parse import urlencode
@@ -63,6 +62,7 @@ from utils.github_user import resolve_github_user_id
 from utils.hashing import hmac_sha256_hex
 from utils.list_search import LIKE_ESCAPE, substring_pattern
 from utils.logger import get_logger
+from utils.public_base_url import frontend_base_url
 
 logger = get_logger(__name__)
 
@@ -1596,7 +1596,7 @@ class SignupGateService:
         # are URL-safe, but a future provider whose ``sub`` could include
         # ``&`` / ``#`` / ``+`` / non-ASCII would silently corrupt the URL
         # if we hand-concatenated (Copilot review #5 on PR #657).
-        frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+        frontend_url = frontend_base_url()
         params: dict[str, str] = {}
         if provider is not None:
             params["provider"] = provider
