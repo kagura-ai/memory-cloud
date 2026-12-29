@@ -5,7 +5,7 @@ Issue #218: Error page messages for invalid redirect_uri pre-check.
 Issue #1686: Error page messages for an authorization request refused before consent.
 Issue #1741: Redirect host notice and loopback-only warning on the consent page.
 Issue #2155: Loopback interstitial (callback URL shown after approval).
-Issue #2129: Default-context picker on the consent page.
+Issue #2129: Default-context picker on the consent page (#3369: its guidance).
 Supports English and Japanese.
 """
 
@@ -30,8 +30,21 @@ OAUTH_MESSAGES: dict[str, dict[str, str | dict[str, str]]] = {
         "default_context_keep": "Keep the current default",
         "default_context_hint": (
             "Tools this app calls without naming a context use this one. "
-            "It also decides the workspace this app's connection works in. "
+            'With "No default", the app has to name a context on every call, '
+            "and a call that names none fails. "
+            "The default also decides the workspace this app's connection works in. "
             "You can change it later under Credentials & Integrations."
+        ),
+        # Shown while "No default" is selected and nothing was preselected (#3369).
+        "default_context_recommend": (
+            "Choosing a default context is recommended. "
+            "Without one, a call from this app that names no context fails."
+        ),
+        # Past tense: no script updates it when the user picks something else.
+        "default_context_preselected": (
+            '"{context}" (workspace "{workspace}") was preselected: it is the '
+            "only context you can use. To connect without a default, choose "
+            '"No default".'
         ),
         "permissions": {
             "read": "Read your memories",
@@ -104,8 +117,19 @@ OAUTH_MESSAGES: dict[str, dict[str, str | dict[str, str]]] = {
         "default_context_keep": "現在の既定を変更しない",
         "default_context_hint": (
             "このアプリがコンテキストを指定せずに呼び出すツールは、ここで選んだ"
-            "コンテキストを使います。このアプリの接続が使うワークスペースも、この"
-            "コンテキストで決まります。あとから「認証情報・連携」で変更できます。"
+            "コンテキストを使います。「既定なし」の場合、アプリは呼び出しのたびに"
+            "コンテキストを指定する必要があり、指定のない呼び出しは失敗します。"
+            "このアプリの接続が使うワークスペースも、既定のコンテキストで決まります。"
+            "あとから「認証情報・連携」で変更できます。"
+        ),
+        "default_context_recommend": (
+            "既定のコンテキストを選ぶことをおすすめします。選ばない場合、この"
+            "アプリがコンテキストを指定せずに行う呼び出しは失敗します。"
+        ),
+        "default_context_preselected": (
+            "利用できるコンテキストが 1 つだけのため、「{context}」 "
+            "(ワークスペース「{workspace}」) をあらかじめ選択しました。"
+            "既定を設定せずに接続する場合は「既定なし」を選んでください。"
         ),
         "permissions": {
             "read": "メモリーの読み取り",

@@ -33,6 +33,7 @@ from models.auth import (
     OAuth2Client,
     OAuth2DeviceCode,
     OAuth2Token,
+    OAuthGrantSetting,
     User,
     UserOAuthProvider,
 )
@@ -862,6 +863,96 @@ class TestFirstClientAuthorization:
         await db_session.commit()
         unknown = {"client_id": "no-such-client", "user_id": oauth_rows["user_id"]}
         assert await _is_first(db_session, unknown) is True
+
+
+class TestIsFirstAuthorization:
+    """#3369: nothing of the (user, client) pair exists, whatever the scope."""
+
+    pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+    @staticmethod
+    async def _first(db: AsyncSession, rows: dict) -> bool:
+        return await db.run_sync(
+            lambda session: sns.is_first_authorization(
+                session, client_id=rows["client_id"], user_id=rows["user_id"]
+            )
+        )
+
+    async def test_nothing_of_the_pair(self, db_session: AsyncSession, oauth_rows) -> None:
+        assert await self._first(db_session, oauth_rows) is True
+
+    async def test_a_revoked_token_counts(self, db_session: AsyncSession, oauth_rows) -> None:
+        db_session.add(_token(oauth_rows, revoked=True))
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is False
+
+    async def test_a_pending_authorization_code_counts(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        db_session.add(
+            OAuth2AuthorizationCode(
+                code=f"code-{uuid4().hex}",
+                client_id=oauth_rows["client_id"],
+                user_id=oauth_rows["user_id"],
+                redirect_uri="https://cb.example/cb",
+                scope="memory:read",
+                expires_at=utcnow(),
+            )
+        )
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is False
+
+    async def test_an_approved_device_code_counts(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        db_session.add(
+            OAuth2DeviceCode(
+                device_code=f"dc-{uuid4().hex}",
+                user_code=uuid4().hex[:8].upper(),
+                client_id=oauth_rows["client_id"],
+                user_id=oauth_rows["user_id"],
+                scope="memory:read",
+                expires_at=utcnow(),
+                authorized_at=utcnow(),
+            )
+        )
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is False
+
+    async def test_a_settings_row_without_a_default_counts(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        """The default was cleared, or its context deleted: the user was asked."""
+        # The row goes with the client (CASCADE) in the fixture's cleanup.
+        db_session.add(
+            OAuthGrantSetting(user_id=oauth_rows["user_id"], client_id=oauth_rows["client_id"])
+        )
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is False
+
+    async def test_another_users_rows_do_not_count(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        db_session.add(_token(oauth_rows, user_id="someone-else"))
+        db_session.add(OAuthGrantSetting(user_id="someone-else", client_id=oauth_rows["client_id"]))
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is True
+
+    async def test_the_users_disconnect_makes_it_first_again(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        from services.oauth_grant_revocation import revoke_user_client_grants
+
+        db_session.add(_token(oauth_rows))
+        db_session.add(
+            OAuthGrantSetting(user_id=oauth_rows["user_id"], client_id=oauth_rows["client_id"])
+        )
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is False
+
+        await revoke_user_client_grants(db_session, oauth_rows["user_id"], oauth_rows["client_id"])
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is True
 
 
 class TestAdminIsNamed:
