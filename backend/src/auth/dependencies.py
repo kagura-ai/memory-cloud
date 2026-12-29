@@ -12,6 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.api_keys import VerifiedKey
+from auth.host_profile import request_profile_id
 from auth.oauth2_bearer import is_oauth_bearer_token, verify_oauth_bearer_token
 from auth.oauth_usage_observation import (
     clear_noted_oauth_token,
@@ -765,7 +766,9 @@ async def get_user_from_api_key_or_session(
     # request hits only one of the two stores.
     if api_key and is_oauth_bearer_token(api_key):
         clear_noted_oauth_token()
-        result = await verify_oauth_bearer_token(api_key, db)
+        result = await verify_oauth_bearer_token(
+            api_key, db, host_profile=request_profile_id(request)
+        )
         if result is None:
             logger.warning("invalid_oauth_bearer_attempt")
             observe_wrong_namespace_bearer("rest", api_key)

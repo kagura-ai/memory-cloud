@@ -171,7 +171,6 @@ def _install(monkeypatch, mode: str) -> OAuthUsageObserver | None:
     elif mode == "classifier_raises":
         monkeypatch.setattr(obs, "classify_audience", boom)
         monkeypatch.setattr(obs, "classify_scope", boom)
-        monkeypatch.setattr(obs.mcp_resource, "is_same_mcp_resource", boom)
     elif mode == "context_raises":
         monkeypatch.setattr(obs, "_noted_rest_token", _RaisingVar())
     return observer

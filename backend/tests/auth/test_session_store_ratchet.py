@@ -424,6 +424,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/provider_link_confirm.py", "complete_provider_link", "create_session"): 1,
     ("mcp_server/auth.py", "authenticate_mcp_request", "_verify_session_cookie"): 1,
     ("mcp_server/transport.py", "mcp_asgi_app", "authenticate_mcp_request"): 1,
+    # #3379: the REST bearer check judges the token's audience for the profile.
+    ("auth/dependencies.py", "get_user_from_api_key_or_session", "verify_oauth_bearer_token"): 1,
 }
 
 # (file, function, callee) -> calls that pass ``expected_profile=``.

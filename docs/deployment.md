@@ -3177,6 +3177,16 @@ can be enabled in this release, every request resolves to the default profile
 without its `Host` header being read for this, the stored session is the same
 as before, and sessions opened before the upgrade keep working.
 
+**OAuth access tokens (Issue #3379).** Which token audiences a route accepts
+is one table (`auth.audience_policy`), asked by the REST API and by the MCP
+endpoint with the host profile the request resolves to. For the default profile
+the table is what both did before: the REST API accepts a token whatever its
+audience, the MCP endpoint accepts a token without an audience, one bound to
+its MCP resource and one bound to the API and MCP audience. An additional
+profile accepts no OAuth access token. Because no profile can be enabled in
+this release, no request is answered differently. API keys and web sessions are
+not part of the table.
+
 No migration. Removing an entry and restarting removes its effect.
 
 ## OAuth Bearer usage counters (Issue #3356)

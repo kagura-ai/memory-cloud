@@ -15,9 +15,12 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth import audience_policy
 from auth.api_keys import API_KEY_PREFIX
+from auth.mcp_resource import audience_class
 from auth.oauth_token_storage import token_lookup_values
 from auth.oauth_usage_observation import note_accepted_oauth_token
+from config.host_profiles import DEFAULT_PROFILE_ID
 from models.auth import OAuth2Token
 from utils.logger import get_logger
 
@@ -71,16 +74,40 @@ async def find_active_oauth_token(
 async def verify_oauth_bearer_token(
     access_token: str,
     db: AsyncSession,
+    *,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> tuple[str, str | None] | None:
     """Verify an OAuth 2.0 Bearer access token issued by the device flow.
 
     Returns ``(user_id, scope)`` for an active token (see
     ``find_active_oauth_token``) — ``scope`` is a space-separated RFC 6749
     §3.3 string and may be ``None`` for tokens issued without scope
-    (legacy / non-CLI clients) — or ``None`` otherwise.
+    (legacy / non-CLI clients) — or ``None`` otherwise. ``None`` is also the
+    answer for an active token whose audience the REST API does not accept on
+    the request's host profile (``auth.audience_policy``, #3379); that never
+    happens on the default profile.
+
+    Args:
+        access_token: The Bearer token.
+        db: The caller's session.
+        host_profile: The host profile of the request
+            (``auth.host_profile.request_profile_id``).
     """
     token = await find_active_oauth_token(access_token, db)
     if token is None:
+        return None
+    # #3379: the audience table of the REST API for the request's host
+    # profile. The default profile accepts every class. ``resource`` is read
+    # with getattr, like the counters below.
+    if (
+        audience_policy.verdict(
+            "rest",
+            audience_policy.profile_kind(host_profile),
+            audience_class(getattr(token, "resource", None)),
+        )
+        != audience_policy.ACCEPT
+    ):
+        logger.warning("oauth_bearer_audience_refused")
         return None
     from auth.history_principal import set_history_principal
 
