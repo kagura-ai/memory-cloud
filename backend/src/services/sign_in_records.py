@@ -152,6 +152,9 @@ FailureReason = Literal[
     # ``PASSWORD_LOGIN_ENABLED=false`` refused the password step (#3162); an
     # anonymous row keyed by the typed identifier, as nothing is looked up.
     "password_login_disabled",
+    # The account may not use the host the request came in on (#3388): the
+    # credential of the path was accepted, the access decision refused.
+    "profile_not_allowed",
     "other",
 ]
 FAILURE_REASONS: tuple[str, ...] = get_args(FailureReason)
