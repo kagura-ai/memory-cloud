@@ -1313,6 +1313,7 @@
         "cancelled": "cancelled",
         "denied": "the device was denied",
         "invalid_user_code": "unknown or expired device code",
+        "profile_not_allowed": "sign-in is not available on that site",
         "other": "not accepted"
       }
     },

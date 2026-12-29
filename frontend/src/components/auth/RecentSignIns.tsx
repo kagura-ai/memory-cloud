@@ -51,6 +51,7 @@ const REASONS = new Set([
   "cancelled",
   "denied",
   "invalid_user_code",
+  "profile_not_allowed",
 ]);
 
 /** The server keeps failure counts exact up to this value, then a lower bound. */
