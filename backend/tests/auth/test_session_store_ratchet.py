@@ -67,6 +67,12 @@ and called under the name imported from there; only that module constructs a
 ``_open_password_session`` take none: the first decides itself, for the
 account and profile it is given.
 
+**Pin tables.** The tables this walk compares with live in
+``tests/auth/session_store_pins/``, one module per owner of the source files
+(``shared`` holds every file no other module lists). The split is checked at
+the end of this file: the file lists are disjoint, every row sits in the
+module that lists its file, and no key appears twice.
+
 ``mcp_server/session.py`` defines an unrelated ``MCPSessionManager.get_session``
 (the MCP transport's own sessions). Should the walk ever match a reference
 to it, pin that row as "not the browser session store"; do not loosen the
@@ -81,6 +87,18 @@ from pathlib import Path
 
 import pytest
 
+from tests.auth.session_store_pins import (
+    ACCESS_WRITES,
+    HOST_PROFILE_CALLS,
+    MODULES,
+    PINNED,
+    PROFILE_COMPARISONS,
+    READERS,
+    RENEWING_READS,
+    TABLES,
+)
+from tests.auth.session_store_pins.treatments import CONSTRUCTION
+
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
 _CREATORS = {
@@ -88,23 +106,6 @@ _CREATORS = {
     "add_account",
     "_create_password_session",
     "_open_password_session",
-}
-
-# (file, callee) -> number of calls. Each one passes ``amr`` (checked below).
-PINNED: dict[tuple[str, str], int] = {
-    # Google and GitHub callbacks: a new session, or an account added to one.
-    ("api/routes/auth.py", "create_session"): 3,
-    ("api/routes/auth.py", "add_account"): 2,
-    # /auth/login without a second step, and /auth/mfa/verify.
-    ("api/routes/auth.py", "_open_password_session"): 2,
-    # _open_password_session itself.
-    ("api/routes/auth.py", "_create_password_session"): 1,
-    # Passkey sign-in and the passkey second step.
-    ("api/routes/passkeys.py", "_create_password_session"): 2,
-    # Email sign-up completion.
-    ("api/routes/email_signup.py", "_create_password_session"): 1,
-    # Link confirmation.
-    ("api/routes/provider_link_confirm.py", "create_session"): 1,
 }
 
 
@@ -195,58 +196,6 @@ _READERS = {
     "remove_account",
     "mark_second_factor",
 }
-_CONSTRUCTION = "SessionManager()"
-
-# Treatments of an identity that is not full.
-_MIDDLEWARE = "middleware verdict on the active identity"
-_NAMED = "verdict of a named identity of the container"
-_PINNED = "verdict of the pinned identity, under the users lock"
-_ACTIVE_REFUSAL = "refusal unless the active identity is full (add-account)"
-_LIVENESS = "liveness only; the authority is request.state.user of the same request"
-_SIGN_IN = "liveness only; the authority is the sign-in of the same request"
-_EVERY_STATE = "allowed in every state (logout)"
-_ALLOW_LISTED = "allow-listed container operation; the switched-to account is judged next"
-_LIFT = "the lift after a first factor, by the locked row's account id"
-_MCP = "MCP reader: takes the verdict itself"
-_STORE = "the store's own method"
-_RENEWAL = "renewal, after the verdict admitted the request"
-_CONSTRUCTED = "construction"
-
-# (file, function, reader) -> (references, treatment)
-READERS: dict[tuple[str, str, str], tuple[int, str]] = {
-    ("api/main.py", "lifespan", _CONSTRUCTION): (1, f"{_CONSTRUCTED}: the middleware's store"),
-    ("api/middleware/session.py", "SessionMiddleware.dispatch", "get_session"): (2, _MIDDLEWARE),
-    ("api/middleware/session.py", "SessionMiddleware.dispatch", "renew_session"): (1, _RENEWAL),
-    ("api/routes/auth.py", "_complete_password_sign_in", "session_holds_user"): (2, _SIGN_IN),
-    ("api/routes/auth.py", "_maybe_link_redirect", "session_holds_user"): (2, _PINNED),
-    ("api/routes/auth.py", "_maybe_link_redirect", "account_identity"): (1, _PINNED),
-    ("api/routes/auth.py", "_take_add_account_intent", "get_session"): (1, _ACTIVE_REFUSAL),
-    ("api/routes/auth.py", "list_signed_in_accounts", "list_accounts"): (1, _ALLOW_LISTED),
-    ("api/routes/auth.py", "switch_active_account", "switch_account"): (1, _ALLOW_LISTED),
-    ("api/routes/auth.py", "logout", "get_session"): (2, _EVERY_STATE),
-    ("api/routes/auth.py", "logout", "remove_account"): (1, _EVERY_STATE),
-    ("api/routes/me_account.py", "link_identity", "session_holds_user"): (1, _NAMED),
-    ("api/routes/me_account.py", "link_identity", "proven_within"): (1, _NAMED),
-    ("api/routes/me_account.py", "link_identity", "account_identity"): (1, _NAMED),
-    ("api/routes/me_account.py", "list_identity_links", "list_accounts"): (1, _NAMED),
-    ("api/routes/me_account.py", "list_identity_links", "proven_within"): (2, _NAMED),
-    ("api/routes/me_account.py", "list_identity_links", "account_identity"): (1, _NAMED),
-    ("api/routes/mfa_settings.py", "enable_mfa", "mark_second_factor"): (1, _LIFT),
-    ("api/routes/passkeys.py", "register_verify", "mark_second_factor"): (1, _LIFT),
-    ("api/routes/passkeys.py", "_prove", "proven_within"): (1, _LIVENESS),
-    ("api/routes/oidc.py", "authorize.perform", "session_holds_user"): (2, _LIVENESS),
-    ("api/routes/oidc.py", "authorize.perform", "signed_in_at"): (1, _LIVENESS),
-    ("auth/oauth2_server.py", "browser_session_is_live", "session_holds_user"): (1, _LIVENESS),
-    ("auth/session.py", "SessionManager.proven_within", "proven_at"): (1, _STORE),
-    ("auth/session.py", "SessionManager.renew_session", "get_session"): (1, _STORE),
-    ("cli/reset_password.py", "_session_store_or_exit", _CONSTRUCTION): (
-        1,
-        f"{_CONSTRUCTED}: the recovery CLI",
-    ),
-    ("mcp_server/auth.py", "_verify_session_cookie", _CONSTRUCTION): (1, f"{_CONSTRUCTED}: {_MCP}"),
-    ("mcp_server/auth.py", "_verify_session_cookie", "get_session"): (2, _MCP),
-    ("mcp_server/auth.py", "_verify_session_cookie", "renew_session"): (1, _RENEWAL),
-}
 
 
 def _reader_references(tree: ast.AST, rel: str) -> Counter[tuple[str, str, str]]:
@@ -264,7 +213,7 @@ def _reader_references(tree: ast.AST, rel: str) -> Counter[tuple[str, str, str]]
             ):
                 found[(rel, ".".join(scope), child.attr)] += 1
             if isinstance(child, ast.Call) and _callee(child) == "SessionManager":
-                found[(rel, ".".join(scope), _CONSTRUCTION)] += 1
+                found[(rel, ".".join(scope), CONSTRUCTION)] += 1
             visit(child, scope)
 
     visit(tree, [])
@@ -307,20 +256,11 @@ def test_the_walk_sees_a_reader_passed_as_a_value():
     found = _reader_references(ast.parse(sample), "sample.py")
     assert found == {
         ("sample.py", "handler", "proven_within"): 1,
-        ("sample.py", "build", _CONSTRUCTION): 1,
+        ("sample.py", "build", CONSTRUCTION): 1,
     }
 
 
 # --- renewing reads (#3366) --------------------------------------------------------
-
-# (file, function) -> ``get_session`` references that renew the lifetime.
-RENEWING_READS: dict[tuple[str, str], int] = {
-    # No verdict is needed: every session is admitted.
-    ("api/middleware/session.py", "SessionMiddleware.dispatch"): 1,
-    ("mcp_server/auth.py", "_verify_session_cookie"): 1,
-    # The renewal itself.
-    ("auth/session.py", "SessionManager.renew_session"): 1,
-}
 
 
 def _update_access(node: ast.Call) -> ast.expr | None:
@@ -420,42 +360,6 @@ _PROFILE_KEYWORD = {
     "_create_password_session": "host_profile",
     "_open_password_session": "host_profile",
     "add_account": "expected_profile",
-}
-
-# (file, function, callee) -> calls that pass ``host_profile=``.
-HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
-    ("api/routes/auth.py", "google_callback", "create_session"): 1,
-    ("api/routes/auth.py", "github_callback", "create_session"): 1,
-    ("api/routes/auth.py", "_create_password_session", "create_session"): 1,
-    ("api/routes/auth.py", "_open_password_session", "_create_password_session"): 1,
-    ("api/routes/auth.py", "password_login", "_open_password_session"): 1,
-    ("api/routes/auth.py", "mfa_verify", "_open_password_session"): 1,
-    ("api/routes/passkeys.py", "authenticate_verify", "_create_password_session"): 1,
-    ("api/routes/passkeys.py", "second_step_verify", "_create_password_session"): 1,
-    ("api/routes/email_signup.py", "complete_email_signup", "_create_password_session"): 1,
-    ("api/routes/provider_link_confirm.py", "complete_provider_link", "create_session"): 1,
-    ("mcp_server/auth.py", "authenticate_mcp_request", "_verify_session_cookie"): 1,
-    ("mcp_server/transport.py", "mcp_asgi_app", "authenticate_mcp_request"): 1,
-    # #3379: the REST bearer check judges the token's audience for the profile.
-    ("auth/dependencies.py", "get_user_from_api_key_or_session", "verify_oauth_bearer_token"): 1,
-    # #3379: the grant is decided for the request's profile.
-    ("api/routes/auth.py", "google_callback", "decide_session_grant"): 1,
-    ("api/routes/auth.py", "github_callback", "decide_session_grant"): 1,
-    ("api/routes/auth.py", "_create_password_session", "decide_session_grant"): 1,
-    ("api/routes/provider_link_confirm.py", "complete_provider_link", "decide_session_grant"): 1,
-}
-
-# (file, function, callee) -> calls that pass ``expected_profile=``.
-PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
-    ("api/middleware/session.py", "SessionMiddleware.dispatch", "get_session"): 2,
-    ("api/middleware/session.py", "SessionMiddleware.dispatch", "renew_session"): 1,
-    ("mcp_server/auth.py", "_verify_session_cookie", "get_session"): 2,
-    ("mcp_server/auth.py", "_verify_session_cookie", "renew_session"): 1,
-    ("auth/session.py", "SessionManager.renew_session", "get_session"): 1,
-    ("api/routes/auth.py", "_take_add_account_intent", "get_session"): 1,
-    ("api/routes/auth.py", "google_callback", "add_account"): 1,
-    ("api/routes/auth.py", "github_callback", "add_account"): 1,
-    ("api/routes/auth.py", "switch_active_account", "switch_account"): 1,
 }
 
 
@@ -844,3 +748,48 @@ def test_the_walk_sees_a_decision_taken_from_an_object():
     assert _unsourced_decisions(ast.parse(sample), "sample.py") == [
         "sample.py:2 decide_session_grant"
     ]
+
+
+# --- the pin modules ---------------------------------------------------------------
+
+
+def _lane_modules() -> list:
+    return [module for module in MODULES if module.FILES is not None]
+
+
+def test_the_pin_modules_list_disjoint_files():
+    listed = [name for module in _lane_modules() for name in sorted(module.FILES)]
+    assert len(listed) == len(set(listed))
+    assert [module.__name__.rpartition(".")[2] for module in MODULES if module.FILES is None] == [
+        "shared"
+    ]
+    for name in listed:
+        assert (SRC_ROOT / name).is_file(), name
+
+
+def test_every_pin_sits_in_the_module_that_lists_its_file():
+    owned = {name for module in _lane_modules() for name in module.FILES}
+    misplaced = []
+    for module in MODULES:
+        for table in TABLES:
+            for key in getattr(module, table):
+                at_home = (
+                    key[0] in module.FILES if module.FILES is not None else key[0] not in owned
+                )
+                if not at_home:
+                    misplaced.append((module.__name__, table, key))
+    assert misplaced == []
+
+
+def test_no_pin_appears_twice():
+    merged = {
+        "PINNED": PINNED,
+        "READERS": READERS,
+        "RENEWING_READS": RENEWING_READS,
+        "HOST_PROFILE_CALLS": HOST_PROFILE_CALLS,
+        "PROFILE_COMPARISONS": PROFILE_COMPARISONS,
+        "ACCESS_WRITES": ACCESS_WRITES,
+    }
+    assert sorted(merged) == sorted(TABLES)
+    for table, rows in merged.items():
+        assert sum(len(getattr(module, table)) for module in MODULES) == len(rows), table
