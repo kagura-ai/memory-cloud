@@ -42,6 +42,19 @@ does not admit must not renew, so the renewing reads are pinned too: a reader
 that takes a verdict reads without renewing and calls ``renew_session`` once
 the request is admitted.
 
+**Host profile (#3374).** A session belongs to the host profile of the
+request that created it. Every creator passes that profile
+(``host_profile=``; ``add_account`` compares with ``expected_profile=``), and
+the reads that accept or renew a session compare the record with the
+request's profile. Which calls hand a profile on and which compare one is
+pinned below. Three groups do not compare:
+
+- ``logout``: it ends a session in every state and gains no authority;
+- the provider-link branch of the OAuth callbacks (``_maybe_link_redirect``):
+  it reads identities of the pinned session and writes no session;
+- the readers behind a route that needs ``request.state.user``: the session
+  middleware compared the same session in the same request.
+
 ``mcp_server/session.py`` defines an unrelated ``MCPSessionManager.get_session``
 (the MCP transport's own sessions). Should the walk ever match a reference
 to it, pin that row as "not the browser session store"; do not loosen the
@@ -383,4 +396,138 @@ def test_the_walk_tells_a_renewing_read_from_an_unrenewed_one():
         ("sample.py", "default"): 1,
         ("sample.py", "computed"): 1,
         ("sample.py", "as_a_value"): 1,
+    }
+
+
+# --- the host profile (#3374) ------------------------------------------------------
+
+_PROFILE_KEYWORD = {
+    "create_session": "host_profile",
+    "_create_password_session": "host_profile",
+    "_open_password_session": "host_profile",
+    "add_account": "expected_profile",
+}
+
+# (file, function, callee) -> calls that pass ``host_profile=``.
+HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
+    ("api/routes/auth.py", "google_callback", "create_session"): 1,
+    ("api/routes/auth.py", "github_callback", "create_session"): 1,
+    ("api/routes/auth.py", "_create_password_session", "create_session"): 1,
+    ("api/routes/auth.py", "_open_password_session", "_create_password_session"): 1,
+    ("api/routes/auth.py", "password_login", "_open_password_session"): 1,
+    ("api/routes/auth.py", "mfa_verify", "_open_password_session"): 1,
+    ("api/routes/passkeys.py", "authenticate_verify", "_create_password_session"): 1,
+    ("api/routes/passkeys.py", "second_step_verify", "_create_password_session"): 1,
+    ("api/routes/email_signup.py", "complete_email_signup", "_create_password_session"): 1,
+    ("api/routes/provider_link_confirm.py", "complete_provider_link", "create_session"): 1,
+    ("mcp_server/auth.py", "authenticate_mcp_request", "_verify_session_cookie"): 1,
+    ("mcp_server/transport.py", "mcp_asgi_app", "authenticate_mcp_request"): 1,
+}
+
+# (file, function, callee) -> calls that pass ``expected_profile=``.
+PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
+    ("api/middleware/session.py", "SessionMiddleware.dispatch", "get_session"): 2,
+    ("api/middleware/session.py", "SessionMiddleware.dispatch", "renew_session"): 1,
+    ("mcp_server/auth.py", "_verify_session_cookie", "get_session"): 2,
+    ("mcp_server/auth.py", "_verify_session_cookie", "renew_session"): 1,
+    ("auth/session.py", "SessionManager.renew_session", "get_session"): 1,
+    ("api/routes/auth.py", "_take_add_account_intent", "get_session"): 1,
+    ("api/routes/auth.py", "google_callback", "add_account"): 1,
+    ("api/routes/auth.py", "github_callback", "add_account"): 1,
+    ("api/routes/auth.py", "switch_active_account", "switch_account"): 1,
+}
+
+
+def _calls_with_keyword(
+    tree: ast.AST, rel: str, keyword: str
+) -> Counter[tuple[str, str, str | None]]:
+    """The calls that pass ``keyword=``, per enclosing function and callee."""
+    found: Counter[tuple[str, str, str | None]] = Counter()
+
+    def visit(node: ast.AST, scope: list[str]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                visit(child, [*scope, child.name])
+                continue
+            if isinstance(child, ast.Call) and any(kw.arg == keyword for kw in child.keywords):
+                found[(rel, ".".join(scope), _callee(child))] += 1
+            visit(child, scope)
+
+    visit(tree, [])
+    return found
+
+
+def _keyword_calls(keyword: str) -> dict[tuple[str, str, str | None], int]:
+    found: Counter[tuple[str, str, str | None]] = Counter()
+    for rel, tree in _trees():
+        found.update(_calls_with_keyword(tree, rel, keyword))
+    return dict(found)
+
+
+def test_every_creator_passes_the_host_profile():
+    missing = [
+        f"{rel}:{line} {name}"
+        for rel, name, line, node in _calls()
+        if name in _CREATORS and not any(kw.arg == _PROFILE_KEYWORD[name] for kw in node.keywords)
+    ]
+    assert missing == []
+
+
+def test_the_calls_that_hand_on_a_profile_are_the_pinned_set():
+    assert _keyword_calls("host_profile") == HOST_PROFILE_CALLS
+
+
+def test_the_calls_that_compare_a_profile_are_the_pinned_set():
+    assert _keyword_calls("expected_profile") == PROFILE_COMPARISONS
+
+
+_PROFILE_NAMES = {"host_profile", "expected_profile"}
+
+
+def _is_resolver_call(value: ast.expr) -> bool:
+    return (
+        isinstance(value, ast.Call)
+        and _callee(value) == "request_profile_id"
+        and len(value.args) == 1
+        and not isinstance(value.args[0], ast.Starred)
+        and not value.keywords
+    )
+
+
+def test_a_profile_comes_from_the_resolver_or_a_parameter():
+    """A literal at a call site would bypass the resolver."""
+    other = []
+    for rel, tree in _trees():
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                other.extend(
+                    f"{rel}:{node.lineno} {kw.arg}="
+                    for kw in node.keywords
+                    if kw.arg in _PROFILE_NAMES
+                    and not _is_resolver_call(kw.value)
+                    and not (isinstance(kw.value, ast.Name) and kw.value.id in _PROFILE_NAMES)
+                )
+            # A local of that name holds the resolver's answer, nothing else.
+            elif isinstance(node, ast.Assign) and not _is_resolver_call(node.value):
+                other.extend(
+                    f"{rel}:{node.lineno} {target.id}"
+                    for target in node.targets
+                    if isinstance(target, ast.Name) and target.id in _PROFILE_NAMES
+                )
+    assert other == []
+
+
+def test_the_walk_sees_a_profile_keyword():
+    sample = (
+        "class Store:\n"
+        "    def renew(self, sid, expected_profile):\n"
+        "        return self.get_session(sid, expected_profile=expected_profile)\n"
+        "def outer(m, sid):\n"
+        "    def inner():\n"
+        "        return m.get_session(sid, expected_profile='second')\n"
+        "    return m.get_session(sid)\n"
+    )
+    assert _calls_with_keyword(ast.parse(sample), "sample.py", "expected_profile") == {
+        ("sample.py", "Store.renew", "get_session"): 1,
+        ("sample.py", "outer.inner", "get_session"): 1,
     }

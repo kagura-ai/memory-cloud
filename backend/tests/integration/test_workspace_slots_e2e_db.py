@@ -72,7 +72,9 @@ class _Sessions:
         }
         return sid
 
-    def get_session(self, session_id: str, update_access: bool = True) -> dict | None:
+    def get_session(
+        self, session_id: str, update_access: bool = True, *, expected_profile: str | None = None
+    ) -> dict | None:
         return self.by_id.get(session_id)
 
 

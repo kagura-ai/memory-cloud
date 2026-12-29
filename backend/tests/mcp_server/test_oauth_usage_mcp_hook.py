@@ -141,7 +141,7 @@ async def _run(
         async def verify_api_key(_token):
             return api_key
 
-        async def verify_session_cookie(_cookie):
+        async def verify_session_cookie(_cookie, **_kw):
             return session_user
 
         patched.setattr("db.base.get_db", spy_sessions)

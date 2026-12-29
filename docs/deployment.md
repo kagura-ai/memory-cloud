@@ -3166,6 +3166,14 @@ already has such a name is suspended (`reserved`) by its next check.
 - An external monitor that probes a listed host gets the `404`; health probes
   that address the API by an internal name are not affected.
 
+**Web sessions (Issue #3374).** A web session records the host profile of the
+request that created it, and is accepted and renewed only by requests of the
+same profile, on the REST API and on the MCP endpoint's cookie sign-in. A
+session without the record belongs to the default profile. Because no profile
+can be enabled in this release, every request resolves to the default profile
+without its `Host` header being read for this, the stored session is the same
+as before, and sessions opened before the upgrade keep working.
+
 No migration. Removing an entry and restarting removes its effect.
 
 ## OAuth Bearer usage counters (Issue #3356)

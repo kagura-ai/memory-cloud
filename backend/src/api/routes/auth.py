@@ -53,6 +53,7 @@ import auth.oauth_browser as oauth_browser
 import auth.oauth_endpoints as oauth_endpoints
 from auth.admission import SignupAdmission
 from auth.dependencies import SessionUser
+from auth.host_profile import request_profile_id
 from auth.oauth2 import OAuth2Manager
 from auth.password import hash_password, verify_password
 from auth.provider_link import provider_link_established
@@ -1629,7 +1630,11 @@ async def google_callback(
 
         if intent == "add" and add_to_session:
             if not _session_manager.add_account(
-                add_to_session, session_data, proven_at=proven_at, amr="oauth"
+                add_to_session,
+                session_data,
+                proven_at=proven_at,
+                amr="oauth",
+                expected_profile=request_profile_id(request),
             ):
                 # The session died between the check and the write. Refuse for
                 # the same reason — better a retryable error than a silent loss.
@@ -1639,7 +1644,10 @@ async def google_callback(
             logger.info(f"Added account to existing session: account={owner.account_id}")
         else:
             session_id = _session_manager.create_session(
-                session_data, proven_at=proven_at, amr="oauth"
+                session_data,
+                proven_at=proven_at,
+                amr="oauth",
+                host_profile=request_profile_id(request),
             )
 
         # Issue #212: Auto-create personal workspace on first login
@@ -1943,12 +1951,15 @@ def _take_add_account_intent(state: str, request: Request) -> AddAccountIntent:
     _session_manager._redis.delete(key)
 
     # Possession of `state` is not authority: the callback must arrive from the
-    # browser that actually holds the session.
+    # browser that actually holds the session. A session of another host
+    # profile is not this browser's session here (#3374).
     cookie_session = request.cookies.get(SESSION_COOKIE_NAME)
     if not cookie_session or cookie_session != intended:
         logger.warning("add_account_intent_rejected_cookie_mismatch")
         return AddAccountIntent("unusable", None)
-    active = _session_manager.get_session(cookie_session, update_access=False)
+    active = _session_manager.get_session(
+        cookie_session, update_access=False, expected_profile=request_profile_id(request)
+    )
     if active is None:
         logger.warning("add_account_intent_rejected_dead_session")
         return AddAccountIntent("unusable", None)
@@ -2772,7 +2783,9 @@ async def switch_active_account(
     if not session_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    if not _session_manager.switch_account(session_id, body.user_id):
+    if not _session_manager.switch_account(
+        session_id, body.user_id, expected_profile=request_profile_id(request)
+    ):
         raise HTTPException(status_code=404, detail="Account not found in this session")
 
     logger.info(f"Switched active account on session {session_id[:8]}...")
@@ -3437,7 +3450,11 @@ async def github_callback(
             proven_at = _oauth_proven_at(None)
         if intent == "add" and add_to_session:
             if not _session_manager.add_account(
-                add_to_session, session_data, proven_at=proven_at, amr="oauth"
+                add_to_session,
+                session_data,
+                proven_at=proven_at,
+                amr="oauth",
+                expected_profile=request_profile_id(request),
             ):
                 logger.warning("add_account_write_failed")
                 return _oauth_error_redirect("github", "add_account_failed")
@@ -3445,7 +3462,10 @@ async def github_callback(
             logger.info(f"Added account to existing session: account={owner.account_id}")
         else:
             session_id = _session_manager.create_session(
-                session_data, proven_at=proven_at, amr="oauth"
+                session_data,
+                proven_at=proven_at,
+                amr="oauth",
+                host_profile=request_profile_id(request),
             )
 
         # 6. Auto-create personal workspace
@@ -3601,6 +3621,7 @@ async def _create_password_session(
     picture: str | None = None,
     *,
     amr: SessionAmr,
+    host_profile: str,
 ) -> str:
     """Write the session of a password (or password + MFA) sign-in, nothing else.
 
@@ -3609,6 +3630,7 @@ async def _create_password_session(
     password re-check has accepted the sign-in (#1878). The OAuth callbacks
     build their own session. ``amr`` says how the sign-in authenticated
     (#3162): ``pwd``, ``pwd+mfa`` or, for a passkey sign-in, ``passkey``.
+    ``host_profile`` is the host profile of the request that signs in (#3374).
     """
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
@@ -3622,7 +3644,9 @@ async def _create_password_session(
         "role": role,
     }
     # #1818: a password (and MFA) sign-in proves the account here and now.
-    return _session_manager.create_session(session_data, proven_at=utcnow(), amr=amr)
+    return _session_manager.create_session(
+        session_data, proven_at=utcnow(), amr=amr, host_profile=host_profile
+    )
 
 
 # Two sign-ins of one account that overlap must not sweep each other's new
@@ -4230,7 +4254,9 @@ class _SignInDisplacedError(Exception):
     """The session a sign-in wrote was swept before the sign-in completed."""
 
 
-async def _open_password_session(user: User, fingerprint: str | None, *, amr: SessionAmr) -> str:
+async def _open_password_session(
+    user: User, fingerprint: str | None, *, amr: SessionAmr, host_profile: str
+) -> str:
     """Write the session for a verified password sign-in, then re-check the password.
 
     A password reset, set-up, change or removal signs the account out BEFORE
@@ -4248,7 +4274,12 @@ async def _open_password_session(user: User, fingerprint: str | None, *, amr: Se
     the other is told to try again (see ``_complete_password_sign_in``).
     """
     session_id = await _create_password_session(
-        user_id=user.user_id, email=user.email, name=user.name, role=user.role, amr=amr
+        user_id=user.user_id,
+        email=user.email,
+        name=user.name,
+        role=user.role,
+        amr=amr,
+        host_profile=host_profile,
     )
     # One fail-closed path for both steps: without the re-check's answer, or
     # with the other sessions not swept, the new session cannot be kept. A
@@ -4465,7 +4496,9 @@ async def password_login(
     # No MFA — create session. The budget is cleared only once the sign-in
     # stands (a superseded password is refused above as a wrong one).
     try:
-        session_id = await _open_password_session(user, verified, amr="pwd")
+        session_id = await _open_password_session(
+            user, verified, amr="pwd", host_profile=request_profile_id(request)
+        )
     except InvalidCredentialsError:
         await _record_superseded_password(request, user.user_id, "password")
         raise
@@ -4581,7 +4614,9 @@ async def mfa_verify(
     try:
         _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
         try:
-            session_id = await _open_password_session(user, verified, amr="pwd+mfa")
+            session_id = await _open_password_session(
+                user, verified, amr="pwd+mfa", host_profile=request_profile_id(request)
+            )
         except InvalidCredentialsError:
             await _record_superseded_password(request, user.user_id, method)
             raise

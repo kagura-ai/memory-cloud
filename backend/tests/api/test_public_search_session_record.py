@@ -45,7 +45,9 @@ class _StubSessionManager:
         self.record = record
         self.calls: list[str] = []
 
-    def get_session(self, session_id: str, update_access: bool = True) -> dict[str, Any] | None:
+    def get_session(
+        self, session_id: str, update_access: bool = True, *, expected_profile: str | None = None
+    ) -> dict[str, Any] | None:
         self.calls.append(session_id)
         return self.record
 

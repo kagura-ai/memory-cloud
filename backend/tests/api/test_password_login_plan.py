@@ -190,7 +190,7 @@ class TestLoginBody:
             .model_dump_json()
             .encode()
         )
-        assert signed_in.await_args.kwargs == {"amr": "pwd"}
+        assert signed_in.await_args.kwargs == {"amr": "pwd", "host_profile": "default"}
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("methods", [["totp"], ["totp", "passkey"]])
@@ -257,4 +257,4 @@ class TestSecondStepMethod:
             mfa_session_token=step.mfa_session_token, totp_code=pyotp.TOTP(SECRET).now()
         )
         await auth_routes.mfa_verify(body, _request(), return_to=None)
-        assert signed_in.await_args.kwargs == {"amr": "pwd+mfa"}
+        assert signed_in.await_args.kwargs == {"amr": "pwd+mfa", "host_profile": "default"}

@@ -40,7 +40,7 @@ SESSION_USER = {"user_id": "session-user-1648", "email": "user@test.invalid", "r
 class _StubSessionManager:
     """Minimal SessionManager: any cookie value resolves to one known session."""
 
-    def get_session(self, session_id: str) -> dict | None:
+    def get_session(self, session_id: str, *, expected_profile: str | None = None) -> dict | None:
         return dict(SESSION_USER) if session_id else None
 
 

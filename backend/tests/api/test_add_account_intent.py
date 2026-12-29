@@ -52,7 +52,9 @@ class FakeManager:
         self._redis = FakeRedis()
         self._live = live_sessions
 
-    def get_session(self, session_id: str, update_access: bool = True):
+    def get_session(
+        self, session_id: str, update_access: bool = True, *, expected_profile: str | None = None
+    ):
         return {"user_id": "u"} if session_id in self._live else None
 
 

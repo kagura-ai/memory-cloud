@@ -184,6 +184,7 @@ async def test_session_belongs_to_the_owning_account(
     assert session_data["email"] == OWNER_EMAIL
     # #3162: a provider sign-in records its method, as a keyword only.
     assert manager.create_session.call_args.kwargs["amr"] == "oauth"
+    assert manager.create_session.call_args.kwargs["host_profile"] == "default"
     assert "amr" not in session_data
 
 
@@ -308,6 +309,7 @@ async def test_add_account_through_a_linked_provider_adds_the_owner(
     assert session_id == "sess-A"
     assert identity["user_id"] == OWNER_ID
     assert manager.add_account.call_args.kwargs["amr"] == "oauth"
+    assert manager.add_account.call_args.kwargs["expected_profile"] == "default"
     manager.create_session.assert_not_called()
 
 

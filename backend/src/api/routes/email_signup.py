@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
+from auth.host_profile import request_profile_id
 from auth.sign_in_policy import email_signup_enabled, session_verdict
 from auth.turnstile import TurnstileTokenField, require_turnstile
 from config.settings import get_settings
@@ -301,6 +302,7 @@ async def complete_email_signup(
             name=created.name,
             role=created.role.value,
             amr="pwd",
+            host_profile=request_profile_id(request),
         )
     except Exception as exc:
         logger.error(

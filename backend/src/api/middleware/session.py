@@ -26,6 +26,7 @@ from collections.abc import Callable
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from auth.host_profile import request_profile_id
 from auth.session import SESSION_COOKIE_NAME, SessionManager
 from auth.sign_in_policy import RequestCheck, check_request, unavailable_check, verdict_needed
 
@@ -40,6 +41,8 @@ class SessionMiddleware(BaseHTTPMiddleware):
     2. Validates session in Redis (via SessionManager)
     3. Injects user info into request.state.user
     4. Renews the session's lifetime, for admitted requests only (#3366)
+    5. Accepts and renews a session only on a request of the host profile it
+       was created under (#3374)
 
     Args:
         app: FastAPI application
@@ -118,15 +121,21 @@ class SessionMiddleware(BaseHTTPMiddleware):
 
         if session_id:
             # Validate session. With REQUIRE_MFA_FOR_PASSWORD off and password
-            # sign-in on, every session is admitted: two settings reads, and
+            # sign-in on, every session is admitted: settings reads only, and
             # one read that also renews the lifetime. Otherwise the sign-in
             # policy may hold this session (#3162), and the lifetime is
-            # renewed only once the request is admitted (#3366).
+            # renewed only once the request is admitted (#3366). Every read
+            # compares the record's host profile with the request's (#3374).
+            host_profile = request_profile_id(request)
             gated = verdict_needed()
             if gated:
-                session_data = self.session_manager.get_session(session_id, update_access=False)
+                session_data = self.session_manager.get_session(
+                    session_id, update_access=False, expected_profile=host_profile
+                )
             else:
-                session_data = self.session_manager.get_session(session_id)
+                session_data = self.session_manager.get_session(
+                    session_id, expected_profile=host_profile
+                )
 
             if session_data:
                 # Inject user into request state, unless the policy holds it.
@@ -138,7 +147,9 @@ class SessionMiddleware(BaseHTTPMiddleware):
                     if check.gate is not None:
                         request.state.mfa_gate = check.gate
                     if check.admitted:
-                        self.session_manager.renew_session(session_id)
+                        self.session_manager.renew_session(
+                            session_id, expected_profile=host_profile
+                        )
                         request.state.user = session_data
 
                 # Set user_id for RequestLoggingMiddleware (Issue #93-1)

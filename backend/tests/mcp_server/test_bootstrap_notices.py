@@ -830,7 +830,7 @@ def credential(monkeypatch):
             return b"Bearer oauth-access-token-value"
         if kind == "session_cookie":
 
-            async def cookie(_header):
+            async def cookie(_header, **_kw):
                 return USER
 
             monkeypatch.setattr(mcp_auth, "_verify_session_cookie", cookie)
