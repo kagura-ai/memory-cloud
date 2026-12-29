@@ -57,6 +57,11 @@ export interface ListMemoriesParams {
    * `include_turns=true` only when true.
    */
   includeTurns?: boolean;
+  /**
+   * #3365: only memories created by this client registration, by the
+   * `source_ref` a memory carries. Sent as `source_ref` when set.
+   */
+  sourceRef?: string;
 }
 
 /**
@@ -91,6 +96,7 @@ export async function getMemories(
   if (params.lonMax != null) searchParams.set("lon_max", String(params.lonMax));
   if (params.neverDelivered === true) searchParams.set("never_delivered", "true");
   if (params.includeTurns === true) searchParams.set("include_turns", "true");
+  if (params.sourceRef) searchParams.set("source_ref", params.sourceRef);
   searchParams.set("limit", String(params.limit ?? 50));
   searchParams.set("offset", String(params.offset ?? 0));
 

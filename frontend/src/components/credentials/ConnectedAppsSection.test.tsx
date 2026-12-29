@@ -32,7 +32,10 @@ vi.mock("next-intl", () => ({
 }));
 
 vi.mock("@/contexts/WorkspaceContext", () => ({
-  useWorkspace: () => ({ currentWorkspaceId: "ws-1" }),
+  useWorkspace: () => ({
+    currentWorkspaceId: "ws-1",
+    workspaces: [{ id: "ws-1", name: "Acme" }],
+  }),
 }));
 
 vi.mock("@/contexts/AuthContext", () => ({
@@ -56,6 +59,7 @@ function grant(overrides: Partial<OAuthGrant> = {}): OAuthGrant {
     default_context_id: null,
     default_context_name: null,
     last_issued_at: "2026-10-01T00:00:00Z",
+    sources: [],
     ...overrides,
   };
 }
@@ -264,6 +268,37 @@ describe("ConnectedAppsSection (#2129)", () => {
         ).toBeInTheDocument();
       },
     );
+  });
+
+  describe("Memories (#3365)", () => {
+    it("links an app to the memories it wrote, per workspace", async () => {
+      const refs = ["msrc_" + "a".repeat(22), "msrc_" + "b".repeat(22)];
+      mockList.mockResolvedValue([
+        grant({
+          sources: [
+            { workspace_id: "ws-1", source_ref: refs[0] },
+            { workspace_id: "ws-unknown", source_ref: refs[1] },
+          ],
+        }),
+      ]);
+      render(<ConnectedAppsSection />);
+
+      const page = "/workspace/integrations/credentials/memories?source_ref=";
+      expect(
+        await screen.findByRole("link", { name: "memoriesIn:Acme" }),
+      ).toHaveAttribute("href", page + refs[0]);
+      expect(screen.getByRole("link", { name: "memoriesLink" })).toHaveAttribute(
+        "href",
+        page + refs[1],
+      );
+    });
+
+    it("has no link for an app that wrote nothing", async () => {
+      mockList.mockResolvedValue([grant()]);
+      render(<ConnectedAppsSection />);
+      await screen.findByText("Claude");
+      expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    });
   });
 
   describe("Disconnect (#3262)", () => {

@@ -3,6 +3,9 @@
 Only what the authentication adapters verified decides the source; everything
 else is unknown. ``source_ref`` is assigned where a row is built and nowhere
 else.
+
+The last section reads which of a person's own memories carry which OAuth
+client's reference (#3365) and needs the DB container (``TEST_DATABASE_URL``).
 """
 
 from __future__ import annotations
@@ -11,27 +14,33 @@ import ast
 from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 
 from auth.agent_scope import AgentScope, set_agent_scope
 from auth.history_principal import set_history_principal
-from models.memory import VERSIONED_FIELDS
+from models.auth import Context, Workspace, WorkspaceMember, WorkspaceRole
+from models.memory import VERSIONED_FIELDS, Memory
 from models.memory_source import (
     SOURCE_KIND_AGENT,
     SOURCE_KIND_API_KEY,
     SOURCE_KIND_OAUTH_CLIENT,
+    MemorySource,
 )
 from models.schemas import PatchMemoryRequest, RememberRequest, UpdateMemoryRequest
 from services.memory_listing import compile_memory_filters, recall_row_predicates
 from services.memory_source import (
+    ClientSource,
     SourceIdentity,
     current_source_identity,
+    own_oauth_client_sources,
     parse_source_ref_filter,
     public_source_ref,
     resolve_source_ref,
 )
+from utils.datetime import utcnow
 from utils.public_id import PublicIdPrefix, new_public_id
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -171,3 +180,178 @@ def test_only_a_new_row_gets_a_source() -> None:
             ]
     assert sorted(built) == ["context_service.py", "memory_service.py"]
     assert written == []
+
+
+def test_one_module_reads_the_source_rows() -> None:
+    """A memory read never joins ``memory_sources``: it returns the stored
+    reference, so a deleted source row changes no memory."""
+    readers = {
+        path.relative_to(SRC).as_posix()
+        for path in SRC.rglob("*.py")
+        if path.parent != SRC / "models"
+        and any(n in path.read_text(encoding="utf-8") for n in ("MemorySource", "memory_sources"))
+    }
+    assert readers == {"services/memory_source.py"}
+
+
+# --- which references a person's own memories carry (#3365) -----------------
+
+
+async def _workspace(
+    db,
+    *members: tuple[str, WorkspaceRole],
+    allowed_context_ids: list[str] | None = None,
+) -> tuple[UUID, UUID]:
+    """A workspace with one context and the given members: ``(workspace, context)``."""
+    ws_id, ctx_id = uuid4(), uuid4()
+    # A plan with a seat for every member of these tests.
+    db.add(
+        Workspace(id=ws_id, name=f"ws-{ws_id.hex[:8]}", owner_user_id="somebody", plan_name="pro")
+    )
+    await db.flush()
+    for user_id, role in members:
+        db.add(
+            WorkspaceMember(
+                workspace_id=ws_id,
+                user_id=user_id,
+                role=role,
+                allowed_context_ids=allowed_context_ids,
+            )
+        )
+    db.add(
+        Context(
+            id=ctx_id,
+            workspace_id=ws_id,
+            name=f"c_{ctx_id.hex[:8]}",
+            display_name="C",
+            created_by="somebody",
+            is_private=False,
+        )
+    )
+    await db.flush()
+    return ws_id, ctx_id
+
+
+async def _source(
+    db, workspace_id: UUID, client_id: str, kind: str = SOURCE_KIND_OAUTH_CLIENT
+) -> str:
+    ref = new_public_id(PublicIdPrefix.MEMORY_SOURCE)
+    db.add(MemorySource(workspace_id=workspace_id, kind=kind, subject=client_id, public_id=ref))
+    await db.flush()
+    return ref
+
+
+async def _memory(db, workspace_id: UUID, context_id: UUID, user_id: str, ref: str, **over) -> None:
+    db.add(
+        Memory(
+            id=uuid4(),
+            user_id=user_id,
+            workspace_id=workspace_id,
+            context_id=context_id,
+            summary="a summary",
+            content="c",
+            type="note",
+            client="pytest",
+            source_ref=ref,
+            **over,
+        )
+    )
+    await db.flush()
+
+
+def _ids() -> tuple[str, str]:
+    return f"u-{uuid4().hex[:8]}", f"oauth_{uuid4().hex[:12]}"
+
+
+async def test_a_client_that_wrote_nothing_has_no_source(db_session) -> None:
+    user, client = _ids()
+    await _workspace(db_session, (user, WorkspaceRole.OWNER))
+    assert await own_oauth_client_sources(db_session, user_id=user, client_ids=[client]) == {}
+
+
+async def test_each_workspace_the_person_used_a_client_in_is_an_entry(db_session) -> None:
+    user, client = _ids()
+    other_client = f"oauth_{uuid4().hex[:12]}"
+    expected = set()
+    for _ in range(2):
+        ws, ctx = await _workspace(db_session, (user, WorkspaceRole.OWNER))
+        ref = await _source(db_session, ws, client)
+        # Two memories of one source are still one entry.
+        await _memory(db_session, ws, ctx, user, ref)
+        await _memory(db_session, ws, ctx, user, ref)
+        expected.add(ClientSource(workspace_id=ws, source_ref=ref))
+    other_ref = await _source(db_session, ws, other_client)
+    await _memory(db_session, ws, ctx, user, other_ref)
+
+    sources = await own_oauth_client_sources(
+        db_session, user_id=user, client_ids=[client, other_client]
+    )
+
+    assert set(sources) == {client, other_client}
+    assert len(sources[client]) == 2 and set(sources[client]) == expected
+    assert sources[other_client] == [ClientSource(workspace_id=ws, source_ref=other_ref)]
+
+
+async def test_a_workspace_the_person_is_not_a_member_of_is_left_out(db_session) -> None:
+    user, client = _ids()
+    ws, ctx = await _workspace(db_session, ("somebody", WorkspaceRole.OWNER))
+    await _memory(db_session, ws, ctx, user, await _source(db_session, ws, client))
+    assert await own_oauth_client_sources(db_session, user_id=user, client_ids=[client]) == {}
+
+
+async def test_another_members_use_of_the_client_is_not_told(db_session) -> None:
+    user, client = _ids()
+    ws, ctx = await _workspace(
+        db_session, (user, WorkspaceRole.OWNER), ("colleague", WorkspaceRole.ADMIN)
+    )
+    ref = await _source(db_session, ws, client)
+    await _memory(db_session, ws, ctx, "colleague", ref)
+    # A memory of the caller that another client wrote does not count.
+    await _memory(db_session, ws, ctx, user, await _source(db_session, ws, "oauth_other"))
+
+    assert await own_oauth_client_sources(db_session, user_id=user, client_ids=[client]) == {}
+    assert await own_oauth_client_sources(db_session, user_id="colleague", client_ids=[client]) == {
+        client: [ClientSource(workspace_id=ws, source_ref=ref)]
+    }
+
+
+async def test_a_memory_in_the_trash_does_not_count(db_session) -> None:
+    user, client = _ids()
+    ws, ctx = await _workspace(db_session, (user, WorkspaceRole.OWNER))
+    ref = await _source(db_session, ws, client)
+    await _memory(db_session, ws, ctx, user, ref, deleted_at=utcnow())
+    assert await own_oauth_client_sources(db_session, user_id=user, client_ids=[client]) == {}
+
+
+async def test_a_context_outside_the_members_list_does_not_count(db_session) -> None:
+    """The entry leads to memories the caller can list: one it cannot read any
+    more gives none."""
+    user, client = _ids()
+    ws, ctx = await _workspace(
+        db_session, (user, WorkspaceRole.MEMBER), allowed_context_ids=[str(uuid4())]
+    )
+    ref = await _source(db_session, ws, client)
+    await _memory(db_session, ws, ctx, user, ref)
+    assert await own_oauth_client_sources(db_session, user_id=user, client_ids=[client]) == {}
+
+    member = (
+        await db_session.execute(select(WorkspaceMember).where(WorkspaceMember.user_id == user))
+    ).scalar_one()
+    member.allowed_context_ids = [str(ctx)]
+    await db_session.flush()
+    sources = await own_oauth_client_sources(db_session, user_id=user, client_ids=[client])
+    assert sources == {client: [ClientSource(workspace_id=ws, source_ref=ref)]}
+
+
+async def test_only_the_oauth_clients_asked_for_are_returned(db_session) -> None:
+    user, client = _ids()
+    ws, ctx = await _workspace(db_session, (user, WorkspaceRole.OWNER))
+    for subject, kind in ((client, SOURCE_KIND_API_KEY), ("oauth_other", SOURCE_KIND_OAUTH_CLIENT)):
+        await _memory(db_session, ws, ctx, user, await _source(db_session, ws, subject, kind))
+    assert await own_oauth_client_sources(db_session, user_id=user, client_ids=[client]) == {}
+
+
+async def test_no_client_asks_nothing() -> None:
+    db = AsyncMock()
+    assert await own_oauth_client_sources(db, user_id="u", client_ids=[]) == {}
+    assert db.mock_calls == []

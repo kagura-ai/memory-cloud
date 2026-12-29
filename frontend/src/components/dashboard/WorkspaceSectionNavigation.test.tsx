@@ -70,6 +70,14 @@ describe("workspace section navigation", () => {
     expect(screen.getByRole("link", { name: "apiKeys" })).not.toHaveAttribute("aria-current");
   });
 
+  it("keeps Connected apps selected on an app's memories", () => {
+    state.path = "/workspace/integrations/credentials/memories";
+    state.query = "source_ref=msrc_x";
+    render(<WorkspaceSectionNavigation />);
+    expect(screen.getByRole("link", { name: "connectedApps" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "apiKeys" })).not.toHaveAttribute("aria-current");
+  });
+
   it("selects only external API keys when its page is open", () => {
     state.path = "/workspace/integrations/external-keys";
     render(<WorkspaceSectionNavigation />);

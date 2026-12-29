@@ -924,6 +924,7 @@ A memory that matches several shows the first in the table's order, so `sleep` n
 - **Not a name.** A client that registers again is a new source, also under the same name, and so is a new key with the name of an old one. A write still running on the old key while the key is regenerated can start a source of its own.
 - **Server-derived.** It comes from the credential the server verified. Nothing a client sends (`details`, `tags`, `context`, `source_type`, `client`, its display name) sets it, and it carries no credential, client id or session id.
 - **Not a permission.** The reference is per workspace and says nothing outside it. The filter only narrows what the caller could already read; a reference that matches nothing is an empty list.
+- **From an app to its reference.** The connected apps list (web app; `GET /api/v1/me/oauth/grants`, `sources`) shows the signed-in user which reference their own memories from each OAuth app carry ([#3365](https://github.com/kagura-ai/memory-cloud/issues/3365)). It identifies a client registration within a workspace and is not proof of who wrote a memory.
 
 `source_ref` names the first writer's client; `origin` above says who last wrote the text.
 

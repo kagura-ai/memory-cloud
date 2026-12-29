@@ -15,11 +15,16 @@ client, and the resource indexer, recoveries and maintenance have no client.
 ``memories.source_ref`` is set when the row is created and never after. It
 describes a row and grants nothing: a filter on it is ANDed to the scope the
 caller already has.
+
+Memory reads return the stored reference and never join ``memory_sources``.
+One read does: the list of a person's connected apps shows which reference
+their own memories from each app carry (:func:`own_oauth_client_sources`).
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any, cast
 from uuid import UUID
@@ -27,10 +32,11 @@ from uuid import UUID
 from sqlalchemy import ColumnElement, CursorResult, and_, delete, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from auth.agent_scope import get_agent_scope
 from auth.history_principal import get_history_principal
-from models.auth import APIKey, OAuth2Client
+from models.auth import APIKey, Context, OAuth2Client, WorkspaceMember
 from models.memory import Memory
 from models.memory_source import (
     SOURCE_KIND_AGENT,
@@ -56,6 +62,14 @@ class SourceIdentity:
 
     kind: str
     subject: str
+
+
+@dataclass(frozen=True)
+class ClientSource:
+    """The reference one client's memories carry in one workspace."""
+
+    workspace_id: UUID
+    source_ref: str
 
 
 def current_source_identity() -> SourceIdentity | None:
@@ -114,6 +128,68 @@ async def resolve_source_ref(db: AsyncSession, workspace_id: UUID) -> str | None
             set_={"subject": insert.excluded.subject},
         ).returning(MemorySource.public_id)
     )
+
+
+async def own_oauth_client_sources(
+    db: AsyncSession, *, user_id: str, client_ids: Collection[str]
+) -> dict[str, list[ClientSource]]:
+    """The references ``user_id``'s own memories from these OAuth clients carry (#3365).
+
+    A source row belongs to a registration and a workspace, not to a person. It
+    is returned only when the person is a member of the workspace and a memory
+    of theirs, not in the trash and in a context they reach, carries it: what
+    they can already read off their own memories. That somebody else used the
+    client in a workspace is therefore not told.
+
+    Args:
+        db: The session to read in.
+        user_id: The person whose memories count.
+        client_ids: The ``client_id`` of each OAuth client to look up.
+
+    Returns:
+        The sources by ``client_id``, oldest first. A client without one is absent.
+    """
+    if not client_ids:
+        return {}
+    # Local: the write path imports this module.
+    from services.permission_service import reachable_memory_filter
+
+    # Through the workspace's contexts, for the partial index on
+    # (context_id, source_ref). Aliased: the reach predicate may select from
+    # ``contexts`` itself.
+    context = aliased(Context)
+    carried = (
+        select(Memory.id)
+        .join(context, context.id == Memory.context_id)
+        .where(
+            context.workspace_id == MemorySource.workspace_id,
+            Memory.source_ref == MemorySource.public_id,
+            Memory.user_id == user_id,
+            Memory.deleted_at.is_(None),
+            await reachable_memory_filter(db, user_id),
+        )
+        .exists()
+    )
+    rows = await db.execute(
+        select(MemorySource.subject, MemorySource.workspace_id, MemorySource.public_id)
+        .join(
+            WorkspaceMember,
+            and_(
+                WorkspaceMember.workspace_id == MemorySource.workspace_id,
+                WorkspaceMember.user_id == user_id,
+            ),
+        )
+        .where(
+            MemorySource.kind == SOURCE_KIND_OAUTH_CLIENT,
+            MemorySource.subject.in_(client_ids),
+            carried,
+        )
+        .order_by(MemorySource.created_at, MemorySource.workspace_id)
+    )
+    sources: dict[str, list[ClientSource]] = {}
+    for client_id, workspace_id, public_id in rows:
+        sources.setdefault(client_id, []).append(ClientSource(workspace_id, public_id))
+    return sources
 
 
 async def carry_api_key_source(db: AsyncSession, old_public_id: str, new_public_id: str) -> int:

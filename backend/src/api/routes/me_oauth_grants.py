@@ -3,9 +3,10 @@
 ``GET /api/v1/me/oauth/grants`` lists the clients the caller holds a live
 token for (plus any with a stored setting) and says in ``state`` whether the
 grant still works, needs reconnecting or is only a stored setting (#3364).
-Each grant can carry an MCP
-default context — a context-scoped tool called over a bearer token of that
-client without ``context_id`` runs in it (``?context=`` on the URL wins).
+``sources`` maps the app to the ``source_ref`` the caller's own memories from
+it carry (#3365). Each grant can carry an MCP default context — a
+context-scoped tool called over a bearer token of that client without
+``context_id`` runs in it (``?context=`` on the URL wins).
 ``PUT .../{client_id}/default-context`` sets it, ``DELETE`` clears it; the
 consent page offers the same choice when the app is authorized.
 ``DELETE .../{client_id}`` disconnects the app: the caller's own tokens,
@@ -50,6 +51,15 @@ logger = get_logger(__name__)
 router = APIRouter(prefix="/me/oauth", tags=["me-oauth"])
 
 
+class OAuthGrantSource(BaseModel):
+    """The reference an app's memories carry in one workspace."""
+
+    workspace_id: UUID = Field(..., description="The workspace")
+    source_ref: str = Field(
+        ..., description="The `source_ref` of the memories the app created in that workspace"
+    )
+
+
 class OAuthGrantResponse(TZAwareBaseModel):
     """One OAuth app the caller has authorized."""
 
@@ -85,6 +95,15 @@ class OAuthGrantResponse(TZAwareBaseModel):
             "`settings_only`. Not the time of the client's last request"
         ),
     )
+    sources: list[OAuthGrantSource] = Field(
+        default_factory=list,
+        description=(
+            "One entry per workspace in which memories of the caller carry this client's "
+            "`source_ref`; empty before the client's first write for the caller. A "
+            "`source_ref` identifies a client registration within a workspace. It is not "
+            "proof of who wrote a memory"
+        ),
+    )
 
 
 class OAuthGrantDefaultContextUpdate(BaseModel):
@@ -112,6 +131,10 @@ async def _response(
         default_context_id=grant.default_context_id,
         default_context_name=name,
         last_issued_at=grant.last_issued_at,
+        sources=[
+            OAuthGrantSource(workspace_id=s.workspace_id, source_ref=s.source_ref)
+            for s in grant.sources
+        ],
     )
 
 

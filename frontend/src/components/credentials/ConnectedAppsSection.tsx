@@ -14,12 +14,14 @@
  *
  * Grants are per user, not per workspace, so the list does not change with
  * the workspace switcher; the contexts offered are the current workspace's
- * (a default elsewhere still shows, by name).
+ * (a default elsewhere still shows, by name). An app that wrote memories for
+ * the user links to them, one link per workspace (#3365).
  */
 
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useLocale, useTranslations } from "next-intl";
 import { Loader2, Plug, Unplug } from "lucide-react";
 import { Section } from "@/components/common/Section";
@@ -38,6 +40,7 @@ import {
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/AuthContext";
+import { useWorkspace } from "@/contexts/WorkspaceContext";
 import { useToast } from "@/hooks/use-toast";
 import {
   clearOAuthGrantDefaultContext,
@@ -64,6 +67,7 @@ export function ConnectedAppsSection() {
   const tCommon = useTranslations("common");
   const locale = useLocale();
   const { user } = useAuth();
+  const { workspaces } = useWorkspace();
   const { toast } = useToast();
 
   const [grants, setGrants] = useState<OAuthGrant[] | null>(null);
@@ -241,6 +245,26 @@ export function ConnectedAppsSection() {
                     <span>—</span>
                   )}
                 </p>
+                {grant.sources.length > 0 && (
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                    {grant.sources.map((source) => {
+                      const workspace = workspaces.find(
+                        (w) => w.id === source.workspace_id,
+                      );
+                      return (
+                        <Link
+                          key={source.source_ref}
+                          href={`/workspace/integrations/credentials/memories?source_ref=${source.source_ref}`}
+                          className="text-primary hover:underline"
+                        >
+                          {workspace
+                            ? t("memoriesIn", { name: workspace.name })
+                            : t("memoriesLink")}
+                        </Link>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
               <div className="space-y-1 md:text-right">
                 <p className="text-xs text-gray-500 dark:text-gray-400">

@@ -2321,7 +2321,13 @@ The OAuth clients the caller holds a live token for (an access token or a refres
     "scopes": ["memory:read", "memory:write"],
     "default_context_id": "b3abeabe-7ab1-44bd-8e52-18a191bda66b",
     "default_context_name": "my-project",
-    "last_issued_at": "2026-10-20T09:00:00Z"
+    "last_issued_at": "2026-10-20T09:00:00Z",
+    "sources": [
+      {
+        "workspace_id": "0f0e3a52-6c0b-4a3e-9a53-0d5f1f8f2b11",
+        "source_ref": "msrc_4fGh7KpQ2sTvWxYz1aBcDe"
+      }
+    ]
   }
 ]
 ```
@@ -2335,6 +2341,8 @@ The OAuth clients the caller holds a live token for (an access token or a refres
 | `settings_only` | Only the setting saved for the client (its default context) is left, no token. |
 
 `scopes` is the union of the scopes of the caller's usable tokens, so it is `[]` unless `state` is `active`. `last_issued_at` is when the newest token was issued (`null` for `settings_only`). It is neither the time the app last made a request nor a sign that the app is online. `default_context_name` is `null` when no default is set or the caller can no longer read the context.
+
+`sources` says which `source_ref` the memories the app created carry ([#3365](https://github.com/kagura-ai/memory-cloud/issues/3365)), so that `GET /api/v1/memory/list?source_ref=...` lists them (with `include_turns=true` also the stored conversation turns, which count here). There is one entry per workspace the caller is a member of and in which a memory of the caller, not in the trash and in a context the caller can read, carries the reference. It is `[]` before the app's first write for the caller, and it does not tell that another member used the app in a workspace. An app that registered again has another `client_id` and its own entries. A `source_ref` identifies a client registration within a workspace; it is not proof of who wrote a memory. See [creation source](mcp-tools.md#creation-source).
 
 #### PUT /api/v1/me/oauth/grants/{client_id}/default-context
 

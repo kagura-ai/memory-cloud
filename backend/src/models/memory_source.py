@@ -3,8 +3,9 @@
 One row per verified client registration and workspace. ``public_id`` is what
 ``memories.source_ref`` stores and readers see: a random id, so it neither names
 nor confirms the credential behind it, and the same client has another one in
-another workspace. ``services.memory_source`` writes the rows; no read joins
-them, so deleting one changes no memory.
+another workspace. ``services.memory_source`` writes the rows and reads them for
+the connected apps list (#3365); no memory read joins them, so deleting one
+changes no memory.
 """
 
 from __future__ import annotations

@@ -184,3 +184,21 @@ describe("getMemories never_delivered (#3022)", () => {
     expect(new URLSearchParams(url.split("?")[1]).has("never_delivered")).toBe(false);
   });
 });
+
+describe("getMemories source_ref (#3365)", () => {
+  beforeEach(() => {
+    mockGet.mockReset();
+    mockGet.mockResolvedValue({ memories: [], total: 0, has_more: false });
+  });
+
+  it.each([
+    ["msrc_0123456789abcdefABCDEF", "msrc_0123456789abcdefABCDEF"],
+    [undefined, null],
+  ])("for %s sends %s", async (sourceRef, sent) => {
+    await getMemories({ sourceRef });
+    const url = mockGet.mock.calls[0][0] as string;
+    const params = new URLSearchParams(url.split("?")[1]);
+    expect(params.get("source_ref")).toBe(sent);
+    expect(params.has("context_id")).toBe(false);
+  });
+});

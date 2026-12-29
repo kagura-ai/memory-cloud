@@ -18,18 +18,21 @@ import pytest
 from api.routes.me_oauth_grants import (
     OAuthGrantDefaultContextUpdate,
     OAuthGrantResponse,
+    OAuthGrantSource,
     clear_oauth_grant_default_context,
     disconnect_oauth_grant,
     list_oauth_grants,
     set_oauth_grant_default_context,
 )
 from services.credential_default_context import GrantSummary
+from services.memory_source import ClientSource
 from utils.datetime import utcnow
 from utils.exceptions import MemoryCloudException
 
 USER = {"user_id": "user-1", "email": "u@example.com", "role": "user"}
 CONTEXT_ID = uuid.uuid4()
 MODULE = "api.routes.me_oauth_grants"
+REF = "msrc_" + "a" * 22
 STATES = ("active", "reconnect_required", "settings_only")
 
 
@@ -276,7 +279,8 @@ async def test_list_returns_the_state_of_each_grant():
 @pytest.mark.parametrize("state", STATES)
 async def test_put_returns_the_grant_it_changed(state):
     """Every field but the default context is the listed grant's."""
-    grant = _grant(state=state)
+    source = ClientSource(workspace_id=uuid.uuid4(), source_ref=REF)
+    grant = _grant(state=state, sources=[source])
     with (
         patch(f"{MODULE}.list_grants", new=AsyncMock(return_value=[grant])),
         patch(
@@ -293,6 +297,7 @@ async def test_put_returns_the_grant_it_changed(state):
         )
 
     assert response.state == state
+    assert [s.source_ref for s in response.sources] == [REF]
     assert response.scopes == grant.scopes
     assert response.default_context_id == CONTEXT_ID
 
@@ -339,6 +344,29 @@ def test_the_response_says_neither_online_nor_last_used():
         "default_context_name",
         "last_issued_at",
         "state",
+        "sources",
     }
     assert get_args(fields["state"].annotation) == STATES
     assert fields["state"].is_required()
+
+
+# --- the references the caller's memories carry (#3365) ---------------------
+
+
+@pytest.mark.asyncio
+async def test_list_returns_the_sources_of_each_grant():
+    sources = [
+        ClientSource(workspace_id=uuid.uuid4(), source_ref="msrc_" + letter * 22) for letter in "ab"
+    ]
+    grants = [_grant(sources=sources), _grant(client_id="client-2")]
+    with patch(f"{MODULE}.list_grants", new=AsyncMock(return_value=grants)):
+        first, second = await list_oauth_grants(user=USER, db=_db())
+
+    assert first.model_dump(mode="json")["sources"] == [
+        {"workspace_id": str(s.workspace_id), "source_ref": s.source_ref} for s in sources
+    ]
+    assert second.sources == []
+
+
+def test_a_source_names_a_workspace_and_a_reference_only():
+    assert set(OAuthGrantSource.model_fields) == {"workspace_id", "source_ref"}

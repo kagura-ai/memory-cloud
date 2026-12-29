@@ -15,8 +15,8 @@ makes the defaulted calls fail ``context_not_found``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -34,6 +34,7 @@ from models.auth import (
     WorkspaceMember,
 )
 from services.capacity_lock import CapacityPolicy
+from services.memory_source import ClientSource, own_oauth_client_sources
 from utils.datetime import utcnow
 from utils.logger import get_logger
 
@@ -246,6 +247,24 @@ class GrantSummary:
     default_context_id: UUID | None
     last_issued_at: datetime | None
     state: GrantState
+    sources: list[ClientSource] = field(default_factory=list)
+
+
+async def _sources(
+    db: AsyncSession, user_id: str, client_ids: Collection[str]
+) -> dict[str, list[ClientSource]]:
+    """``own_oauth_client_sources``, or nothing when that read fails.
+
+    The routes that disconnect an app or clear its default find the grant
+    through ``list_grants`` too, and must work without the memory tables. The
+    savepoint keeps the transaction usable after a failed statement.
+    """
+    try:
+        async with db.begin_nested():
+            return await own_oauth_client_sources(db, user_id=user_id, client_ids=client_ids)
+    except Exception as exc:
+        logger.warning("oauth_grant_sources_unavailable", error_type=type(exc).__name__)
+        return {}
 
 
 async def list_grants(
@@ -267,7 +286,9 @@ async def list_grants(
 
     ``scopes`` is the union of the usable tokens' scopes; ``last_issued_at``
     the newest issuance of a live token, usable or not. It is not the time
-    the app last made a request. Newest first. ``client_id`` narrows the
+    the app last made a request. ``sources`` (#3365) are the references the
+    user's own memories from the app carry, per workspace; empty when there is
+    none or that read failed. Newest first. ``client_id`` narrows the
     answer to that one client.
     """
     live_filter = [
@@ -338,8 +359,9 @@ async def list_grants(
             )
         ).all()
     )
+    sources = await _sources(db, user_id, names.keys())
     grants = []
-    for cid in client_ids & names.keys():
+    for cid in names:
         last_issued_at, scopes, state = issued.get(cid, no_live_token)
         grants.append(
             GrantSummary(
@@ -349,6 +371,7 @@ async def list_grants(
                 default_context_id=settings.get(cid),
                 last_issued_at=last_issued_at,
                 state=state,
+                sources=sources.get(cid, []),
             )
         )
     # Newest issuance first; grants without a live token last, by client id.

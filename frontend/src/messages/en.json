@@ -2248,7 +2248,20 @@
     "disconnectTitle": "Disconnect this app?",
     "disconnectDescription": "{name} loses access to your account: its tokens for you are revoked now. To use it again, connect it and sign in again. Other users of the app are not affected.",
     "disconnectConfirm": "Disconnect",
-    "disconnected": "{name} disconnected"
+    "disconnected": "{name} disconnected",
+    "memoriesIn": "Memories in {name}",
+    "memoriesLink": "Memories from this app",
+    "memories": {
+      "title": "Memories from a connected app",
+      "titleFor": "Memories from {name}",
+      "description": "Your own memories this app created in one workspace. The link identifies the app's registration there; it is not proof of who wrote a memory.",
+      "back": "Connected apps",
+      "emptyTitle": "No memories",
+      "emptyDescription": "You have no memories from this app.",
+      "invalidTitle": "No app selected",
+      "invalidDescription": "Open this page from the connected apps list.",
+      "loadError": "Failed to load the memories"
+    }
   },
   "defaultContext": {
     "none": "No default context",

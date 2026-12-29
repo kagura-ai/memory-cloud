@@ -7,8 +7,13 @@
 
 // `active`: a token still works. `reconnect_required`: the tokens have
 // expired. `settings_only`: no token, only a saved setting (#3364).
-export type OAuthGrantState =
-  "active" | "reconnect_required" | "settings_only";
+export type OAuthGrantState = "active" | "reconnect_required" | "settings_only";
+
+// The `source_ref` the user's own memories from an app carry in one workspace.
+export interface OAuthGrantSource {
+  workspace_id: string;
+  source_ref: string;
+}
 
 export interface OAuthGrant {
   client_id: string;
@@ -23,4 +28,6 @@ export interface OAuthGrant {
   // When the newest token was issued, not when the app last made a request;
   // null for `settings_only`.
   last_issued_at: string | null;
+  // Empty before the app's first write for the user (#3365).
+  sources: OAuthGrantSource[];
 }

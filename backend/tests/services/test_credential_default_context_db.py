@@ -9,9 +9,11 @@ state of each). Needs the DB container (``TEST_DATABASE_URL``).
 from __future__ import annotations
 
 from datetime import timedelta
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import text
 
 from models.auth import (
     APIKey,
@@ -23,6 +25,8 @@ from models.auth import (
     WorkspaceMember,
     WorkspaceRole,
 )
+from models.memory import Memory
+from models.memory_source import SOURCE_KIND_OAUTH_CLIENT, MemorySource
 from services.credential_default_context import (
     grant_default_context_id,
     list_grants,
@@ -30,8 +34,10 @@ from services.credential_default_context import (
     readable_context_options,
     set_grant_default_context,
 )
+from services.memory_source import ClientSource
 from services.oauth_grant_revocation import revoke_user_client_grants
 from utils.datetime import utcnow
+from utils.public_id import PublicIdPrefix, new_public_id
 
 
 async def _seed(db, user: str):
@@ -396,6 +402,80 @@ async def test_every_state_can_be_disconnected(db_session, state):
     await revoke_user_client_grants(db_session, user, client_id)
 
     assert await list_grants(db_session, user_id=user, client_id=client_id) == []
+
+
+# --- the references the caller's memories carry (#3365) ---------------------
+
+
+async def _written_by(db, user: str, client_id: str, context: Context) -> str:
+    """One memory of ``user`` that ``client_id`` wrote; returns its reference."""
+    ref = new_public_id(PublicIdPrefix.MEMORY_SOURCE)
+    db.add(
+        MemorySource(
+            workspace_id=context.workspace_id,
+            kind=SOURCE_KIND_OAUTH_CLIENT,
+            subject=client_id,
+            public_id=ref,
+        )
+    )
+    db.add(
+        Memory(
+            id=uuid4(),
+            user_id=user,
+            workspace_id=context.workspace_id,
+            context_id=context.id,
+            summary="a summary",
+            content="c",
+            type="note",
+            client="pytest",
+            source_ref=ref,
+        )
+    )
+    await db.flush()
+    return ref
+
+
+@pytest.mark.asyncio
+async def test_each_grant_carries_its_own_sources(db_session):
+    user = f"u-{uuid4().hex[:8]}"
+    ws_a, _ws_b, ctx = await _seed(db_session, user)
+    writer = await _client(db_session, "Writer")
+    settings_only = await _client(db_session, "Setting")
+    db_session.add(_token(writer, user, "memory:write"))
+    ref = await _written_by(db_session, user, writer, ctx["a1"])
+    await set_grant_default_context(
+        db_session, user_id=user, client_id=settings_only, context_id=ctx["a1"].id
+    )
+
+    grants = {g.client_id: g for g in await list_grants(db_session, user_id=user)}
+
+    assert grants[writer].sources == [ClientSource(workspace_id=ws_a.id, source_ref=ref)]
+    assert grants[settings_only].sources == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_source_read_keeps_the_grant(db_session):
+    """Disconnect and the default context go through this list: they must not
+    depend on a read of the memories."""
+    user = f"u-{uuid4().hex[:8]}"
+    client_id = await _client(db_session)
+    db_session.add(_token(client_id, user, "memory:read"))
+    await db_session.flush()
+
+    async def fail(db, **_kwargs):
+        await db.execute(text("SELECT 1 / 0"))
+
+    with patch(
+        "services.credential_default_context.own_oauth_client_sources",
+        new=AsyncMock(side_effect=fail),
+    ) as read:
+        (grant,) = await list_grants(db_session, user_id=user, client_id=client_id)
+
+    read.assert_awaited_once()
+    assert grant.state == "active" and grant.sources == []
+    # The transaction is still usable.
+    await revoke_user_client_grants(db_session, user, client_id)
+    assert await list_grants(db_session, user_id=user) == []
 
 
 @pytest.mark.asyncio

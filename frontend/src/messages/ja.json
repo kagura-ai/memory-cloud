@@ -2248,7 +2248,20 @@
     "disconnectTitle": "このアプリの接続を解除しますか？",
     "disconnectDescription": "{name} はあなたのアカウントにアクセスできなくなります。あなたに発行されたトークンはすぐに無効になります。再び使うには、もう一度接続してサインインしてください。このアプリの他のユーザーには影響しません。",
     "disconnectConfirm": "接続を解除",
-    "disconnected": "{name} の接続を解除しました"
+    "disconnected": "{name} の接続を解除しました",
+    "memoriesIn": "{name} のメモリ",
+    "memoriesLink": "このアプリのメモリ",
+    "memories": {
+      "title": "接続済みアプリのメモリ",
+      "titleFor": "{name} が作成したメモリ",
+      "description": "1 つのワークスペースで、このアプリが作成したあなた自身のメモリです。リンクはそのワークスペースでのアプリの登録を示すもので、メモリを書いた人の証明ではありません。",
+      "back": "接続済みアプリ",
+      "emptyTitle": "メモリはありません",
+      "emptyDescription": "このアプリが作成したあなたのメモリはありません。",
+      "invalidTitle": "アプリが選択されていません",
+      "invalidDescription": "接続済みアプリの一覧からこのページを開いてください。",
+      "loadError": "メモリを読み込めませんでした"
+    }
   },
   "defaultContext": {
     "none": "デフォルトコンテキストなし",

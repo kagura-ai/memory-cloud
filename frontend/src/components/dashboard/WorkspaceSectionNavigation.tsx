@@ -37,7 +37,8 @@ export function WorkspaceSectionNavigation() {
     {
       label: "connectedApps",
       href: "/workspace/integrations/credentials?tab=connected-apps",
-      active: path.endsWith("/credentials") && params.get("tab") === "connected-apps",
+      active: path.endsWith("/credentials/memories")
+        || (path.endsWith("/credentials") && params.get("tab") === "connected-apps"),
     },
     {
       label: "apiKeys",

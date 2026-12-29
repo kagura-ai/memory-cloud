@@ -9846,12 +9846,29 @@
           "default_context_name": {},
           "last_issued_at": {},
           "scopes": {},
+          "sources": {},
           "state": {}
         },
         "required": [
           "client_id",
           "client_name",
           "state"
+        ],
+        "type": "object"
+      },
+      "OAuthGrantSource": {
+        "properties": {
+          "source_ref": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_ref",
+          "workspace_id"
         ],
         "type": "object"
       },
