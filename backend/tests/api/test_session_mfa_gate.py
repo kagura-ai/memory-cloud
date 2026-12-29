@@ -39,6 +39,7 @@ from types import SimpleNamespace
 from typing import Any, Literal, get_args, get_origin
 from unittest.mock import AsyncMock, MagicMock
 
+import fakeredis
 import pytest
 from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
@@ -52,7 +53,7 @@ from api.routes import oidc as oidc_routes
 from auth import dependencies as auth_dependencies
 from auth import sign_in_policy
 from auth.dependencies import _session_user_or_401, get_user_from_api_key_or_session
-from auth.session import SESSION_COOKIE_NAME, SessionManager
+from auth.session import SESSION_COOKIE_NAME, SessionManager, is_container
 from auth.sign_in_policy import ENROLMENT_ROUTES
 from db.base import get_db
 from tests.api._route_inventory import _iter_routes, function_ast, route_dependency_calls
@@ -62,8 +63,10 @@ from tests.auth._mfa_policy import (
     no_policy_db,
     patch_state,
     set_policy,
+    state,
 )
 from tests.auth.test_session_container import FakeRedis
+from tests.redis_fake_ops import DeferredPipeline
 from utils.exceptions import MemoryCloudException
 
 GATED = {
@@ -737,6 +740,276 @@ async def test_the_mcp_cookie_reader_does_no_io_with_the_mode_off(monkeypatch, m
     no_policy_db(monkeypatch)
     sid = manager.create_session(GATED, amr="pwd")
     assert await _verify_session_cookie(f"{SESSION_COOKIE_NAME}={sid}".encode()) == "u-gated"
+
+
+# --- the lifetime is renewed for admitted requests only (#3366) -------------------------
+
+RENEWAL_TTL = 3600
+AGED_TTL = 100
+_INDEX_KEY = "user_sessions:u-gated"
+
+
+class RecordingRedis:
+    """Forwards to a fakeredis client (real TTL semantics) and records each command."""
+
+    def __init__(self) -> None:
+        self._fake = fakeredis.FakeRedis(decode_responses=True)
+        self.commands: list[tuple[str, str]] = []
+
+    def __getattr__(self, name: str) -> Any:
+        real = getattr(self._fake, name)
+
+        def _call(*args: Any, **kwargs: Any) -> Any:
+            self.commands.append((name, args[0]))
+            return real(*args, **kwargs)
+
+        return _call
+
+    def pipeline(self, transaction: bool = True) -> DeferredPipeline:
+        return DeferredPipeline(self)
+
+    @property
+    def fake(self) -> fakeredis.FakeRedis:
+        """The client itself, for set-up and assertions that are not recorded."""
+        return self._fake
+
+
+@pytest.fixture
+def recorder(monkeypatch) -> RecordingRedis:
+    recording = RecordingRedis()
+    monkeypatch.setattr(
+        SessionManager, "_get_or_create_redis_client", staticmethod(lambda _url: recording)
+    )
+    return recording
+
+
+@pytest.fixture
+def renewing(recorder) -> SessionManager:
+    return SessionManager(redis_url="redis://fake:6379", session_ttl=RENEWAL_TTL)
+
+
+def _aged_session(renewing: SessionManager, recorder: RecordingRedis, amr) -> str:
+    sid = renewing.create_session(GATED, amr=amr)
+    _age(recorder, sid)
+    return sid
+
+
+def _aged_flat_session(recorder: RecordingRedis) -> str:
+    recorder.fake.setex("session:flat-1", AGED_TTL, json.dumps(dict(GATED)))
+    recorder.commands.clear()
+    return "flat-1"
+
+
+def _age(recorder: RecordingRedis, sid: str) -> None:
+    recorder.fake.expire(f"session:{sid}", AGED_TTL)
+    recorder.fake.expire(_INDEX_KEY, AGED_TTL)
+    recorder.commands.clear()
+
+
+def _ttls(recorder: RecordingRedis, sid: str) -> tuple[int, int]:
+    return recorder.fake.ttl(f"session:{sid}"), recorder.fake.ttl(_INDEX_KEY)
+
+
+def _is_renewed(recorder: RecordingRedis, sid: str) -> bool:
+    record, index = _ttls(recorder, sid)
+    assert (record > AGED_TTL) == (index > AGED_TTL), "the index moves with the record"
+    return record > AGED_TTL
+
+
+def _full_verdict(monkeypatch) -> None:
+    """A full verdict with the policy on, for a record of any shape."""
+    set_policy(monkeypatch, "all")
+    patch_state(monkeypatch, state(has_password=False))
+
+
+def _probe_client(renewing: SessionManager, sid: str) -> tuple[TestClient, list[dict[str, Any]]]:
+    replica, seen = _replica(renewing)
+
+    @replica.get("/api/v1/auth/me")
+    async def _me(request: Request) -> dict[str, Any]:
+        return {"user_id": request.state.user["user_id"]}
+
+    client = TestClient(replica)
+    client.cookies.set(SESSION_COOKIE_NAME, sid)
+    return client, seen
+
+
+async def _mcp_read(sid: str) -> str | None:
+    from mcp_server.auth import _verify_session_cookie
+
+    return await _verify_session_cookie(f"{SESSION_COOKIE_NAME}={sid}".encode())
+
+
+def _renewing_read(sid: str) -> list[tuple[str, str]]:
+    """The commands of the renewing read of a session with ONE index id.
+
+    ``GATED`` has one (``sub`` and ``user_id`` are equal); the order of the
+    index writes of a container with several ids is not fixed.
+    """
+    return [
+        ("get", f"session:{sid}"),
+        ("expire", f"session:{sid}"),
+        ("sadd", _INDEX_KEY),
+        ("expire", _INDEX_KEY),
+    ]
+
+
+def test_policy_off_the_middleware_issues_todays_commands(monkeypatch, renewing, recorder):
+    set_policy(monkeypatch, "off")
+    sid = _aged_session(renewing, recorder, "pwd")
+    client, seen = _probe_client(renewing, sid)
+    client.get("/probe")
+    assert seen[0]["user"]["user_id"] == "u-gated"
+    assert recorder.commands == _renewing_read(sid)
+    assert _is_renewed(recorder, sid)
+
+
+@pytest.mark.parametrize("verdict", ["enrol", "reauth", "unavailable"])
+def test_a_refused_request_leaves_the_ttls_alone(monkeypatch, renewing, recorder, verdict):
+    _verdict(monkeypatch, verdict)
+    sid = _aged_session(renewing, recorder, "pwd")
+    before = recorder.fake.get(f"session:{sid}")
+    client, seen = _probe_client(renewing, sid)
+    client.get("/probe")
+    assert seen[0]["user"] == "unset" and seen[0]["gate"] == verdict
+    assert recorder.commands == [("get", f"session:{sid}")]
+    assert not _is_renewed(recorder, sid)
+    assert recorder.fake.get(f"session:{sid}") == before
+
+
+def test_a_check_that_raises_does_not_renew(monkeypatch, renewing, recorder):
+    set_policy(monkeypatch, "all")
+    monkeypatch.setattr(
+        sign_in_policy, "session_verdict", AsyncMock(side_effect=RuntimeError("bug"))
+    )
+    sid = _aged_session(renewing, recorder, "pwd+mfa")
+    client, seen = _probe_client(renewing, sid)
+    client.get("/probe")
+    assert seen[0]["gate"] == "unavailable"
+    assert recorder.commands == [("get", f"session:{sid}")]
+    assert not _is_renewed(recorder, sid)
+
+
+def test_an_admitted_request_renews_the_ttls(monkeypatch, renewing, recorder):
+    """One round trip more than with the policy off: the renewal reads again."""
+    _full_verdict(monkeypatch)
+    sid = _aged_session(renewing, recorder, "pwd")
+    client, seen = _probe_client(renewing, sid)
+    client.get("/probe")
+    assert seen[0]["user"]["user_id"] == "u-gated"
+    assert recorder.commands == [("get", f"session:{sid}"), *_renewing_read(sid)]
+    assert _is_renewed(recorder, sid)
+
+
+def test_a_held_session_on_a_set_up_route_renews(monkeypatch, renewing, recorder):
+    _verdict(monkeypatch, "enrol")
+    sid = _aged_session(renewing, recorder, "pwd")
+    client, _seen = _probe_client(renewing, sid)
+    client.get("/probe")
+    assert not _is_renewed(recorder, sid)
+    assert client.get("/api/v1/auth/me").json() == {"user_id": "u-gated"}
+    assert _is_renewed(recorder, sid)
+
+
+def test_a_flat_record_is_rewritten_by_the_first_admitted_request_only(
+    monkeypatch, renewing, recorder
+):
+    sid = _aged_flat_session(recorder)
+    flat = recorder.fake.get(f"session:{sid}")
+    client, seen = _probe_client(renewing, sid)
+
+    _verdict(monkeypatch, "reauth")
+    client.get("/probe")
+    assert seen[-1]["gate"] == "reauth"
+    assert recorder.fake.get(f"session:{sid}") == flat
+    assert recorder.fake.ttl(f"session:{sid}") <= AGED_TTL
+    assert not recorder.fake.exists(_INDEX_KEY)
+
+    _full_verdict(monkeypatch)
+    client.get("/probe")
+    assert seen[-1]["user"]["user_id"] == "u-gated"
+    assert is_container(json.loads(recorder.fake.get(f"session:{sid}")))
+    assert recorder.fake.smembers(_INDEX_KEY) == {sid}
+    assert _is_renewed(recorder, sid)
+
+    recorder.commands.clear()
+    client.get("/probe")
+    assert "set" not in [name for name, _key in recorder.commands]
+
+
+def test_a_session_deleted_during_the_verdict_is_not_brought_back(monkeypatch, renewing, recorder):
+    _full_verdict(monkeypatch)
+    sid = _aged_session(renewing, recorder, "pwd")
+    real = sign_in_policy.session_verdict
+
+    async def _delete_then_judge(identity):
+        renewing.delete_session(sid)
+        return await real(identity)
+
+    monkeypatch.setattr(sign_in_policy, "session_verdict", _delete_then_judge)
+    client, _seen = _probe_client(renewing, sid)
+    assert client.get("/probe").status_code == 200
+    assert recorder.fake.keys("*") == []
+
+
+@pytest.mark.asyncio
+async def test_policy_off_the_mcp_reader_issues_todays_commands(monkeypatch, renewing, recorder):
+    set_policy(monkeypatch, "off")
+    sid = _aged_session(renewing, recorder, "pwd")
+    # The reader builds its own manager with the default lifetime.
+    assert await _mcp_read(sid) == "u-gated"
+    assert recorder.commands == _renewing_read(sid)
+    assert _is_renewed(recorder, sid)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verdict", ["enrol", "reauth", "unavailable"])
+async def test_the_mcp_reader_does_not_renew_a_refused_session(
+    monkeypatch, renewing, recorder, verdict
+):
+    _verdict(monkeypatch, verdict)
+    sid = _aged_session(renewing, recorder, "pwd")
+    assert await _mcp_read(sid) is None
+    assert recorder.commands == [("get", f"session:{sid}")]
+    assert not _is_renewed(recorder, sid)
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_reader_does_not_renew_when_the_verdict_raises(
+    monkeypatch, renewing, recorder
+):
+    set_policy(monkeypatch, "all")
+    monkeypatch.setattr(
+        sign_in_policy, "session_verdict", AsyncMock(side_effect=RuntimeError("bug"))
+    )
+    sid = _aged_session(renewing, recorder, "pwd+mfa")
+    assert await _mcp_read(sid) is None
+    assert recorder.commands == [("get", f"session:{sid}")]
+    assert not _is_renewed(recorder, sid)
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_reader_renews_a_full_session(monkeypatch, renewing, recorder):
+    _full_verdict(monkeypatch)
+    sid = _aged_session(renewing, recorder, "pwd")
+    assert await _mcp_read(sid) == "u-gated"
+    assert recorder.commands == [("get", f"session:{sid}"), *_renewing_read(sid)]
+    assert _is_renewed(recorder, sid)
+
+
+@pytest.mark.asyncio
+async def test_the_mcp_reader_rewrites_a_flat_record_only_when_full(
+    monkeypatch, renewing, recorder
+):
+    sid = _aged_flat_session(recorder)
+    flat = recorder.fake.get(f"session:{sid}")
+    _verdict(monkeypatch, "reauth")
+    assert await _mcp_read(sid) is None
+    assert recorder.fake.get(f"session:{sid}") == flat
+    assert not recorder.fake.exists(_INDEX_KEY)
+    _full_verdict(monkeypatch)
+    assert await _mcp_read(sid) == "u-gated"
+    assert is_container(json.loads(recorder.fake.get(f"session:{sid}")))
 
 
 # --- one log line per refusal ------------------------------------------------------

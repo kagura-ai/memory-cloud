@@ -36,6 +36,12 @@ Public paths (the middleware skips them) that read the cookie themselves:
 - ``POST /auth/password/setup``: the session to spare from the sweep; no
   authority.
 
+**Renewal (#3366).** ``get_session`` renews the session's rolling lifetime
+unless the call passes ``update_access=False``. A request the sign-in policy
+does not admit must not renew, so the renewing reads are pinned too: a reader
+that takes a verdict reads without renewing and calls ``renew_session`` once
+the request is admitted.
+
 ``mcp_server/session.py`` defines an unrelated ``MCPSessionManager.get_session``
 (the MCP transport's own sessions). Should the walk ever match a reference
 to it, pin that row as "not the browser session store"; do not loosen the
@@ -151,6 +157,7 @@ def test_update_session_has_no_caller():
 
 _READERS = {
     "get_session",
+    "renew_session",
     "session_holds_user",
     "proven_within",
     "proven_at",
@@ -175,12 +182,14 @@ _ALLOW_LISTED = "allow-listed container operation; the switched-to account is ju
 _LIFT = "the lift after a first factor, by the locked row's account id"
 _MCP = "MCP reader: takes the verdict itself"
 _STORE = "the store's own method"
+_RENEWAL = "renewal, after the verdict admitted the request"
 _CONSTRUCTED = "construction"
 
 # (file, function, reader) -> (references, treatment)
 READERS: dict[tuple[str, str, str], tuple[int, str]] = {
     ("api/main.py", "lifespan", _CONSTRUCTION): (1, f"{_CONSTRUCTED}: the middleware's store"),
-    ("api/middleware/session.py", "SessionMiddleware.dispatch", "get_session"): (1, _MIDDLEWARE),
+    ("api/middleware/session.py", "SessionMiddleware.dispatch", "get_session"): (2, _MIDDLEWARE),
+    ("api/middleware/session.py", "SessionMiddleware.dispatch", "renew_session"): (1, _RENEWAL),
     ("api/routes/auth.py", "_complete_password_sign_in", "session_holds_user"): (2, _SIGN_IN),
     ("api/routes/auth.py", "_maybe_link_redirect", "session_holds_user"): (2, _PINNED),
     ("api/routes/auth.py", "_maybe_link_redirect", "account_identity"): (1, _PINNED),
@@ -202,12 +211,14 @@ READERS: dict[tuple[str, str, str], tuple[int, str]] = {
     ("api/routes/oidc.py", "authorize.perform", "signed_in_at"): (1, _LIVENESS),
     ("auth/oauth2_server.py", "browser_session_is_live", "session_holds_user"): (1, _LIVENESS),
     ("auth/session.py", "SessionManager.proven_within", "proven_at"): (1, _STORE),
+    ("auth/session.py", "SessionManager.renew_session", "get_session"): (1, _STORE),
     ("cli/reset_password.py", "_session_store_or_exit", _CONSTRUCTION): (
         1,
         f"{_CONSTRUCTED}: the recovery CLI",
     ),
     ("mcp_server/auth.py", "_verify_session_cookie", _CONSTRUCTION): (1, f"{_CONSTRUCTED}: {_MCP}"),
-    ("mcp_server/auth.py", "_verify_session_cookie", "get_session"): (1, _MCP),
+    ("mcp_server/auth.py", "_verify_session_cookie", "get_session"): (2, _MCP),
+    ("mcp_server/auth.py", "_verify_session_cookie", "renew_session"): (1, _RENEWAL),
 }
 
 
@@ -270,4 +281,106 @@ def test_the_walk_sees_a_reader_passed_as_a_value():
     assert found == {
         ("sample.py", "handler", "proven_within"): 1,
         ("sample.py", "build", _CONSTRUCTION): 1,
+    }
+
+
+# --- renewing reads (#3366) --------------------------------------------------------
+
+# (file, function) -> ``get_session`` references that renew the lifetime.
+RENEWING_READS: dict[tuple[str, str], int] = {
+    # No verdict is needed: every session is admitted.
+    ("api/middleware/session.py", "SessionMiddleware.dispatch"): 1,
+    ("mcp_server/auth.py", "_verify_session_cookie"): 1,
+    # The renewal itself.
+    ("auth/session.py", "SessionManager.renew_session"): 1,
+}
+
+
+def _update_access(node: ast.Call) -> ast.expr | None:
+    return next((kw.value for kw in node.keywords if kw.arg == "update_access"), None)
+
+
+def _unrenewed_reads(tree: ast.AST, rel: str) -> Counter[tuple[str, str]]:
+    """``get_session`` calls that pass the literal ``update_access=False``."""
+    found: Counter[tuple[str, str]] = Counter()
+
+    def visit(node: ast.AST, scope: list[str]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                visit(child, [*scope, child.name])
+                continue
+            if isinstance(child, ast.Call) and _callee(child) == "get_session":
+                value = _update_access(child)
+                if isinstance(value, ast.Constant) and value.value is False:
+                    found[(rel, ".".join(scope))] += 1
+            visit(child, scope)
+
+    visit(tree, [])
+    return found
+
+
+def _renewing_reads(tree: ast.AST, rel: str) -> dict[tuple[str, str], int]:
+    """Every other reference: the default, a computed value, or a bare reference."""
+    references: Counter[tuple[str, str]] = Counter()
+    for (path, function, reader), count in _reader_references(tree, rel).items():
+        if reader == "get_session":
+            references[(path, function)] += count
+    return dict(references - _unrenewed_reads(tree, rel))
+
+
+def _trees() -> list[tuple[str, ast.AST]]:
+    return [
+        (path.relative_to(SRC_ROOT).as_posix(), ast.parse(path.read_text(encoding="utf-8")))
+        for path in sorted(SRC_ROOT.rglob("*.py"))
+    ]
+
+
+def test_the_renewing_reads_are_the_pinned_set():
+    found: dict[tuple[str, str], int] = {}
+    for rel, tree in _trees():
+        found.update(_renewing_reads(tree, rel))
+    assert found == RENEWING_READS
+
+
+def test_update_access_is_a_literal_at_every_read():
+    """A reviewer reads off the call whether it renews; no computed values."""
+    computed = []
+    for rel, tree in _trees():
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or _callee(node) != "get_session":
+                continue
+            value = _update_access(node)
+            if len(node.args) > 1 or (value is not None and not isinstance(value, ast.Constant)):
+                computed.append(f"{rel}:{node.lineno}")
+    assert computed == []
+
+
+def test_each_renewal_follows_an_unrenewed_read():
+    renewals: set[tuple[str, str]] = set()
+    unrenewed: set[tuple[str, str]] = set()
+    for rel, tree in _trees():
+        unrenewed.update(_unrenewed_reads(tree, rel))
+        renewals.update(
+            (path, function)
+            for path, function, reader in _reader_references(tree, rel)
+            if reader == "renew_session"
+        )
+    assert renewals and renewals <= unrenewed
+
+
+def test_the_walk_tells_a_renewing_read_from_an_unrenewed_one():
+    sample = (
+        "def default(m, sid):\n"
+        "    return m.get_session(sid)\n"
+        "def computed(m, sid, flag):\n"
+        "    return m.get_session(sid, update_access=flag)\n"
+        "def as_a_value(m, sid):\n"
+        "    return to_thread(m.get_session, sid)\n"
+        "def unrenewed(m, sid):\n"
+        "    return m.get_session(sid, update_access=False)\n"
+    )
+    assert _renewing_reads(ast.parse(sample), "sample.py") == {
+        ("sample.py", "default"): 1,
+        ("sample.py", "computed"): 1,
+        ("sample.py", "as_a_value"): 1,
     }

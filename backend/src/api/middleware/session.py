@@ -39,7 +39,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
     1. Extracts kagura_session from cookie (Issue #115)
     2. Validates session in Redis (via SessionManager)
     3. Injects user info into request.state.user
-    4. Updates last_accessed timestamp
+    4. Renews the session's lifetime, for admitted requests only (#3366)
 
     Args:
         app: FastAPI application
@@ -117,15 +117,20 @@ class SessionMiddleware(BaseHTTPMiddleware):
         session_id = request.cookies.get(SESSION_COOKIE_NAME)
 
         if session_id:
-            # Validate session
-            session_data = self.session_manager.get_session(session_id)
+            # Validate session. With REQUIRE_MFA_FOR_PASSWORD off and password
+            # sign-in on, every session is admitted: two settings reads, and
+            # one read that also renews the lifetime. Otherwise the sign-in
+            # policy may hold this session (#3162), and the lifetime is
+            # renewed only once the request is admitted (#3366).
+            gated = verdict_needed()
+            if gated:
+                session_data = self.session_manager.get_session(session_id, update_access=False)
+            else:
+                session_data = self.session_manager.get_session(session_id)
 
             if session_data:
-                # Inject user into request state, unless the sign-in policy
-                # holds this session (#3162). With REQUIRE_MFA_FOR_PASSWORD
-                # off and password sign-in on this is two settings reads and
-                # nothing else.
-                if not verdict_needed():
+                # Inject user into request state, unless the policy holds it.
+                if not gated:
                     request.state.user = session_data
                 else:
                     check = await _policy_check(request, session_data)
@@ -133,6 +138,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
                     if check.gate is not None:
                         request.state.mfa_gate = check.gate
                     if check.admitted:
+                        self.session_manager.renew_session(session_id)
                         request.state.user = session_data
 
                 # Set user_id for RequestLoggingMiddleware (Issue #93-1)
@@ -165,7 +171,8 @@ async def _policy_check(request: Request, session_data: dict) -> RequestCheck:
     reason nothing may escape from here: a failure is "unavailable" (503
     ``AUTH-304`` where a user is needed). The verdict's database session is
     closed before this returns. The session record is neither deleted nor
-    rewritten (it may hold other accounts).
+    rewritten (it may hold other accounts), and a request that is not admitted
+    does not renew its lifetime (#3366).
     """
     try:
         return await check_request(request.method, request.url.path, session_data)

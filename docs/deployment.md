@@ -1880,6 +1880,10 @@ setting is turned on, existing sessions are judged on their next request:
   3. the session was opened with the password alone on 0.203.x and the second
      step was set up **from that same session**, before the upgrade to
      0.204.0.
+- While the setting is on, only an admitted request renews a session. A
+  request from a session that must sign in again, or that is held at the
+  set-up page (outside the set-up routes), does not renew it, so such a
+  session ends 7 days after its last admitted request.
 - A browser session that holds several accounts: when the active one must
   sign in again, the web UI signs only that account out of the browser session
   and continues as another account it holds. Signing that account in again

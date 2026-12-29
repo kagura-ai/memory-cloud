@@ -303,6 +303,56 @@ class TestWritesDoNotResurrectASweptSession:
         assert redis.get("session:flat") is None
 
 
+class TestRenewSession:
+    """The renewal as its own step after an unrenewed read (#3366)."""
+
+    def test_an_unrenewed_read_then_a_renewal(self, manager, redis):
+        sid = manager.create_session(U1)
+        redis.expire(f"session:{sid}", 5)
+        redis.expire("user_sessions:u1", 5)
+        assert manager.get_session(sid, update_access=False)["user_id"] == "u1"
+        assert redis.ttl(f"session:{sid}") <= 5
+        assert redis.ttl("user_sessions:u1") <= 5
+        assert manager.renew_session(sid) is True
+        assert redis.ttl(f"session:{sid}") > 5
+        assert redis.ttl("user_sessions:u1") > 5
+
+    def test_does_not_rewrite_a_container(self, manager, redis):
+        sid = manager.create_session(U1)
+        before = redis.get(f"session:{sid}")
+        assert manager.renew_session(sid) is True
+        assert redis.get(f"session:{sid}") == before
+
+    def test_a_missing_record_is_not_created(self, manager, redis):
+        assert manager.renew_session("gone") is False
+        assert redis.keys("*") == []
+
+    def test_an_unusable_record_is_not_renewed(self, manager, redis):
+        broken = {**_container(U1), "active": "u-missing"}
+        redis.setex("session:broken", 100, json.dumps(broken))
+        assert manager.renew_session("broken") is False
+        assert redis.ttl("session:broken") <= 100
+        assert _index(redis, "u1") == set()
+
+    def test_a_legacy_flat_record_is_rewritten_once_and_indexed(self, manager, redis):
+        _plant_unindexed(redis, "flat", dict(U1))
+        assert manager.renew_session("flat") is True
+        rewritten = redis.get("session:flat")
+        assert session_module.is_container(json.loads(rewritten))
+        assert _index(redis, "u1") == {"flat"}
+        assert manager.renew_session("flat") is True
+        assert redis.get("session:flat") == rewritten
+
+    def test_never_raises_when_redis_fails(self, manager, redis, monkeypatch):
+        sid = manager.create_session(U1)
+
+        def refuse(_key):
+            raise ConnectionError("redis down")
+
+        monkeypatch.setattr(redis, "get", refuse)
+        assert manager.renew_session(sid) is False
+
+
 class TestCount:
     def test_counts_sessions_without_keys(self, manager, redis, monkeypatch):
         manager.create_session(U1)
