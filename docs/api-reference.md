@@ -606,6 +606,8 @@ List memories without ranking, newest first. With `context_id`: every live memor
 | `created_before` | string | Created before this time (exclusive). Same forms |
 | `observed_after` | string | `observed_at` at or after this bound. ISO 8601 date (the start of that day, UTC) or datetime. A memory without `observed_at` never matches |
 | `observed_before` | string | `observed_at` before this bound (exclusive). Same forms |
+| `event_after` | string | The event (`event_start` to `event_end`) ends on or after this day. ISO 8601 date, or a datetime, read as its UTC day. A memory without event dates never matches |
+| `event_before` | string | The event starts before this day (exclusive). Same forms; a datetime past midnight UTC includes its own day |
 | `trigger_from`, `trigger_until` | string | Window of `type: "time"` memories: those whose stored trigger window overlaps it. Naive ISO; `trigger_from=now` lists upcoming ones |
 | `lat_min`, `lat_max`, `lon_min`, `lon_max` | number | Bounding box in degrees, each bound optional; only memories with a complete location match. `lon_min > lon_max` is the box across the 180° meridian |
 | `never_delivered` | boolean | Only the caller's own memories of the context that were never delivered; needs `context_id` |
@@ -629,6 +631,8 @@ List memories without ranking, newest first. With `context_id`: every live memor
       "updated_at": "2026-03-10T08:00:00Z",
       "location": null,
       "observed_at": "2026-03-10",
+      "event_start": null,
+      "event_end": null,
       "source_ref": "msrc_ExampleExampleExample1",
       "tags": ["health", "morning"],
       "context_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
@@ -643,9 +647,9 @@ List memories without ranking, newest first. With `context_id`: every live memor
 
 **Order and pages** ([#3376](https://github.com/kagura-ai/memory-cloud/issues/3376)). Rows are ordered by `created_at` descending, then `id` descending; with `order_by=trigger_from` by `trigger_from` ascending, then `id` ascending. Rows with the same time therefore have a fixed order, and paging with `offset` returns each of them once. `total` is the number of rows that match all the filters and `has_more` says whether rows remain after this page. Paging is by offset: a memory written or removed between two requests can still shift a page.
 
-**Date filters.** All four join the other filters before `total` and the page are read. A lower bound is inclusive and an upper bound exclusive, as in the MCP `list` tool: `created_after=2026-03-01&created_before=2026-04-01` is all of March (UTC). `POST /api/v1/memory/recall` differs: its `created_before` and `updated_before` are inclusive. A value that is not an ISO 8601 date or datetime is `422` (`VAL-001`), an empty one included; a range that holds nothing is an empty list. Write the `+` of an offset as `%2B` in the URL.
+**Date filters.** All six join the other filters before `total` and the page are read. A lower bound is inclusive and an upper bound exclusive, as in the MCP `list` tool: `created_after=2026-03-01&created_before=2026-04-01` is all of March (UTC). `event_after` and `event_before` read the event's own days: a memory matches when its `event_start` to `event_end` overlaps the window, so `event_after=2026-03-01&event_before=2026-04-01` also returns an event that began in February and ended in March. `POST /api/v1/memory/recall` differs: its `created_before` and `updated_before` are inclusive. A value that is not an ISO 8601 date or datetime is `422` (`VAL-001`), an empty one included; a range that holds nothing is an empty list. Write the `+` of an offset as `%2B` in the URL.
 
-**Fields.** `updated_at` is `created_at` for a memory that was never edited. `location` and `observed_at` are `null` when the memory has none. `tags` is the memory's tags (`[]` when none), `context_id` its context, and `delivery_mode` one of `always` (pinned), `on_recall` or `on_trigger`. `measurement_count` is present only when measurements are stored with the memory, never `0` or `null`: the number of [observations of the memory](#measurement-apis), read with one statement for the whole page; if that read fails the page is returned without the key. `content` and `details` are not listed: read them with `POST /api/v1/memory/reference`.
+**Fields.** `updated_at` is `created_at` for a memory that was never edited. `location` and `observed_at` are `null` when the memory has none. `event_start` and `event_end` are the days the event began and ended (`YYYY-MM-DD`, equal for a one-day event), both `null` when the memory has no event dates. `tags` is the memory's tags (`[]` when none), `context_id` its context, and `delivery_mode` one of `always` (pinned), `on_recall` or `on_trigger`. `measurement_count` is present only when measurements are stored with the memory, never `0` or `null`: the number of [observations of the memory](#measurement-apis), read with one statement for the whole page; if that read fails the page is returned without the key. `content` and `details` are not listed: read them with `POST /api/v1/memory/reference`.
 
 **Errors.** `422` for a value outside a parameter's form or range, and for `never_delivered` without `context_id`; `404` for a context the caller cannot read, whatever the date bounds and the trigger window say.
 

@@ -63,6 +63,7 @@ from services.never_delivered import never_delivered_predicates
 from services.permission_service import PermissionService, reachable_memory_filter
 from services.sleep_jobs_policy import own_credential
 from utils.datetime import DateArgumentError, to_utc_iso, utcnow
+from utils.event_dates import event_row_kwargs
 from utils.exceptions import (
     MemoryCloudException,
     NotFoundException,
@@ -1036,6 +1037,16 @@ class MemoryListItem(BaseModel):
     location: MemoryListItemLocation | None = None
     # #2330: when the fact held (details.observed_at: a date or a UTC datetime).
     observed_at: str | None = None
+    # #3376: the event's own days (details.event_start / event_end).
+    event_start: str | None = Field(
+        default=None,
+        description="The day the event began (`YYYY-MM-DD`); null for a memory without event dates.",
+    )
+    event_end: str | None = Field(
+        default=None,
+        description="The day the event ended (`YYYY-MM-DD`), equal to `event_start` for a "
+        "one-day event; null for a memory without event dates.",
+    )
     # #3346
     source_ref: str = Field(
         default="unknown",
@@ -1298,15 +1309,22 @@ def _list_geo_filters(
 
 
 def _list_date_filters(
-    created_after: Any, created_before: Any, observed_after: Any, observed_before: Any
+    created_after: Any,
+    created_before: Any,
+    observed_after: Any,
+    observed_before: Any,
+    event_after: Any,
+    event_before: Any,
 ) -> list[Any]:
     """The date bounds of the list (#3376), compiled by the MCP list's rule.
 
     ``compile_memory_filters`` is the one place the rule lives: a lower bound
     is inclusive, an upper bound exclusive; ``created_*`` takes ISO 8601 (naive
     is UTC); an ``observed_*`` date is the start of that day, UTC, and a memory
-    without an event time never matches. Only a string is a bound: a direct
-    call that omits one passes the ``Query`` default object.
+    without an event time never matches; ``event_*`` keeps the memories whose
+    ``event_start``..``event_end`` overlaps the window, never one without event
+    dates. Only a string is a bound: a direct call that omits one passes the
+    ``Query`` default object.
 
     Raises:
         ValidationError: 422 when a bound is not a date the rule accepts.
@@ -1318,6 +1336,8 @@ def _list_date_filters(
             ("created_before", created_before),
             ("observed_after", observed_after),
             ("observed_before", observed_before),
+            ("event_after", event_after),
+            ("event_before", event_before),
         )
         if isinstance(value, str)
     }
@@ -1393,6 +1413,8 @@ def _list_memory_item(m: Memory, measurement_count: int = 0) -> MemoryListItem:
     ``location`` (#1334) surfaces the generated columns so the UI can plot pins.
     A half-populated pair serializes as ``None`` rather than a partial point.
     ``observed_at`` (#2330) is the details form (the writer's precision).
+    ``event_start`` / ``event_end`` (#3376) are the event's own days as the MCP
+    list shows them: the end is the start when only a start is stored.
 
     ``tags``, ``context_id`` and ``delivery_mode`` (#3376) are the stored values,
     ``tags`` empty for NULL. ``measurement_count`` is set only when positive, so
@@ -1412,6 +1434,7 @@ def _list_memory_item(m: Memory, measurement_count: int = 0) -> MemoryListItem:
             else None
         ),
         observed_at=observed_at_from_details(m.details),
+        **event_row_kwargs(m.details),
         source_ref=public_source_ref(m.source_ref),
         tags=list(m.tags or []),
         context_id=str(m.context_id) if m.context_id is not None else None,
@@ -1530,6 +1553,18 @@ async def list_memories(
         description="Only memories whose `observed_at` is before this bound (exclusive); "
         "the forms of `observed_after`.",
     ),
+    event_after: str | None = Query(
+        None,
+        description="Only memories whose event (`event_start` to `event_end`) ends on or "
+        "after this day: an ISO 8601 date, or a datetime, read as its UTC day. With "
+        "`event_before`: the events that overlap the window. A memory without event "
+        "dates never matches.",
+    ),
+    event_before: str | None = Query(
+        None,
+        description="Only memories whose event starts before this day (exclusive); the forms "
+        "of `event_after`, a datetime past midnight UTC including its own day.",
+    ),
 ):
     """List memories for the authenticated user.
 
@@ -1560,9 +1595,10 @@ async def list_memories(
             this is true or ``type`` is ``conversation``.
         source_ref: #3346: the creation source. Only a string is a filter: a
             direct call that omits it passes the ``Query`` default object.
-        created_after, created_before, observed_after, observed_before: #3376:
-            date bounds by the MCP list's rule, lower inclusive and upper
-            exclusive (:func:`_list_date_filters`). Only a string is a bound.
+        created_after, created_before, observed_after, observed_before,
+            event_after, event_before: #3376: date bounds by the MCP list's
+            rule, lower inclusive and upper exclusive
+            (:func:`_list_date_filters`). Only a string is a bound.
 
     Returns:
         Paginated list of memories
@@ -1606,7 +1642,12 @@ async def list_memories(
         # #3376: after the access check (an unreadable context is 404 whatever
         # the bounds say) and before any further statement.
         date_filters = _list_date_filters(
-            created_after, created_before, observed_after, observed_before
+            created_after,
+            created_before,
+            observed_after,
+            observed_before,
+            event_after,
+            event_before,
         )
 
         q_normalized, q_pattern = _list_q_pattern(q)

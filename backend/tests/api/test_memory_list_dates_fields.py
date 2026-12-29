@@ -89,6 +89,44 @@ async def test_date_bounds_reach_the_count_and_the_page():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("after", "before", "first_day", "end_day"),
+    [
+        ("2024-03-07", "2024-03-09", "2024-03-07", "2024-03-09"),
+        # A datetime is its UTC day; past midnight, the upper bound keeps that day.
+        ("2024-03-07T10:00:00", "2024-03-09T00:00:00Z", "2024-03-07", "2024-03-09"),
+        ("2024-03-07T08:00:00+09:00", "2024-03-09T10:00:00Z", "2024-03-06", "2024-03-10"),
+    ],
+)
+async def test_event_bounds_reach_the_count_and_the_page(
+    after: str, before: str, first_day: str, end_day: str
+):
+    db = _db_with_rows(total=0, rows=[])
+    await _list(db, event_after=after, event_before=before)
+    assert _where_sql_and_params(db, 0) == _where_sql_and_params(db, 1)
+    where = _pg_where(db, 1)
+    for fragment in (
+        f"coalesce(memories.event_end, memories.event_start) >= '{first_day}'",
+        f"memories.event_start < '{end_day}'",
+    ):
+        assert fragment in where, fragment
+
+
+@pytest.mark.asyncio
+async def test_every_bound_given_reaches_the_filter_compiler():
+    bounds = {
+        f"{axis}_{side}": f"2024-03-0{day}"
+        for day, (axis, side) in enumerate(
+            [(a, s) for a in ("created", "observed", "event") for s in ("after", "before")], 1
+        )
+    }
+    db = _db_with_rows(total=0, rows=[])
+    with patch("api.routes.memory.compile_memory_filters", return_value=[]) as compiler:
+        await _list(db, **bounds)
+    compiler.assert_called_once_with(bounds)
+
+
+@pytest.mark.asyncio
 async def test_omitted_bounds_add_nothing():
     db = _db_with_rows(total=0, rows=[])
     await _list(db)
@@ -96,6 +134,7 @@ async def test_omitted_bounds_add_nothing():
         where = _where_sql(db, call_index)
         assert "created_at" not in where
         assert "observed_at" not in where
+        assert "event_" not in where
 
 
 @pytest.mark.asyncio
@@ -106,6 +145,9 @@ async def test_omitted_bounds_add_nothing():
         ("created_before", ""),
         ("observed_after", "March 7"),
         ("observed_before", "2024-13-40"),
+        ("event_after", "last weekend"),
+        ("event_after", ""),
+        ("event_before", "2024-13-40"),
     ],
 )
 async def test_a_bad_bound_is_a_422_naming_the_parameter(name: str, value: str):
@@ -130,7 +172,7 @@ async def test_an_unreadable_context_is_404_before_a_bad_bound():
         patch("api.routes.memory.PermissionService", return_value=permissions),
         pytest.raises(NotFoundException),
     ):
-        await _list(db, context_id=context_id, created_after="garbage")
+        await _list(db, context_id=context_id, created_after="garbage", event_after="garbage")
     db.execute.assert_not_called()
 
 
@@ -151,6 +193,27 @@ def test_the_item_carries_tags_context_and_delivery_mode():
     assert item.context_id is None
 
 
+@pytest.mark.parametrize(
+    ("details", "expected"),
+    [
+        (
+            {"event_start": "2024-03-07", "event_end": "2024-03-09"},
+            ("2024-03-07", "2024-03-09"),
+        ),
+        ({"event_start": "2024-03-07"}, ("2024-03-07", "2024-03-07")),
+        ({"event_end": "2024-03-09"}, (None, None)),
+        ({"event_start": "March 7"}, (None, None)),
+        ({"observed_at": "2024-03-07"}, (None, None)),
+        (None, (None, None)),
+    ],
+)
+def test_the_item_carries_the_event_days(details: Any, expected: tuple[str | None, str | None]):
+    row = _mock_memory_row()
+    row.details = details
+    item = _list_memory_item(row).model_dump(mode="json")
+    assert (item["event_start"], item["event_end"]) == expected
+
+
 @pytest.mark.parametrize("mode", ["python", "json"])
 def test_measurement_count_is_absent_unless_positive(mode: str):
     row = _mock_memory_row()
@@ -167,7 +230,14 @@ def test_measurement_count_is_absent_unless_positive(mode: str):
 
 def test_the_schema_lists_the_fields_without_requiring_them():
     schema = MemoryListItem.model_json_schema(mode="serialization")
-    assert {"tags", "context_id", "delivery_mode", "measurement_count"} <= set(schema["properties"])
+    assert {
+        "event_start",
+        "event_end",
+        "tags",
+        "context_id",
+        "delivery_mode",
+        "measurement_count",
+    } <= set(schema["properties"])
     assert set(schema["required"]) == {
         "id",
         "summary",

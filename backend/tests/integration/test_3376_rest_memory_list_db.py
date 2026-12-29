@@ -230,11 +230,102 @@ async def test_observed_bounds_follow_the_event_time(db_session):
             assert body["total"] == len(expected), bounds
 
 
+def _event(start: str, end: str | None = None, **more: Any) -> dict[str, Any]:
+    return {"event_start": start, **({"event_end": end} if end else {}), **more}
+
+
+@pytest.mark.parametrize("with_context", [True, False])
+async def test_event_bounds_keep_the_events_that_overlap(db_session, with_context):
+    db = db_session
+    owner, ws, ctx = await _scope(db)
+    before, ends_in, one_day, inside, starts_in, spans, after = [
+        await _row(db, owner, ws, ctx, details=details)
+        for details in (
+            _event("2024-03-01", "2024-03-09"),
+            _event("2024-03-05", "2024-03-10"),
+            _event("2024-03-10"),
+            _event("2024-03-12", "2024-03-13"),
+            _event("2024-03-19", "2024-03-25"),
+            _event("2024-03-01", "2024-03-31"),
+            _event("2024-03-20", "2024-03-21"),
+        )
+    ]
+    everything = {before, ends_in, one_day, inside, starts_in, spans, after}
+    # No event dates: neither the event time nor the creation time stands in.
+    await _row(db, owner, ws, ctx, details={"observed_at": "2024-03-12"})
+    await _row(db, owner, ws, ctx, created_at=datetime(2024, 3, 12))
+    await db.commit()
+    params = {"context_id": str(ctx)} if with_context else {}
+
+    async with _client(db, _principal(owner)) as c:
+        for bounds, expected in (
+            (
+                {"event_after": "2024-03-10", "event_before": "2024-03-20"},
+                {ends_in, one_day, inside, starts_in, spans},
+            ),
+            # The lower bound includes the last day of an event ...
+            ({"event_after": "2024-03-10"}, everything - {before}),
+            ({"event_after": "2024-03-11"}, everything - {before, ends_in, one_day}),
+            # ... and the upper one leaves out an event that starts on it.
+            ({"event_before": "2024-03-20"}, everything - {after}),
+            ({"event_before": "2024-03-10"}, {before, ends_in, spans}),
+            ({"event_before": "2024-03-10T10:00:00Z"}, {before, ends_in, spans, one_day}),
+            (
+                {"event_after": "2024-03-10", "event_before": "2024-03-11"},
+                {ends_in, one_day, spans},
+            ),
+            ({"event_after": "2024-04-01"}, set()),
+        ):
+            body = await _get(c, **params, **bounds)
+            assert set(_ids(body)) == expected, bounds
+            assert body["total"] == len(expected), bounds
+            assert body["has_more"] is False
+            assert set(await _walk(c, 2, **params, **bounds)) == expected, bounds
+            assert all(item["event_start"] for item in body["memories"])
+
+
+async def test_event_bounds_join_the_created_and_observed_ones(db_session):
+    db = db_session
+    owner, ws, ctx = await _scope(db)
+    seed = {
+        (at, observed, start): await _row(
+            db,
+            owner,
+            ws,
+            ctx,
+            created_at=at,
+            details=_event(start, observed_at=observed),
+        )
+        for at in (T0, T1)
+        for observed in ("2024-03-11", "2024-03-18")
+        for start in ("2024-03-09", "2024-03-16")
+    }
+    await db.commit()
+    event_window = {"event_after": "2024-03-16", "event_before": "2024-03-17"}
+
+    async with _client(db, _principal(owner)) as c:
+        for more, expected in (
+            ({}, {k for k in seed if k[2] == "2024-03-16"}),
+            (
+                {"created_after": T1.isoformat()},
+                {k for k in seed if k[2] == "2024-03-16" and k[0] == T1},
+            ),
+            (
+                {"created_after": T1.isoformat(), "observed_before": "2024-03-12"},
+                {(T1, "2024-03-11", "2024-03-16")},
+            ),
+        ):
+            body = await _get(c, context_id=str(ctx), **event_window, **more)
+            assert set(_ids(body)) == {seed[k] for k in expected}, more
+            assert body["total"] == len(expected), more
+
+
 async def test_the_bounds_are_the_mcp_list_rule(db_session):
     db = db_session
     owner, ws, ctx = await _scope(db)
     for i in range(8):
-        details = {"observed_at": f"2024-03-0{1 + i // 2}"} if i % 4 else None
+        day = f"2024-03-0{1 + i // 2}"
+        details = _event(day, observed_at=day) if i % 4 else None
         await _row(
             db, owner, ws, ctx, created_at=T0 + timedelta(hours=6 * (i // 2)), details=details
         )
@@ -248,6 +339,8 @@ async def test_the_bounds_are_the_mcp_list_rule(db_session):
             {"observed_after": "2024-03-02"},
             {"observed_after": "2024-03-01", "observed_before": "2024-03-03T00:00:00+09:00"},
             {"created_after": "2026-03-10T14:00:00", "observed_before": "2024-03-04"},
+            {"event_after": "2024-03-02", "event_before": "2024-03-04"},
+            {"event_before": "2024-03-02T10:00:00Z", "observed_after": "2024-03-02"},
         ):
             body = await _get(c, context_id=str(ctx), **bounds)
             page = await list_memories(
@@ -328,7 +421,7 @@ async def test_items_carry_tags_context_delivery_mode_and_the_count(db_session):
     async with _client(db, _principal(owner)) as c:
         items = {UUID(m["id"]): m for m in (await _get(c, context_id=str(ctx)))["memories"]}
     assert set(items) == {full, bare}
-    new_keys = {"tags", "context_id", "delivery_mode"}
+    new_keys = {"event_start", "event_end", "tags", "context_id", "delivery_mode"}
     assert set(items[full]) == OLD_KEYS | new_keys | {KEY}
     assert set(items[bare]) == OLD_KEYS | new_keys
 
@@ -341,6 +434,25 @@ async def test_items_carry_tags_context_delivery_mode_and_the_count(db_session):
         assert item["context_id"] == str(ctx)
         assert item["location"] is None
         assert item["observed_at"] is None
+
+
+async def test_items_carry_the_event_days(db_session):
+    db = db_session
+    owner, ws, ctx = await _scope(db)
+    days = {
+        await _row(db, owner, ws, ctx, details=details): expected
+        for details, expected in (
+            (_event("2024-03-07", "2024-03-09"), ("2024-03-07", "2024-03-09")),
+            (_event("2024-03-07"), ("2024-03-07", "2024-03-07")),
+            ({"observed_at": "2024-03-07"}, (None, None)),
+            (None, (None, None)),
+        )
+    }
+    await db.commit()
+
+    async with _client(db, _principal(owner)) as c:
+        body = await _get(c, context_id=str(ctx))
+    assert {UUID(m["id"]): (m["event_start"], m["event_end"]) for m in body["memories"]} == days
 
 
 async def test_the_context_less_view_counts_each_row_in_its_own_context(db_session):
@@ -450,16 +562,28 @@ async def test_an_unreadable_context_is_404_whatever_the_filters(db_session):
 
     for caller in (member, outsider):
         bodies = []
-        for more in ({}, {"created_after": "2026-01-01", "observed_before": "2026-01-01"}, bad):
+        for more in (
+            {},
+            {"created_after": "2026-01-01", "observed_before": "2026-01-01"},
+            bad,
+            {"event_after": "2026-01-01", "event_before": "2026-02-01"},
+            {"event_after": "garbage"},
+        ):
             async with _client(db, _principal(caller)) as c:
                 r = await c.get(URL, params={"context_id": str(ctx), **more})
             assert r.status_code == 404, r.text
             bodies.append(r.json())
-        assert bodies[0] == bodies[1] == bodies[2]
+        assert all(body == bodies[0] for body in bodies)
 
-    for params in ({"context_id": str(ctx), **bad}, bad):
+    bad_event = {"event_before": "garbage"}
+    for params in (
+        {"context_id": str(ctx), **bad},
+        bad,
+        {"context_id": str(ctx), **bad_event},
+        bad_event,
+    ):
         async with _client(db, _principal(owner)) as c:
             r = await c.get(URL, params=params)
         assert r.status_code == 422, r.text
         assert r.json()["error"] == "VAL-001"
-        assert r.json()["details"]["field"] == "created_after"
+        assert r.json()["details"]["field"] == next(k for k in params if k != "context_id")
