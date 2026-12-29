@@ -87,6 +87,7 @@ from utils.plan_resolver import (
     WorkspaceCapSummary,
     cap_on_tier,
     next_tier_with_more_workspaces,
+    owned_live_workspace,
     resolve_workspace_cap,
 )
 
@@ -719,7 +720,7 @@ async def _read_owner(db: AsyncSession, owner_user_id: str) -> _OwnerState:
                 # The gate's read-time rule itself, so the overview, the
                 # planner and every gate share one definition.
                 suspension_in_force().label("suspended"),
-            ).where(Workspace.owner_user_id == owner_user_id, Workspace.deleted_at.is_(None))
+            ).where(owned_live_workspace(owner_user_id))
         )
     ).all()
     owned_ids = [r.id for r in rows]
