@@ -38,7 +38,12 @@ from mcp_server.tools._helpers import (
     mcp_capacity_policy,
 )
 from mcp_server.tools._workspace_binding import connection_is_unbound
-from utils.exceptions import ConflictError, FeatureNotAvailableError, QuotaExceededError
+from utils.exceptions import (
+    ConflictError,
+    FeatureNotAvailableError,
+    ManagedDataLockedError,
+    QuotaExceededError,
+)
 from utils.response_budget import DEFAULT_MAX_CHARS, MAX_CHARS_LIMIT, fit_items
 
 logger = logging.getLogger(__name__)
@@ -1221,6 +1226,12 @@ async def handle_update_context(
                     help="You need owner access for summary/usage_guide/resource_id/is_public/is_locked/store_turns, or editor access for display_name/description.",
                 )
 
+            # #3367: the feed-management fence ContextService.update_context
+            # applies, before the first write or side effect of this call.
+            from services.sync_managed_guard import assert_context_mutable
+
+            await assert_context_mutable(db, context.id)
+
             from services import turn_store
 
             # #3091: the creator the owner check saw (the change is refused
@@ -1344,10 +1355,16 @@ async def handle_update_context(
                 f"Invalid context_id format: {args['context_id']}",
                 help="Context ID must be a valid UUID.",
             )
-        except (ConflictError, FeatureNotAvailableError, AuthorizationError) as e:
+        except (
+            ConflictError,
+            FeatureNotAvailableError,
+            AuthorizationError,
+            ManagedDataLockedError,
+        ) as e:
             # #3091: the store_turns refusals and the guard of a context that
             # stores turns: conflict (with its reason), feature_not_available,
-            # permission_denied (an agent credential).
+            # permission_denied (an agent credential). #3367: a feed-managed
+            # context: conflict with its management_mode.
             await db.rollback()
             return _tool_exception_response("update_context", e)
         except Exception as e:
