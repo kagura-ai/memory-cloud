@@ -15,6 +15,11 @@ With a version set:
   sign-ins do not pile up identical rows;
 - ``GET /auth/me`` reports ``terms_acceptance_required`` for a user whose latest
   accepted version differs, and the web UI asks them to accept.
+
+An acceptance belongs to one terms document (#3385): the deployment's own
+(``host_profile`` NULL) or that of a host profile. The callers of this release
+pass no profile, so they read and write the deployment's own;
+:meth:`TermsService.acceptance_required` asks about that one.
 """
 
 from __future__ import annotations
@@ -25,6 +30,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth.host_profile import stored_profile
 from config.settings import get_settings
 from models.auth import AuditLog, User
 from models.terms import TermsAcceptance, TermsAcceptanceSource
@@ -61,11 +67,27 @@ class TermsService:
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
 
-    async def latest_version(self, user_id: str) -> str | None:
-        """The version on the user's newest acceptance row, or ``None``."""
+    async def latest_version(self, user_id: str, host_profile: str | None = None) -> str | None:
+        """The version on the user's newest acceptance of one terms document.
+
+        Args:
+            user_id: The user.
+            host_profile: The host profile whose document is asked about;
+                None or ``default`` is the deployment's own document (rows
+                whose ``host_profile`` is NULL).
+
+        Returns:
+            The version, or None when the user accepted no version of it.
+
+        Raises:
+            ValueError: ``host_profile`` is not a profile id.
+        """
         result = await self.db.execute(
             select(TermsAcceptance.version)
-            .where(TermsAcceptance.user_id == user_id)
+            .where(
+                TermsAcceptance.user_id == user_id,
+                TermsAcceptance.host_profile.is_not_distinct_from(stored_profile(host_profile)),
+            )
             .order_by(TermsAcceptance.accepted_at.desc(), TermsAcceptance.id.desc())
             .limit(1)
         )
@@ -100,13 +122,15 @@ class TermsService:
         source: TermsAcceptanceSource,
         ip_address: str | None = None,
         user_agent: str | None = None,
+        host_profile: str | None = None,
     ) -> RecordResult:
         """Append an acceptance of ``version`` and its audit row, then commit.
 
-        Idempotent per version: when ``version`` is already the user's newest
-        accepted version nothing is written. The caller decides whether
-        ``version`` is acceptable (it must be the current one); this method does
-        not read the setting.
+        Idempotent per version and terms document: when ``version`` is already
+        the user's newest accepted version of the document of ``host_profile``
+        (None or ``default``: the deployment's own) nothing is written. The
+        caller decides whether ``version`` is acceptable (it must be the current
+        one); this method does not read the setting.
 
         The check and the insert are serialized per user by a row lock on the
         ``users`` row (``SELECT ... FOR UPDATE``, the beta-invite pattern), so two
@@ -116,9 +140,14 @@ class TermsService:
 
         The audit row names the version only — ``user_metadata`` never carries
         anything the browser sent besides it.
+
+        Raises:
+            ValueError: ``host_profile`` is not a profile id (before the lock).
+            NotFoundException: No ``users`` row.
         """
+        stored = stored_profile(host_profile)
         await self._lock_user(user_id)
-        if await self.latest_version(user_id) == version:
+        if await self.latest_version(user_id, host_profile) == version:
             # Release the row lock (ends the transaction; nothing was written).
             await self.db.commit()
             return RecordResult(version=version, recorded=False)
@@ -127,6 +156,7 @@ class TermsService:
         acceptance = TermsAcceptance(
             id=uuid.uuid4(), user_id=user_id, version=version, source=source
         )
+        acceptance.host_profile = stored
         self.db.add(acceptance)
         self.db.add(
             AuditLog(
@@ -152,6 +182,7 @@ class TermsService:
         source: TermsAcceptanceSource,
         ip_address: str | None = None,
         user_agent: str | None = None,
+        host_profile: str | None = None,
     ) -> None:
         """Stage the first acceptance of a brand-new account; never commits (#1734).
 
@@ -160,10 +191,12 @@ class TermsService:
         audit row, or not at all. No lock and no "already accepted" check: the
         account is new and not yet visible to anyone else. The caller flushes
         the new ``User`` first (the acceptance's foreign key) and commits.
+        ``host_profile`` as in :meth:`record` (#3385).
         """
         acceptance = TermsAcceptance(
             id=uuid.uuid4(), user_id=user_id, version=version, source=source
         )
+        acceptance.host_profile = stored_profile(host_profile)
         self.db.add(acceptance)
         self.db.add(
             AuditLog(

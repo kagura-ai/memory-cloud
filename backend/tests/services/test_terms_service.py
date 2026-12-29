@@ -10,6 +10,7 @@ ordering against real rows lives in
 
 from __future__ import annotations
 
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -57,6 +58,13 @@ class TestCurrentVersion:
         assert current_terms_version() == VERSION
 
 
+def _sql(statement: Any) -> str:
+    compiled = statement.compile(
+        dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}
+    )
+    return " ".join(str(compiled).split())
+
+
 class TestAcceptanceRequired:
     @pytest.mark.asyncio
     async def test_disabled_never_queries(self, terms_off) -> None:
@@ -85,6 +93,102 @@ class TestAcceptanceRequired:
         assert "WHERE terms_acceptances.user_id = 'u1'" in sql
         assert "ORDER BY terms_acceptances.accepted_at DESC" in sql
         assert "LIMIT 1" in sql
+
+
+class TestDocumentOfAProfile:
+    """#3385: an acceptance belongs to one terms document."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args", [(), (None,), ("default",)])
+    async def test_latest_is_for_the_default_document_by_default(self, args) -> None:
+        db = _db(None)
+        await TermsService(db).latest_version("u1", *args)
+        assert (
+            "WHERE terms_acceptances.user_id = 'u1' "
+            "AND terms_acceptances.host_profile IS NOT DISTINCT FROM NULL"
+        ) in _sql(db.execute.await_args.args[0])
+
+    @pytest.mark.asyncio
+    async def test_latest_for_a_profile_compares_its_id(self) -> None:
+        db = _db(None)
+        await TermsService(db).latest_version("u1", "second")
+        assert (
+            "WHERE terms_acceptances.user_id = 'u1' "
+            "AND terms_acceptances.host_profile IS NOT DISTINCT FROM 'second'"
+        ) in _sql(db.execute.await_args.args[0])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("profile", "stored"), [(None, None), ("default", None), ("second", "second")]
+    )
+    async def test_record_stores_the_profile(self, profile, stored) -> None:
+        db = _db(None)
+        result = await TermsService(db).record(
+            user_id="u1",
+            user_email="u@example.test",
+            version=VERSION,
+            source="login",
+            host_profile=profile,
+        )
+        assert result.recorded is True
+        added = [c.args[0] for c in db.add.call_args_list]
+        acceptance = next(a for a in added if isinstance(a, TermsAcceptance))
+        audit = next(a for a in added if isinstance(a, AuditLog))
+        assert acceptance.host_profile == stored
+        assert audit.user_metadata == {"version": VERSION}
+
+    @pytest.mark.asyncio
+    async def test_the_repeat_check_is_per_document(self) -> None:
+        db = _db(VERSION)
+        result = await TermsService(db).record(
+            user_id="u1",
+            user_email="u@example.test",
+            version=VERSION,
+            source="login",
+            host_profile="second",
+        )
+        assert result.recorded is False
+        db.execute.assert_awaited_once()
+        assert "IS NOT DISTINCT FROM 'second'" in _sql(db.execute.await_args.args[0])
+
+    @pytest.mark.parametrize(
+        ("profile", "stored"), [(None, None), ("default", None), ("second", "second")]
+    )
+    def test_stage_stores_the_profile(self, profile, stored) -> None:
+        db = _db(None)
+        TermsService(db).stage_initial_acceptance(
+            user_id="u1",
+            user_email="u@example.test",
+            version=VERSION,
+            source="join",
+            host_profile=profile,
+        )
+        added = [c.args[0] for c in db.add.call_args_list]
+        acceptance = next(a for a in added if isinstance(a, TermsAcceptance))
+        assert acceptance.host_profile == stored
+        assert len(added) == 2
+        db.commit.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("profile", ["", 5])
+    async def test_an_invalid_profile_is_refused_before_the_lock(self, profile) -> None:
+        db = _db(None)
+        fields: dict[str, Any] = {
+            "user_id": "u1",
+            "user_email": "u@example.test",
+            "version": VERSION,
+            "source": "login",
+            "host_profile": profile,
+        }
+        with pytest.raises(ValueError):
+            await TermsService(db).record(**fields)
+        with pytest.raises(ValueError):
+            TermsService(db).stage_initial_acceptance(**fields)
+        with pytest.raises(ValueError):
+            await TermsService(db).latest_version("u1", profile)
+        db.scalar.assert_not_awaited()
+        db.execute.assert_not_awaited()
+        db.add.assert_not_called()
 
 
 class TestRecord:

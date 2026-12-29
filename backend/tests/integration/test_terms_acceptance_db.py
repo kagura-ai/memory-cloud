@@ -7,7 +7,9 @@ The unit suite mocks the session; here the rows are real:
   version only, and a repeat of the newest version writes neither;
 - a version bump makes ``acceptance_required`` true again until re-accepted,
   while the older row stays as history;
-- parallel records of one version write exactly one row (users-row lock).
+- parallel records of one version write exactly one row (users-row lock);
+- acceptances are separate per terms document: the deployment's own (NULL) and
+  one per host profile (#3385).
 """
 
 from __future__ import annotations
@@ -144,3 +146,70 @@ async def test_concurrent_records_of_one_version_write_one_row(
         )
     ).scalar_one()
     assert audits == 1
+
+
+async def _stored(db: AsyncSession, user_id: str) -> list[tuple[str, str | None]]:
+    rows = await db.execute(
+        select(TermsAcceptance.version, TermsAcceptance.host_profile)
+        .where(TermsAcceptance.user_id == user_id)
+        .order_by(TermsAcceptance.accepted_at, TermsAcceptance.id)
+    )
+    return [(row.version, row.host_profile) for row in rows]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_documents_are_separate_per_profile(
+    db_session: AsyncSession, people: list[User], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    alice, _ = people
+    user_id, email = alice.user_id, alice.email
+    service = TermsService(db_session)
+    monkeypatch.setattr(get_settings(), "terms_version", "a")
+
+    async def _record(version: str, profile: str | None) -> bool:
+        result = await service.record(
+            user_id=user_id,
+            user_email=email,
+            version=version,
+            source="login",
+            host_profile=profile,
+        )
+        return result.recorded
+
+    # The document of a profile does not answer for the default one.
+    assert await _record("b", "second") is True
+    assert await service.latest_version(user_id) is None
+    assert await service.acceptance_required(user_id) is True
+
+    assert await _record("a", None) is True
+    assert await service.latest_version(user_id) == "a"
+    assert await service.latest_version(user_id, "second") == "b"
+    assert await service.latest_version(user_id, "third") is None
+    assert await service.acceptance_required(user_id) is False
+    assert await _stored(db_session, user_id) == [("b", "second"), ("a", None)]
+
+    # "a" is the newest of the default document only.
+    assert await _record("a", "default") is False
+    assert await _record("a", "second") is True
+    assert await _stored(db_session, user_id) == [("b", "second"), ("a", None), ("a", "second")]
+    assert await service.latest_version(user_id, "second") == "a"
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_rows_without_a_profile_are_the_default_document(
+    db_session: AsyncSession, people: list[User]
+) -> None:
+    alice, bob = people
+    service = TermsService(db_session)
+    await service.record(
+        user_id=alice.user_id, user_email=alice.email, version="v1", source="login"
+    )
+    service.stage_initial_acceptance(
+        user_id=bob.user_id, user_email=bob.email, version="v1", source="join"
+    )
+    await db_session.commit()
+    for user in (alice, bob):
+        assert await _stored(db_session, user.user_id) == [("v1", None)]
+        assert await service.latest_version(user.user_id) == "v1"
+        assert await service.latest_version(user.user_id, "default") == "v1"
+        assert await service.latest_version(user.user_id, "second") is None
