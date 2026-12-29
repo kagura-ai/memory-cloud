@@ -42,6 +42,7 @@ advertise no enabled capabilities. A release version is never evidence of suppor
 | `public.domains.operations.v1` (experimental) | Domain observation, `SYNC_PUBLICATION_DOMAIN_OPERATIONS_ENABLED` |
 | `public.text.operations.v1` (experimental) | Installations, `SYNC_PUBLICATION_TEXT_OPERATIONS_ENABLED` |
 | `public.usage.stats.v1` (experimental) | Installations, `SYNC_PUBLICATION_USAGE_STATS_ENABLED` |
+| `sync.resume.retained.v1` | Managed, `SYNC_RESUME_RETAINED_FEEDS_ENABLED` |
 | `sync.schema.v2` | Feeds, `SYNC_SCHEMA_V2_ENABLED` |
 
 These profiles conservatively describe support for complete consumer workflows;
@@ -59,6 +60,8 @@ through the installation's browser client needs `public.text.operations.v1`
 of the installation's endpoint through the installation's browser client needs
 `public.usage.stats.v1` (experimental, optional for a consumer, #3035). A
 client that does not see a capability keeps to the paths it already supports.
+Leaving feeds out of a resume from manual mode (`retained_feed_ids` of the resume
+preview) needs `sync.resume.retained.v1` (optional for a consumer, #3357).
 `sync.schema.v2` (#3055) means this deployment stores record schema version 2,
 gives it to new installations and serves the schema upgrade; it is always the
 last element of `capabilities`, and the advertised pair is version 2's exactly
@@ -112,7 +115,9 @@ configured **issuer** as `aud`, and five-minute installation-bound tokens. It
 does not turn OIDC human credentials into memory REST/MCP credentials.
 
 `backend/tests/fixtures/sync-contract-v1.json` is synthetic consumer material:
-the full enabled document plus strict product and FAQ uploads.
+the document with every switch on except the two below that ship on their own
+(`SYNC_RESUME_RETAINED_FEEDS_ENABLED`, `SYNC_SCHEMA_V2_ENABLED`), plus strict
+product and FAQ uploads.
 `sync-contract-v2.json` is the same with `SYNC_SCHEMA_V2_ENABLED` on, plus
 version-2 product, page and review records. `sync-schema-v1.json` and
 `sync-schema-v2.json` hold the exact bytes of the worker `/schema` answer of an
@@ -206,6 +211,17 @@ end date; an end would be announced at least one release ahead.
 
 Each installation is upgraded once, by a human with `integrations:manage`,
 after its sender has stopped scheduling and aborted or finished its open runs.
+
+### Resume with retained feeds (`SYNC_RESUME_RETAINED_FEEDS_ENABLED`, #3357)
+
+Shipped off. With it off the discovery document keeps its exact bytes and a resume
+preview that names `retained_feed_ids` is refused with 400, never treated as a
+full resume. Turn it on once every API instance runs a release that has it and
+every consumer accepts an unknown capability name (they compare `capabilities`
+as a set). It needs no migration. Turning it off later is safe: an open preview
+with retained feeds is refused with 409, and an installation already resumed
+that way keeps working. Behaviour:
+[Retained feeds](feed-managed-sync.md#retained-feeds).
 
 ## Stop and rollback
 

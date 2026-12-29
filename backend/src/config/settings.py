@@ -245,6 +245,9 @@ class Settings(BaseSettings):
     # (``sync.schema.v2``) and the upgrade operation is served. Off: none of
     # that; installations already on version 2 keep working.
     sync_schema_v2_enabled: bool = False
+    # #3357: a resume preview may name feeds to leave out (``retained_feed_ids``),
+    # advertised as ``sync.resume.retained.v1``. Off: the field is refused.
+    sync_resume_retained_feeds_enabled: bool = False
     sync_authorization_ttl_seconds: int = Field(default=604800, ge=60, le=2592000)
     oidc_issuer: str = ""
     oidc_signing_keys_file: str = ""

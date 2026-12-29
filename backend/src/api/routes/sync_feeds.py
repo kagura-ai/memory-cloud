@@ -42,7 +42,7 @@ Database = Annotated[AsyncSession, Depends(get_db)]
 Body = TypeVar("Body", bound=BaseModel)
 
 
-def json_body(model: type[BaseModel]) -> dict:
+def json_body(model: type[BaseModel], *, required: bool = True) -> dict:
     """Document the same strict contract used by the bounded stream decoder."""
     schema = model.model_json_schema()
     definitions = schema.pop("$defs", {})
@@ -56,7 +56,7 @@ def json_body(model: type[BaseModel]) -> dict:
 
     return {
         "requestBody": {
-            "required": True,
+            "required": required,
             "content": {"application/json": {"schema": inline(schema)}},
         }
     }
@@ -81,25 +81,52 @@ def unique_object(pairs: list[tuple[str, object]]) -> dict:
     return result
 
 
-async def bounded_body(
-    request: Request, model: type[Body], maximum: int = 8192
-) -> tuple[Body, int]:
-    """Bound allocation before entering any paid transaction or row locks."""
+def require_json(request: Request) -> None:
+    """A body in any other media type is refused, never guessed."""
     if (
         request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         != "application/json"
     ):
         raise SyncProtocolError("invalid_request")
+
+
+async def bounded_bytes(request: Request, maximum: int) -> bytes:
+    """Read the stream up to the route's limit."""
     payload = bytearray()
     async for part in request.stream():
         if len(payload) + len(part) > maximum:
             raise SyncProtocolError("request_too_large", 413)
         payload.extend(part)
+    return bytes(payload)
+
+
+def strict_body(payload: bytes, model: type[Body]) -> Body:
+    """Decode one strict object without echoing what was wrong with it."""
     try:
         json.loads(payload, object_pairs_hook=unique_object)
-        return model.model_validate_json(bytes(payload)), len(payload)
+        return model.model_validate_json(payload)
     except (ValueError, ValidationError, UnicodeError, RecursionError):
         raise SyncProtocolError("invalid_request") from None
+
+
+async def bounded_body(
+    request: Request, model: type[Body], maximum: int = 8192
+) -> tuple[Body, int]:
+    """Bound allocation before entering any paid transaction or row locks."""
+    require_json(request)
+    payload = await bounded_bytes(request, maximum)
+    return strict_body(payload, model), len(payload)
+
+
+async def optional_bounded_body(
+    request: Request, model: type[Body], maximum: int = 8192
+) -> Body | None:
+    """:func:`bounded_body` of a route whose body may be absent: no bytes are ``None``."""
+    payload = await bounded_bytes(request, maximum)
+    if not payload:
+        return None
+    require_json(request)
+    return strict_body(payload, model)
 
 
 @asynccontextmanager

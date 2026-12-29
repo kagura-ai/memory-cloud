@@ -47753,7 +47753,7 @@
             "required": false,
             "schema": {
               "default": 0,
-              "maximum": 20000,
+              "maximum": 20020,
               "minimum": 0,
               "type": "integer"
             }
@@ -47887,6 +47887,29 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "retained_feed_ids": {
+                    "items": {
+                      "format": "uuid",
+                      "type": "string"
+                    },
+                    "maxItems": 20,
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": false
+        },
         "responses": {
           "200": {
             "content": {
