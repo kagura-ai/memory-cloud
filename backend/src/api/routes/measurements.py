@@ -10,9 +10,10 @@ Three routes, the REST companions of the ``list_measurement_metrics``,
 Both surfaces call the same ``MeasurementService`` methods, so rows, order,
 validation messages and cursors are the same: a ``next_cursor`` of one surface
 continues on the other. Differences: MCP clamps an out-of-range ``limit`` where
-this answers 422, and wraps the page in its own envelope. The series route also
-takes a unit selection, which the MCP tool does not; without one it returns the
-tool's series.
+this answers 422, and wraps the page in its own envelope. Three parameters are
+REST additions the MCP tools do not take: the unit selection of the series
+(without one it is the tool's series), ``start`` / ``end`` on the metric summary
+and ``memory_id`` on the observation list.
 
 Access is the ``get_measurement_access`` dependency
 (``PermissionService.resolve_context_for_workspace_read``), on every page and
@@ -170,6 +171,13 @@ SourceRef = Annotated[
 # Strings: a ``datetime`` parameter would read digits alone as a Unix time.
 Start = Annotated[str | None, Query(description="ISO 8601, inclusive; naive = UTC")]
 End = Annotated[str | None, Query(description="ISO 8601, exclusive; naive = UTC")]
+MemoryId = Annotated[
+    UUID | None,
+    Query(
+        description="Only observations stored with this memory. An id the caller cannot "
+        "read in this context matches nothing."
+    ),
+]
 Limit = Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE, description="Rows per page")]
 
 
@@ -202,6 +210,8 @@ def _failure(context_id: UUID, error: Exception) -> Exception:
 )
 async def list_measurement_metrics(
     context_id: UUID,
+    start: Start = None,
+    end: End = None,
     tags: Tags = None,
     tags_match: TagsMatch = None,
     source_ref: SourceRef = None,
@@ -217,11 +227,18 @@ async def list_measurement_metrics(
     One row per exact `(metric, unit)` pair, sorted by metric then unit in byte
     order, unitless first. Units are never merged or converted. `count` and the
     latest value are of the observations the caller can read that match `tags`
-    and `source_ref`.
-    Takes no metric, unit or time filter.
+    and `source_ref` and lie in the window from `start` (inclusive) to `end`
+    (exclusive); a pair with no observation in it has no row. There is no
+    default window. Takes no metric or unit filter.
     """
     try:
-        flt = build_measurement_filter(tags=tags, tags_match=tags_match, source_ref=source_ref)
+        flt = build_measurement_filter(
+            start=_bound(start, "start"),
+            end=_bound(end, "end"),
+            tags=tags,
+            tags_match=tags_match,
+            source_ref=source_ref,
+        )
         page = await service.list_metrics(context_id, flt, access, limit=limit, cursor=cursor)
     except Exception as e:
         raise _failure(context_id, e) from e
@@ -315,6 +332,7 @@ async def list_measurements(
     tags: Tags = None,
     tags_match: TagsMatch = None,
     source_ref: SourceRef = None,
+    memory_id: MemoryId = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
     cursor: str | None = Query(
         None, description="next_cursor of the previous page, same context and filters"
@@ -326,7 +344,9 @@ async def list_measurements(
 
     Equal times are ordered by descending id. Without filters the pages cover
     every retained observation the caller can read; the observations of a memory
-    in the trash are not among them. `details` are not returned.
+    in the trash are not among them. `memory_id` lists the observations of one
+    memory; an id the caller cannot read in this context is an empty list.
+    `details` are not returned.
     """
     try:
         flt = build_measurement_filter(
@@ -338,6 +358,7 @@ async def list_measurements(
             tags=tags,
             tags_match=tags_match,
             source_ref=source_ref,
+            memory_id=memory_id,
         )
         page = await service.list_observations(context_id, flt, access, limit=limit, cursor=cursor)
     except Exception as e:

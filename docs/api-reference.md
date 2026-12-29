@@ -649,7 +649,7 @@ List memories without ranking, newest first. With `context_id`: every live memor
 
 **Date filters.** All six join the other filters before `total` and the page are read. A lower bound is inclusive and an upper bound exclusive, as in the MCP `list` tool: `created_after=2026-03-01&created_before=2026-04-01` is all of March (UTC). `event_after` and `event_before` read the event's own days: a memory matches when its `event_start` to `event_end` overlaps the window, so `event_after=2026-03-01&event_before=2026-04-01` also returns an event that began in February and ended in March. `POST /api/v1/memory/recall` differs: its `created_before` and `updated_before` are inclusive. A value that is not an ISO 8601 date or datetime is `422` (`VAL-001`), an empty one included; a range that holds nothing is an empty list. Write the `+` of an offset as `%2B` in the URL.
 
-**Fields.** `updated_at` is `created_at` for a memory that was never edited. `location` and `observed_at` are `null` when the memory has none. `event_start` and `event_end` are the days the event began and ended (`YYYY-MM-DD`, equal for a one-day event), both `null` when the memory has no event dates. `tags` is the memory's tags (`[]` when none), `context_id` its context, and `delivery_mode` one of `always` (pinned), `on_recall` or `on_trigger`. `measurement_count` is present only when measurements are stored with the memory, never `0` or `null`: the number of [observations of the memory](#measurement-apis), read with one statement for the whole page; if that read fails the page is returned without the key. `content` and `details` are not listed: read them with `POST /api/v1/memory/reference`.
+**Fields.** `updated_at` is `created_at` for a memory that was never edited. `location` and `observed_at` are `null` when the memory has none. `event_start` and `event_end` are the days the event began and ended (`YYYY-MM-DD`, equal for a one-day event), both `null` when the memory has no event dates. `tags` is the memory's tags (`[]` when none), `context_id` its context, and `delivery_mode` one of `always` (pinned), `on_recall` or `on_trigger`. `measurement_count` is present only when measurements are stored with the memory, never `0` or `null`: the number of [observations of the memory](#measurement-apis), read with one statement for the whole page; if that read fails the page is returned without the key. `GET /api/v1/contexts/{context_id}/measurements?memory_id=<id>` lists them. `content` and `details` are not listed: read them with `POST /api/v1/memory/reference`.
 
 **Errors.** `422` for a value outside a parameter's form or range, and for `never_delivered` without `context_id`; `404` for a context the caller cannot read, whatever the date bounds and the trigger window say.
 
@@ -1561,6 +1561,8 @@ What has been recorded: one row per exact `(metric, unit)` pair, sorted by metri
 
 | Query parameter | Type | Description |
 |-----------------|------|-------------|
+| `start` | string | Only observations at or after this time. ISO 8601 (not a Unix time), inclusive; naive is UTC |
+| `end` | string | Only observations before this time. ISO 8601 (not a Unix time), exclusive; naive is UTC |
 | `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
 | `tags_match` | string | `any` (default) or `all`; needs `tags` |
 | `source_ref` | string | Only observations of memories with this creation source, or `unknown` |
@@ -1588,6 +1590,8 @@ What has been recorded: one row per exact `(metric, unit)` pair, sorted by metri
 
 `count` in a row is the number of observations of the pair the caller can read; the outer `count` is the number of rows on the page. `latest_value` is the value with the newest `measured_at`; of equal times, the one with the highest id. Each page aggregates the pairs after the cursor, so its cost grows with the context's observations.
 
+**Window** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)). With `start` or `end`, `count`, `latest_value` and `latest_measured_at` are of the observations in the window, and a pair with none in it has no row. There is no default window and no 365-day limit. A cursor belongs to its window: repeat the same `start` and `end` with it.
+
 ### GET /api/v1/contexts/{context_id}/measurements
 
 Single observations, newest first; equal times by descending id. Without filters the pages cover every retained observation the caller can read: there is no default time window and no 365-day limit, unlike `recall_series`. The free-form `details` of an observation are not returned.
@@ -1602,6 +1606,7 @@ Single observations, newest first; equal times by descending id. Without filters
 | `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
 | `tags_match` | string | `any` (default) or `all`; needs `tags` |
 | `source_ref` | string | Only observations of memories with this creation source, or `unknown` |
+| `memory_id` | string (UUID) | Only observations stored with this memory |
 | `limit` | integer | 1–100, default 50 |
 | `cursor` | string | `next_cursor` of the previous page |
 
@@ -1625,6 +1630,8 @@ Single observations, newest first; equal times by descending id. Without filters
 }
 ```
 
+**One memory** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)). `memory_id` lists the observations stored with that memory; it joins the other filters, before paging. An id the caller cannot read in this context is an empty list, not an error, whatever the reason: unknown, of another context, in the trash, another person's in a private context, or hidden from an agent by its binding. A value that is not a UUID is `422`.
+
 **Cursors.** `next_cursor` is opaque and belongs to one context, one of the two lists and one set of filters: repeat the same filters with it. `limit` may change between pages. A cursor of another question, or one that is not a cursor, is `422` (`VAL-001`), as are a `start` or `end` that is not ISO 8601, `start >= end`, a `unit_mode` that does not fit `unit` and a `tags_match` without `tags`. A valid question with no match is an empty list. Observations recorded while a client pages never shift a page; one that is newer than the page already read is seen on a new first page.
 
 **REST and MCP.** Rows, order, field names, validation messages and cursors are the same, and a cursor of one surface continues on the other. The differences:
@@ -1633,6 +1640,7 @@ Single observations, newest first; equal times by descending id. Without filters
 |---|------|-----|
 | `limit` outside 1–100 | `422` | clamped |
 | `tags` | the parameter repeated; none given is no filter | a list; an empty one is `validation_error` |
+| `start` / `end` on the metric summary, `memory_id` on the observations | filters | `invalid_argument`; a cursor of such a list continues on REST only |
 | An argument the list does not take | ignored | `invalid_argument` |
 | Envelope | the body above | the same keys plus `status` |
 | Context the caller cannot read | `404` | `context_not_found` |
@@ -1669,7 +1677,7 @@ One metric as a time series ([#3380](https://github.com/kagura-ai/memory-cloud/i
 
 `count` in a bucket is the number of observations in it; the outer `count` is the number of buckets.
 
-**Units.** Without `unit` and `unit_mode` a bucket aggregates every observation of the metric whatever its unit, as `recall_series` does, and the reply says `"unit_mode": "all"`. To keep units apart, read the `(metric, unit)` pairs from the [metric summary](#get-apiv1contextscontext_idmeasurementsmetrics) and ask for one series per pair: `unit=kg`, or `unit_mode=unitless` for the pair whose unit is `null`. Nothing is converted.
+**Units.** Without `unit` and `unit_mode` a bucket aggregates every observation of the metric whatever its unit, as `recall_series` does, and the reply says `"unit_mode": "all"`. To keep units apart, read the `(metric, unit)` pairs from the [metric summary](#get-apiv1contextscontext_idmeasurementsmetrics) with the same `start` and `end` and ask for one series per pair: `unit=kg`, or `unit_mode=unitless` for the pair whose unit is `null`. Nothing is converted.
 
 **Window and buckets.** The default window is the last 30 days; one of more than 365 days is `422`. Buckets begin on UTC boundaries (a day at 00:00 UTC, a week on Monday, a month on its first day) and `bucket` is that beginning; an offset in `start` or `end` moves the window, not the boundaries. Empty buckets are omitted, and there are no pages.
 

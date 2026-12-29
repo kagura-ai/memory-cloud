@@ -214,6 +214,32 @@ async def test_a_bound_that_is_not_iso_8601_is_refused_as_on_mcp(field, raw, ser
     service.list_observations.assert_not_awaited()
 
 
+@pytest.mark.asyncio
+async def test_metrics_take_a_window(service):
+    read = {"context_id": CTX, "access": ACCESS, "service": service, "cursor": None}
+    await routes.list_measurement_metrics(
+        start="2026-03-10T09:00:00+09:00", end="2026-03-11", **read
+    )
+    flt = service.list_metrics.await_args.args[1]
+    assert (flt.start, flt.end) == (datetime(2026, 3, 10), datetime(2026, 3, 11))
+    service.list_metrics.reset_mock()
+    with pytest.raises(ValidationError, match="'end' is not a valid ISO 8601 datetime"):
+        await routes.list_measurement_metrics(end="tomorrow", **read)
+    service.list_metrics.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_observations_take_a_memory_id(service):
+    memory = uuid4()
+    await routes.list_measurements(
+        context_id=CTX, access=ACCESS, service=service, cursor=None, memory_id=memory, **NO_FILTERS
+    )
+    assert service.list_observations.await_args.args[1].memory_id == memory
+    service.list_observations.reset_mock()
+    assert (await _get(service, {"memory_id": "nope"})).status_code == 422
+    service.list_observations.assert_not_awaited()
+
+
 # ------------------------------------------------------------------ the series
 
 

@@ -1,11 +1,14 @@
-"""``GET /contexts/{id}/measurements/series`` on Postgres (#3380).
+"""``GET /contexts/{id}/measurements/series`` on Postgres, and the window of
+``.../measurements/metrics`` (#3380).
 
 * a selected unit is aggregated alone and never converted; without a selection
   the series is the one the ``recall_series`` MCP tool returns, and the reply
   says that the units were not separated;
 * half-open window, UTC buckets, the default window, the 365-day cap;
 * a refused argument reads the same on both surfaces;
-* a context the caller cannot read is the uniform 404, whatever the arguments.
+* a context the caller cannot read is the uniform 404, whatever the arguments;
+* the metric summary counts the observations of its half-open window, and a
+  cursor continues only the window it came from.
 
 The access checks and both surfaces are real (``test_measurement_listing_db``).
 """
@@ -220,3 +223,86 @@ async def test_a_viewer_reads_the_shared_context(surfaces: World) -> None:  # no
     await surfaces.add(surfaces.shared, {})
     async with _rest(surfaces, surfaces.member) as client:
         assert _buckets(await _read(client, surfaces.shared, **WINDOW)) == [(1.0, 1)]
+
+
+# ------------------------------------------------- the metric summary's window
+
+
+async def _metrics(client, ctx: UUID, **params: Any) -> dict[str, Any]:
+    r = await client.get(f"/api/v1/contexts/{ctx}/measurements/metrics", params=params)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+async def test_metrics_in_a_window(surfaces: World) -> None:  # noqa: F811
+    ctx = await surfaces.context()
+    await surfaces.add(
+        ctx,
+        *({"value": 70 + i, "measured_at": T0 + i * DAY} for i in range(3)),
+        {"metric": "steps", "unit": None, "value": 9000, "measured_at": T0 + 5 * DAY},
+    )
+    async with _rest(surfaces, surfaces.owner) as client:
+        window = {"start": (T0 + DAY).isoformat(), "end": (T0 + 2 * DAY).isoformat()}
+        assert (await _metrics(client, ctx, **window))["metrics"] == [
+            {
+                "metric": "weight",
+                "unit": "kg",
+                "count": 1,
+                "latest_value": 71.0,
+                "latest_measured_at": "2026-03-11T08:00:00Z",
+            }
+        ]
+        for bounds, expected in (
+            ({}, [("steps", 1, 9000.0), ("weight", 3, 72.0)]),
+            ({"start": window["end"]}, [("steps", 1, 9000.0), ("weight", 1, 72.0)]),
+            ({"end": window["end"]}, [("weight", 2, 71.0)]),
+            ({"start": "2027-01-01"}, []),
+        ):
+            body = await _metrics(client, ctx, **bounds)
+            rows = [(m["metric"], m["count"], m["latest_value"]) for m in body["metrics"]]
+            assert rows == expected, bounds
+
+
+async def test_a_metrics_cursor_belongs_to_its_window(surfaces: World) -> None:  # noqa: F811
+    ctx = await surfaces.context()
+    await surfaces.add(
+        ctx,
+        *({"unit": unit} for unit in ("kg", "lb", None)),
+        {"metric": "early", "measured_at": T0 - 30 * DAY},
+        {"metric": "zz", "measured_at": T0 + 30 * DAY},
+    )
+    window = {"start": "2026-03-10", "end": "2026-03-11", "limit": 1}
+    async with _rest(surfaces, surfaces.owner) as client:
+        first = await _metrics(client, ctx, **window)
+        pairs, page = [], first
+        while True:
+            pairs += [(m["metric"], m["unit"]) for m in page["metrics"]]
+            if not page["has_more"]:
+                break
+            page = await _metrics(client, ctx, **window, cursor=page["next_cursor"])
+        assert pairs == [("weight", None), ("weight", "kg"), ("weight", "lb")]
+
+        unfiltered = await _metrics(client, ctx, limit=1)
+        for params in (
+            {"cursor": first["next_cursor"]},
+            {**window, "end": "2026-03-12", "cursor": first["next_cursor"]},
+            {**window, "cursor": unfiltered["next_cursor"]},
+        ):
+            r = await client.get(f"/api/v1/contexts/{ctx}/measurements/metrics", params=params)
+            assert r.status_code == 422, (params, r.text)
+            assert "same context and filters" in r.json()["message"]
+
+
+async def test_metrics_window_arguments(surfaces: World) -> None:  # noqa: F811
+    ctx = await surfaces.context()
+    async with _rest(surfaces, surfaces.owner) as client:
+        for params, message in (
+            ({"start": "1700000000"}, "'start' is not a valid ISO 8601 datetime: '1700000000'"),
+            ({"start": "2026-03-10", "end": "2026-03-10"}, "'start' must be before 'end'"),
+        ):
+            r = await client.get(f"/api/v1/contexts/{ctx}/measurements/metrics", params=params)
+            assert (r.status_code, r.json()["message"]) == (422, message)
+    mcp = await _mcp(
+        surfaces, "list_measurement_metrics", surfaces.owner, ctx, start="2026-03-10T00:00:00"
+    )
+    assert mcp["error"] == "invalid_argument"
