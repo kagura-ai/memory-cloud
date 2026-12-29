@@ -67,11 +67,18 @@ def _rows(monkeypatch, result: dict[str, str] | Exception) -> AsyncMock:
 
 
 class _CallersSession:
-    """A session whose SAVEPOINTs are counted."""
+    """A session whose flushes and SAVEPOINTs are counted."""
 
-    def __init__(self) -> None:
+    def __init__(self, flush_error: Exception | None = None) -> None:
+        self.flush_error = flush_error
+        self.flushes = 0
         self.savepoints = 0
         self.rolled_back = 0
+
+    async def flush(self) -> None:
+        self.flushes += 1
+        if self.flush_error is not None:
+            raise self.flush_error
 
     def begin_nested(self) -> Any:
         @asynccontextmanager
@@ -122,6 +129,9 @@ class _CallersSession:
         ("second", (START,), {"default": "active"}, "start"),
         # A state this release does not know.
         ("second", (SECOND,), {"second": "paused"}, "refuse"),
+        # A row without a state is a row all the same.
+        ("second", (START,), {"second": None}, "refuse"),
+        ("default", (SECOND,), {"default": None}, "refuse"),
         # A row of a profile that is no longer configured counts.
         ("default", (SECOND,), {"gone": "active"}, "refuse"),
         # Listed, not enabled: "configured" all the same.
@@ -169,6 +179,18 @@ async def test_an_empty_account_id_is_refused(monkeypatch, own_db) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("user_id", ["", 7])
+async def test_the_first_row_comes_before_the_account_id(monkeypatch, own_db, user_id) -> None:
+    """Nothing configured: the default profile is open to every account."""
+    use_profiles(monkeypatch)
+    assert await access.host_profile_access(user_id, "default") == "allow"
+    assert await access.host_profile_access(user_id, "second") == "refuse"
+    use_profiles(monkeypatch, LISTED)
+    assert await access.host_profile_access(user_id, "default") == "refuse"
+    assert own_db.opened == 0
+
+
+@pytest.mark.asyncio
 async def test_an_existing_account_is_read_once_in_its_own_session(monkeypatch, own_db) -> None:
     use_profiles(monkeypatch, SECOND)
     stub = _rows(monkeypatch, {"second": "active"})
@@ -187,7 +209,7 @@ async def test_the_callers_session_is_read_in_a_savepoint(monkeypatch, own_db) -
     session = _CallersSession()
     outcome = await access.host_profile_access("u", "second", db=session)  # type: ignore[arg-type]
     assert outcome == "allow"
-    assert session.savepoints == 1
+    assert (session.flushes, session.savepoints) == (1, 1)
     assert stub.await_args.args[0] is session
     assert own_db.opened == 0
 
@@ -213,6 +235,28 @@ async def test_a_failed_read_is_unavailable(monkeypatch, own_db, callers_session
     }
     if session is not None:
         assert session.rolled_back == 1
+
+
+@pytest.mark.asyncio
+async def test_the_callers_failing_flush_is_not_a_failed_read(monkeypatch, own_db) -> None:
+    use_profiles(monkeypatch, SECOND)
+    stub = _rows(monkeypatch, {"second": "active"})
+    session = _CallersSession(flush_error=RuntimeError("the caller's"))
+    with structlog.testing.capture_logs() as logs:
+        with pytest.raises(RuntimeError, match="the caller's"):
+            await access.host_profile_access("u", "second", db=session)  # type: ignore[arg-type]
+    assert logs == []
+    assert session.savepoints == 0
+    stub.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_callers_session_is_untouched_when_the_settings_decide(monkeypatch) -> None:
+    use_profiles(monkeypatch)
+    session = _CallersSession()
+    outcome = await access.host_profile_access("u", "default", db=session)  # type: ignore[arg-type]
+    assert outcome == "allow"
+    assert (session.flushes, session.savepoints) == (0, 0)
 
 
 # ---------------------------------------------------------------- the writer
@@ -246,7 +290,9 @@ def test_the_reader_never_writes() -> None:
     assert MODULE.read_text(encoding="utf-8").count("pg_insert(") == 1
     for name in ("host_profile_access", "_read_rows", "_account_rows"):
         called = _called_names(functions[name])
-        assert not {"add", "add_all", "commit", "flush", "_insert_statement"} & set(called)
+        assert not {"add", "add_all", "commit", "_insert_statement"} & set(called)
+        # Only what the caller itself has pending, before the read.
+        assert called.count("flush") == (1 if name == "host_profile_access" else 0)
     # The writer's caller commits.
     assert not {"commit", "flush"} & set(_called_names(functions["add_account_host_profile"]))
 

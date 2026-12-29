@@ -26,7 +26,7 @@ restrictions of the accounts created on it. Every row of an account counts,
 also one of a profile that is no longer configured. ``start`` is an outcome
 only: nothing acts on it.
 
-The reader never writes and the writer never commits. The rows:
+The reader writes nothing of its own and the writer never commits. The rows:
 
 - an account created on the default profile has no row; one created on an
   additional profile has that row (``signup``);
@@ -86,9 +86,8 @@ def _settled_by_rows(
     profile_id: str, profiles: tuple[HostProfile, ...], rows: Mapping[str, str]
 ) -> AccessOutcome:
     """Rows 5 to 9; ``rows`` maps the profile ids of the account's rows to their state."""
-    state = rows.get(profile_id)
-    if state is not None:
-        return "allow" if state == PROFILE_ACCESS_ACTIVE else "refuse"
+    if profile_id in rows:
+        return "allow" if rows[profile_id] == PROFILE_ACCESS_ACTIVE else "refuse"
     if profile_id == DEFAULT_PROFILE_ID:
         return "refuse" if rows else "allow"
     entry = _enabled_entry(profile_id, profiles)
@@ -153,19 +152,30 @@ async def host_profile_access(
         user_id: The account; None for a new one (there is no account yet).
         host_profile: The id of the host profile asked for.
         db: The caller's session, read inside a SAVEPOINT so a failed read
-            leaves its transaction usable. Without it the read takes a short
-            session of its own, closed before this returns.
+            leaves its transaction usable. What the caller has pending is
+            flushed before that. Without it the read takes a short session of
+            its own, closed before this returns.
 
     Returns:
         The outcome of the decision table; ``unavailable`` when the read
-        failed; ``refuse`` for an account id that is empty or not a string.
+        failed. An account id that is empty or not a string is an existing
+        account to rows 1 and 2, and ``refuse`` where its rows would decide.
+
+    Raises:
+        Exception: The flush of what the caller has pending failed. It is the
+            caller's own error, and as after any failed flush its transaction
+            has to be rolled back.
     """
-    if user_id is not None and (not isinstance(user_id, str) or not user_id):
-        return "refuse"
     profiles = configured_profiles()
     settled = _settled_by_settings(host_profile, profiles, new_account=user_id is None)
-    if settled is not None or user_id is None:
-        return settled or "refuse"
+    if settled is not None:
+        return settled
+    if not isinstance(user_id, str) or not user_id:
+        return "refuse"
+    if db is not None:
+        # ``begin_nested`` would flush first anyway, but inside the ``try``:
+        # the caller's failed write would then be answered as a failed read.
+        await db.flush()
     try:
         rows = await _read_rows(db, user_id)
     except Exception as exc:

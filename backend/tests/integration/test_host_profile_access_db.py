@@ -5,7 +5,7 @@
   leave one implicit row; nothing is committed by it;
 - the table refuses what the model names, and its rows go with the account;
 - the reader answers from the rows in a SAVEPOINT, and a failed read leaves
-  the caller's transaction usable.
+  the caller's transaction usable; the caller's own failing flush is raised.
 
 No test lets the reader open the application's session: ``db`` is passed or
 ``_access_db`` is replaced.
@@ -286,6 +286,24 @@ async def test_a_failed_read_leaves_the_callers_transaction_usable(
         assert await db.scalar(text("SELECT 1")) == 1
         await db.commit()
     assert await _rows(maker, user_id) == {("second", "active", "signup")}
+
+
+async def test_the_callers_failing_flush_is_raised_as_its_own(
+    maker: Maker, new_user: NewUser
+) -> None:
+    """Not answered as a failed read, which promises a usable transaction."""
+    user_id = await new_user()
+    await _add(maker, user_id, "second", "signup")
+    async with maker() as db:
+        db.add(
+            AccountHostProfile(
+                user_id=user_id, host_profile="second", state="active", started_via="start"
+            )
+        )
+        with pytest.raises(IntegrityError, match="uq_account_host_profiles_user_profile"):
+            await host_profile_access(user_id, "second", db=db)
+        await db.rollback()
+        assert await host_profile_access(user_id, "second", db=db) == "allow"
 
 
 async def test_the_reader_with_its_own_session(
