@@ -1,6 +1,7 @@
 """Pins of the session-store ratchet: the per-request paths.
 
-See ``tests/auth/session_store_pins/__init__.py`` for the six tables.
+See ``tests/auth/session_store_pins/__init__.py`` for the six tables of
+``TABLES`` and ``ACCESS_TREATMENT``.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from tests.auth.session_store_pins.treatments import (
     CONSTRUCTION,
     MCP,
     MIDDLEWARE,
+    NOT_YET,
     RENEWAL,
 )
 
@@ -54,3 +56,7 @@ PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
 }
 
 ACCESS_WRITES: dict[tuple[str, str], int] = {}
+
+# (file, function, reader) -> how the reader is treated for host profile access.
+# Not stated yet: the change that wires these readers states each row.
+ACCESS_TREATMENT: dict[tuple[str, str, str], str] = dict.fromkeys(READERS, NOT_YET)

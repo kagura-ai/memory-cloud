@@ -1,6 +1,7 @@
 """Pins of the session-store ratchet: e-mail sign-up.
 
-See ``tests/auth/session_store_pins/__init__.py`` for the six tables.
+See ``tests/auth/session_store_pins/__init__.py`` for the six tables of
+``TABLES`` and ``ACCESS_TREATMENT``.
 """
 
 from __future__ import annotations
@@ -28,3 +29,5 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {}
 
 ACCESS_WRITES: dict[tuple[str, str], int] = {}
+
+ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {}

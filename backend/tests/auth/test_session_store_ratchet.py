@@ -76,6 +76,13 @@ access module as a whole, or imports anything from it but the writer and the
 outcome type. The writer of access rows, ``add_account_host_profile``, is
 called only at the pinned sites (``ACCESS_WRITES``).
 
+**Access treatment (#3388).** ``READERS`` says how a reader treats an
+identity that is not full. ``ACCESS_TREATMENT``, with the same keys, says how
+the reader is treated for host profile access: behind the per-request
+decision, the decision's own read, exempt, or inside a sign-in that decides
+for its account (``session_store_pins/treatments.py``). A new reader fails the
+walk until both are stated.
+
 **Pin tables.** The tables this walk compares with live in
 ``tests/auth/session_store_pins/``, one module per owner of the source files
 (``shared`` holds every file no other module lists). The split is checked at
@@ -97,6 +104,7 @@ from pathlib import Path
 import pytest
 
 from tests.auth.session_store_pins import (
+    ACCESS_TREATMENT,
     ACCESS_WRITES,
     HOST_PROFILE_CALLS,
     MODULES,
@@ -106,7 +114,7 @@ from tests.auth.session_store_pins import (
     RENEWING_READS,
     TABLES,
 )
-from tests.auth.session_store_pins.treatments import CONSTRUCTION
+from tests.auth.session_store_pins.treatments import ACCESS_VOCABULARY, CONSTRUCTION, NOT_YET
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
@@ -985,3 +993,28 @@ def test_no_pin_appears_twice():
     assert sorted(merged) == sorted(TABLES)
     for table, rows in merged.items():
         assert sum(len(getattr(module, table)) for module in MODULES) == len(rows), table
+
+
+# --- how each reader is treated for host profile access (#3388) -------------------
+
+
+def test_every_reader_states_its_access_treatment():
+    """Module by module: a reader row without an access treatment fails here."""
+    for module in MODULES:
+        assert set(module.ACCESS_TREATMENT) == set(module.READERS), module.__name__
+    assert set(ACCESS_TREATMENT) == set(READERS)
+
+
+def test_an_access_treatment_is_one_of_the_vocabulary():
+    assert len(ACCESS_VOCABULARY) == 5
+    other = {
+        key: value for key, value in ACCESS_TREATMENT.items() if value not in ACCESS_VOCABULARY
+    }
+    assert other == {}
+
+
+def test_the_rows_of_the_shared_module_are_stated():
+    """The other modules start as ``NOT_YET``; their owners state each row."""
+    shared = next(module for module in MODULES if module.FILES is None)
+    assert len(shared.ACCESS_TREATMENT) == 8
+    assert NOT_YET not in shared.ACCESS_TREATMENT.values()

@@ -1,6 +1,8 @@
-"""How a reader of the session store treats an identity that is not full.
+"""The two vocabularies of the session-store pins.
 
-The vocabulary of the ``READERS`` tables (``tests/auth/test_session_store_ratchet.py``).
+How a reader of the session store treats an identity that is not full (the
+``READERS`` tables), and how it is treated for host profile access (the
+``ACCESS_TREATMENT`` tables); see ``tests/auth/test_session_store_ratchet.py``.
 A module of its own: the pin modules and the ratchet both import it.
 """
 
@@ -21,3 +23,25 @@ MCP = "MCP reader: takes the verdict itself"
 STORE = "the store's own method"
 RENEWAL = "renewal, after the verdict admitted the request"
 CONSTRUCTED = "construction"
+
+# --- host profile access (#3388) ---------------------------------------------------
+# The vocabulary of the ``ACCESS_TREATMENT`` tables. Closed: the ratchet accepts
+# no other value.
+
+#: Reached only for a session the per-request decision admitted.
+BEHIND_REQUEST_DECISION = "behind the per-request decision: reached only for a session it admitted"
+#: The read the per-request decision is taken on, and the store built for it.
+DECIDES = "the per-request decision's own read of the session"
+#: Works on the container or ends sessions; takes no account's authority.
+EXEMPT_CONTAINER = (
+    "exempt: works on the container or ends sessions and takes no account's authority; "
+    "an account is decided where one is activated"
+)
+#: A read inside a sign-in, which decides for its account early and late.
+SIGN_IN_PATH = "inside a sign-in: the account is decided by the sign-in's early and late decision"
+#: The owner of the pin module has not stated the row yet.
+NOT_YET = "not stated yet"
+
+ACCESS_VOCABULARY: frozenset[str] = frozenset(
+    {BEHIND_REQUEST_DECISION, DECIDES, EXEMPT_CONTAINER, SIGN_IN_PATH, NOT_YET}
+)

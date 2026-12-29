@@ -1,13 +1,17 @@
 """Pins of the session-store ratchet: every source file no other pin module lists.
 
-See ``tests/auth/session_store_pins/__init__.py`` for the six tables.
+See ``tests/auth/session_store_pins/__init__.py`` for the six tables of
+``TABLES`` and ``ACCESS_TREATMENT``.
 """
 
 from __future__ import annotations
 
 from tests.auth.session_store_pins.treatments import (
+    BEHIND_REQUEST_DECISION,
     CONSTRUCTED,
     CONSTRUCTION,
+    DECIDES,
+    EXEMPT_CONTAINER,
     LIFT,
     LIVENESS,
     STORE,
@@ -46,3 +50,22 @@ PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
 }
 
 ACCESS_WRITES: dict[tuple[str, str], int] = {}
+
+# (file, function, reader) -> how the reader is treated for host profile access.
+ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {
+    # The store the session middleware reads with.
+    ("api/main.py", "lifespan", CONSTRUCTION): DECIDES,
+    # A session-only route: the request was admitted before the handler runs.
+    ("api/routes/mfa_settings.py", "enable_mfa", "mark_second_factor"): BEHIND_REQUEST_DECISION,
+    # The identity is ``request.state.user`` of the same request.
+    ("api/routes/oidc.py", "authorize.perform", "session_holds_user"): BEHIND_REQUEST_DECISION,
+    ("api/routes/oidc.py", "authorize.perform", "signed_in_at"): BEHIND_REQUEST_DECISION,
+    ("auth/oauth2_server.py", "browser_session_is_live", "session_holds_user"): (
+        BEHIND_REQUEST_DECISION
+    ),
+    # The store's own methods: each caller has a row of its own.
+    ("auth/session.py", "SessionManager.proven_within", "proven_at"): BEHIND_REQUEST_DECISION,
+    ("auth/session.py", "SessionManager.renew_session", "get_session"): BEHIND_REQUEST_DECISION,
+    # No request and no cookie: the recovery CLI ends sessions on every profile.
+    ("cli/reset_password.py", "_session_store_or_exit", CONSTRUCTION): EXEMPT_CONTAINER,
+}

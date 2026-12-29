@@ -2,7 +2,8 @@
 
 Each module holds the rows of the source files it lists in ``FILES``
 (``shared`` holds every other file), so a change to one area of the code edits
-one module. Every module defines the same six tables:
+one module. Every module defines the same six tables, and a seventh that is
+keyed like ``READERS``:
 
 - ``PINNED``: (file, callee) -> calls that create a session or add an account;
 - ``READERS``: (file, function, reader) -> (references, treatment of an
@@ -12,7 +13,10 @@ one module. Every module defines the same six tables:
   ``host_profile=``;
 - ``PROFILE_COMPARISONS``: (file, function, callee) -> calls that pass
   ``expected_profile=``;
-- ``ACCESS_WRITES``: (file, function) -> calls of ``add_account_host_profile``.
+- ``ACCESS_WRITES``: (file, function) -> calls of ``add_account_host_profile``;
+- ``ACCESS_TREATMENT``: (file, function, reader) -> how the reader is treated
+  for host profile access (the second vocabulary of ``treatments.py``); one
+  row per row of ``READERS``.
 
 The ratchet compares the merged tables below with what it finds under
 ``src`` and checks the split itself: the ``FILES`` sets are disjoint, every
@@ -51,3 +55,4 @@ RENEWING_READS: dict[tuple[str, str], int] = _merged("RENEWING_READS")
 HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = _merged("HOST_PROFILE_CALLS")
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = _merged("PROFILE_COMPARISONS")
 ACCESS_WRITES: dict[tuple[str, str], int] = _merged("ACCESS_WRITES")
+ACCESS_TREATMENT: dict[tuple[str, str, str], str] = _merged("ACCESS_TREATMENT")
