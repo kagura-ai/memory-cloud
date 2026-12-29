@@ -3157,7 +3157,7 @@ they have no effect yet.
 | Key | Default | Value |
 |-----|---------|-------|
 | `workspace_plan` | `free` | `free`, `basic`, `pro` or `promax`: the plan written on the workspace when it is created. Changing the entry later does not rewrite existing workspaces. |
-| `initial_context_name` | `default` | 1 to 100 characters of `a-z 0-9 _ -`: the name of the one private context prepared with the workspace. Do not change it once workspaces of the profile exist: a context of the new name would be prepared beside the old one. |
+| `initial_context_name` | `default` | 1 to 100 characters of `a-z 0-9 _ -`: the name of the one private context prepared with the workspace. It is created only in a workspace that never held a context. Changing the entry later adds and renames nothing in a workspace that already has one: a caller gets the live context of the configured name if there is one, else the oldest live context, else none (the owner deleted every context). |
 
 A wrong value fails startup like the other keys. A release older than this one
 refuses an entry that carries either key, so remove them before rolling back.

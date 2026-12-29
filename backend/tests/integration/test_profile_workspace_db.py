@@ -13,6 +13,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -30,6 +31,7 @@ from models.config import ContextSearchConfig
 from models.operation_history import OperationHistory
 from models.referral import ReferralGrant
 from services import content_chunk_policy, profile_workspace, workspace_slots
+from services.context_restore import restore_deleted_context
 from services.context_service import ContextService
 from services.profile_workspace import (
     ProfileWorkspaceResult,
@@ -39,6 +41,7 @@ from services.profile_workspace import (
 from services.quota_service import QuotaService
 from services.workspace_service import WorkspaceService
 from tests.integration._slot_world import StatementRecorder, slot_mode
+from utils.datetime import utcnow
 from utils.exceptions import NotFoundException
 
 from .test_ensure_personal_workspace_race_db import _until_both_wait
@@ -261,6 +264,35 @@ async def _build(
     return workspace_id, context_id
 
 
+async def _create_context(maker: Maker, uid: str, workspace_id: UUID, name: str) -> UUID:
+    """The owner creates a context through the normal route: the count check first."""
+    async with maker() as db:
+        assert await QuotaService(db).check_context_creation_allowed(workspace_id) == (True, None)
+        context = await ContextService(db).create_context(
+            workspace_id=workspace_id, name=name, created_by=uid, create_collection=False
+        )
+        return context.id
+
+
+async def _live_names(maker: Maker, workspace_id: UUID) -> list[str]:
+    async with maker() as db:
+        return list(
+            await db.scalars(
+                select(Context.name)
+                .where(Context.workspace_id == workspace_id, Context.deleted_at.is_(None))
+                .order_by(Context.name)
+            )
+        )
+
+
+async def _context_rows(maker: Maker, workspace_id: UUID) -> int:
+    """How many contexts the workspace ever held."""
+    async with maker() as db:
+        return (
+            await db.execute(select(func.count()).where(Context.workspace_id == workspace_id))
+        ).scalar_one()
+
+
 async def _current(maker: Maker, uid: str) -> UUID | None:
     async with maker() as db:
         return await db.scalar(select(User.current_workspace_id).where(User.user_id == uid))
@@ -418,6 +450,7 @@ async def test_parallel_first_calls_prepare_one_of_each(maker, user_id) -> None:
     results = await asyncio.gather(*(_ensure(maker, user_id) for _ in range(5)))
     rows = await _rows(maker, user_id)
     assert rows.counts() == ONE_OF_EACH
+    assert await _context_rows(maker, rows.live[0]) == 1
     assert {r.workspace_id for r in results if r.workspace_id is not None} == {rows.live[0]}
     assert ENDED not in {r.status for r in results}
     await _assert_ready_on(maker, user_id, await _ensure(maker, user_id))
@@ -713,6 +746,113 @@ async def test_the_repaired_search_settings_row_equals_a_created_one(
         created.pop(own)
         repaired.pop(own)
     assert repaired == created
+
+
+# --- a workspace that already held a context ---
+
+
+@pytest.fixture
+def deletable(monkeypatch) -> None:
+    """No vector store runs here: a context deletion removes no points."""
+
+    async def _nothing(*_args, **_kwargs) -> None:
+        return None
+
+    monkeypatch.setattr(ContextService, "_remove_context_points", _nothing)
+
+
+async def _delete_context(maker: Maker, uid: str, context_id: UUID) -> None:
+    async with maker() as db:
+        await ContextService(db).delete_context(uid, context_id)
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_owners_own_context_is_taken_and_none_is_added(maker, user_id) -> None:
+    """The state an ``incomplete`` call leaves, then the owner uses the one
+    context the plan allows."""
+    workspace_id, _ = await _build(maker, user_id)
+    own = await _create_context(maker, user_id, workspace_id, "work")
+    for _ in range(2):
+        assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, own)
+    assert await _live_names(maker, workspace_id) == ["work"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_context_of_the_owner_added_while_waiting_is_taken(
+    maker, user_id, monkeypatch
+) -> None:
+    """The decision is taken under the lock, not on the read before it."""
+    workspace_id, _ = await _build(maker, user_id)
+    real_lock = profile_workspace.owner_slot_lock
+    own: list[UUID] = []
+
+    async def _lock_after_the_owner(db, owner_user_id, *, wait):
+        own.append(await _create_context(maker, user_id, workspace_id, "work"))
+        return await real_lock(db, owner_user_id, wait=wait)
+
+    monkeypatch.setattr(profile_workspace, "owner_slot_lock", _lock_after_the_owner)
+    result = await _ensure(maker, user_id)
+    assert result == ProfileWorkspaceResult(READY, workspace_id, own[0])
+    assert await _live_names(maker, workspace_id) == ["work"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_the_oldest_live_context_is_taken_without_one_of_the_configured_name(
+    maker, user_id
+) -> None:
+    workspace_id, _ = await _build(maker, user_id)
+    base = utcnow()
+    async with maker() as db:
+        for name, age, deleted in (("newer", 1, False), ("older", 2, False), ("gone", 3, True)):
+            db.add(
+                Context(
+                    workspace_id=workspace_id,
+                    name=name,
+                    created_by=user_id,
+                    created_at=base - timedelta(days=age),
+                    deleted_at=base if deleted else None,
+                )
+            )
+        await db.commit()
+        older = await db.scalar(
+            select(Context.id).where(Context.workspace_id == workspace_id, Context.name == "older")
+        )
+    assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, older)
+    assert await _live_names(maker, workspace_id) == ["newer", "older"]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_removed_initial_context_is_not_created_again(maker, user_id, deletable) -> None:
+    first = await _ensure(maker, user_id)
+    workspace_id, initial = await _assert_ready_on(maker, user_id, first)
+    await _delete_context(maker, user_id, initial)
+
+    # The owner removed every context.
+    for _ in range(2):
+        assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, None)
+    assert await _live_names(maker, workspace_id) == []
+
+    own = await _create_context(maker, user_id, workspace_id, "work")
+    assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, own)
+    assert await _live_names(maker, workspace_id) == ["work"]
+
+    # Its name is free, so it can come back, and is then the one answered.
+    async with maker() as db:
+        await restore_deleted_context(db, initial, dry_run=False, actor_id="t")
+    assert await _ensure(maker, user_id) == first
+    assert await _context_rows(maker, workspace_id) == 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_changed_initial_context_name_adds_nothing(maker, user_id, monkeypatch) -> None:
+    first = await _ensure(maker, user_id)
+    workspace_id, initial = await _assert_ready_on(maker, user_id, first)
+    _use_profiles(
+        monkeypatch,
+        replace(SECOND, workspace=replace(SECOND.workspace, initial_context_name="other")),
+    )
+    assert await _ensure(maker, user_id) == first
+    assert await _live_names(maker, workspace_id) == [CONTEXT]
 
 
 # --- ended, and an account that is gone ---

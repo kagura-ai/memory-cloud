@@ -36,7 +36,8 @@ this release):
   Written on the workspace when it is created; a later change of the entry
   does not rewrite existing workspaces.
 - ``initial_context_name``: 1 to 100 characters of ``[a-z0-9_-]`` (the
-  context-name rule); ``default`` when absent.
+  context-name rule); ``default`` when absent. Used once, in a workspace that
+  never held a context; a later change of the entry adds or renames nothing.
 
 The setting holds no secret. A malformed value refuses startup; the error
 names the entry by position and the key by name and never contains a value.
