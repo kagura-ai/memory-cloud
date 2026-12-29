@@ -3122,6 +3122,17 @@ The keys:
   `hosts`. Nothing reads it in this release.
 - `enabled`: `false`. `true` fails startup.
 
+**Optional keys for account access (Issue #3385).** Besides the four required
+keys an entry accepts three optional ones: `self_signup` (`true` or `false`,
+default `false`: whether a new account may be created on the profile),
+`self_start` (`true` or `false`, default `false`: whether an account that
+cannot use the profile yet may start using it by itself) and `terms_version`
+(the version of the profile's terms document, in the form of `TERMS_VERSION`;
+empty by default). No profile can be enabled in this release and nothing calls
+the decision that reads them, so they have no effect yet. A release before
+this one refuses them as unknown keys: remove them before starting an older
+release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
+
 The setting holds no secret. Startup also fails when a listed host is equal to
 or under a name the deployment already uses: the host of `FRONTEND_URL`,
 `API_URL`, `OIDC_ISSUER` or `KMC_MCP_URL`, an entry of
@@ -8529,6 +8540,43 @@ schema; what it writes in between has an unknown source.
 - **Rollback.** `alembic downgrade f97_3345_measurement_memory_link` drops the
   column and the table. Every recorded source is lost, and a later upgrade starts
   from unknown.
+
+## Host profiles of an account — Issue #3385
+
+Migration `g00_3385_host_profile_access` (after `f99_3378_workspace_kind`)
+must run before the new code starts: its reads of `terms_acceptances` and
+`email_signup_requests` name a new column. The previous release names none of
+the new objects and keeps working on the migrated schema.
+
+- It creates `account_host_profiles`: one row per account and host profile
+  ([Additional public host names](#additional-public-host-names-issue-3355))
+  with a state (`active`, `ended`), how it started (`signup`, `start`,
+  `implicit`, `operator`) and two timestamps. Rows go with the account
+  (`ON DELETE CASCADE`). The table stays empty: nothing in this release
+  writes a row. An account without a row may use the default profile only.
+- It adds `terms_acceptances.host_profile` and
+  `email_signup_requests.host_profile`, nullable and without a default: no
+  rewrite, a brief `ACCESS EXCLUSIVE` lock on each table, bounded by the
+  [migration lock timeout](#migration-lock-timeout--issue-2300). `NULL` is the
+  default profile; every existing row stays `NULL` and nothing is backfilled.
+  No index or CHECK of the two tables changes.
+- Creating the table takes a brief `SHARE ROW EXCLUSIVE` lock on `users` for
+  the foreign key. An interrupted upgrade is finished by running it again.
+- Three optional keys of a `HOST_PROFILES` entry are accepted (`self_signup`,
+  `self_start`, `terms_version`).
+- Nothing calls the new decision and no profile can be enabled: sign-in,
+  sign-up and the terms prompt behave as before.
+- **Rollback.** The previous release runs on the migrated schema, provided
+  `HOST_PROFILES` uses none of the three new keys (it refuses an unknown key
+  at startup). `alembic downgrade f99_3378_workspace_kind` drops the table
+  and the two columns in one transaction. It refuses, before changing
+  anything, while `account_host_profiles` has a row or a `terms_acceptances`
+  row has a `host_profile`: without them such an account would read as one
+  that may use the default profile, and such an acceptance as one of the
+  default terms document. A downgrade to a lower revision refuses the same
+  way before any revision above it changes anything. A value in
+  `email_signup_requests.host_profile` is dropped with the column (those
+  requests expire within the sign-up link lifetime).
 
 ## Workspace kind — Issue #3378
 
