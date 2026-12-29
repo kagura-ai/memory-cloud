@@ -1918,13 +1918,25 @@ class Settings(BaseSettings):
         """
         if not self.oauth_surface_audience_client_ids:
             return self
-        from auth.mcp_resource import assignable_surface_audience
+        from auth.mcp_resource import (
+            assignable_surface_audience,
+            assignable_surface_audience_is_built_from,
+        )
 
         if assignable_surface_audience() is None:
             raise ValueError(
                 "OAUTH_SURFACE_AUDIENCE_CLIENTS needs an audience for the REST API and the "
                 "MCP endpoint together, and none can be derived: MCP_BASE_PATH covers it, or "
                 "FRONTEND_URL in the process environment is not an absolute URL"
+            )
+        if not assignable_surface_audience_is_built_from(self.frontend_url):
+            # The grants read the process environment. A base URL that is only
+            # in the settings env file would leave tokens bound to another
+            # origin for good, so the two readers have to agree.
+            raise ValueError(
+                "OAUTH_SURFACE_AUDIENCE_CLIENTS needs FRONTEND_URL set in the process "
+                "environment: the audience is built from it, and a value that is only "
+                "in the settings env file is not read"
             )
         return self
 

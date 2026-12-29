@@ -3279,8 +3279,10 @@ client; an id that names no client has no effect. The token works on the REST
 API and on the MCP endpoint, and is revoked like any other.
 
 Startup fails when the list is not empty and the audience cannot be derived:
-`MCP_BASE_PATH` is `/` or a path above `/resource/api-mcp`, or `FRONTEND_URL`
-is not an absolute URL. The settings are loaded by the API, the CLI commands
+`FRONTEND_URL` in the process environment differs from the one the settings
+loaded (it is set only in the settings' env file), `FRONTEND_URL` is not an
+absolute URL, or `MCP_BASE_PATH` is `/` or a path above
+`/resource/api-mcp`. The settings are loaded by the API, the CLI commands
 and the workers, so a refused value stops each of them.
 
 **Before you set the list.** A token that has the audience keeps it. No path
@@ -3298,8 +3300,9 @@ still accepted and stay bound on refresh. Two constraints follow:
 
 The audience is built from `FRONTEND_URL` and `MCP_BASE_PATH` as they are in
 the environment of the API process; a value that is only in the settings' env
-file is not used for it. Make sure both are set there, the same way on every
-API process, before you set the list. Which tokens have the audience is shown
+file is not used for it, and a `FRONTEND_URL` that is only there stops the
+start. Make sure both are set in the environment, the same way on every API
+process, before you set the list. Which tokens have the audience is shown
 by the report and the counters of the previous section (`surface`).
 
 ```bash

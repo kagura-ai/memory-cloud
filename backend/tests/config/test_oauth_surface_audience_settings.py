@@ -125,9 +125,24 @@ def test_the_check_reads_what_the_grants_read(env) -> None:
     env.setenv(ENV, "example-cli")
     env.setenv("FRONTEND_URL", "https://memory.example.org")
     assert assignable_surface_audience() is not None
-    assert Settings(_env_file=None, frontend_url="not a url")
+    assert Settings(_env_file=None)
 
     env.setenv("FRONTEND_URL", "not a url")
     assert assignable_surface_audience() is None
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, frontend_url="https://memory.example.org")
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("in_environment", [None, "https://other.example.org"])
+def test_a_list_is_refused_when_the_settings_hold_another_base_url(env, in_environment) -> None:
+    """A base URL that is only in the settings env file is never bound to a token."""
+    env.setenv(ENV, "example-cli")
+    if in_environment is not None:
+        env.setenv("FRONTEND_URL", in_environment)
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(_env_file=None, frontend_url="https://sentinel-host.example.org")
+    message = str(excinfo.value)
+    assert ENV in message
+    assert "FRONTEND_URL" in message
+    assert "sentinel" not in message
+    assert "other.example" not in message

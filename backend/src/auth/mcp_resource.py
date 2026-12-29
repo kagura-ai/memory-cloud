@@ -184,6 +184,25 @@ def assignable_surface_audience() -> str | None:
     return identifier
 
 
+def assignable_surface_audience_is_built_from(base_url: str) -> bool:
+    """Whether the assignable surface audience is built from ``base_url``.
+
+    The start-up check of ``OAUTH_SURFACE_AUDIENCE_CLIENTS`` passes the base URL
+    the settings loaded (#3360). The audience itself is built from the process
+    environment, so ``False`` means the two readers disagree, for example when
+    ``FRONTEND_URL`` is only in the settings' env file: a token bound then would
+    name another origin, and a refresh would keep it.
+
+    Args:
+        base_url: A public base URL, with or without trailing slashes.
+
+    Returns:
+        ``True`` when :func:`assignable_surface_audience` returns the value this
+        base URL gives; ``False`` otherwise, also when there is no audience.
+    """
+    return assignable_surface_audience() == f"{base_url.rstrip('/')}{SURFACE_RESOURCE_PATH}"
+
+
 def audience_class(value: object) -> str:
     """The class of the audience stored on a token.
 
