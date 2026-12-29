@@ -1680,9 +1680,9 @@ One metric as a time series ([#3380](https://github.com/kagura-ai/memory-cloud/i
 
 **Units.** Without `unit` and `unit_mode` a bucket aggregates every observation of the metric whatever its unit, as `recall_series` does, and the reply says `"unit_mode": "all"`. To keep units apart, read the `(metric, unit)` pairs from the [metric summary](#get-apiv1contextscontext_idmeasurementsmetrics) with the same `start` and `end` and ask for one series per pair: `unit=kg`, or `unit_mode=unitless` for the pair whose unit is `null`. Nothing is converted.
 
-**Window and buckets.** The default window is the last 30 days; one of more than 365 days is `422`. Buckets begin on UTC boundaries (a day at 00:00 UTC, a week on Monday, a month on its first day) and `bucket` is that beginning; an offset in `start` or `end` moves the window, not the boundaries. Empty buckets are omitted, and there are no pages.
+**Window and buckets.** The default window is the last 30 days; one of more than 365 days is `422`. The cap is 365 days of 24 hours, so a calendar year that contains 29 February is refused; to ask for the widest window send both `start` and `end`, because `end` defaults to the server's current time. Buckets begin on UTC boundaries (a day at 00:00 UTC, a week on Monday, a month on its first day) and `bucket` is that beginning; an offset in `start` or `end` moves the window, not the boundaries. Empty buckets are omitted, and there are no pages.
 
-**Errors and MCP.** A missing `metric` and every refused value is `422` (`VAL-001`), a refused value with the MCP tool's message where the tool has the argument. For the same arguments and no unit selection, `series` equals the tool's. The tool takes no unit selection.
+**Errors and MCP.** A missing `metric` and every refused value is `422` (`VAL-001`), a refused value with the MCP tool's message where the tool has the argument. So is `agg=sum` when the sum of a bucket is too large for a 64-bit float (`sum is out of range for this window`). For the same arguments and no unit selection, `series` equals the tool's. The tool takes no unit selection.
 
 ---
 
