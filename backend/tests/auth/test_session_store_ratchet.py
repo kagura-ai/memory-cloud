@@ -489,7 +489,10 @@ def _is_resolver_call(value: ast.expr) -> bool:
         isinstance(value, ast.Call)
         and _callee(value) == "request_profile_id"
         and len(value.args) == 1
-        and not isinstance(value.args[0], ast.Starred)
+        # The request or its ASGI scope, by name: ``request.headers`` is a
+        # mapping too, and resolves every request to the default profile.
+        and isinstance(value.args[0], ast.Name)
+        and value.args[0].id in {"request", "scope"}
         and not value.keywords
     )
 

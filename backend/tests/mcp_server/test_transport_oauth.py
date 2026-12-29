@@ -501,7 +501,24 @@ async def test_an_empty_or_split_bearer_token_is_malformed(monkeypatch, header, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("header", [b"Bearer ", b"Bearer    ", b"Bearer to k"])
+async def test_a_header_that_is_not_utf8_is_malformed(monkeypatch):
+    lookups: list[str] = []
+
+    async def verify(token):  # pragma: no cover - the assertion
+        lookups.append(token)
+        return None
+
+    monkeypatch.setattr(mcp_auth, "_verify_api_key", verify)
+    monkeypatch.setattr(mcp_auth, "_verify_oauth2_token", verify)
+
+    with pytest.raises(AuthenticationError, match="not valid UTF-8") as raised:
+        await authenticate_mcp_request(b"Bearer \xff\xfe")
+    assert not isinstance(raised.value, InvalidTokenError)
+    assert lookups == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header", [b"Bearer ", b"Bearer    ", b"Bearer to k", b"Bearer \xff\xfe"])
 async def test_a_malformed_bearer_header_is_invalid_request_on_the_wire(app, header):
     send = await app.call(_rpc("initialize"), headers={b"authorization": header}, token=None)
 

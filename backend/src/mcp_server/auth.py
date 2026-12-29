@@ -297,7 +297,12 @@ async def authenticate_mcp_request(
 
     # Parse Authorization header
     if isinstance(authorization_header, bytes):
-        auth_str = authorization_header.decode("utf-8")
+        try:
+            auth_str = authorization_header.decode("utf-8")
+        except UnicodeDecodeError:
+            # A malformed request (invalid_request, 401), not a failure of the
+            # credential store (503).
+            raise AuthenticationError("Malformed Authorization header: not valid UTF-8") from None
     else:
         auth_str = authorization_header
 
