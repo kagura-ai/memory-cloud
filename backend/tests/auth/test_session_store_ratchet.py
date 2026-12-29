@@ -49,7 +49,9 @@ the reads that accept or renew a session compare the record with the
 request's profile. Which calls hand a profile on and which compare one is
 pinned below. Three groups do not compare:
 
-- ``logout``: it ends a session in every state and gains no authority;
+- ``logout``: it ends a session in every state and gains no authority
+  (``scope=current`` leaves the other accounts' session in place, renewed;
+  ``docs/deployment.md`` says so);
 - the provider-link branch of the OAuth callbacks (``_maybe_link_redirect``):
   it reads identities of the pinned session and writes no session;
 - the readers behind a route that needs ``request.state.user``: the session

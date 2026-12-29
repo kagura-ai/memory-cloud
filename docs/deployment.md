@@ -3168,7 +3168,10 @@ already has such a name is suspended (`reserved`) by its next check.
 
 **Web sessions (Issue #3374).** A web session records the host profile of the
 request that created it, and is accepted and renewed only by requests of the
-same profile, on the REST API and on the MCP endpoint's cookie sign-in. A
+same profile, on the REST API and on the MCP endpoint's cookie sign-in.
+Signing out is the exception: `POST /api/v1/auth/logout` acts on the session the
+cookie names whatever profile the request resolves to, and with
+`scope=current` the accounts that stay signed in keep the session. A
 session without the record belongs to the default profile. Because no profile
 can be enabled in this release, every request resolves to the default profile
 without its `Host` header being read for this, the stored session is the same
