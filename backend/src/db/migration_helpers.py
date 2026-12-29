@@ -76,7 +76,9 @@ the same ``alembic downgrade`` refuses.
   ``f70_3055_sync_schema_v2``: a ``page`` / ``review`` feed or an
   installation on record schema version 2; ``f89_3245_lane_decisions``: a
   revision with writer ``sleep``; ``f99_3378_workspace_kind``: a workspace
-  with a ``host_profile_id``). The downgrade of every revision after f70 that
+  with a ``host_profile_id``; ``g00_3385_host_profile_access``: a row in
+  ``account_host_profiles``, or a terms acceptance with a ``host_profile``).
+  The downgrade of every revision after f70 that
   commits or changes anything calls it first, so a command that would reach
   one of those refusals refuses with that revision's message before any
   revision above it changes anything.
@@ -388,6 +390,28 @@ SLEEP_WRITER_DOWNGRADE_REFUSAL = (
 )
 
 
+# #3385: ``g00_3385_host_profile_access`` adds ``account_host_profiles`` and
+# ``terms_acceptances.host_profile``. Without the table an account that may use
+# only some host profiles reads as one that may use the default profile, and
+# without the column an acceptance of another profile's terms document reads
+# as one of the default document, so its downgrade refuses while such a row
+# exists.
+HOST_PROFILE_ACCESS_REVISION = "g00_3385_host_profile_access"
+_ACCOUNT_HOST_PROFILES_EXISTS = "SELECT 1 WHERE to_regclass('account_host_profiles') IS NOT NULL"
+_HOST_PROFILE_ACCESS_ROW_EXISTS = (
+    "SELECT 1 WHERE EXISTS (SELECT 1 FROM account_host_profiles) "
+    "OR EXISTS (SELECT 1 FROM terms_acceptances WHERE host_profile IS NOT NULL)"
+)
+HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL = (
+    "account_host_profiles has a row, or a terms_acceptances row has a "
+    "host_profile; without them the account would read as one that may use the "
+    "default profile, or the acceptance as one of the default terms document, "
+    f"so this database cannot go below {HOST_PROFILE_ACCESS_REVISION}: decide "
+    "what those rows become and remove them first; this downgrade stops before "
+    "changing anything"
+)
+
+
 # #3378: ``f99_3378_workspace_kind`` adds ``workspaces.host_profile_id``.
 # Without the column a workspace of a host profile reads as a standard one,
 # so its downgrade refuses while such a row exists (soft-deleted ones too).
@@ -404,6 +428,19 @@ WORKSPACE_KIND_DOWNGRADE_REFUSAL = (
     f"database cannot go below {WORKSPACE_KIND_REVISION}: delete those workspaces "
     "or decide what they become first; this downgrade stops before changing anything"
 )
+
+
+def host_profile_access_rows_exist() -> bool:
+    """Whether a row needs what ``g00_3385_host_profile_access`` added (#3385).
+
+    False when the table is not there: a lower revision of the same command
+    asks after this revision's downgrade dropped it. The table is created
+    after the column and dropped with it, so the second statement can name both.
+    """
+    bind = op.get_bind()
+    if bind.execute(sa.text(_ACCOUNT_HOST_PROFILES_EXISTS)).first() is None:
+        return False
+    return bind.execute(sa.text(_HOST_PROFILE_ACCESS_ROW_EXISTS)).first() is not None
 
 
 def profile_workspaces_exist() -> bool:
@@ -454,8 +491,12 @@ def check_downgrade_floors() -> None:
     for a floor the command goes below. #3245: ``f89_3245_lane_decisions``
     (a revision with writer ``sleep``) is a floor too, checked before those
     two. #3378: ``f99_3378_workspace_kind`` (a workspace with a
-    ``host_profile_id``) is a floor, checked first.
+    ``host_profile_id``) is a floor, checked before those. #3385:
+    ``g00_3385_host_profile_access`` (a row in ``account_host_profiles``, or
+    a terms acceptance with a ``host_profile``) is a floor, checked first.
     """
+    if downgrade_runs(HOST_PROFILE_ACCESS_REVISION) and host_profile_access_rows_exist():
+        raise RuntimeError(HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL)
     if downgrade_runs(WORKSPACE_KIND_REVISION) and profile_workspaces_exist():
         raise RuntimeError(WORKSPACE_KIND_DOWNGRADE_REFUSAL)
     if downgrade_runs(SLEEP_WRITER_REVISION) and sleep_revisions_exist():

@@ -436,6 +436,8 @@ class EmailSignupRequest(Base):
             the request carried, or NULL. Never the raw invite token.
         locale: UI language of the sign-up page, validated; NULL = default.
         timezone: Browser time zone, validated; NULL = default.
+        host_profile: The host profile the sign-up was requested on; NULL is
+            the default profile. Nothing writes a value in this release (#3385).
         created_at: Naive UTC request time.
         expires_at: Naive UTC expiry (``EMAIL_SIGNUP_LINK_TTL_MINUTES``).
     """
@@ -452,6 +454,7 @@ class EmailSignupRequest(Base):
     beta_invite_token_hash: Mapped[str | None] = mapped_column(CHAR(64), nullable=True)
     locale: Mapped[str | None] = mapped_column(String(10), nullable=True)
     timezone: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    host_profile: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )

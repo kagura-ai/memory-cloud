@@ -487,6 +487,96 @@ def test_the_revision_downgrades_in_one_transaction(monkeypatch, found_under_the
     ]
 
 
+G00 = migration_helpers.HOST_PROFILE_ACCESS_REVISION
+G00_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{G00}.py"
+
+
+@pytest.mark.parametrize(
+    ("destination", "rows", "refusal", "probes"),
+    [
+        # Below g00: is the table there, and does a row need what g00 added.
+        (F99, [(1,), (1,)], "cannot go below g00_", 2),
+        (F99, [(1,), None], None, 2),
+        # g00's own downgrade dropped the table already: the rows are not read.
+        (F99, [None], None, 1),
+        # Below f99 too: g00's two probes, then f99's two.
+        (F98, [(1,), None, (1,), None], None, 4),
+        # At g00: its downgrade does not run; nothing is read.
+        (G00, [], None, 0),
+    ],
+)
+def test_the_host_profile_access_floor(monkeypatch, destination, rows, refusal, probes) -> None:
+    """#3385: a row that needs g00's table or column stops a downgrade below
+    g00 before any revision above it changes anything."""
+
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (G00,)), (G00,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    assert len(bind.calls) == probes
+    if probes:
+        assert bind.calls[0][0] == migration_helpers._ACCOUNT_HOST_PROFILES_EXISTS
+    if probes > 1:
+        assert bind.calls[1][0] == migration_helpers._HOST_PROFILE_ACCESS_ROW_EXISTS
+
+
+def test_the_host_profile_access_floor_is_what_the_revision_refuses_with() -> None:
+    source = G00_PATH.read_text(encoding="utf-8")
+    assert "raise RuntimeError(HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL)" in source
+    assert "if host_profile_access_rows_exist():" in source
+    assert f'revision: str = "{G00}"' in source
+    assert len(G00) <= 32
+    assert G00 in migration_helpers.HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL
+    probe = migration_helpers._HOST_PROFILE_ACCESS_ROW_EXISTS
+    assert "account_host_profiles" in probe
+    assert "host_profile IS NOT NULL" in probe
+
+
+@pytest.mark.parametrize("found_under_the_lock", [False, True])
+def test_the_access_revision_downgrades_in_one_transaction(
+    monkeypatch, found_under_the_lock
+) -> None:
+    """The second probe runs under the table locks, before anything is dropped."""
+    spec = importlib.util.spec_from_file_location("_host_profile_access_migration", G00_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    steps = MagicMock()
+    steps.host_profile_access_rows_exist.return_value = found_under_the_lock
+    for name in ("op", "check_downgrade_floors", "host_profile_access_rows_exist"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    up_to_the_probe = [
+        call.check_downgrade_floors(),
+        call.op.execute(
+            "LOCK TABLE account_host_profiles, terms_acceptances IN ACCESS EXCLUSIVE MODE"
+        ),
+        call.host_profile_access_rows_exist(),
+    ]
+    if found_under_the_lock:
+        with pytest.raises(RuntimeError, match="cannot go below g00_"):
+            module.downgrade()
+        assert steps.mock_calls == up_to_the_probe
+        return
+    module.downgrade()
+    # No ``op.get_context()``: no autocommit block, so nothing commits early.
+    assert steps.mock_calls == [
+        *up_to_the_probe,
+        call.op.drop_table("account_host_profiles", if_exists=True),
+        call.op.drop_column("email_signup_requests", "host_profile", if_exists=True),
+        call.op.drop_column("terms_acceptances", "host_profile", if_exists=True),
+    ]
+
+
 def test_the_f70_floor_matches_f70_itself() -> None:
     """The early f70 check asks what f70's downgrade asks and says what it says."""
     source = (

@@ -10,6 +10,7 @@ import importlib
 # mapper resolution. Mirrors the explicit imports in
 # ``backend/tests/conftest.py`` so production startup matches the
 # test environment's import graph (#531).
+import models.account_host_profile  # noqa: F401  # Issue #3385: host profiles of an account
 import models.agent  # noqa: F401  # Issue #1274: Agent Registry (RFC-0002 P0-1)
 import models.agent_state  # noqa: F401  # Issue #889: agent session-state lane
 import models.analysis  # noqa: F401

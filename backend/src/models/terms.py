@@ -8,6 +8,9 @@ disagree.
 Rows are only written while the deployment names a current version
 (``TERMS_VERSION``); with the setting empty the table stays untouched. See
 ``services/terms_service.py`` for when a row is written.
+
+An acceptance belongs to one terms document: the deployment's own
+(``host_profile`` NULL) or that of a host profile (#3385).
 """
 
 from __future__ import annotations
@@ -44,6 +47,9 @@ class TermsAcceptance(Base):
         source: ``login`` (OAuth sign-in or sign-up), ``join`` (sign-up through
             a beta invite link), ``password`` (password sign-in) or
             ``reaccept`` (the in-app prompt after the version changed).
+        host_profile: The host profile whose terms document was accepted; NULL
+            is the default profile (every row before #3385, and every row this
+            release writes).
         accepted_at: When the row was written (timezone-aware).
     """
 
@@ -61,6 +67,7 @@ class TermsAcceptance(Base):
     )
     version: Mapped[str] = mapped_column(String(64), nullable=False)
     source: Mapped[str] = mapped_column(String(20), nullable=False)
+    host_profile: Mapped[str | None] = mapped_column(String(64), nullable=True)
     accepted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
