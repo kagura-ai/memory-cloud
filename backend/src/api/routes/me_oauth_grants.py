@@ -72,8 +72,9 @@ class OAuthGrantResponse(TZAwareBaseModel):
     client_name_source: ClientNameSource = Field(
         ...,
         description=(
-            "Where `client_name` comes from. `deployment`: the client is defined in the "
-            "deployment's configuration and the name is the one the operator wrote there. "
+            "Where `client_name` comes from. `deployment`: the client's row was written from "
+            "the deployment's configuration and the name is the one the operator wrote there; "
+            "it stays `deployment` after the operator removed the client's entry. "
             "`self_declared`: every other client; the name was sent by the client when it "
             "registered or typed by the user who created it, and the server did not check it"
         ),
