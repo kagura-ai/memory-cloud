@@ -64,6 +64,7 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("services/connector_key_ownership.py", "_not_owned_by"): (1, _SOMEONE_ELSES),
     ("services/daily_limit_reset.py", "use_daily_limit_reset"): (1, "The owner guard of one UPDATE; applies_to decided the kind before it."),
     ("services/memory_health_service.py", "_resolve_caller_scope"): (1, _ACCESS),
+    ("services/profile_workspace.py", "_profile_workspaces"): (1, "The one workspace of an owner and a host profile, soft-deleted rows included (#3384): not a count for the allowance."),
     ("services/referral_notifications.py", "_credited_workspace"): (1, "The one workspace a grant already credits; placement never picks a workspace of a host profile."),
     ("services/user_deletion_service.py", "delete_user_rows"): (4, _DELETION),
     ("services/user_deletion_service.py", "soft_deleted_owned_workspaces"): (1, _DELETION),
