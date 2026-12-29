@@ -3270,6 +3270,13 @@ container, from `backend/`): the audience class depends on `FRONTEND_URL` and
 `MCP_BASE_PATH`, and with other values `mcp` and `surface` rows are reported
 as `other`.
 
+While `HOST_PROFILES` lists a host, the command prints a second block: the
+number of live rows of class `other` whose audience names a listed host, per
+`client_class`, and a total. The host is compared in lower case without a
+trailing dot, whatever the scheme, port or path; a name under a listed host
+does not count. No host is printed. Without a listed host the output is
+unchanged.
+
 Set the variable the same way on every API process, then restart.
 
 ## OAuth clients bound to the API and MCP audience (Issue #3360)

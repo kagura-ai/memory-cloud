@@ -14,7 +14,8 @@ It is assigned by the server (to the clients the deployment lists, #3360),
 never requested by a client, and matches by exact path only. This module
 defines and recognises it; a grant takes the value from
 ``assignable_surface_audience``. ``audience_class`` is the one classifier of a
-stored audience.
+stored audience. ``audience_host`` gives the host a stored audience names, for
+the audience report; it decides nothing.
 """
 
 from __future__ import annotations
@@ -223,3 +224,22 @@ def audience_class(value: object) -> str:
     if is_surface_resource(value):
         return "surface"
     return "other"
+
+
+def audience_host(value: object) -> str | None:
+    """The host a stored audience names, in the form origins are compared in.
+
+    Scheme, port, user information, path and query are not looked at.
+
+    Returns:
+        The host (lower case, one trailing dot dropped, IDNA-encoded), or
+        ``None`` for a value that is not a string, has no host, or whose host
+        is not a valid name.
+    """
+    if not isinstance(value, str):
+        return None
+    try:
+        host = urlsplit(value).hostname
+        return _normalise_host(host) if host else None
+    except ValueError:  # a malformed URL or an invalid IDNA name
+        return None
