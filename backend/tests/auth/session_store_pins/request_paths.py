@@ -49,6 +49,12 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     # #3390: the same decision on the MCP endpoint's cookie path.
     ("mcp_server/auth.py", "_verify_session_cookie", "request_profile_access"): 1,
     ("mcp_server/auth.py", "authenticate_mcp_request", "_verify_session_cookie"): 1,
+    # #3390: accepting an invitation needs access to the default profile.
+    (
+        "services/invitation_service.py",
+        "InvitationService.accept_invitation",
+        "require_profile_access",
+    ): 1,
     # #3379: the REST bearer check judges the token's audience for the profile.
     ("auth/dependencies.py", "get_user_from_api_key_or_session", "verify_oauth_bearer_token"): 1,
 }

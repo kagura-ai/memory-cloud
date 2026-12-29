@@ -17,7 +17,9 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth.session_grant import require_profile_access
 from auth.workspace_roles import WorkspaceRole
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.plan_tiers import has_feature
 from models.auth import User, Workspace, WorkspaceInvitation, WorkspaceMember
 from services.email_service import EmailService, get_email_service
@@ -391,6 +393,7 @@ class InvitationService:
         user_email: str,
         *,
         actor: dict | None = None,
+        host_profile: str = DEFAULT_PROFILE_ID,
     ) -> tuple[Workspace, WorkspaceMember]:
         """Accept workspace invitation.
 
@@ -414,6 +417,9 @@ class InvitationService:
                 ``workspace_invitation_accepted`` audit row is added with the
                 membership (#3163): the invitation's public id, the workspace
                 and the role, never the address.
+            host_profile: The host profile whose access the acceptance needs
+                (#3390); the default one, where every workspace an invitation
+                leads to lives.
 
         Returns:
             Tuple of (Workspace, WorkspaceMember)
@@ -425,7 +431,19 @@ class InvitationService:
             FeatureNotAvailableError: If the workspace's plan no longer has
                 ``team_invitations`` (403, #2621); nothing is written and the
                 invitation stays pending
+            HostProfileAccessRefusedError: If the account may not use the host
+                profile (403 ``AUTH-315``); nothing about the invitation was
+                read or written and it stays pending
+            HostProfileAccessUnavailableError: If that could not be read (503
+                ``AUTH-304``); likewise
         """
+        # #3390: only an account that may use the host profile joins a
+        # workspace through it. Before the token is looked up, so the answer
+        # does not depend on the token; settled by the settings alone, without
+        # a statement, while no profile is listed. An accepter without an
+        # account id is asked as the empty id, never as "no account yet".
+        await require_profile_access(user_id or "", host_profile=host_profile, db=self.db)
+
         # Get invitation
         invitation = await self.get_invitation(token)
 
