@@ -13,6 +13,7 @@ import base64
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
@@ -241,6 +242,24 @@ class TestRecallSeriesSQL:
             {"bucket": datetime(2026, 7, 1), "value": 71.2, "count": 3},
             {"bucket": datetime(2026, 7, 2), "value": 70.8, "count": 1},
         ]
+
+    @pytest.mark.asyncio
+    async def test_an_exact_sum_is_returned_as_a_float(self):
+        rows = [SimpleNamespace(bucket=datetime(2026, 7, 1), value=Decimal("0.3"), row_count=2)]
+        (row,) = await MeasurementService(_db(rows)).recall_series(
+            CTX, "weight_kg", SHARED, agg="sum"
+        )
+        assert (type(row["value"]), row["value"]) == (float, 0.3)
+
+    @pytest.mark.asyncio
+    async def test_a_sum_no_float_can_hold_is_refused(self):
+        rows = [SimpleNamespace(bucket=datetime(2026, 7, 1), value=Decimal("2e308"), row_count=2)]
+        with pytest.raises(ValueError) as exc:
+            await MeasurementService(_db(rows)).recall_series(CTX, "weight_kg", SHARED, agg="sum")
+        assert (type(exc.value), str(exc.value)) == (
+            ValueError,
+            "sum is out of range for this window",
+        )
 
     @pytest.mark.asyncio
     async def test_aware_window_bounds_are_normalized_to_naive_utc(self):

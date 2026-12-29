@@ -48,6 +48,7 @@ import math
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from typing import cast as type_cast
 from uuid import UUID, uuid4
@@ -97,12 +98,14 @@ VALID_PERIODS: tuple[str, ...] = ("day", "week", "month")
 
 # Aggregate name → SQL fragment. The fragment is selected from this module
 # constant by allowlisted key — user input never reaches the SQL text, only
-# the key lookup. ``::float8`` so asyncpg returns floats, not Decimals.
+# the key lookup. ``::float8`` so asyncpg returns floats, not Decimals. A ``sum``
+# can exceed the float8 range, where the cast fails the statement and with it
+# the transaction: it stays exact and ``_series_value`` converts it.
 _AGG_SQL: dict[str, str] = {
     "avg": "AVG(value)::float8",
     "min": "MIN(value)::float8",
     "max": "MAX(value)::float8",
-    "sum": "SUM(value)::float8",
+    "sum": "SUM(value)",
     "count": "COUNT(value)::float8",
     "last": "(ARRAY_AGG(value ORDER BY measured_at DESC, id DESC))[1]::float8",
 }
@@ -147,6 +150,14 @@ def window_exceeds_cap(start: datetime, end: datetime) -> bool:
     ``cost_aggregation_service.window_exceeds_cap``).
     """
     return end - start > timedelta(days=MAX_LOOKBACK_DAYS)
+
+
+def _series_value(value: float | Decimal, agg: str) -> float:
+    """A bucket's aggregate as a float; an exact sum no float can hold is refused."""
+    converted = float(value)
+    if not math.isfinite(converted):
+        raise ValueError(f"{agg} is out of range for this window")
+    return converted
 
 
 def _to_naive_utc(dt: datetime) -> datetime:
@@ -801,8 +812,9 @@ class MeasurementService:
 
         Raises:
             ValueError: On bad metric/period/agg, a unit selection that does
-                not fit, a bound out of range or an inverted/oversized window
-                (maps to ``validation_error`` at the MCP boundary).
+                not fit, a bound out of range, an inverted/oversized window or
+                a bucket whose sum no float can hold (maps to
+                ``validation_error`` at the MCP boundary).
         """
         _require_storable(_validate_metric(metric), "metric")
         if period not in VALID_PERIODS:
@@ -844,7 +856,10 @@ class MeasurementService:
                 .order_by(literal_column("bucket").asc())
             )
         ).all()
-        return [{"bucket": row.bucket, "value": row.value, "count": row.row_count} for row in rows]
+        return [
+            {"bucket": row.bucket, "value": _series_value(row.value, agg), "count": row.row_count}
+            for row in rows
+        ]
 
     async def list_metrics(
         self,

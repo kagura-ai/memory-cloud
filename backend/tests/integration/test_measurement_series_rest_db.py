@@ -5,7 +5,8 @@
   the series is the one the ``recall_series`` MCP tool returns, and the reply
   says that the units were not separated;
 * half-open window, UTC buckets, the default window, the 365-day cap;
-* a refused argument reads the same on both surfaces;
+* a refused argument reads the same on both surfaces, and so does a sum no
+  float can hold;
 * a context the caller cannot read is the uniform 404, whatever the arguments;
 * the metric summary counts the observations of its half-open window, and a
   cursor continues only the window it came from.
@@ -171,6 +172,42 @@ async def test_a_refused_argument_reads_the_same_on_both(surfaces: World) -> Non
         422,
         "'unit' is required when unit_mode is 'exact'",
     )
+
+
+async def test_a_sum_out_of_the_float_range_is_refused_on_both(
+    surfaces: World,  # noqa: F811
+) -> None:
+    ctx = await surfaces.context()
+    await surfaces.add(
+        ctx,
+        {"metric": "big", "value": 1e308},
+        {"metric": "big", "value": 1e308},
+        # In range again: the total counts, not the way there.
+        *({"metric": "back", "value": v} for v in (1e308, 1e308, -1e308)),
+        # One bucket in range, one not.
+        {"metric": "low", "value": 1, "measured_at": T0 - DAY},
+        *({"metric": "low", "value": -1e308} for _ in range(2)),
+    )
+    refused = "sum is out of range for this window"
+    async with _rest(surfaces, surfaces.owner) as client:
+        for metric in ("big", "low"):
+            args = {"metric": metric, "agg": "sum", **WINDOW}
+            mcp = await _mcp(surfaces, "recall_series", surfaces.owner, ctx, **args)
+            assert (mcp["error"], mcp["message"]) == ("validation_error", refused), metric
+            r = await client.get(_url(ctx), params=args)
+            assert r.status_code == 422, (metric, r.text)
+            assert (r.json()["error"], r.json()["message"]) == ("VAL-001", refused), metric
+        for metric, agg, value in (
+            ("big", "avg", 1e308),
+            ("big", "max", 1e308),
+            ("big", "count", 2.0),
+            ("back", "sum", 1e308),
+        ):
+            args = {"metric": metric, "agg": agg, **WINDOW}
+            mcp = await _mcp(surfaces, "recall_series", surfaces.owner, ctx, **args)
+            assert [b["value"] for b in mcp["series"]] == [value], (metric, agg)
+            body = await _read(client, ctx, **args)
+            assert [b["value"] for b in body["series"]] == [value], (metric, agg)
 
 
 async def test_an_unreadable_context_is_not_found_before_the_arguments(
