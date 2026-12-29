@@ -8506,17 +8506,33 @@ neither the column nor the new table and keeps working on the migrated schema.
   transaction of its own. An interrupted upgrade is finished by running it
   again.
 - A receipt is as long-lived as its memory; there is no sweep and no setting.
-- **Rollback.** Observations stay visible to the previous release whatever the
-  state of their memory: one of a memory in the trash reappears in
-  `recall_series`. `alembic downgrade f96_3344_measurements_time_idx` drops the
-  column and the receipts: every observation stays, as a standalone one, and
-  a retry of an earlier combined write is a new write. While the previous
-  release runs on the migrated schema (a rolling update, or a rollback of the
-  code alone), its Sleep dedup can merge a memory that has observations, the
-  later purge of that memory deletes them, and its reads return the attached
-  observations of memories the caller cannot read: stop the previous release's
-  workers before combined writes are possible, or downgrade first when rolling
-  back.
+- **Rollback.** A release older than v0.225.0 must not serve a database that
+  holds observations attached to a memory (`measurements.memory_id` is set). It
+  does not know the link: its reads return the attached observations of
+  memories in the trash and of memories the caller cannot read, and its Sleep
+  dedup can merge a memory that has observations, which the later purge of that
+  memory then deletes. The database cannot refuse a rollback of the code alone,
+  so this is a rule for the operator. It holds for a rolling update too: stop
+  the previous release's API and workers before combined writes are possible.
+
+  `alembic downgrade f96_3344_measurements_time_idx`, or a lower target,
+  refuses while an observation is attached to a memory, before any revision
+  changes anything. A target at `f97_3345_measurement_memory_link` or above is
+  not refused for this reason. To go below on purpose, stop the API and the
+  workers, so that no combined write arrives in between, and decide what the
+  attached observations become:
+
+  - delete them: `DELETE FROM measurements WHERE memory_id IS NOT NULL`; or
+  - detach them:
+    `UPDATE measurements SET memory_id = NULL WHERE memory_id IS NOT NULL`. A
+    detached observation is a standalone one: every reader of the context can
+    read it, also when its memory is in the trash or private to its owner. A
+    later upgrade does not restore the link.
+
+  To keep some and drop others, delete first and detach the rest. Then run the
+  downgrade and start the older release. The downgrade drops the column and the
+  receipts and keeps every standalone observation. A retry of an earlier
+  combined write is a new write afterwards.
 
 ## Creation source of memories — Issue #3346
 
