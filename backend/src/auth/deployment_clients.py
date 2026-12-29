@@ -75,6 +75,24 @@ def is_deployment_row(client: Any) -> bool:
     return getattr(client, "provider", None) == DEPLOYMENT_PROVIDER
 
 
+def is_deployment_system_row(client: Any) -> bool:
+    """Whether ``client`` is a row the startup sync wrote (#3381).
+
+    The marker, no owner and no workspace: the stored columns only. It does
+    not ask whether the id is still configured (:func:`deployment_check` does,
+    for every security check), so the row of a client the operator removed
+    from the settings is still a system row. ``client`` is anything with
+    ``provider``, ``owner_id`` and ``workspace_id`` (an ``OAuth2Client`` or a
+    result row of those columns); a missing attribute is not a system row.
+    """
+    missing = object()
+    return (
+        is_deployment_row(client)
+        and getattr(client, "owner_id", missing) is None
+        and getattr(client, "workspace_id", missing) is None
+    )
+
+
 def deployment_check(client: Any) -> DeploymentGate:
     """Apply the rule in the module docstring to ``client`` (an ``OAuth2Client``).
 

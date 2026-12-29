@@ -2444,6 +2444,7 @@ The OAuth clients the caller holds a live token for (an access token or a refres
   {
     "client_id": "abc123",
     "client_name": "Desktop App",
+    "client_name_source": "self_declared",
     "state": "active",
     "scopes": ["memory:read", "memory:write"],
     "default_context_id": "b3abeabe-7ab1-44bd-8e52-18a191bda66b",
@@ -2454,7 +2455,8 @@ The OAuth clients the caller holds a live token for (an access token or a refres
         "workspace_id": "0f0e3a52-6c0b-4a3e-9a53-0d5f1f8f2b11",
         "source_ref": "msrc_4fGh7KpQ2sTvWxYz1aBcDe"
       }
-    ]
+    ],
+    "sources_available": true
   }
 ]
 ```
@@ -2469,7 +2471,9 @@ The OAuth clients the caller holds a live token for (an access token or a refres
 
 `scopes` is the union of the scopes of the caller's usable tokens, so it is `[]` unless `state` is `active`. `last_issued_at` is when the newest token was issued (`null` for `settings_only`). It is neither the time the app last made a request nor a sign that the app is online. `default_context_name` is `null` when no default is set or the caller can no longer read the context.
 
-`sources` says which `source_ref` the memories the app created carry ([#3365](https://github.com/kagura-ai/memory-cloud/issues/3365)), so that `GET /api/v1/memory/list?source_ref=...` lists them (with `include_turns=true` also the stored conversation turns, which count here). There is one entry per workspace the caller is a member of and in which a memory of the caller, not in the trash and in a context the caller can read, carries the reference. It is `[]` before the app's first write for the caller, and it does not tell that another member used the app in a workspace. An app that registered again has another `client_id` and its own entries. A `source_ref` identifies a client registration within a workspace; it is not proof of who wrote a memory. See [creation source](mcp-tools.md#creation-source).
+`client_name_source` says where `client_name` comes from ([#3381](https://github.com/kagura-ai/memory-cloud/issues/3381)). It is `deployment` for a [deployment-defined client](deployment.md#deployment-defined-oauth-clients-issue-3262): the name is the one in the deployment's configuration, and it stays `deployment` while the client is listed, also after the operator removed its entry. It is `self_declared` for every other client: the name was sent by the client when it registered, or typed by the user who created the client, and the server did not check it. That includes a client that registered through an entry an operator added, because the entry allows a redirect URI, not a name. Treat a value not named here like `self_declared`. The field describes the origin of the stored name; it does not verify who runs the app.
+
+`sources` says which `source_ref` the memories the app created carry ([#3365](https://github.com/kagura-ai/memory-cloud/issues/3365)), so that `GET /api/v1/memory/list?source_ref=...` lists them (with `include_turns=true` also the stored conversation turns, which count here). There is one entry per workspace the caller is a member of and in which a memory of the caller, not in the trash and in a context the caller can read, carries the reference. It is `[]` before the app's first write for the caller, and it does not tell that another member used the app in a workspace. An app that registered again has another `client_id` and its own entries. A `source_ref` identifies a client registration within a workspace; it is not proof of who wrote a memory. `sources_available` is `false` when the server could not read the sources while it built this answer; `sources` is then `[]` and does not mean that the app wrote nothing. The other fields are complete, and disconnecting the app or changing its default does not depend on that read. See [creation source](mcp-tools.md#creation-source).
 
 #### PUT /api/v1/me/oauth/grants/{client_id}/default-context
 

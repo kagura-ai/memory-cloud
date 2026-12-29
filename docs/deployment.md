@@ -2955,7 +2955,8 @@ The keys:
   server generates, and must be unique among the entries (compared
   case-insensitively).
 - `client_name`: 1 to 100 characters, shown on the consent page and under
-  Connected apps.
+  Connected apps (`client_name_source` is `deployment` there,
+  [#3381](https://github.com/kagura-ai/memory-cloud/issues/3381)).
 - `redirect_uris`: 1 to 10 `https://` URIs with a host, at most 512
   characters each, without user info, fragment, `*`, whitespace, backslash or
   non-ASCII characters, none listed twice. A request's `redirect_uri` must

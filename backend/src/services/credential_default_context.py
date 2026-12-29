@@ -18,12 +18,13 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth.deployment_clients import is_deployment_system_row
 from models.auth import (
     APIKey,
     Context,
@@ -236,6 +237,21 @@ async def set_grant_default_context(
 # Whether a listed grant still works (#3364); see ``list_grants``.
 GrantState = Literal["active", "reconnect_required", "settings_only"]
 
+# Where a listed client's name comes from (#3381); see ``list_grants``.
+ClientNameSource = Literal["deployment", "self_declared"]
+
+
+def _client_name_source(client: Any) -> ClientNameSource:
+    """``deployment`` for a deployment-defined client's system row, else ``self_declared``.
+
+    Only the startup sync writes a name from the operator's configuration.
+    Every other name was given with the client's registration: sent by the
+    client itself (dynamic registration, also from an operator-added entry,
+    which allows a redirect URI and not a name) or typed by the user who
+    created the client. Nothing checked it.
+    """
+    return "deployment" if is_deployment_system_row(client) else "self_declared"
+
 
 @dataclass(frozen=True)
 class GrantSummary:
@@ -247,13 +263,15 @@ class GrantSummary:
     default_context_id: UUID | None
     last_issued_at: datetime | None
     state: GrantState
+    client_name_source: ClientNameSource
     sources: list[ClientSource] = field(default_factory=list)
+    sources_available: bool = True
 
 
 async def _sources(
     db: AsyncSession, user_id: str, client_ids: Collection[str]
-) -> dict[str, list[ClientSource]]:
-    """``own_oauth_client_sources``, or nothing when that read fails.
+) -> dict[str, list[ClientSource]] | None:
+    """``own_oauth_client_sources``, or ``None`` when that read fails.
 
     The routes that disconnect an app or clear its default find the grant
     through ``list_grants`` too, and must work without the memory tables. The
@@ -264,7 +282,7 @@ async def _sources(
             return await own_oauth_client_sources(db, user_id=user_id, client_ids=client_ids)
     except Exception as exc:
         logger.warning("oauth_grant_sources_unavailable", error_type=type(exc).__name__)
-        return {}
+        return None
 
 
 async def list_grants(
@@ -288,8 +306,11 @@ async def list_grants(
     the newest issuance of a live token, usable or not. It is not the time
     the app last made a request. ``sources`` (#3365) are the references the
     user's own memories from the app carry, per workspace; empty when there is
-    none or that read failed. Newest first. ``client_id`` narrows the
-    answer to that one client.
+    none; when that read failed they are empty too and ``sources_available``
+    is False. ``client_name_source`` (#3381) is ``deployment`` when the client
+    row is a deployment-defined client's system row, whose name comes from the
+    operator's configuration, else ``self_declared``. Newest first.
+    ``client_id`` narrows the answer to that one client.
     """
     live_filter = [
         OAuth2Token.user_id == user_id,
@@ -350,28 +371,35 @@ async def list_grants(
     client_ids = set(issued) | set(settings)
     if not client_ids:
         return []
-    names = dict(
-        (
+    clients = {
+        row.client_id: row
+        for row in (
             await db.execute(
-                select(OAuth2Client.client_id, OAuth2Client.client_name).where(
-                    OAuth2Client.client_id.in_(client_ids)
-                )
+                select(
+                    OAuth2Client.client_id,
+                    OAuth2Client.client_name,
+                    OAuth2Client.provider,
+                    OAuth2Client.owner_id,
+                    OAuth2Client.workspace_id,
+                ).where(OAuth2Client.client_id.in_(client_ids))
             )
         ).all()
-    )
-    sources = await _sources(db, user_id, names.keys())
+    }
+    sources = await _sources(db, user_id, clients.keys())
     grants = []
-    for cid in names:
+    for cid, client in clients.items():
         last_issued_at, scopes, state = issued.get(cid, no_live_token)
         grants.append(
             GrantSummary(
                 client_id=cid,
-                client_name=names[cid],
+                client_name=client.client_name,
                 scopes=scopes,
                 default_context_id=settings.get(cid),
                 last_issued_at=last_issued_at,
                 state=state,
-                sources=sources.get(cid, []),
+                client_name_source=_client_name_source(client),
+                sources=sources.get(cid, []) if sources is not None else [],
+                sources_available=sources is not None,
             )
         )
     # Newest issuance first; grants without a live token last, by client id.

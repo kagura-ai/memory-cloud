@@ -12,6 +12,7 @@ import hashlib
 import json
 import secrets
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from authlib.oauth2.rfc6749.errors import InvalidGrantError, InvalidScopeError
@@ -20,6 +21,7 @@ from auth.deployment_clients import (
     DEPLOYMENT_PROVIDER,
     DEPLOYMENT_SECRET_PLACEHOLDER,
     deployment_check,
+    is_deployment_system_row,
 )
 from auth.oauth2_server import deployment_scope_cap
 from auth.oauth_scope import client_registered_scope
@@ -319,3 +321,31 @@ def test_an_ordinary_row_keeps_todays_results(monkeypatch, configured):
     assert loopback.check_redirect_uri("http://127.0.0.1:53682/callback")
     assert loopback.is_public_client()
     assert loopback.check_token_endpoint_auth_method("none")
+
+
+# ------------------------------------------------------- the stored system row (#3381)
+
+
+def test_a_system_row_is_marked_ownerless_and_workspaceless(monkeypatch):
+    """The stored columns decide; the answer is the same with and without the
+    settings entry."""
+    assert is_deployment_system_row(_row()) is True
+    _configure(monkeypatch, _entry())
+    assert is_deployment_system_row(_row()) is True
+
+
+@pytest.mark.parametrize("columns", [{"owner_id": "user-1"}, {"workspace_id": uuid.uuid4()}])
+def test_a_marked_row_with_an_owner_or_workspace_is_no_system_row(columns):
+    assert is_deployment_system_row(_row(**columns)) is False
+
+
+@pytest.mark.parametrize("provider", ["custom", "operator_registered", "example"])
+def test_an_unmarked_row_is_no_system_row(monkeypatch, provider):
+    assert is_deployment_system_row(_row(provider=provider)) is False
+    _configure(monkeypatch, _entry())
+    assert is_deployment_system_row(_row(provider=provider)) is False
+
+
+def test_an_object_without_the_columns_is_no_system_row():
+    assert is_deployment_system_row(SimpleNamespace(provider=DEPLOYMENT_PROVIDER)) is False
+    assert is_deployment_system_row(object()) is False

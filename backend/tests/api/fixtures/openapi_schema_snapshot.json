@@ -9950,16 +9950,20 @@
         "properties": {
           "client_id": {},
           "client_name": {},
+          "client_name_source": {},
           "default_context_id": {},
           "default_context_name": {},
           "last_issued_at": {},
           "scopes": {},
           "sources": {},
+          "sources_available": {},
           "state": {}
         },
         "required": [
           "client_id",
           "client_name",
+          "client_name_source",
+          "sources_available",
           "state"
         ],
         "type": "object"

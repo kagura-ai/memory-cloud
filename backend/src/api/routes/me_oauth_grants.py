@@ -4,7 +4,10 @@
 token for (plus any with a stored setting) and says in ``state`` whether the
 grant still works, needs reconnecting or is only a stored setting (#3364).
 ``sources`` maps the app to the ``source_ref`` the caller's own memories from
-it carry (#3365). Each grant can carry an MCP default context — a
+it carry (#3365). ``client_name_source`` says whether the name was set by the
+deployment's operator or given with the client's registration, and
+``sources_available`` tells a failed read of the sources from none (#3381).
+Each grant can carry an MCP default context — a
 context-scoped tool called over a bearer token of that client without
 ``context_id`` runs in it (``?context=`` on the URL wins).
 ``PUT .../{client_id}/default-context`` sets it, ``DELETE`` clears it; the
@@ -34,6 +37,7 @@ from auth.dependencies import SessionUser
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from services.credential_default_context import (
+    ClientNameSource,
     GrantState,
     GrantSummary,
     list_grants,
@@ -65,6 +69,15 @@ class OAuthGrantResponse(TZAwareBaseModel):
 
     client_id: str = Field(..., description="The OAuth client's id")
     client_name: str = Field(..., description="The client's registered name")
+    client_name_source: ClientNameSource = Field(
+        ...,
+        description=(
+            "Where `client_name` comes from. `deployment`: the client is defined in the "
+            "deployment's configuration and the name is the one the operator wrote there. "
+            "`self_declared`: every other client; the name was sent by the client when it "
+            "registered or typed by the user who created it, and the server did not check it"
+        ),
+    )
     state: GrantState = Field(
         ...,
         description=(
@@ -104,6 +117,13 @@ class OAuthGrantResponse(TZAwareBaseModel):
             "proof of who wrote a memory"
         ),
     )
+    sources_available: bool = Field(
+        ...,
+        description=(
+            "`false` when the sources could not be read for this answer: `sources` is then "
+            "empty and does not mean that the client wrote nothing. `true` otherwise"
+        ),
+    )
 
 
 class OAuthGrantDefaultContextUpdate(BaseModel):
@@ -126,6 +146,7 @@ async def _response(
     return OAuthGrantResponse(
         client_id=grant.client_id,
         client_name=grant.client_name,
+        client_name_source=grant.client_name_source,
         state=grant.state,
         scopes=grant.scopes,
         default_context_id=grant.default_context_id,
@@ -135,6 +156,7 @@ async def _response(
             OAuthGrantSource(workspace_id=s.workspace_id, source_ref=s.source_ref)
             for s in grant.sources
         ],
+        sources_available=grant.sources_available,
     )
 
 
