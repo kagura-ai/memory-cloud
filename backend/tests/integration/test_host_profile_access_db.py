@@ -17,7 +17,7 @@ import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -164,30 +164,55 @@ async def test_an_ended_row_stays_ended(maker: Maker, new_user: NewUser) -> None
     assert await _rows(maker, user_id) == {("second", "ended", "signup")}
 
 
-async def test_parallel_starts_leave_one_implicit_row(maker: Maker, new_user: NewUser) -> None:
-    """Neither statement sees the other's row: the unique constraint decides."""
+_BLOCKED_BY = text(
+    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+    " AND wait_event_type = 'Lock' AND :holder = ANY (pg_blocking_pids(pid))"
+)
+
+
+async def _ids(db: AsyncSession, user_id: str) -> dict[str, UUID]:
+    rows = await db.execute(
+        select(AccountHostProfile.host_profile, AccountHostProfile.id).where(
+            AccountHostProfile.user_id == user_id
+        )
+    )
+    return {row.host_profile: row.id for row in rows}
+
+
+@pytest.mark.parametrize(
+    ("second_start", "written", "added"),
+    [("third", True, {("third", "active", "start")}), ("second", False, set())],
+)
+async def test_a_start_waits_for_an_uncommitted_one(
+    maker: Maker, new_user: NewUser, second_start: str, written: bool, added: set
+) -> None:
+    """The second statement does not see the first one's rows: it waits on the
+    unique constraint and then writes nothing for the rows that conflict."""
     user_id = await new_user()
-    first_written = asyncio.Event()
-
-    async def _first() -> bool:
-        async with maker() as db:
-            written = await add_account_host_profile(db, user_id, "second", via="start")
-            first_written.set()
-            # Uncommitted while the other one runs: it has to wait for this row.
-            await asyncio.sleep(0.3)
-            await db.commit()
-        return written
-
-    async def _second() -> bool:
-        await first_written.wait()
-        return await _add(maker, user_id, "third", "start")
-
-    assert await asyncio.gather(_first(), _second()) == [True, True]
+    async with maker() as first, maker() as watch:
+        assert await add_account_host_profile(first, user_id, "second", via="start") is True
+        first_ids = await _ids(first, user_id)
+        holder = await first.scalar(text("SELECT pg_backend_pid()"))
+        second = asyncio.create_task(_add(maker, user_id, second_start, "start"))
+        try:
+            async with asyncio.timeout(20):
+                while not second.done() and not await watch.scalar(_BLOCKED_BY, {"holder": holder}):
+                    await watch.rollback()
+                    await asyncio.sleep(0.02)
+            assert not second.done(), "the second start did not wait for the first one"
+        finally:
+            await first.commit()
+            result = await asyncio.wait_for(second, 20)
+    assert result is written
     assert await _rows(maker, user_id) == {
         ("default", "active", "implicit"),
         ("second", "active", "start"),
-        ("third", "active", "start"),
+        *added,
     }
+    async with maker() as db:
+        # The rows of the first one, not written again.
+        assert first_ids.items() <= (await _ids(db, user_id)).items()
+    assert set(first_ids) == {"default", "second"}
 
 
 async def test_parallel_starts_at_the_same_moment(maker: Maker, new_user: NewUser) -> None:
