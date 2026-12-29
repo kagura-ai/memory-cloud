@@ -39,6 +39,7 @@ from auth.audience_policy import (
     profile_kind,
     verdict,
 )
+from auth.host_profile import record_profile_id
 from auth.mcp_resource import SURFACE_RESOURCE_PATH, audience_class
 from config.host_profiles import DEFAULT_PROFILE_ID
 from mcp_server.auth import OAuthGrant, authenticate_mcp_request, get_mcp_oauth_scopes
@@ -185,6 +186,14 @@ class TestTheTable:
         assert profile_kind(profile_id) == kind
         assert kind in PROFILE_KINDS
         assert profile_kind(DEFAULT_PROFILE_ID) == "default"
+
+    @pytest.mark.parametrize(
+        ("stored", "kind"),
+        [(None, "default"), ("default", "default"), ("second", "additional"), (7, "additional")],
+    )
+    def test_a_stored_value_goes_through_record_profile_id(self, stored: object, kind: str) -> None:
+        """A record without a profile is one of the default profile."""
+        assert profile_kind(record_profile_id(stored)) == kind
 
     @pytest.mark.parametrize(
         ("arguments", "name"),

@@ -83,6 +83,12 @@ def verdict(route: str, profile: str, audience: str) -> str:
 def profile_kind(profile_id: object) -> str:
     """The kind of the host profile with this id.
 
+    Takes the profile id a request resolves to
+    (``auth.host_profile.request_profile_id``), never a stored value. A stored
+    value (a missing key of a session record, a NULL column) goes through
+    ``auth.host_profile.record_profile_id`` first: there a missing value is the
+    default profile, here ``None`` is ``additional``.
+
     ``default`` for the default profile's id, exactly; ``additional`` for
     every other value, a missing or unknown one included.
     """
