@@ -141,8 +141,8 @@ All outcomes are private/no-store. Foreign targets are uniformly not found.
 | `GET /access` | None | Versioned current-human lifecycle rights and retained target metadata |
 | `POST /stop` | `operation_id` UUID, optional `expected` snapshot | Durable `stopping`; abort unfinished runs and advance generation once |
 | `POST /finalize` | `operation_id` UUID, optional `expected` snapshot | `manual` only after writer exclusion and complete indexing |
-| `POST /resume/preview` | None | Preview UUID, diff hash, retire/publish counts, finite deadline |
-| `GET /resume/diff` | `preview_id`, `offset` (0–20,000), `limit` (1–100) | Exact current human's paginated diff |
+| `POST /resume/preview` | None, or `retained_feed_ids` ([retained feeds](#retained-feeds)) | Preview UUID, diff hash, retire/publish counts, finite deadline; with the list also restore/retained counts and `retained_feed_ids` |
+| `GET /resume/diff` | `preview_id`, `offset` (0–20,020), `limit` (1–100) | Exact current human's paginated diff |
 | `POST /resume/confirm` | `operation_id`, `preview_id`, `diff_hash` | Atomic new generation and `feed` publication |
 | `POST /resume/receipt` | `operation_id`, `preview_id`, `diff_hash`, `original_subject` | Read-only, typed original outcome under fresh current Editor authority |
 | `POST /reconnect` | `operation_id`, fresh owner `authorization_id` | Same retained target, active authentication, still `manual` |
@@ -284,7 +284,8 @@ manual mode, then `POST /api/v1/sync/installations/{id}/resume-candidates` with
 four-run staging slot. One active candidate per feed is retained, with a
 24-hour maximum lifetime. Replacement/consumption/expiry purges its payload.
 The full candidate set is bounded to 20 configured feeds, 10,000 records and
-20 MiB per installation. Every configured feed, including an empty one, must
+20 MiB per installation. Every configured feed that the preview does not
+[retain](#retained-feeds), including an empty one, must
 have a fresh candidate at current service/client/installation generation,
 mode epoch, source/config and approved schema version.
 
@@ -316,3 +317,86 @@ The synchronous confirmation is deliberately bounded: 10,000 live manual rows,
 identities per feed. Oversized/manual-foreign snapshots fail without mutation.
 Export/archive or reduce history through normal KMC lifecycle operations before
 retrying. Source acceptance and asynchronous search indexing remain distinct.
+
+### Retained feeds
+
+A feed whose source can no longer be read cannot produce a candidate. The person
+who resumes can leave it out (#3357) instead of replacing or emptying its
+published records. Available while `sync.resume.retained.v1` is advertised
+(`SYNC_RESUME_RETAINED_FEEDS_ENABLED`, off by default):
+
+```http
+POST .../management/resume/preview
+Content-Type: application/json
+
+{"retained_feed_ids": ["<feed UUID>"]}
+```
+
+The list holds 1 to 20 different feed ids. No body, an empty body and `{}` all
+mean "resume every feed" and give the answer this route always gave. A
+non-empty body is read strictly in either case; releases before this feature
+ignored it.
+
+| Case | Answer |
+| --- | --- |
+| Not `application/json`, not an object, an unknown or repeated key | 400 `invalid_request` |
+| The list is `null`, empty, longer than 20, holds a duplicate or something other than a UUID | 400 `invalid_request` |
+| The list is sent while the switch is off | 400 `invalid_request` |
+| The body is larger than 8,192 bytes | 413 `request_too_large` |
+| An id is not a feed of this installation, or the list names every feed | 409 `RES-002` |
+| A feed is neither in the list nor has a fresh candidate | 409 `RES-002` |
+
+For each committed record of a retained feed the preview decides between two
+outcomes:
+
+- **Retained.** The row stays exactly as it is: same memory id, same vector
+  point, searchable before, during and after the resume. This needs the proof
+  `finalize` uses (exactly one live row, `version` 1, written by the indexer for
+  the context creator, embedded, equal to the committed record), no later
+  ordinary event for the same document, and no `supersedes` edge that hides the
+  row from recall.
+- **Restored.** Any other row returns to the last committed record, which is
+  published again as a new resource version. The live rows it replaces are
+  retired like every manual row, with their history.
+
+Records the feed had already deleted stay deleted. Rows a person added and rows of
+the other feeds are handled as in a full resume. A retained feed stays
+configured: its next ordinary run is compared with its last committed records.
+
+With the list, `totals` also holds `restore` (records published again) and
+`retained` (records left untouched), and the preview and every diff page repeat
+`retained_feed_ids`. The diff starts with one item per retained feed and ends
+with the restored records; retained records are only counted:
+
+```json
+{"op": "retain", "feed_id": "<uuid>", "retained": 41, "restore": 1}
+{"op": "restore", "feed_id": "<uuid>", "external_id": "item-7", "reason": "changed",
+ "memory_ids": ["<uuid>"], "fields": {"title": "..."}}
+```
+
+`reason` is `changed` (`memory_ids` names the live rows, each of which also has
+its `retire` item) or `missing` (deleted or moved away; `memory_ids` is empty).
+
+The confirmation body does not change and takes no list. The list, the
+configuration of each retained feed, its committed records and the outcome of
+each are part of what the preview binds, so only a new preview can change the
+list, and an edit or deletion of a retained row, a configuration change or a
+switched-off deployment refuses the old one with 409. A retry with the same
+`operation_id` returns the first result.
+
+Further notes:
+
+- Restored records belong to one committed run per retained feed, attributed to
+  the person who confirmed. The activity lists it with `origin`
+  `unattributed` and zero declared chunks. A feed with nothing to restore gets no
+  run and keeps its revision.
+- An active candidate of a retained feed is ignored and dropped at confirmation.
+- Fields without a version (delivery mode, the `context` metadata, access counters)
+  do not make a row "changed"; `finalize` does not compare them either.
+- A retained row keeps the event of the generation that published it, so an
+  operator's cursor rewind does not apply that event again. The row is already
+  there; a lost vector point is rebuilt by the embedding re-queue described above.
+- Restored and candidate records together count toward the 10,000 records and
+  20 MiB of one resume, and all retained feeds together may hold 20,000
+  committed records. Retained rows count toward the live and history row limits
+  above.

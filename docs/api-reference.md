@@ -1802,6 +1802,20 @@ The worker and human feed routes of a synchronization installation are described
 | `PUT /api/v1/sync/installations/{installation_id}/runs/{run_id}/chunks/{chunk_index}` | A refused record answers `400` `{"error":"invalid_record","record":n,"field":"...","reason":"..."}`; `field` is absent for `record_too_large` and for an unknown key that is not a field name of the installation's version; `reason` is one of 37 codes |
 | `POST /api/v1/workspaces/{workspace_id}/sync-installations/{installation_id}/schema/upgrade` | A current Context Editor with an `integrations:manage` OIDC token upgrades the installation to version 2 with `{"target_schema_version":2,"expected":{"schema_version","schema_hash","generation"}}` → `200` `{schema_hash, schema_version, generation, changed}` (`changed: false` when already on version 2). `404` while `sync.schema.v2` is not advertised (`SYNC_SCHEMA_V2_ENABLED` off); `409` `RES-002` for a changed snapshot or no / an unregistered stored schema; `409` `sync_schema_upgrade_runs_active` while a run of the installation is active. One-way; clears the installation's resume candidates and preview; the generation is not changed |
 
+### Staged feed synchronization: resume with retained feeds
+
+`POST /api/v1/workspaces/{workspace_id}/sync-installations/{installation_id}/management/resume/preview` takes an optional JSON body `{"retained_feed_ids": ["<uuid>", ...]}` (1 to 20 different feed ids, [#3357](https://github.com/kagura-ai/memory-cloud/issues/3357)) while discovery advertises `sync.resume.retained.v1` (`SYNC_RESUME_RETAINED_FEEDS_ENABLED`). The named feeds need no resume candidate: their unchanged records stay published and searchable, their edited or deleted records return to the last committed version. Without a body the request and the answer are unchanged.
+
+With the list the answer also carries `retained_feed_ids`, `totals.restore` and `totals.retained`, and the pages of `GET .../management/resume/diff` hold `retain` and `restore` items. `POST .../management/resume/confirm` is unchanged; another list needs a new preview.
+
+| Status | `error` | When |
+|---|---|---|
+| `400` | `invalid_request` | A malformed body, a `null`, empty or repeated list, more than 20 ids, or the capability is not advertised |
+| `409` | `RES-002` | An id that is not a feed of the installation, a list naming every feed, or another feed without a fresh candidate |
+| `413` | `request_too_large` | A body over 8,192 bytes |
+
+Details: [Feed ownership and safe manual operation](ops/feed-managed-sync.md#retained-feeds).
+
 ## Public Read API
 
 `POST /api/v1/public/{context_id}/search` and `GET /api/v1/public/{context_id}/info` expose `is_public=true` contexts to anonymous and attributed callers (Issue #238, extended by Issue #626).
