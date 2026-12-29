@@ -22,6 +22,9 @@ def _row(details):
     mem.location_lon = None
     mem.details = details
     mem.source_ref = None
+    mem.tags = None
+    mem.context_id = None
+    mem.delivery_mode = "on_recall"
     return mem
 
 
