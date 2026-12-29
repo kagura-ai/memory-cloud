@@ -7,7 +7,9 @@ none admits a held session and none asks the decision again.
 
 from __future__ import annotations
 
+import ast
 from collections.abc import Iterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -40,6 +42,8 @@ from tests.auth._host_profiles import (
 )
 from tests.auth._mfa_policy import no_policy_db, set_policy
 from utils.exceptions import MemoryCloudException
+
+SRC = Path(__file__).resolve().parents[2] / "src"
 
 # The probe route of each dependency.
 NEEDS_USER: dict[str, Any] = {
@@ -169,3 +173,65 @@ def test_a_valid_api_key_with_a_held_cookie_is_served_by_the_key(monkeypatch, pr
     # Without the key the same cookie is no session.
     refused, _events = probe.get("/key-or-session")
     assert (refused.status_code, refused.json()) == (401, {"detail": "Not authenticated"})
+
+
+# --- the decision has two askers ----------------------------------------------------------
+
+
+def _names(tree: ast.AST) -> set[str]:
+    """Identifiers, attributes, imported names and definitions; no text."""
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            found.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            found.add(node.attr)
+        elif isinstance(node, ast.alias):
+            found.add(node.name)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            found.add(node.name)
+    return found
+
+
+def _reads_profile_gate(node: ast.AST) -> bool:
+    return (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "getattr"
+        and len(node.args) >= 2
+        and isinstance(node.args[1], ast.Constant)
+        and node.args[1].value == "profile_gate"
+    )
+
+
+def test_the_decision_is_named_in_three_files():
+    askers: list[str] = []
+    attributes: list[tuple[str, str]] = []
+    reads: list[str] = []
+    dependency_names: set[str] = set()
+    for path in sorted(SRC.rglob("*.py")):
+        name = str(path.relative_to(SRC))
+        source = path.read_text(encoding="utf-8")
+        if name == "auth/dependencies.py":
+            dependency_names = _names(ast.parse(source))
+        if "request_profile_access" not in source and "profile_gate" not in source:
+            continue
+        tree = ast.parse(source)
+        if "request_profile_access" in _names(tree):
+            askers.append(name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and node.attr == "profile_gate":
+                attributes.append((name, type(node.ctx).__name__))
+            if _reads_profile_gate(node):
+                reads.append(name)
+    assert askers == ["api/middleware/session.py", "auth/session_grant.py", "mcp_server/auth.py"]
+    assert attributes == [("api/middleware/session.py", "Store")]
+    assert reads == ["auth/sign_in_policy.py"]
+    assert dependency_names and not dependency_names & {
+        "request_profile_access",
+        "require_profile_access",
+        "profile_access",
+        "profile_access_in_force",
+        "decide_session_grant",
+        "PROFILE_GATE_EXEMPT",
+    }

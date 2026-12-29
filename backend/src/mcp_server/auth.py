@@ -600,10 +600,12 @@ async def _verify_session_cookie(
     Args:
         cookie_header: Cookie header value (e.g., b"kagura_session=...; other=...")
         host_profile: The host profile of the request (#3374). A session of
-            another profile is no credential and is not renewed.
+            another profile is no credential and is not renewed, and neither
+            is one whose account may not use this profile (#3390).
 
     Returns:
-        user_id if session is valid, None otherwise
+        user_id if the session is valid and nothing holds it (the host profile
+        access decision, then the sign-in policy), None otherwise
 
     Raises:
         None - returns None on any error for graceful fallback
@@ -620,13 +622,15 @@ async def _verify_session_cookie(
             logger.debug("No kagura_session cookie found")
             return None
 
+        from auth.session_grant import profile_access_in_force, request_profile_access
         from auth.sign_in_policy import session_verdict, verdict_needed
 
         # Get session data from Redis (SessionManager uses singleton, no cleanup needed).
-        # While the sign-in policy is on, the lifetime is renewed only after
-        # the verdict (#3366).
+        # While the sign-in policy is on or a host profile is listed, the
+        # lifetime is renewed only after both decided (#3366, #3390).
         session_manager = SessionManager(redis_url=get_redis_url())
-        gated = verdict_needed()
+        profile_gated = profile_access_in_force()
+        gated = verdict_needed() or profile_gated
         if gated:
             session_data = session_manager.get_session(
                 session_id, update_access=False, expected_profile=host_profile
@@ -644,6 +648,15 @@ async def _verify_session_cookie(
         if not user_id or not isinstance(user_id, str):
             logger.warning(f"Session missing valid user_id: {session_id[:8]}...")
             return None
+
+        # #3390: a session whose account may not use this host profile (or
+        # whose decision could not be read) is no MCP credential either. Not
+        # asked while no profile is listed.
+        if profile_gated:
+            outcome = await request_profile_access(session_data, host_profile=host_profile)
+            if outcome != "allow":
+                logger.info("host_profile_session_held: outcome=%s surface=mcp", outcome)
+                return None
 
         # #3162: a session the sign-in policy holds (set up a second step,
         # sign in again, or the check failed) is no MCP credential. With

@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from auth import host_profile_access as access
 from auth.host_profile_access import add_account_host_profile
 from auth.session import SESSION_COOKIE_NAME
+from mcp_server.auth import _verify_session_cookie
 from models.account_host_profile import AccountHostProfile
 from models.auth import User
 from tests.api._profile_gate import probe_app
@@ -145,6 +146,30 @@ async def test_a_listed_profile_adds_one_read_and_one_get_to_a_rest_request(
     # The additional Redis commands: one, the first (the read that does not renew).
     # The other four are the list of a deployment that lists nothing
     # (``tests/api/test_request_paths_pins.py``).
+    assert redis.commands == [
+        ("get", f"session:{sid}"),
+        ("get", f"session:{sid}"),
+        ("expire", f"session:{sid}"),
+        ("sadd", f"user_sessions:{user_id}"),
+        ("expire", f"user_sessions:{user_id}"),
+    ]
+
+
+async def test_a_listed_profile_adds_one_read_and_one_get_to_an_mcp_request(
+    monkeypatch, async_engine, new_user: NewUser
+) -> None:
+    use_profiles(monkeypatch, LISTED)
+    user_id = await new_user()
+    manager, redis = recording_store(monkeypatch, RENEWAL_TTL)
+    sid = manager.create_session(_identity(user_id), amr="pwd")
+    redis.commands.clear()
+
+    with StatementRecorder(async_engine) as recorder:
+        answer = await _verify_session_cookie(f"{SESSION_COOKIE_NAME}={sid}".encode())
+
+    # The answer of a deployment that lists nothing.
+    assert answer == user_id
+    assert _shape(recorder.statements) == [("SELECT", True)], recorder.statements
     assert redis.commands == [
         ("get", f"session:{sid}"),
         ("get", f"session:{sid}"),
