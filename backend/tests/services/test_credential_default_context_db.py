@@ -2,8 +2,8 @@
 
 ``readable_context`` / ``readable_context_options`` (the read rules: private
 contexts, other workspaces), ``set_grant_default_context`` (upsert, clear),
-``list_grants`` (live tokens grouped by client, plus settings rows). Needs
-the DB container (``TEST_DATABASE_URL``).
+``list_grants`` (live tokens grouped by client, plus settings rows, and the
+state of each). Needs the DB container (``TEST_DATABASE_URL``).
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from services.credential_default_context import (
     readable_context_options,
     set_grant_default_context,
 )
+from services.oauth_grant_revocation import revoke_user_client_grants
 from utils.datetime import utcnow
 
 
@@ -98,6 +99,7 @@ def _token(
     refresh=False,
     access_revoked=False,
     refresh_revoked=False,
+    expires_in: int = 3600,
 ):
     now = utcnow()
     return OAuth2Token(
@@ -107,6 +109,7 @@ def _token(
         refresh_token=uuid4().hex if refresh else None,
         scope=scope,
         revoked=revoked,
+        expires_in=expires_in,
         issued_at=now - timedelta(minutes=age_minutes),
         access_token_revoked_at=now if access_revoked else None,
         refresh_token_revoked_at=now if refresh_revoked else None,
@@ -226,6 +229,173 @@ async def test_list_grants_groups_live_tokens_and_keeps_settings_rows(db_session
     (only,) = await list_grants(db_session, user_id=user, client_id=older)
     assert only.client_id == older
     assert await list_grants(db_session, user_id=user, client_id=other_users) == []
+
+
+# --- the state of a listed grant (#3364) ------------------------------------
+
+_EXPIRED = {"age_minutes": 120}  # past the default one-hour access token
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tokens",
+    [
+        pytest.param([{}], id="unexpired-access-without-refresh"),
+        pytest.param([{**_EXPIRED, "refresh": True}], id="expired-access-usable-refresh"),
+        pytest.param([{"access_revoked": True, "refresh": True}], id="revoked-access-refresh"),
+        pytest.param([_EXPIRED, {}], id="one-usable-of-two"),
+        pytest.param([{"age_minutes": 90, "expires_in": 7200}], id="longer-lifetime"),
+        # The access token works on, whatever happened to the refresh token.
+        pytest.param([{"refresh": True, "refresh_revoked": True}], id="revoked-refresh"),
+    ],
+)
+async def test_a_grant_with_a_usable_token_is_active(db_session, tokens):
+    user = f"u-{uuid4().hex[:8]}"
+    client_id = await _client(db_session)
+    db_session.add_all([_token(client_id, user, "memory:read", **over) for over in tokens])
+    await db_session.flush()
+
+    (grant,) = await list_grants(db_session, user_id=user)
+
+    assert grant.state == "active"
+    assert grant.scopes == ["memory:read"]
+    assert grant.last_issued_at is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "token",
+    [
+        pytest.param(_EXPIRED, id="no-refresh"),
+        pytest.param({**_EXPIRED, "refresh": True, "refresh_revoked": True}, id="refresh-revoked"),
+        pytest.param({"age_minutes": 2, "expires_in": 60}, id="shorter-lifetime"),
+    ],
+)
+async def test_a_grant_without_a_usable_token_needs_reconnecting(db_session, token):
+    user = f"u-{uuid4().hex[:8]}"
+    client_id = await _client(db_session)
+    row = _token(client_id, user, "memory:read", **token)
+    db_session.add(row)
+    await db_session.flush()
+
+    (grant,) = await list_grants(db_session, user_id=user)
+
+    assert grant.state == "reconnect_required"
+    assert grant.scopes == []
+    assert grant.last_issued_at == row.issued_at
+
+
+@pytest.mark.asyncio
+async def test_an_empty_refresh_token_is_none(db_session):
+    """As ``OAuth2Token.is_refresh_token_active`` reads it."""
+    user = f"u-{uuid4().hex[:8]}"
+    row = _token(await _client(db_session), user, "memory:read", **_EXPIRED)
+    row.refresh_token = ""
+    db_session.add(row)
+    await db_session.flush()
+
+    assert not row.is_refresh_token_active()
+    (grant,) = await list_grants(db_session, user_id=user)
+    assert grant.state == "reconnect_required"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoked_rows", [False, True])
+async def test_a_setting_without_a_listed_token_is_settings_only(db_session, revoked_rows):
+    user = f"u-{uuid4().hex[:8]}"
+    _ws_a, _ws_b, ctx = await _seed(db_session, user)
+    client_id = await _client(db_session)
+    if revoked_rows:
+        db_session.add_all(
+            [
+                _token(client_id, user, "memory:read", revoked=True),
+                _token(
+                    client_id,
+                    user,
+                    "memory:read",
+                    refresh=True,
+                    access_revoked=True,
+                    refresh_revoked=True,
+                ),
+            ]
+        )
+    await set_grant_default_context(
+        db_session, user_id=user, client_id=client_id, context_id=ctx["a1"].id
+    )
+
+    (grant,) = await list_grants(db_session, user_id=user)
+    assert grant.state == "settings_only"
+    assert grant.scopes == [] and grant.last_issued_at is None
+    assert grant.default_context_id == ctx["a1"].id
+
+    # Its default can still be cleared; the entry stays until it is disconnected.
+    await set_grant_default_context(db_session, user_id=user, client_id=client_id, context_id=None)
+    (cleared,) = await list_grants(db_session, user_id=user)
+    assert cleared.state == "settings_only" and cleared.default_context_id is None
+
+
+@pytest.mark.asyncio
+async def test_scopes_come_from_usable_tokens_only(db_session):
+    user = f"u-{uuid4().hex[:8]}"
+    client_id = await _client(db_session)
+    newest = _token(client_id, user, "memory:admin", age_minutes=5, expires_in=60)
+    db_session.add_all(
+        [_token(client_id, user, "memory:read", refresh=True, age_minutes=90), newest]
+    )
+    await db_session.flush()
+
+    (grant,) = await list_grants(db_session, user_id=user)
+
+    assert grant.state == "active"
+    assert grant.scopes == ["memory:read"]
+    # The newest issuance, whether or not that token still works.
+    assert grant.last_issued_at == newest.issued_at
+
+
+@pytest.mark.asyncio
+async def test_the_state_is_the_callers_own_and_keeps_the_order(db_session):
+    user = f"u-{uuid4().hex[:8]}"
+    newest, expired, oldest = [await _client(db_session, name) for name in ("N", "E", "O")]
+    db_session.add_all(
+        [
+            _token(newest, user, "memory:read", age_minutes=1),
+            _token(expired, user, "memory:read", age_minutes=120),
+            _token(oldest, user, "memory:read", refresh=True, age_minutes=240),
+            # Someone else's usable token of the same client.
+            _token(expired, "someone-else", "memory:admin", refresh=True),
+        ]
+    )
+    await db_session.flush()
+
+    grants = await list_grants(db_session, user_id=user)
+
+    assert [(g.client_id, g.state) for g in grants] == [
+        (newest, "active"),
+        (expired, "reconnect_required"),
+        (oldest, "active"),
+    ]
+    assert grants[1].scopes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["active", "reconnect_required", "settings_only"])
+async def test_every_state_can_be_disconnected(db_session, state):
+    user = f"u-{uuid4().hex[:8]}"
+    _ws_a, _ws_b, ctx = await _seed(db_session, user)
+    client_id = await _client(db_session)
+    if state != "settings_only":
+        expired = _EXPIRED if state == "reconnect_required" else {}
+        db_session.add(_token(client_id, user, "memory:read", **expired))
+        await db_session.flush()
+    await set_grant_default_context(
+        db_session, user_id=user, client_id=client_id, context_id=ctx["a1"].id
+    )
+    (grant,) = await list_grants(db_session, user_id=user, client_id=client_id)
+    assert grant.state == state
+
+    await revoke_user_client_grants(db_session, user, client_id)
+
+    assert await list_grants(db_session, user_id=user, client_id=client_id) == []
 
 
 @pytest.mark.asyncio

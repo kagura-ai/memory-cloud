@@ -9,7 +9,8 @@
  * own grant of one app (`DELETE /api/v1/me/oauth/grants/{client_id}`, #3262):
  * the user's token rows for that app are deleted (with any pending
  * approval and its default context), so connecting it again is a new
- * authorization; other users keep theirs.
+ * authorization; other users keep theirs. The state of a grant (#3364) says
+ * whether it is still authorized, not whether the app is connected now.
  *
  * Grants are per user, not per workspace, so the list does not change with
  * the workspace switcher; the contexts offered are the current workspace's
@@ -34,6 +35,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
@@ -43,13 +45,19 @@ import {
   listOAuthGrants,
   setOAuthGrantDefaultContext,
 } from "@/lib/api/oauth-grants";
-import type { OAuthGrant } from "@/lib/types/oauth-grant";
+import type { OAuthGrant, OAuthGrantState } from "@/lib/types/oauth-grant";
 import { formatDateTime, formatRelativeTime } from "@/lib/utils/datetime";
 import { DefaultContextControl } from "@/components/credentials/DefaultContextControl";
 import {
   defaultContextLabel,
   useWorkspaceContextOptions,
 } from "@/hooks/useWorkspaceContextOptions";
+
+const STATE_BADGE = {
+  active: "success",
+  reconnect_required: "warning",
+  settings_only: "neutral",
+} as const satisfies Record<OAuthGrantState, BadgeProps["variant"]>;
 
 export function ConnectedAppsSection() {
   const t = useTranslations("connectedApps");
@@ -69,6 +77,17 @@ export function ConnectedAppsSection() {
     null,
   );
   const [disconnecting, setDisconnecting] = useState(false);
+
+  const stateLabels: Record<OAuthGrantState, string> = {
+    active: t("stateActive"),
+    reconnect_required: t("stateReconnectRequired"),
+    settings_only: t("stateSettingsOnly"),
+  };
+  const stateHints: Record<OAuthGrantState, string | null> = {
+    active: null,
+    reconnect_required: t("stateReconnectRequiredHint"),
+    settings_only: t("stateSettingsOnlyHint"),
+  };
 
   const isMountedRef = useRef(true);
   useEffect(() => {
@@ -178,9 +197,19 @@ export function ConnectedAppsSection() {
               className="flex flex-col gap-3 p-4 md:flex-row md:items-center md:justify-between"
             >
               <div className="space-y-1 min-w-0">
-                <p className="font-semibold text-gray-900 dark:text-gray-100 break-words">
-                  {grant.client_name}
-                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-semibold text-gray-900 dark:text-gray-100 break-words min-w-0">
+                    {grant.client_name}
+                  </p>
+                  <Badge variant={STATE_BADGE[grant.state]}>
+                    {stateLabels[grant.state]}
+                  </Badge>
+                </div>
+                {stateHints[grant.state] && (
+                  <p className="text-xs text-gray-600 dark:text-gray-300">
+                    {stateHints[grant.state]}
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-1 text-xs text-gray-500 dark:text-gray-400">
                   <span>{t("scopes")}:</span>
                   {grant.scopes.length > 0 ? (

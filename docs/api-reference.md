@@ -2317,6 +2317,7 @@ The OAuth clients the caller holds a live token for (an access token or a refres
   {
     "client_id": "abc123",
     "client_name": "Desktop App",
+    "state": "active",
     "scopes": ["memory:read", "memory:write"],
     "default_context_id": "b3abeabe-7ab1-44bd-8e52-18a191bda66b",
     "default_context_name": "my-project",
@@ -2325,7 +2326,15 @@ The OAuth clients the caller holds a live token for (an access token or a refres
 ]
 ```
 
-`default_context_name` is `null` when no default is set or the caller can no longer read the context; `scopes` is `[]` and `last_issued_at` is `null` for a grant kept only by its setting.
+`state` says whether the grant still works ([#3364](https://github.com/kagura-ai/memory-cloud/issues/3364)):
+
+| `state` | Meaning |
+|---------|---------|
+| `active` | The caller holds a token for the client that is not revoked and has an unexpired access token or a usable refresh token. |
+| `reconnect_required` | The caller's tokens for the client have expired and none can be refreshed. The app has to be connected again. |
+| `settings_only` | Only the setting saved for the client (its default context) is left, no token. |
+
+`scopes` is the union of the scopes of the caller's usable tokens, so it is `[]` unless `state` is `active`. `last_issued_at` is when the newest token was issued (`null` for `settings_only`). It is neither the time the app last made a request nor a sign that the app is online. `default_context_name` is `null` when no default is set or the caller can no longer read the context.
 
 #### PUT /api/v1/me/oauth/grants/{client_id}/default-context
 
@@ -2341,7 +2350,7 @@ Clears the grant's default. `204 No Content`.
 
 #### DELETE /api/v1/me/oauth/grants/{client_id}
 
-Disconnects the app from the caller's account ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)): the caller's access and refresh tokens for the client, the caller's pending authorization codes and approved device codes for it and the grant's setting (its default context) are deleted, so a code exchange or device poll that comes later gets no token. Other users' grants of the same app, the caller's grants of other apps and the client itself are unchanged; connecting again needs a new consent, which counts as a new authorization (the new-authorization email is sent again). Works for every client the caller holds a grant for, a deployment-defined client included, and for an app the caller approved that has not collected its token yet (a pending authorization code or an approved device code, which the list above does not show). `204 No Content`; `404` when the caller holds no grant, pending code or approved device code for `client_id`.
+Disconnects the app from the caller's account ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)): the caller's access and refresh tokens for the client, the caller's pending authorization codes and approved device codes for it and the grant's setting (its default context) are deleted, so a code exchange or device poll that comes later gets no token. Other users' grants of the same app, the caller's grants of other apps and the client itself are unchanged; connecting again needs a new consent, which counts as a new authorization (the new-authorization email is sent again). Works for every client the caller holds a grant for, a deployment-defined client included, and for an app the caller approved that has not collected its token yet (a pending authorization code or an approved device code, which the list above does not show). It works in every `state`. `204 No Content`; `404` when the caller holds no grant, pending code or approved device code for `client_id`.
 
 ---
 

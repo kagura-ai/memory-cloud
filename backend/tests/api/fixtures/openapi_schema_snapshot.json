@@ -9845,11 +9845,13 @@
           "default_context_id": {},
           "default_context_name": {},
           "last_issued_at": {},
-          "scopes": {}
+          "scopes": {},
+          "state": {}
         },
         "required": [
           "client_id",
-          "client_name"
+          "client_name",
+          "state"
         ],
         "type": "object"
       },

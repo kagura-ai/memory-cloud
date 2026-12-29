@@ -1,7 +1,9 @@
 """The OAuth apps the user has authorized, and their settings (#2129).
 
 ``GET /api/v1/me/oauth/grants`` lists the clients the caller holds a live
-token for (plus any with a stored setting). Each grant can carry an MCP
+token for (plus any with a stored setting) and says in ``state`` whether the
+grant still works, needs reconnecting or is only a stored setting (#3364).
+Each grant can carry an MCP
 default context — a context-scoped tool called over a bearer token of that
 client without ``context_id`` runs in it (``?context=`` on the URL wins).
 ``PUT .../{client_id}/default-context`` sets it, ``DELETE`` clears it; the
@@ -19,6 +21,7 @@ caller's answers the same 404 as one that does not exist.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from uuid import UUID
 
@@ -30,6 +33,7 @@ from auth.dependencies import SessionUser
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from services.credential_default_context import (
+    GrantState,
     GrantSummary,
     list_grants,
     readable_context,
@@ -51,8 +55,19 @@ class OAuthGrantResponse(TZAwareBaseModel):
 
     client_id: str = Field(..., description="The OAuth client's id")
     client_name: str = Field(..., description="The client's registered name")
+    state: GrantState = Field(
+        ...,
+        description=(
+            "`active`: the caller has a token for this client with an unexpired access token "
+            "or a usable refresh token. `reconnect_required`: the caller's tokens for it have "
+            "expired. `settings_only`: no token is left, only the settings saved for the client"
+        ),
+    )
     scopes: list[str] = Field(
-        default_factory=list, description="Scopes of the caller's live tokens for this client"
+        default_factory=list,
+        description=(
+            "Scopes of the caller's usable tokens for this client; empty unless `state` is `active`"
+        ),
     )
     default_context_id: UUID | None = Field(
         None, description="The grant's MCP default context; null when none"
@@ -64,7 +79,11 @@ class OAuthGrantResponse(TZAwareBaseModel):
         ),
     )
     last_issued_at: datetime | None = Field(
-        None, description="When the newest live token was issued; null when none is live"
+        None,
+        description=(
+            "When the caller's newest token for this client was issued; null for "
+            "`settings_only`. Not the time of the client's last request"
+        ),
     )
 
 
@@ -88,6 +107,7 @@ async def _response(
     return OAuthGrantResponse(
         client_id=grant.client_id,
         client_name=grant.client_name,
+        state=grant.state,
         scopes=grant.scopes,
         default_context_id=grant.default_context_id,
         default_context_name=name,
@@ -152,13 +172,7 @@ async def set_oauth_grant_default_context(
         client_id=client_id,
         default_context_set=data.default_context_id is not None,
     )
-    updated = GrantSummary(
-        client_id=grant.client_id,
-        client_name=grant.client_name,
-        scopes=grant.scopes,
-        default_context_id=data.default_context_id,
-        last_issued_at=grant.last_issued_at,
-    )
+    updated = replace(grant, default_context_id=data.default_context_id)
     return await _response(db, user, updated, name=name)
 
 

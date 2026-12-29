@@ -51,6 +51,7 @@ function grant(overrides: Partial<OAuthGrant> = {}): OAuthGrant {
   return {
     client_id: "client-claude",
     client_name: "Claude",
+    state: "active",
     scopes: ["memory:read", "memory:write"],
     default_context_id: null,
     default_context_name: null,
@@ -235,6 +236,34 @@ describe("ConnectedAppsSection (#2129)", () => {
       ),
     );
     expect(select.value).toBe(CTX_A);
+  });
+
+  describe("State (#3364)", () => {
+    it.each([
+      ["active", "stateActive", null],
+      [
+        "reconnect_required",
+        "stateReconnectRequired",
+        "stateReconnectRequiredHint",
+      ],
+      ["settings_only", "stateSettingsOnly", "stateSettingsOnlyHint"],
+    ] as const)(
+      "says that a grant is %s and offers Disconnect",
+      async (state, label, hint) => {
+        mockList.mockResolvedValue([grant({ state })]);
+        render(<ConnectedAppsSection />);
+
+        expect(await screen.findByText(label)).toBeInTheDocument();
+        if (hint) {
+          expect(screen.getByText(hint)).toBeInTheDocument();
+        } else {
+          expect(screen.queryByText(/Hint$/)).not.toBeInTheDocument();
+        }
+        expect(
+          screen.getByLabelText("disconnectFor:Claude"),
+        ).toBeInTheDocument();
+      },
+    );
   });
 
   describe("Disconnect (#3262)", () => {
