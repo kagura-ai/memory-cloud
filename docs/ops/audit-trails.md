@@ -248,8 +248,8 @@ and the session), `cancelled`, `oauth_failed`, `oauth_expired`,
 `registration_disabled`, `terms_required` (the `error` the login page shows
 after a Google or GitHub sign-in), `denied`, `invalid_user_code` (device flow),
 `invalid_link`, `signup_refused`, `email_in_use` (the address has an
-account), `invalid_request` (e-mail sign-up), `password_login_disabled` and
-`other`. A password step that stops at the second step writes nothing until
+account), `invalid_request` (e-mail sign-up), `profile_not_allowed`,
+`password_login_disabled` and `other`. A password step that stops at the second step writes nothing until
 the second step ends.
 
 `password_login_disabled`: with `PASSWORD_LOGIN_ENABLED=false` the password
@@ -261,13 +261,33 @@ shared anonymous row); it spends no sign-in budget and writes no
 only a pending token) and the e-mailed password links write no row: the
 account behind a pending token is not read while the switch is off.
 
+`profile_not_allowed`: a sign-in whose account may not use the host profile
+of the request is refused (403 `AUTH-315`, or
+`/login?error=profile_not_allowed` after Google or GitHub;
+[deployment](../deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)).
+The row names the account for a password sign-in and its second step, for a
+passkey sign-in, for an e-mail sign-up completion refused after the account
+exists and for a link confirmation refused after the provider was connected.
+It is anonymous for a Google or GitHub callback, for a link confirmation
+refused before the link is spent and for an e-mail sign-up completion refused
+before an account exists. A refused e-mail sign-up request, account switch or
+invitation acceptance writes no row. A refusal before the session step counts
+no sign-in attempt, and none writes a `sign_in_locked` row. A failed read of
+the account's profiles (503 `AUTH-304`) writes no `profile_not_allowed` row (a
+Google or GitHub callback records `oauth_failed`, as for any failure inside
+it), and neither does a request whose session is held for the same reason:
+that one writes the log line `host_profile_session_held`. No deployment writes
+this reason in this release: no host profile can be enabled, and until one is
+every account is admitted.
+
 **Who.** `user_id` is the account. A failed attempt that named no account (an
 unknown login id or address, an address not yet verified, a passkey nobody
 registered) is stored with `user_id` `anonymous` and a keyed hash
 (`AUDIT_HMAC_KEY`) of what was typed in `new_value_hash`, never the identifier
 itself; the API never answers that column. Google and GitHub failures, e-mail
-sign-up failures, and rejected credentials are anonymous. `user_email` is
-`self-service` on every sign-in row. The IP address and user agent of the
+sign-up failures (but for `profile_not_allowed` after the account exists), and
+rejected credentials are anonymous. `user_email` is `self-service` on every
+sign-in row. The IP address and user agent of the
 request are stored (for a coalesced row, those of its first attempt; the user
 agent cut to 512 characters); MCP credential rejections have none.
 

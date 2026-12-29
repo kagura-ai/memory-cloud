@@ -3098,10 +3098,15 @@ refusals: [API reference](api-reference.md#oauth-registration-clients).
 A deployment has one public base URL, `FRONTEND_URL`: every link, redirect and
 discovery document is built from it. `HOST_PROFILES` lists further host names
 the deployment is reachable under. **No listed host can be enabled in this
-release.** Listing a host does one thing: the API answers every request for it
+release.** Listing a host does two things. The API answers every request for it
 with a constant `404`, so such a request is never handled as a request for the
-default host. Empty (the default) lists none, and nothing changes: no
-middleware is added.
+default host. And the decision whether an account may use a host profile is in
+force: every sign-in and every request with a web session reads the account's
+rows in `account_host_profiles`, and is refused (`503 AUTH-304`) when that read
+fails; every account is still admitted
+([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391)).
+Empty (the default) lists none, and nothing changes: no middleware is added
+and nothing more is read.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
@@ -3119,7 +3124,9 @@ The keys:
   listed twice, in one entry or in two.
 - `base_url`: an `https` origin (`https://host` or `https://host:port`)
   without user info, path, query or fragment, whose host is one of the entry's
-  `hosts`. Nothing reads it in this release.
+  `hosts`. The links of an e-mail sign-up requested on the profile are built on
+  it ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
+  no profile can be enabled, so nothing reads it on a deployment yet.
 - `enabled`: `false`. `true` fails startup.
 
 **Optional keys for account access (Issue #3385).** Besides the four required
@@ -3129,10 +3136,12 @@ the profile),
 `self_start` (`true` or `false`, default `false`: whether an account that
 cannot use the profile yet may start using it by itself) and `terms_version`
 (the version of the profile's terms document, in the form of `TERMS_VERSION`;
-empty by default). No profile can be enabled in this release and nothing calls
-the decision that reads them, so they have no effect yet. A release before
-this one refuses them as unknown keys: remove them before starting an older
-release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
+empty by default). The decision that reads them is asked at sign-in and on
+every request with a web session
+([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391)).
+No profile can be enabled in this release, so they have no effect yet. A
+release before this one refuses them as unknown keys: remove them before
+starting an older release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
 
 The setting holds no secret. Startup also fails when a listed host is equal to
 or under a name the deployment already uses: the host of `FRONTEND_URL`,
@@ -3214,6 +3223,216 @@ this release, no request is answered differently. API keys and web sessions are
 not part of the table.
 
 No migration. Removing an entry and restarting removes its effect.
+
+## Account access per host profile (Issues #3388, #3389, #3390, #3391)
+
+[Host profiles of an account](#host-profiles-of-an-account--issue-3385) added
+the record of which host profiles an account may use and the decision that
+reads it. From this release the decision is asked wherever a web session is
+opened or used.
+
+**What a deployment sees.** No profile can be enabled in this release
+(`enabled: true` still fails startup), so every request belongs to the default
+profile and every account is admitted. What the release costs depends on
+`HOST_PROFILES`:
+
+- **Empty** (the default). The decision answers from the settings alone: no
+  response, status code, log event, counter, cookie or stored record differs
+  from the previous release, and no request or sign-in runs an additional
+  database statement or Redis command.
+- **One or more entries listed** (none can be enabled). The decision is in
+  force. Every answer for an account is still what it was, because
+  `account_host_profiles` is empty and an account without a row may use the
+  default profile. But each decision for an existing account now reads that
+  account's rows (one indexed `SELECT`):
+  - a sign-in reads once where it decides once (a passkey sign-in, the
+    completion of an e-mail sign-up, an account switch), twice where it
+    decides before its first irreversible step and again before the session
+    is written (a password sign-in), three times with a second step and for a
+    link confirmation by e-mail. A Google or GitHub callback reads at most
+    twice, runs at most two more `SELECT`s to find the account the sign-in
+    would reach, and one more Redis `GET`; the second step of a password
+    sign-in and an account switch run one more Redis `GET` per request;
+  - every request with a web session cookie, on the REST API and on the MCP
+    endpoint, reads once, and its session is read once more before it is
+    renewed (one more Redis `GET`);
+  - accepting an invitation reads once;
+  - when that read fails, the sign-in or the request is refused: `503
+    AUTH-304` on the REST API, `/login?error=oauth_failed` after Google or
+    GitHub, and the MCP endpoint does not accept the session cookie (the
+    completion of an e-mail sign-up answers its existing `503`: the account
+    exists, sign in with the password). With `HOST_PROFILES` empty there is
+    no such read and no such answer.
+
+  Removing the entries and restarting brings the empty behaviour back.
+
+No migration and no new setting.
+
+The rest of this section describes what the code does once an account can be
+refused. Only tests exercise it.
+
+**The outcomes.**
+
+| Outcome | REST API | Google / GitHub callback | MCP cookie sign-in |
+|---|---|---|---|
+| The account may use the profile | as before | as before | as before |
+| It may not (also when it could start using the profile itself, `self_start`: nothing acts on that yet) | `403 AUTH-315`, "This sign-in is not available here." | redirect to `/login?error=profile_not_allowed` | the session is not accepted |
+| The account's rows could not be read | `503 AUTH-304` | redirect to `/login?error=oauth_failed` | the session is not accepted |
+
+The refusal names no account and no profile and does not say whether an
+account exists. A sign-in gives it only after the credential of its path was
+accepted: a wrong password, an unknown address or an invalid link is answered
+as before. The one refusal without a credential is the e-mail sign-up request
+on a profile that offers no sign-up: the host's settings alone decide it,
+whatever the address.
+
+**What a refusal records.** A refused sign-in writes one `sign_in_failed`
+record with the reason `profile_not_allowed`
+([audit trails](ops/audit-trails.md#sign-in-records)). The record names the
+account for a password sign-in and its second step, for a passkey sign-in,
+for an e-mail sign-up completion refused after the account exists and for a
+link confirmation refused after the provider was connected. It is anonymous
+for a Google or GitHub callback, for a link confirmation refused before the
+link is spent and for an e-mail sign-up completion refused before an account
+exists. A refused e-mail sign-up request, account switch or invitation
+acceptance writes no record, and neither does a request whose session is held
+(see below). A failed read writes no `profile_not_allowed` record; a Google
+or GitHub callback records `oauth_failed` for it, as for any failure inside
+the callback.
+
+**What a refusal leaves.** A refusal before the account was created or changed
+writes nothing but its record: it counts and clears no sign-in attempt, ends
+no session, consumes no invite, code or mailed link, and creates no account,
+provider link or workspace. (A Google or GitHub callback has used its
+single-use sign-in state by then, and what is left of it is dropped; a
+passkey sign-in has used its challenge.) One case is decided later than the
+sign-up controls: a Google or GitHub sign-in whose address belongs to an
+account that the provider is not connected to yet is decided where the
+connection would be made, so an invite or an allowlist entry can already be
+used when it is refused. A refusal by the decision right before the session
+is written comes after the path's own writes: see "When the second decision
+does not allow" below.
+
+**Where a sign-in is decided.** Before its first irreversible step, and again
+right before the session is written; once where nothing lies in between.
+
+- **Password**: after the password was accepted and before the second step is
+  planned; at the second step again, before the attempt is counted (a refusal
+  there uses no attempt, code or recovery code and leaves the pending step to
+  expire); then before the session is written. A pending second step belongs
+  to the profile it started on: on another profile its token is unknown.
+- **Passkey**: once, before the session is written. A refusal leaves the
+  passkey's signature counter as it was.
+- **Google / GitHub**: the callback first checks that the sign-in was started
+  on the same profile (otherwise the "sign-in expired" answer; the sign-in
+  stays valid on the host it was started on). The owner of the provider
+  connection, or a new account, is decided before the terms check and the
+  sign-up controls run; an account that only holds the address is decided
+  where the connection would be made. Then the account is decided again
+  before its other sessions are ended. Where the sign-in would only mail a
+  link confirmation to an account that may not use the profile, no mail is
+  sent and the answer is the usual `email_in_use` one.
+- **Link confirmation by e-mail**: before the link is consumed, again under
+  the lock of the account's row before the provider is connected, then before
+  the session is written. A refusal at the first two is `403 AUTH-315` and
+  leaves the mailed link usable; at the third the provider stays connected
+  and the answer is the existing `503` (sign in again). Opened on another
+  profile than the sign-in that offered it, the link is unknown and stays
+  usable.
+- **E-mail sign-up**: whether a new account may be created on a profile is
+  settled by the settings alone (always on the default profile, with
+  `self_signup` on an additional one).
+  `POST /api/v1/auth/signup/email/request` answers `403 AUTH-315` before any
+  limit is counted, whatever the address, and writes no record. The pending
+  request records its profile; the links of the mail (the sign-up link, or
+  the "you already have an account" notice) are built on the entry's
+  `base_url`; a newer request for an address replaces an older one of any
+  profile. On an additional profile the "you already have an account" notice
+  is sent only when that account may use the profile (nothing is sent
+  otherwise, also when its rows cannot be read); on the default profile it is
+  sent as before and nothing is read for it. A link is live only on the
+  profile it was requested on (`400 AUTH-301` elsewhere; it is not consumed).
+  Completion decides again before the password is hashed and before the
+  account is staged; a refusal leaves the link usable. An account created on
+  an additional profile gets its `account_host_profiles` row (`signup`) and,
+  when the entry has a `terms_version`, the acceptance of that version, in the
+  transaction that creates the account; with an empty `terms_version` there is
+  no terms step. The personal workspace is created only for an account of the
+  default profile.
+- **Switching the active account** (`POST /api/v1/auth/accounts/switch`): for
+  an account of the session, before the switch: `403 AUTH-315` when it may
+  not use the profile, and nothing is recorded. An id that is not in the
+  session is `404` as before.
+
+**When the second decision does not allow.** The decision right before the
+session is written can refuse, or fail to read, after the path has written:
+an account or a provider connection; in a Google or GitHub callback also the
+sign-in time, the name and address taken from the provider and the terms
+acceptance; after a second step the code or recovery code is used, the
+attempt is counted and the pending step is gone. Those rows stay (they are
+valid). No session is written, no other session is ended and no workspace is
+created. An e-mail sign-up then answers its existing `503` (the account
+exists; sign in with the password); on the default profile its personal
+workspace was created before that point, as it is today when the session
+store fails.
+
+**Every request with a web session.** The session middleware, and the MCP
+endpoint's cookie sign-in, decide once per request for the active account of
+the session and the profile of the request.
+
+- Refused: the request is handled as one without a session (each route's own
+  `401`; a route with an optional user sees none; the MCP endpoint does not
+  accept the cookie). The session is neither renewed nor deleted, the sign-in
+  policy is not evaluated, no usage is counted for the request, no sign-in
+  record is written, and one log line `host_profile_session_held` (level
+  `info`: the outcome, with method and path on the REST API) is written.
+- The read failed: `503 AUTH-304` on a route that needs the session's user (a
+  route with an optional user sees none; the MCP endpoint does not accept the
+  cookie); nothing is renewed.
+- Two routes are exempt from the refusal, so that a browser whose active
+  account may not use the profile can still move to another of its accounts:
+  `GET /api/v1/auth/accounts` and `POST /api/v1/auth/accounts/switch`. They
+  answer as before; the request itself does not renew the session (a switch
+  that succeeds writes the record with its full lifetime, as before).
+  `GET /api/v1/auth/me` is not exempt, and a failed read holds these two as
+  well.
+- API keys and OAuth access tokens are not part of this decision.
+
+**Sessions ended by a sign-in.** A sign-in ends the account's other web
+sessions of the same profile only; its sessions of another profile stay. A
+password reset, a change of the second factor, account deletion and
+`python -m src.cli.reset_password` end every session of the account, as
+before. With `HOST_PROFILES` empty every session counts, as before.
+
+**Not offered on an additional profile.** These answer `404` with the body of
+an unknown path there: every route under `/api/v1/auth/passkeys`; the start
+and the callback of a Google or GitHub sign-in
+(`GET /api/v1/auth/google/login`, `GET /api/v1/auth/google/callback`,
+`GET /api/v1/auth/github/login`, `GET /api/v1/auth/github/callback`: an entry
+has no provider settings); the two provider starts of a signed-in session
+(`POST /api/v1/me/account/link-provider`, `POST /api/v1/me/refresh-oauth`);
+and "add another account". `GET /api/v1/auth/config` reports
+`google_oauth_enabled` and `github_oauth_enabled` as `false` there. A
+password sign-in offers no passkey step there (`mfa_methods` lists only what
+the profile offers), and one whose only possible second step is a passkey is
+refused (`403 AUTH-315`). The default profile offers all of them as before.
+
+**Invitation acceptance.** `POST /api/v1/invitations/accept` needs an account
+that may use the default profile: `403 AUTH-315` otherwise (`503 AUTH-304`
+when the rows cannot be read), decided before the invitation is looked up;
+no record is written. Not evaluated while `HOST_PROFILES` is empty.
+
+**Not in this release.** Enabling a profile; the self-service start of a
+profile (`self_start`); ending or re-opening a row of `account_host_profiles`,
+and any operator command for rows; a workspace of a profile at sign-up or
+sign-in; provider settings, passkeys and redirect targets per profile (after a
+completed sign-in or sign-up the browser is still sent to the default host);
+OAuth and OIDC token issuance per profile; a terms prompt per profile for
+existing accounts.
+
+Removing a profile from the setting does not remove the rows of its accounts:
+see "Removing a profile from the setting" in
+[Host profiles of an account](#host-profiles-of-an-account--issue-3385).
 
 ## OAuth Bearer usage counters (Issue #3356)
 
@@ -8581,8 +8800,9 @@ the new objects and keeps working on the migrated schema.
   ([Additional public host names](#additional-public-host-names-issue-3355))
   with a state (`active`, `ended`), how it started (`signup`, `start`,
   `implicit`, `operator`) and two timestamps. Rows go with the account
-  (`ON DELETE CASCADE`). The table stays empty: nothing in this release
-  writes a row. An account without a row may use the default profile only.
+  (`ON DELETE CASCADE`). The only writer is an e-mail sign-up on an additional
+  profile ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
+  no profile can be enabled, so the table stays empty. An account without a row may use the default profile only.
 - It adds `terms_acceptances.host_profile` and
   `email_signup_requests.host_profile`, nullable and without a default: no
   rewrite, a brief `ACCESS EXCLUSIVE` lock on each table, bounded by the
@@ -8593,15 +8813,17 @@ the new objects and keeps working on the migrated schema.
   the foreign key. An interrupted upgrade is finished by running it again.
 - Three optional keys of a `HOST_PROFILES` entry are accepted (`self_signup`,
   `self_start`, `terms_version`).
-- Nothing calls the new decision and no profile can be enabled: sign-in,
-  sign-up and the terms prompt behave as before.
+- No profile can be enabled: sign-in, sign-up and the terms prompt answer as
+  before, also now that the decision is asked. While an entry is listed the
+  decision reads the account's rows
+  ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391)).
 - **Removing a profile from the setting.** A row of `account_host_profiles`
   outlives its entry. While another profile stays listed, an account that only
   has rows of removed profiles may use no host: its own profile is no longer an
   enabled entry, and the default profile is refused because the account has
   rows and none is for `default`. With no profile listed at all the rows are
-  not read and every account may use the default profile. Nothing writes a row
-  in this release, so neither case can occur yet.
+  not read and every account may use the default profile. No profile can be
+  enabled in this release, so no row is written and neither case can occur yet.
 - **Rollback.** The previous release runs on the migrated schema, provided
   `HOST_PROFILES` uses none of the five optional keys this release adds:
   `self_signup`, `self_start`, `terms_version`, `workspace_plan` and
