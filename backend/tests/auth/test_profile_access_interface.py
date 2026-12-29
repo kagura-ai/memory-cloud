@@ -23,6 +23,7 @@ from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from auth import host_profile_access as access
+from auth.flow_profile import flow_profile_matches, remember_flow_profile
 from auth.host_profile import profile_entry
 from auth.profile_surfaces import provider_sign_in_offered, require_default_profile
 from auth.session_grant import (
@@ -154,6 +155,8 @@ def test_the_wire_answers(answer):
         require_profile_access,
         decide_session_grant,
         request_profile_access,
+        remember_flow_profile,
+        flow_profile_matches,
     ],
 )
 def test_the_host_profile_is_keyword_only(function: Callable[..., Any]):
