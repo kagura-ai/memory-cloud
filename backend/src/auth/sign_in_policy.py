@@ -55,6 +55,7 @@ from auth.workspace_roles import WorkspaceRole
 from db.base import get_db
 from models.auth import User, UserOAuthProvider, WebAuthnCredential, Workspace, WorkspaceMember
 from utils.exceptions import (
+    HostProfileAccessUnavailableError,
     MemoryCloudException,
     MfaEnrolmentRequiredError,
     PasswordLoginDisabledError,
@@ -481,17 +482,33 @@ def policy_unavailable_error() -> MemoryCloudException:
 
 
 def refuse_gated_request(request: Request) -> None:
-    """Raise the typed refusal for a request the sign-in policy held, if any.
+    """Raise the typed refusal for a request whose session was held, if any.
 
-    Called where a session user is required and none is set: when the
-    middleware withheld the user (``request.state.mfa_gate``), the refusal
-    says why (403 ``AUTH-311``, 401 ``AUTH-313`` or 503 ``AUTH-304``);
-    otherwise this returns and the caller answers as it always has.
+    Called where a session user is required and none is set. The middleware
+    withheld the user for one of two reasons:
+
+    - for the host profile (``request.state.profile_gate``, #3390): a
+      decision that could not be read is 503 ``AUTH-304``; a refused session
+      is answered as a request without a session, so this returns and the
+      caller gives its own answer;
+    - by the sign-in policy (``request.state.mfa_gate``): the refusal says
+      why (403 ``AUTH-311``, 401 ``AUTH-313`` or 503 ``AUTH-304``).
+
+    Without either this returns and the caller answers as it always has.
 
     One log line per refusal: ``mfa_gate_refused`` at info for ``AUTH-311``
     and ``AUTH-313`` (the handler skips its own), the exception handler's
     line for ``AUTH-304``.
     """
+    # A session held for its host profile (#3390) comes first: the sign-in
+    # policy was not asked for it.
+    profile_gate = getattr(request.state, "profile_gate", None)
+    if profile_gate == "unavailable":
+        # The failed read and the held session were logged where they
+        # happened; the exception handler's line is this request's line here.
+        raise HostProfileAccessUnavailableError()
+    if profile_gate == "refused":
+        return
     gate = getattr(request.state, "mfa_gate", None)
     if gate not in ("enrol", "reauth", "unavailable"):
         return
