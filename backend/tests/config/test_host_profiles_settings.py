@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from config import host_profiles, settings
 from config.host_profiles import (
     DEFAULT_PROFILE_ID,
     MAX_HOSTS_PER_PROFILE,
@@ -517,6 +518,55 @@ def test_accepted_context_names_pass_the_context_name_rule() -> None:
             ContextService.validate_context_name(name)
 
 
+# ---------------------------------------------------------------- account access keys (#3385)
+
+
+def test_an_entry_without_the_access_keys_gets_the_defaults() -> None:
+    (profile,) = _parse(_entry())
+    assert profile.self_signup is False
+    assert profile.self_start is False
+    assert profile.terms_version == ""
+
+
+def test_the_access_keys_are_read() -> None:
+    profiles = _parse(_entry(self_signup=True, self_start=True, terms_version="2026-01"))
+    (profile,) = profiles
+    assert profile.self_signup is True
+    assert profile.self_start is True
+    assert profile.terms_version == "2026-01"
+    assert profile.enabled is False
+    assert HOST in not_enabled_hosts(profiles)
+
+
+@pytest.mark.parametrize("key", ["self_signup", "self_start"])
+@pytest.mark.parametrize("value", ["true", 1, 0, None, []])
+def test_a_switch_must_be_a_boolean(key: str, value: Any) -> None:
+    message = _refused(_entry(**{key: value}))
+    assert message == f"HOST_PROFILES: entry 1 has an invalid '{key}' (true or false required)"
+
+
+def test_an_empty_terms_version_is_none() -> None:
+    (profile,) = _parse(_entry(terms_version=""))
+    assert profile.terms_version == ""
+
+
+@pytest.mark.parametrize("value", [" ", "a b", "x/y", "x" * 65, 1, None, True, []])
+def test_a_terms_version_of_another_form_is_refused(value: Any) -> None:
+    assert _refused(_entry(terms_version=value)) == (
+        "HOST_PROFILES: entry 1 has an invalid 'terms_version' (empty, or 1 to 64 characters "
+        "of A-Z, a-z, 0-9, '.', '_' or '-')"
+    )
+
+
+def test_the_entry_terms_version_pattern_is_the_settings_pattern() -> None:
+    """The parser keeps its own copy: it imports no application code."""
+    assert host_profiles._TERMS_VERSION_RE.pattern == settings.TERMS_VERSION_RE.pattern
+
+
+def test_the_access_keys_do_not_enable_a_profile() -> None:
+    assert _refused(_entry(self_signup=True, enabled=True)) == _refused(_entry(enabled=True))
+
+
 # ---------------------------------------------------------------- startup
 
 
@@ -537,6 +587,8 @@ def test_malformed_value_stops_startup_without_repeating_it(clean_env) -> None:
         [_entry(base_url="https://marker-host.example.net")],
         [_entry(base_url="https://second.example.org/marker-path")],
         [_entry(enabled="marker-enabled")],
+        [_entry(self_start="marker-switch")],
+        [_entry(terms_version="marker version")],
         [_entry(), _entry(id="marker-id", hosts=[HOST])],
         [_entry(**{"marker-key": 1})],
         [_entry(workspace_plan="marker-plan")],
