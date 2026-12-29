@@ -14,7 +14,8 @@ host.
       "base_url": "https://second.example.org",
       "enabled": false}]
 
-Keys (all required, any other key is refused):
+Required keys (a key that is neither one of these nor one of the optional ones
+below is refused):
 
 - ``id``: 1 to 64 characters of ``[a-z0-9._-]``, starting with a letter or
   digit, unique among the entries. ``default`` is reserved: it names the host

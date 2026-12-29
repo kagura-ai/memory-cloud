@@ -36,7 +36,8 @@ workspace in the KMC UI is never used to scope this API.
 
 Add `eligible_for=kagura-public` to list only the workspaces the account can
 connect to Kagura Public: the account is the canonical workspace owner, holds an
-`owner` membership, the workspace is on the Max plan now, and that plan either
+`owner` membership, the workspace is a standard one (not a workspace of a host
+profile), it is on the Max plan now, and that plan either
 comes from billing or, when an administrator granted it, a system administrator
 has permitted the workspace (see below). The filter runs in
 the query, so `limit` and `next_cursor` page through eligible workspaces only.
