@@ -28,7 +28,7 @@ from fastapi import Response
 
 from api.routes import auth as auth_routes
 from auth.oauth2 import OAuth2Manager
-from auth.session_grant import decide_session_grant
+from auth.session_grant import SessionGrant
 from config.settings import get_settings
 from tests.api.test_linked_provider_session import (  # noqa: F401
     GITHUB_SUB,
@@ -659,9 +659,7 @@ async def test_a_password_sign_in_proves_the_account_now(monkeypatch, strict) ->
 
     assert before <= _proof(m) <= utcnow()
     assert m.create_session.call_args.kwargs["amr"] == "pwd"
-    assert m.create_session.call_args.kwargs["grant"] == decide_session_grant(
-        "local:admin", host_profile="default"
-    )
+    assert m.create_session.call_args.kwargs["grant"] == SessionGrant("local:admin", "default")
 
 
 def test_the_certificate_fetch_has_a_short_timeout() -> None:

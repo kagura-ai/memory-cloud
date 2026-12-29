@@ -21,7 +21,7 @@ import pytest
 from api.routes import auth as auth_routes
 from api.routes.auth import SessionOwner
 from auth.session import SessionManager
-from auth.session_grant import decide_session_grant
+from auth.session_grant import SessionGrant
 from tests.oauth_browser_helpers import bind_browser, from_bound_browser
 from utils.datetime import utcnow
 from utils.exceptions import UnlinkedProviderSignInError
@@ -186,9 +186,7 @@ async def test_session_belongs_to_the_owning_account(
     # #3162: a provider sign-in records its method, as a keyword only.
     assert manager.create_session.call_args.kwargs["amr"] == "oauth"
     assert manager.create_session.call_args.kwargs["host_profile"] == "default"
-    assert manager.create_session.call_args.kwargs["grant"] == decide_session_grant(
-        OWNER_ID, host_profile="default"
-    )
+    assert manager.create_session.call_args.kwargs["grant"] == SessionGrant(OWNER_ID, "default")
     assert "amr" not in session_data
 
 
@@ -314,9 +312,7 @@ async def test_add_account_through_a_linked_provider_adds_the_owner(
     assert identity["user_id"] == OWNER_ID
     assert manager.add_account.call_args.kwargs["amr"] == "oauth"
     assert manager.add_account.call_args.kwargs["expected_profile"] == "default"
-    assert manager.add_account.call_args.kwargs["grant"] == decide_session_grant(
-        OWNER_ID, host_profile="default"
-    )
+    assert manager.add_account.call_args.kwargs["grant"] == SessionGrant(OWNER_ID, "default")
     manager.create_session.assert_not_called()
 
 

@@ -181,7 +181,9 @@ async def complete_provider_link(
             proven_at=None,
             amr="oauth",
             host_profile=request_profile_id(request),
-            grant=decide_session_grant(confirmed.user_id, host_profile=request_profile_id(request)),
+            grant=await decide_session_grant(
+                confirmed.user_id, host_profile=request_profile_id(request)
+            ),
         )
         try:
             unchanged = await account_stamp_unchanged(

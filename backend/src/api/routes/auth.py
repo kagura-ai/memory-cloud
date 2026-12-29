@@ -1630,7 +1630,9 @@ async def google_callback(
             )
 
         # #3379: what allows the session write below, whichever branch makes it.
-        session_grant = decide_session_grant(owner_id, host_profile=request_profile_id(request))
+        session_grant = await decide_session_grant(
+            owner_id, host_profile=request_profile_id(request)
+        )
         if intent == "add" and add_to_session:
             if not _session_manager.add_account(
                 add_to_session,
@@ -3454,7 +3456,9 @@ async def github_callback(
         if _identity_can_prove(owner, user_info["sub"]):
             proven_at = _oauth_proven_at(None)
         # #3379: what allows the session write below, whichever branch makes it.
-        session_grant = decide_session_grant(db_user_id, host_profile=request_profile_id(request))
+        session_grant = await decide_session_grant(
+            db_user_id, host_profile=request_profile_id(request)
+        )
         if intent == "add" and add_to_session:
             if not _session_manager.add_account(
                 add_to_session,
@@ -3659,7 +3663,7 @@ async def _create_password_session(
         proven_at=utcnow(),
         amr=amr,
         host_profile=host_profile,
-        grant=decide_session_grant(user_id, host_profile=host_profile),
+        grant=await decide_session_grant(user_id, host_profile=host_profile),
     )
 
 

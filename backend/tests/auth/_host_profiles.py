@@ -8,6 +8,7 @@ release reaches the branches these tests exercise. The tests build the
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from auth.session import SessionManager
@@ -56,6 +57,68 @@ def recording_store(monkeypatch, ttl: int) -> tuple[SessionManager, RecordingRed
         SessionManager, "_get_or_create_redis_client", staticmethod(lambda _url: recording)
     )
     return SessionManager(redis_url="redis://fake:6379", session_ttl=ttl), recording
+
+
+class AccessRecorder:
+    """Stands in for the reader the grant module asks (see ``use_access``)."""
+
+    def __init__(
+        self,
+        outcomes: Mapping[tuple[str | None, str], str | Sequence[str]],
+        default: str,
+        log: list[Any],
+    ) -> None:
+        self._outcomes = {
+            key: [value] if isinstance(value, str) else list(value)
+            for key, value in outcomes.items()
+        }
+        self._default = default
+        #: ``(account, profile)`` of every decision, in order.
+        self.calls: list[tuple[str | None, str]] = []
+        #: The ``db`` each decision was given (None: a session of its own).
+        self.sessions: list[Any] = []
+        #: ``("access", account, profile)`` per decision; the list ``use_access``
+        #: was given, so the entries interleave with what the test's fakes append.
+        self.log = log
+
+    async def __call__(self, user_id: str | None, host_profile: str, *, db: Any = None) -> str:
+        self.calls.append((user_id, host_profile))
+        self.sessions.append(db)
+        self.log.append(("access", user_id, host_profile))
+        queued = self._outcomes.get((user_id, host_profile))
+        if queued is None:
+            return self._default
+        # One outcome per call; the last one repeats.
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    def count(self, user_id: str | None, host_profile: str) -> int:
+        return self.calls.count((user_id, host_profile))
+
+
+def use_access(
+    monkeypatch,
+    outcomes: Mapping[tuple[str | None, str], str | Sequence[str]] | None = None,
+    default: str = "refuse",
+    *,
+    log: list[Any] | None = None,
+) -> AccessRecorder:
+    """Answer every access decision from ``outcomes``; no settings, no database.
+
+    Replaces ``auth.session_grant.host_profile_access``, the one name every
+    decision goes through. ``outcomes`` maps ``(account id, profile id)`` to an
+    outcome (``allow``, ``start``, ``refuse``, ``unavailable``) or to a
+    sequence of them, taken one per decision with the last one repeating (an
+    early and a late decision that differ). ``None`` as the account id is a
+    new account. Anything not listed is ``default``: refused, so a decision
+    the test did not expect shows.
+
+    The recorder replaces the whole reader, also the rows the settings alone
+    decide: configure the profiles with ``use_profiles`` as well when the code
+    under test asks ``profile_access_in_force()`` or resolves the request.
+    """
+    recorder = AccessRecorder(outcomes or {}, default, [] if log is None else log)
+    monkeypatch.setattr("auth.session_grant.host_profile_access", recorder)
+    return recorder
 
 
 def no_access_read(monkeypatch) -> list[str]:
