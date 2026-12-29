@@ -8554,6 +8554,39 @@ The previous release does not name it and keeps working on the migrated schema.
   column that workspace would read as a standard one. A downgrade to a lower
   revision refuses the same way before any revision above it changes anything.
 
+## Workspaces of a host profile and the owned-workspace allowance — Issue #3383
+
+A workspace that belongs to a host profile (`kind` is `profile`, see the
+"Workspace kind" section above) is outside everything that is about the
+standard workspaces of an account. No migration and no setting. Nothing creates
+such a workspace yet, so on every deployment the only visible change is the two
+added fields of the admin user detail.
+
+- **Owned count and cap.** The creation gate, `workspaces` on
+  `/usage/current`, the admin user list and detail, and the slot-bonus change
+  count standard workspaces only, and the plan of a workspace of a host profile
+  grants no slots. `ENFORCE_WORKSPACE_CAP` on or off makes no difference to that.
+- **Slot suspension.** Such a workspace takes no slot: it is never suspended,
+  is not listed on `/api/v1/me/workspace-slots` and cannot be selected there.
+  `python -m src.cli.workspace_slots status` reports the same numbers. A
+  suspension row found on one counts for nothing and is pruned by the next
+  reconcile.
+- **Referral bonus.** It is credited to the oldest live standard workspace the
+  user owns. A user who owns only a workspace of a host profile keeps the grant
+  pending until they own a standard one.
+- **Daily limit resets.** Not offered there: the usage readout shows none and
+  the use route answers 409 `RESET-001` with `details.reason` `not_offered`.
+- **`eligible_for`.** A workspace of a host profile is never listed and its
+  access check answers 404 when the filter is given.
+- **Admin user detail.** `workspace_summary.owned_workspaces` lists every live
+  workspace the user owns, each with `kind` (`standard` or `profile`);
+  `workspace_summary.profile_workspaces` counts the `profile` ones.
+  `owned_count`, `cap` and `is_at_cap` are about standard workspaces:
+  `owned_count` equals the list's length minus `profile_workspaces`.
+- **Not changed.** Under `REQUIRE_MFA_FOR_PASSWORD=admins`, owning a live
+  workspace of either kind keeps an account in scope. Access checks, account
+  erasure and user deletion treat both kinds alike.
+
 ## Migration lock timeout — Issue #2300
 
 `alembic upgrade` / `alembic downgrade` start every migration transaction with
