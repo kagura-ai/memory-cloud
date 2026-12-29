@@ -119,10 +119,8 @@ def test_a_sole_context_is_preselected_and_named_on_the_first_authorization(loca
     assert f'<option value="{CTX_A}" selected>alpha &amp; co</option>' in html
     # "No default" stays a choice.
     assert f'<option value="">{messages["default_context_none"]}</option>' in html
-    note = (
-        messages["default_context_preselected"]
-        .replace("{workspace}", "Team <One>")
-        .replace("{context}", "alpha & co")
+    note = messages["default_context_preselected"].format(
+        workspace="Team <One>", context="alpha & co"
     )
     assert "Team &lt;One&gt;" in str(escape(note))
     assert str(escape(note)) in html
@@ -130,6 +128,19 @@ def test_a_sole_context_is_preselected_and_named_on_the_first_authorization(loca
     # Shown before the approve button.
     assert html.index(NOTE) < html.index('<form id="approve-form"')
     check.assert_called_once_with("test", "user-1")
+
+
+@pytest.mark.parametrize("locale", ["en", "ja"])
+@pytest.mark.parametrize(
+    ("workspace", "context"), [("{context}", "alpha"), ("Team", "a {workspace} b")]
+)
+def test_a_name_that_contains_a_placeholder_is_shown_literally(locale, workspace, context):
+    groups = [{"workspace": workspace, "contexts": [{"id": CTX_A, "name": context}]}]
+    html, _ = _render(groups, first=True, locale=locale)
+
+    before, rest = OAUTH_MESSAGES[locale]["default_context_preselected"].split("{context}")
+    between, after = rest.split("{workspace}")
+    assert str(escape(before + context + between + workspace + after)) in html
 
 
 def test_a_sole_context_is_only_recommended_on_a_later_authorization():

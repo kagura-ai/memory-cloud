@@ -297,7 +297,11 @@ def app(monkeypatch, dispatch):
     async def fake_auth(**_kwargs):
         return "u1", WS, None
 
+    async def no_workspace(_user_id):
+        return None
+
     monkeypatch.setattr(transport, "authenticate_mcp_request", fake_auth)
+    monkeypatch.setattr(transport, "_get_user_workspace_id", no_workspace)
     monkeypatch.setattr(transport, "get_session_manager", _Sessions)
     monkeypatch.setattr(transport, "get_mcp_oauth_scopes", lambda: state.scopes)
 

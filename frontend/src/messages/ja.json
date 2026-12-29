@@ -2238,7 +2238,7 @@
     "stateReconnectRequired": "再接続が必要",
     "stateReconnectRequiredHint": "このアプリのアクセスは期限切れです。アプリから接続し直してサインインしてください。",
     "stateSettingsOnly": "設定のみ",
-    "stateSettingsOnlyHint": "有効な認可はありません。このアプリに保存したデフォルトコンテキストだけが残っています。不要なら接続を解除してください。",
+    "stateSettingsOnlyHint": "有効な認可はありません。このアプリに保存した設定だけが残っています。不要なら接続を解除してください。",
     "defaultContext": "デフォルトコンテキスト",
     "defaultContextFor": "{name} のデフォルトコンテキスト",
     "saved": "デフォルトコンテキストを保存しました",

@@ -109,7 +109,7 @@ GOOGLE_VIEW_PROFILES = frozenset({GOOGLE_PROFILE, MICROSOFT_PROFILE, MUSE_PROFIL
 # a capture hook): the four write tools, about 30% of the core list. Registry
 # order; its size is pinned next to the core list's. The context comes from the
 # prompt, ``?context=`` or the credential's default, since ``list_contexts`` and
-# ``bootstrap`` are not listed (both stay callable: a view, not a boundary).
+# ``bootstrap`` are not listed (both stay callable unless the URL sets strict=1).
 WRITE_PROFILE = "write"
 WRITE_TOOLS: tuple[str, ...] = ("remember", "remember_batch", "update_memory", "forget")
 
@@ -137,8 +137,8 @@ _SHOWN_NAMES = 20
 _SHOWN_CHARS = 64
 
 # #3363: the switch that holds ``tools/call`` to the view, and its values
-# (``0`` is the same as no switch). Anything else is an error, so a typo does
-# not leave a connection open that was meant to be strict.
+# (``0`` is the same as no switch). Anything else is an error, so a mistyped
+# value does not leave a connection open that was meant to be strict.
 STRICT_PARAM = "strict"
 _STRICT_VALUES = {"1": True, "0": False}
 

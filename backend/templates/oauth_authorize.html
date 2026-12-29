@@ -266,7 +266,7 @@ button:focus-visible {
 <div class="default-context">
 <label for="default-context">{{ messages.default_context_label }}</label>
 {% if default_context_preselected %}
-<div class="note">{{ messages.default_context_preselected | replace("{workspace}", default_context_preselected.workspace) | replace("{context}", default_context_preselected.context) }}</div>
+<div class="note">{{ default_context_preselected.note }}</div>
 {% elif not selected_default_context %}
 <div class="note">{{ messages.default_context_recommend }}</div>
 {% endif %}

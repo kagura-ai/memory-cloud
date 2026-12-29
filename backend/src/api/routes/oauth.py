@@ -2656,6 +2656,10 @@ async def oauth_authorize_get(
     page["default_context_preselected"] = preselected
     if preselected is not None:
         page["selected_default_context"] = preselected["id"]
+        # One pass: a name that contains a placeholder is shown as it is.
+        preselected["note"] = page["messages"]["default_context_preselected"].format(
+            context=preselected["context"], workspace=preselected["workspace"]
+        )
         logger.info("oauth_consent_default_context_preselected", client_id=client_id)
     # Use Jinja2 template (Issue #52, #221 i18n).
     # Modern Starlette TemplateResponse takes ``request`` as the first

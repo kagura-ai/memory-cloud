@@ -11,7 +11,7 @@ element of a batch. Two rules, in this order:
   naming a tool outside the view the same URL selects is refused. An unknown
   name is outside every view. A URL that ``tools/list`` cannot serve (an
   invalid ``strict`` value, or ``strict=1`` next to a broken selection) has no
-  view, so every call is refused: a mistyped switch does not leave the
+  view, so every call is refused: a mistyped value does not leave the
   connection open.
 
 A refusal is a tool result (``isError``) with the ``permission_denied``

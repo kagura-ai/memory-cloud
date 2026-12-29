@@ -1974,7 +1974,10 @@ process and restart them all.
   step) must sign in again: its next request answers `401 AUTH-313`. Sessions
   opened with a passkey, Google or GitHub keep working. A session written
   before the sign-in method was recorded (before version 0.203.0) signs in
-  again when its account has a password, and keeps working otherwise.
+  again when its account has a password, and keeps working otherwise. A
+  session that must sign in again is not renewed by its requests, so it ends
+  7 days after its last admitted request; setting the switch back to `true`
+  later does not bring it back.
 - **`REQUIRE_MFA_FOR_PASSWORD` has no effect** while password sign-in is off
   (nobody signs in with a password); the API logs a warning at startup when
   both are set, and another when `ENABLE_EMAIL_SIGNUP=true` is set with it.
@@ -3222,12 +3225,14 @@ occurred in the window:
 | Field | Values |
 |---|---|
 | `route_family` | `rest`, `mcp` |
-| `reason` | `audience_mismatch` (MCP only: the token is bound to another resource), `wrong_namespace` (an access token of the OpenID provider was sent to the REST API or to the MCP endpoint, recognised by its prefix and length only) |
+| `reason` | `audience_mismatch` (MCP only: the token is bound to another resource), `wrong_namespace` (an access token of the OpenID provider was sent to the MCP endpoint or to a REST route that accepts OAuth access tokens, was looked up as one and answered `401`; recognised by its prefix and length only) |
 | `client_class` | As above. Not present for `wrong_namespace`: such a token belongs to no OAuth client |
 | `count` | Requests in the window |
 | `window_seconds` | Length of the window |
 
-Any other `401` (an unknown, expired or revoked token) is not counted.
+Any other `401` (an unknown, expired or revoked token) is not counted, and
+neither is a bearer refused by a route that takes no OAuth access token (a
+browser-session route answers `403`, an API-key-only route `401`).
 
 The counters show the tokens in use. How the stored tokens are spread over
 the same classes is printed by a read-only command (Issue #3361):
