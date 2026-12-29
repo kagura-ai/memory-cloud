@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,9 +13,11 @@ from config.settings import get_settings
 from services.email_signup_service import (
     AccountExistsNotice,
     EmailSignupService,
+    SignupConsents,
     process_signup_request,
 )
 from tests.auth._host_profiles import LISTED, SECOND, use_profiles
+from utils.exceptions import ValidationError
 
 ASKED = {
     "email": "a@example.test",
@@ -86,3 +89,37 @@ async def test_an_invalid_profile_id_is_swallowed_by_the_task(monkeypatch) -> No
     assert [(c[0], c.args, c.kwargs) for c in log.mock_calls] == [
         ("error", ("email_signup_request_failed",), {"error_type": "ValueError"})
     ]
+
+
+WITH_TERMS = replace(SECOND, self_signup=True, terms_version="2026-02")
+
+
+@pytest.mark.parametrize("deployment", [None, "2026-01"])
+def test_the_terms_version_of_a_profile(monkeypatch, deployment) -> None:
+    monkeypatch.setattr(svc_module, "current_terms_version", lambda: deployment)
+    use_profiles(monkeypatch, WITH_TERMS, replace(LISTED, terms_version="2026-03"))
+    assert svc_module._signup_terms_version("default") == deployment
+    assert svc_module._signup_terms_version("second") == "2026-02"
+    assert svc_module._signup_terms_version("listed") is None
+    use_profiles(monkeypatch, replace(WITH_TERMS, terms_version=""))
+    assert svc_module._signup_terms_version("second") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [None, "2026-01"])
+async def test_terms_of_the_profile_are_checked_before_the_link(monkeypatch, accepted) -> None:
+    monkeypatch.setattr(svc_module, "current_terms_version", lambda: "2026-01")
+    use_profiles(monkeypatch, WITH_TERMS)
+    service = EmailSignupService(MagicMock())
+    link = AsyncMock()
+    monkeypatch.setattr(service, "_live_request", link)
+    with pytest.raises(ValidationError) as info:
+        await service.complete(
+            raw_token="t",
+            new_password="Correct-Horse-Battery-42",
+            name=None,
+            consents=SignupConsents(terms_version=accepted),
+            host_profile="second",
+        )
+    assert info.value.details["field"] == "accepted_terms"
+    link.assert_not_awaited()

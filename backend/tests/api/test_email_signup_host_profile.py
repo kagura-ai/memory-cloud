@@ -8,8 +8,10 @@ in ``tests/integration/test_email_signup_host_profile_db.py``.
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi import BackgroundTasks, Request
@@ -18,8 +20,13 @@ from api.routes import email_signup as routes
 from config.settings import get_settings
 from services.email_service import redact_recipient
 from services.email_signup_service import process_signup_request
+from tests.api.test_email_signup_pins import ACCOUNT, Log
 from tests.auth._host_profiles import LISTED, SECOND, http_scope, use_access, use_profiles
-from utils.exceptions import HostProfileAccessRefusedError
+from utils.exceptions import (
+    HostProfileAccessRefusedError,
+    HostProfileAccessUnavailableError,
+    SignupSessionUnavailableError,
+)
 
 OFFERS_SIGN_UP = replace(SECOND, self_signup=True)
 DEFAULT_HOST = b"app.example.org"
@@ -158,3 +165,127 @@ async def test_the_decision_is_asked_once_for_a_new_account(monkeypatch, log) ->
     await _ask(SECOND_HOST, BackgroundTasks())
     assert recorder.calls == [(None, "second")]
     assert log == [("access", None, "second"), *_counters()]
+
+
+# --- the preview and the completion ----------------------------------------------------
+
+
+@pytest.fixture
+def signup(monkeypatch, log) -> SimpleNamespace:
+    """The service, the workspace step, the session write and the logger, mocked."""
+    service = MagicMock()
+    service.preview = AsyncMock(return_value=("a@example.test", datetime(2026, 1, 1)))
+    service.complete = AsyncMock(return_value=ACCOUNT)
+    monkeypatch.setattr(routes, "EmailSignupService", MagicMock(return_value=service))
+    workspace, session, route_log = AsyncMock(), AsyncMock(return_value="sess-1"), Log()
+    monkeypatch.setattr(routes, "ensure_first_workspace", workspace)
+    monkeypatch.setattr(routes, "note_browser_sign_in", AsyncMock())
+    monkeypatch.setattr(routes, "_held_at_enrolment", AsyncMock(return_value=False))
+    monkeypatch.setattr(routes.auth_module, "_create_password_session", session)
+    monkeypatch.setattr(routes.auth_module, "_session_manager", MagicMock(session_ttl=3600))
+    monkeypatch.setattr(routes, "logger", route_log)
+    return SimpleNamespace(service=service, workspace=workspace, session=session, log=route_log)
+
+
+async def _complete(request: Any) -> Any:
+    return await routes.complete_email_signup(
+        routes.EmailSignupCompleteBody(token="t", new_password="pw"), request, db=MagicMock()
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("on_profile", [True, False])
+async def test_preview_passes_the_profile_of_the_request(monkeypatch, signup, on_profile) -> None:
+    request: Any = SimpleNamespace(client=SimpleNamespace(host="192.0.2.10"), headers={})
+    if on_profile:
+        use_profiles(monkeypatch, OFFERS_SIGN_UP)
+        request = _request(SECOND_HOST)
+    await routes.preview_email_signup(
+        routes.EmailSignupTokenBody(token="t"), request, db=MagicMock()
+    )
+    signup.service.preview.assert_awaited_once_with(
+        "t", host_profile="second" if on_profile else "default"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "profile", "workspaces"), [(SECOND_HOST, "second", 0), (DEFAULT_HOST, "default", 1)]
+)
+async def test_only_the_default_profile_ensures_the_personal_workspace(
+    monkeypatch, signup, host, profile, workspaces
+) -> None:
+    use_profiles(monkeypatch, OFFERS_SIGN_UP)
+    response = await _complete(_request(host))
+    assert response.status_code == 200
+    assert signup.service.complete.await_args.kwargs["host_profile"] == profile
+    assert signup.workspace.await_count == workspaces
+    signup.session.assert_awaited_once_with(
+        user_id="email:abc",
+        email="a@example.test",
+        name="A",
+        role="user",
+        amr="pwd",
+        host_profile=profile,
+    )
+
+
+def _failures(sink: Any) -> list[tuple[str, str, str, str]]:
+    return [
+        (row.action, row.user_id, row.user_metadata["method"], row.user_metadata["reason"])
+        for row in sink.rows
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_completion_is_recorded_as_profile_not_allowed(
+    monkeypatch, signup, sign_in_sink
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    signup.service.complete = AsyncMock(side_effect=HostProfileAccessRefusedError())
+    with pytest.raises(HostProfileAccessRefusedError) as info:
+        await _complete(_request(SECOND_HOST))
+    assert (info.value.status_code, info.value.error_code) == (403, "AUTH-315")
+    assert _failures(sign_in_sink) == [
+        ("sign_in_failed", "anonymous", "email_signup", "profile_not_allowed")
+    ]
+    signup.workspace.assert_not_awaited()
+    signup.session.assert_not_awaited()
+
+
+NO_SESSION = (
+    503,
+    "HTTP-503",
+    "Your account was created. Sign in with your email address and password.",
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "rows"),
+    [
+        pytest.param(
+            HostProfileAccessRefusedError(),
+            [("sign_in_failed", "email:abc", "email_signup", "profile_not_allowed")],
+            id="refused",
+        ),
+        pytest.param(HostProfileAccessUnavailableError(), [], id="failed-read"),
+    ],
+)
+async def test_a_late_outcome_answers_the_existing_503(
+    monkeypatch, signup, sign_in_sink, error, rows
+) -> None:
+    """The account exists: a refusal is recorded with its id, a failed read is not."""
+    use_profiles(monkeypatch, OFFERS_SIGN_UP)
+    signup.session.side_effect = error
+    with pytest.raises(SignupSessionUnavailableError) as info:
+        await _complete(_request(SECOND_HOST))
+    assert (info.value.status_code, info.value.error_code, info.value.message) == NO_SESSION
+    assert _failures(sign_in_sink) == rows
+    assert signup.log.calls == [
+        (
+            "error",
+            "email_signup_session_failed",
+            {"user_id": "email:abc", "error_type": type(error).__name__},
+        )
+    ]

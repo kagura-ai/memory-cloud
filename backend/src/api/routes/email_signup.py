@@ -14,11 +14,15 @@ Public: the emailed link is the credential. ``ENABLE_EMAIL_SIGNUP=false``
   host's settings alone (#3391). There is no
   return path in the body: the browser that started the sign-up keeps it.
 - ``POST /auth/signup/email/preview`` — the address and expiry of a live
-  link; consumes nothing (mail scanners may open the page).
+  link; consumes nothing (mail scanners may open the page). A link is live
+  only on the host profile it was requested on: on another one it is an
+  unknown link (#3391).
 - ``POST /auth/signup/email/complete`` — choose the password (and accept the
   terms) and create the account; answers ``{"redirect_url": ...}`` with a
-  session cookie. 400 unknown / expired / used link, 403 the sign-up
-  controls refuse it now, 409 the address has an account by now, 422 the
+  session cookie. 400 unknown / expired / used link or a link of another
+  host profile (it stays usable there), 403 the sign-up controls refuse it
+  now, 403 ``AUTH-315`` the host profile does not offer sign-up (the link
+  stays usable), 409 the address has an account by now, 422 the
   password policy or the terms, 503 when the account was created but the
   session could not be opened (sign in with the password).
 """
@@ -56,6 +60,7 @@ from services.email_signup_service import (
 from services.known_device_service import note_browser_sign_in
 from services.workspace_service import ensure_first_workspace
 from utils.exceptions import (
+    HostProfileAccessRefusedError,
     PasswordLinkInvalidError,
     RateLimitError,
     RedisError,
@@ -277,9 +282,14 @@ async def preview_email_signup(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> EmailSignupPreviewResponse:
-    """The address and expiry of a live sign-up link. 400 when it is not live."""
+    """The address and expiry of a live sign-up link. 400 when it is not live.
+
+    A link requested on another host profile is not live here (#3391).
+    """
     await _link_attempt(request)
-    email, expires_at = await EmailSignupService(db).preview(body.token)
+    email, expires_at = await EmailSignupService(db).preview(
+        body.token, host_profile=request_profile_id(request)
+    )
     return EmailSignupPreviewResponse(email=email, expires_at=expires_at)
 
 
@@ -289,9 +299,15 @@ async def complete_email_signup(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Create the account from a sign-up link and sign this browser in."""
+    """Create the account from a sign-up link and sign this browser in.
+
+    400 for a link of another host profile, and 403 ``AUTH-315`` when the host
+    profile of the request does not offer sign-up (#3391); the link stays
+    usable in both cases.
+    """
     await _link_attempt(request)
     ip = auth_module._login_client_ip(request)
+    host_profile = request_profile_id(request)
     try:
         created = await EmailSignupService(db).complete(
             raw_token=body.token,
@@ -305,8 +321,10 @@ async def complete_email_signup(
             ),
             ip_address=ip,
             user_agent=request.headers.get("user-agent"),
+            host_profile=host_profile,
         )
     except (
+        HostProfileAccessRefusedError,
         PasswordLinkInvalidError,
         SignupNotAllowedError,
         SignupAccountExistsError,
@@ -318,8 +336,10 @@ async def complete_email_signup(
         )
         raise
     # The account is committed. A personal workspace unless invitations wait
-    # (the OAuth callbacks' rule); never fails the sign-up.
-    await ensure_first_workspace(db, created.user_id, created.email)
+    # (the OAuth callbacks' rule); never fails the sign-up. Only for an account
+    # of the default profile (#3391).
+    if host_profile == DEFAULT_PROFILE_ID:
+        await ensure_first_workspace(db, created.user_id, created.email)
     try:
         session_id = await auth_module._create_password_session(
             user_id=created.user_id,
@@ -327,12 +347,20 @@ async def complete_email_signup(
             name=created.name,
             role=created.role.value,
             amr="pwd",
-            host_profile=request_profile_id(request),
+            host_profile=host_profile,
         )
     except Exception as exc:
         logger.error(
             "email_signup_session_failed", user_id=created.user_id, error_type=type(exc).__name__
         )
+        if isinstance(exc, HostProfileAccessRefusedError):
+            # #3391: the late decision refused after the account was created.
+            await sign_in_records.record_failure(
+                request,
+                method="email_signup",
+                reason="profile_not_allowed",
+                user_id=created.user_id,
+            )
         raise SignupSessionUnavailableError() from None
     response = Response(
         content=EmailSignupCompleteResponse(
@@ -368,7 +396,13 @@ async def _held_at_enrolment(db: AsyncSession, user_id: str, role: str) -> bool:
 
 
 def _signup_failure_reason(exc: Exception) -> sign_in_records.FailureReason:
-    """The ``sign_in_failed`` reason of a refused sign-up completion (#3164)."""
+    """The ``sign_in_failed`` reason of a refused sign-up completion (#3164).
+
+    ``profile_not_allowed``: the host profile of the request does not offer
+    sign-up (#3391).
+    """
+    if isinstance(exc, HostProfileAccessRefusedError):
+        return "profile_not_allowed"
     if isinstance(exc, PasswordLinkInvalidError):
         return "invalid_link"
     if isinstance(exc, SignupNotAllowedError):

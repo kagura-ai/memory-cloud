@@ -35,6 +35,18 @@ password, so nobody can start a sign-up for someone else's address with a
 password they know. The return path (an invitation page, a device approval)
 travels with the browser that started the sign-up, never with the request.
 
+Host profiles (#3391): a sign-up belongs to the host profile of its request,
+which the pending row keeps (NULL for the default profile). On an additional
+profile the links of the mail are built on the entry's base URL, and the "you
+already have an account" notice goes only to an account that may use the
+profile. A link is live only on its own profile; elsewhere it is an unknown
+link and stays usable. The completion decides twice that a new account may be
+created on the profile (the settings answer, no read): before the password is
+hashed, and before anything of the account is staged; a refusal leaves the
+link usable. An account of an additional profile gets its access row and the
+acceptance of the entry's terms version (none when it is empty) in the
+transaction that creates it; ``TERMS_VERSION`` is the default profile's.
+
 Raw tokens, links and passwords are never logged; addresses only as keyed
 digests.
 """
@@ -55,7 +67,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth.host_profile import profile_entry, stored_profile
+from auth.host_profile import profile_entry, record_profile_id, stored_profile
+from auth.host_profile_access import add_account_host_profile
 from auth.password import hash_password
 from auth.password_policy import PasswordPolicyError, validate_password_policy
 from auth.roles import (
@@ -65,7 +78,7 @@ from auth.roles import (
     lock_address,
     stage_email_account,
 )
-from auth.session_grant import profile_access
+from auth.session_grant import profile_access, require_profile_access
 from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from db.base import _get_session_factory
@@ -160,6 +173,20 @@ def _frontend_url(path: str, base_url: str | None = None) -> str:
     of the additional host profile a sign-up was requested on (#3391)."""
     base = (base_url or get_settings().frontend_url).strip().rstrip("/")
     return f"{base}{path}"
+
+
+def _signup_terms_version(host_profile: str) -> str | None:
+    """The terms version a sign-up on the profile has to accept, or None.
+
+    The deployment's own (``TERMS_VERSION``) on the default profile; on an
+    additional one the entry's ``terms_version``, none when it is empty (#3391).
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return current_terms_version()
+    entry = profile_entry(host_profile)
+    if entry is None:
+        return None
+    return entry.terms_version or None
 
 
 @dataclass(frozen=True)
@@ -458,7 +485,7 @@ class EmailSignupService:
     # Preview / complete (the link holder)
     # ------------------------------------------------------------------
 
-    async def _live_request(self, raw_token: str) -> EmailSignupRequest:
+    async def _live_request(self, raw_token: str, *, host_profile: str) -> EmailSignupRequest:
         row = (
             await self.db.execute(
                 select(EmailSignupRequest).where(
@@ -467,17 +494,23 @@ class EmailSignupService:
                 )
             )
         ).scalar_one_or_none()
-        if row is None:
+        # #3391: a link is live only on the host profile it was requested on
+        # (a stored NULL is the default profile). On another one it is as
+        # unknown as a wrong token: nothing is consumed.
+        if row is None or record_profile_id(row.host_profile) != host_profile:
             raise PasswordLinkInvalidError()
         return row
 
-    async def preview(self, raw_token: str) -> tuple[str, datetime]:
+    async def preview(
+        self, raw_token: str, *, host_profile: str = DEFAULT_PROFILE_ID
+    ) -> tuple[str, datetime]:
         """The address and expiry of a live link; consumes nothing.
 
         Raises:
-            PasswordLinkInvalidError: Unknown, expired or used (400).
+            PasswordLinkInvalidError: Unknown, expired, used, or a link of
+                another host profile (400).
         """
-        row = await self._live_request(raw_token)
+        row = await self._live_request(raw_token, host_profile=host_profile)
         email, expires_at = row.email, row.expires_at
         await self.db.rollback()
         return email, expires_at
@@ -491,6 +524,7 @@ class EmailSignupService:
         consents: SignupConsents,
         ip_address: str | None = None,
         user_agent: str | None = None,
+        host_profile: str = DEFAULT_PROFILE_ID,
     ) -> CreatedEmailAccount:
         """Create the account from a sign-up link.
 
@@ -498,7 +532,10 @@ class EmailSignupService:
             ValidationError: The password breaks the policy
                 (``field="new_password"``) or the current terms were not
                 accepted (``field="accepted_terms"``); the link stays usable (422).
-            PasswordLinkInvalidError: Unknown, expired or used link (400).
+            PasswordLinkInvalidError: Unknown, expired or used link, or a link
+                of another host profile, which stays usable there (400).
+            HostProfileAccessRefusedError: The host profile of the request
+                does not offer sign-up; the link stays usable (403).
             SignupAccountExistsError: The address has an account by now; the
                 link is spent (409).
             SignupNotAllowedError: The sign-up controls refuse it now; the
@@ -509,7 +546,7 @@ class EmailSignupService:
             validate_password_policy(new_password)
         except PasswordPolicyError as exc:
             raise ValidationError(str(exc), field="new_password") from None
-        current_terms = current_terms_version()
+        current_terms = _signup_terms_version(host_profile)
         if current_terms is not None and consents.terms_version != current_terms:
             raise ValidationError(
                 "Accept the current terms of service to create the account",
@@ -517,7 +554,11 @@ class EmailSignupService:
             )
         # 2. The link must exist before the server spends bcrypt on it.
         token_hash = sha256_hex(raw_token)
-        pending = await self._live_request(raw_token)
+        pending = await self._live_request(raw_token, host_profile=host_profile)
+        # #3391: the early decision. Whether a new account may be created on
+        # this profile is settled by the settings (no read). A refusal leaves
+        # the link as it is.
+        await require_profile_access(None, host_profile=host_profile)
         email = pending.email
         password_hash = await asyncio.to_thread(hash_password, new_password)
         # 3. The gate's config may self-heal with a commit; read it before the
@@ -540,6 +581,7 @@ class EmailSignupService:
                 current_terms=current_terms,
                 ip_address=ip_address,
                 user_agent=user_agent,
+                host_profile=host_profile,
             )
         except (SignupAccountExistsError, SignupNotAllowedError, PasswordLinkInvalidError):
             raise
@@ -561,6 +603,7 @@ class EmailSignupService:
         current_terms: str | None,
         ip_address: str | None,
         user_agent: str | None,
+        host_profile: str = DEFAULT_PROFILE_ID,
     ) -> CreatedEmailAccount:
         email_hmac = hmac_sha256_hex(email, get_settings().audit_hmac_key)
         # #2788: while no account exists, take the first-account lock BEFORE
@@ -609,6 +652,11 @@ class EmailSignupService:
             )
             raise SignupAccountExistsError()
 
+        # #3391: again, before anything of the account is staged (and before
+        # the sign-up controls may stage an invite redemption). The caller
+        # rolls back on a refusal: the link stays usable.
+        await require_profile_access(None, host_profile=host_profile)
+
         user_id = f"email:{uuid4()}"
         record = await gate.admit_email_signup(
             gate_enabled=gate_enabled,
@@ -638,6 +686,11 @@ class EmailSignupService:
         admission = cast(EmailSignupAdmission, record.via)
         # The acceptance and consent rows reference users.user_id.
         await self.db.flush()
+        if host_profile != DEFAULT_PROFILE_ID:
+            # An account created on an additional profile may use that one:
+            # its access row is committed with it (#3391). An account of the
+            # default profile has no row.
+            await add_account_host_profile(self.db, user_id, host_profile, via="signup")
         if current_terms is not None:
             # Checked above: the person accepted exactly the current version.
             TermsService(self.db).stage_initial_acceptance(
@@ -647,6 +700,7 @@ class EmailSignupService:
                 source="join" if admission == "beta_invite" else "login",
                 ip_address=ip_address,
                 user_agent=user_agent,
+                host_profile=host_profile,
             )
         await stage_signup_consents(self.db, user_id=user_id, consents=consents)
         self.db.add(

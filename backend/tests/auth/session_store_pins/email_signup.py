@@ -31,10 +31,34 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("services/email_signup_service.py", "process_signup_request", "request"): 1,
     # Whether the existing account may use the profile its notice links to.
     ("services/email_signup_service.py", "EmailSignupService.request", "profile_access"): 1,
+    # The link: compared with the profile of the request that opens it.
+    ("api/routes/email_signup.py", "preview_email_signup", "preview"): 1,
+    ("api/routes/email_signup.py", "complete_email_signup", "complete"): 1,
+    ("services/email_signup_service.py", "EmailSignupService.preview", "_live_request"): 1,
+    ("services/email_signup_service.py", "EmailSignupService.complete", "_live_request"): 1,
+    # The two decisions for the new account, before the hash and before
+    # anything of the account is staged.
+    (
+        "services/email_signup_service.py",
+        "EmailSignupService.complete",
+        "require_profile_access",
+    ): 1,
+    ("services/email_signup_service.py", "EmailSignupService.complete", "_create"): 1,
+    ("services/email_signup_service.py", "EmailSignupService._create", "require_profile_access"): 1,
+    # The terms acceptance, stored with the profile.
+    (
+        "services/email_signup_service.py",
+        "EmailSignupService._create",
+        "stage_initial_acceptance",
+    ): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {}
 
-ACCESS_WRITES: dict[tuple[str, str], int] = {}
+ACCESS_WRITES: dict[tuple[str, str], int] = {
+    # The row of an account created on an additional profile, in the
+    # transaction that creates the account.
+    ("services/email_signup_service.py", "EmailSignupService._create"): 1,
+}
 
 ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {}
