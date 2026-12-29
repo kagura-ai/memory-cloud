@@ -412,8 +412,8 @@ F99_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{F99
         (F98, [(1,), None], None, 2),
         # f99's own downgrade dropped the column already: the rows are not read.
         (F98, [None], None, 1),
-        # Below f89 too: the column, the rows, then f89's probe.
-        (F88, [(1,), None, None], None, 3),
+        # Below f89 too: the column, the rows, f97's two, then f89's probe.
+        (F88, [(1,), None, (1,), None, None], None, 5),
         # At f99: its downgrade does not run; nothing is read.
         (F99, [], None, 0),
     ],
@@ -487,6 +487,66 @@ def test_the_revision_downgrades_in_one_transaction(monkeypatch, found_under_the
     ]
 
 
+F96 = "f96_3344_measurements_time_idx"
+F97 = migration_helpers.MEASUREMENT_MEMORY_REVISION
+
+
+@pytest.mark.parametrize(
+    ("start", "destination", "rows", "refusal", "probes"),
+    [
+        # Below f97: is the column there, and does a row have a value.
+        (F97, F96, [(1,), (1,)], "cannot go below f97_", 2),
+        (F97, F96, [(1,), None], None, 2),
+        # f97's own downgrade dropped the column already: the rows are not read.
+        (F97, F96, [None], None, 1),
+        # Below f89 too: f97's two probes, then f89's.
+        (F97, F88, [(1,), (1,)], "cannot go below f97_", 2),
+        (F97, F88, [(1,), None, (1,)], "cannot go below f89_", 3),
+        # From f98 it refuses while f98's downgrade has changed nothing.
+        (F98, F96, [(1,), (1,)], "cannot go below f97_", 2),
+        # At f97: its downgrade does not run; nothing is read.
+        (F98, F97, [], None, 0),
+    ],
+)
+def test_the_measurement_memory_floor(
+    monkeypatch, start, destination, rows, refusal, probes
+) -> None:
+    """#3386: an observation attached to a memory stops a downgrade below f97
+    before any revision above it changes anything."""
+
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (start,)), (start,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    expected = [
+        migration_helpers._MEASUREMENT_MEMORY_COLUMN_EXISTS,
+        migration_helpers._ATTACHED_OBSERVATION_EXISTS,
+        migration_helpers._SLEEP_REVISION_EXISTS,
+    ]
+    assert [statement for statement, _ in bind.calls] == expected[:probes]
+
+
+def test_the_measurement_memory_floor_says_what_to_decide() -> None:
+    source = (Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{F97}.py").read_text(
+        encoding="utf-8"
+    )
+    assert f'revision: str = "{F97}"' in source
+    assert "memory_id IS NOT NULL" in migration_helpers._ATTACHED_OBSERVATION_EXISTS
+    refusal = migration_helpers.MEASUREMENT_MEMORY_DOWNGRADE_REFUSAL
+    assert f"cannot go below {F97}" in refusal
+    assert "delete those observations" in refusal
+    assert "UPDATE measurements SET memory_id = NULL WHERE memory_id IS NOT NULL" in refusal
+    assert "stops before changing anything" in refusal
+
+
 G00 = migration_helpers.HOST_PROFILE_ACCESS_REVISION
 G00_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{G00}.py"
 
@@ -501,6 +561,8 @@ G00_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{G00
         (F99, [None], None, 1),
         # Below f99 too: g00's two probes, then f99's two.
         (F98, [(1,), None, (1,), None], None, 4),
+        # Below f97 too: g00's, f99's, then f97's.
+        (F96, [(1,), None, (1,), None, (1,), (1,)], "cannot go below f97_", 6),
         # At g00: its downgrade does not run; nothing is read.
         (G00, [], None, 0),
     ],

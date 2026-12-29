@@ -6,22 +6,26 @@
   not validated) is finished by running it again;
 - deleting a memory takes its observations and its receipt, not the standalone
   rows;
-- downgrade drops both and keeps every observation; the round trip is
-  repeatable. The foreign key goes before its index.
+- downgrade refuses, before changing anything, while an observation is attached
+  (#3386), also when the target is a lower revision; otherwise it drops both
+  and keeps every observation. The round trip is repeatable. The foreign key
+  goes before its index.
 """
 
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import MagicMock, call
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.engine import Connection
+from sqlalchemy.engine import Connection, Engine
 
 from alembic import command
+from db.migration_helpers import MEASUREMENT_MEMORY_REVISION
 from tests.integration.test_alembic_migrations import (
     _alembic_at_test_db,
     _get_alembic_config,
@@ -48,6 +52,7 @@ def _migration_module():
 _MODULE = _migration_module()
 F97_REV = _MODULE.revision
 PRIOR_REV = _MODULE.down_revision
+_REFUSAL = "cannot go below f97_"
 
 
 def _upgrade(rev: str) -> None:
@@ -113,8 +118,164 @@ def _seed(conn: Connection) -> dict[str, object]:
     return ids
 
 
+def _version(conn: Connection) -> str:
+    return conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one()
+
+
+def _links(conn: Connection, ids: dict[str, object]) -> list[tuple[object, object]]:
+    """The seeded context's observations in value order, with their memory."""
+    rows = conn.execute(
+        text("SELECT value::int, memory_id FROM measurements WHERE context_id = :ctx ORDER BY 1"),
+        ids,
+    )
+    return [tuple(row) for row in rows]
+
+
+def _above(conn: Connection) -> dict[str, object]:
+    """One object of each revision above f97: f98, f99 and g00."""
+    column = text(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()"
+        " AND table_name = :t AND column_name = :c"
+    )
+    return {
+        "f98": conn.scalar(column, {"t": "memories", "c": "source_ref"}),
+        "f98_table": conn.scalar(text("SELECT to_regclass('memory_sources')::text")),
+        "f99": conn.scalar(column, {"t": "workspaces", "c": "host_profile_id"}),
+        "g00": conn.scalar(text("SELECT to_regclass('account_host_profiles')::text")),
+    }
+
+
+ABOVE_PRESENT = {
+    "f98": 1,
+    "f98_table": "memory_sources",
+    "f99": 1,
+    "g00": "account_host_profiles",
+}
+
+
+_ATTACH = text(
+    "INSERT INTO measurements (id, context_id, memory_id, metric, value, measured_at)"
+    " VALUES (gen_random_uuid(), :ctx, :mem, 'weight', 2, '2026-03-10 09:00')"
+)
+_RECEIPT = text(
+    "INSERT INTO memory_write_receipts (context_id, user_id, idempotency_key,"
+    " request_hash, memory_id) VALUES (:ctx, :u, 'k', 'h', :mem)"
+)
+
+
+@pytest.fixture
+def seeded() -> Iterator[tuple[Engine, dict[str, object]]]:
+    """The schema at f97 with one standalone observation; left at head."""
+    _reset_alembic_state()
+    engine = _sync_engine()
+    ids: dict[str, object] = {}
+    try:
+        _upgrade(F97_REV)
+        with engine.begin() as conn:
+            ids = _seed(conn)
+        yield engine, ids
+    finally:
+        try:
+            _upgrade("head")
+            if ids:
+                with engine.begin() as conn:
+                    conn.execute(text("DELETE FROM workspaces WHERE id = :ws"), ids)
+                    conn.execute(text("DELETE FROM memories WHERE id = :mem"), ids)
+        finally:
+            engine.dispose()
+
+
+class TestF97DowngradeFloor:
+    """#3386: an attached observation stops a downgrade below f97."""
+
+    @pytest.mark.parametrize(
+        "decide",
+        [
+            "UPDATE measurements SET memory_id = NULL WHERE memory_id IS NOT NULL",
+            "DELETE FROM measurements WHERE memory_id IS NOT NULL",
+        ],
+        ids=["detach", "delete"],
+    )
+    def test_refused_until_the_rows_are_decided(
+        self, seeded: tuple[Engine, dict[str, object]], decide: str
+    ) -> None:
+        engine, ids = seeded
+        with engine.begin() as conn:
+            conn.execute(_ATTACH, ids)
+            conn.execute(_RECEIPT, ids)
+
+        with pytest.raises(RuntimeError, match=_REFUSAL):
+            _downgrade(PRIOR_REV)
+        with engine.begin() as conn:
+            assert _version(conn) == F97_REV
+            assert _shape(conn) == PRESENT
+            assert _links(conn, ids) == [(1, None), (2, ids["mem"])]
+            assert conn.scalar(text("SELECT count(*) FROM memory_write_receipts")) == 1
+
+            conn.execute(text(decide))
+            kept = [value for value, _ in _links(conn, ids)]
+        assert kept == ([1, 2] if decide.startswith("UPDATE") else [1])
+
+        _downgrade(PRIOR_REV)
+        with engine.begin() as conn:
+            assert _version(conn) == PRIOR_REV
+            assert _shape(conn) == ABSENT
+            values = conn.scalars(
+                text("SELECT value::int FROM measurements WHERE context_id = :ctx ORDER BY 1"), ids
+            )
+            assert values.all() == kept
+
+    def test_a_standalone_observation_does_not_refuse(
+        self, seeded: tuple[Engine, dict[str, object]]
+    ) -> None:
+        """From the head, and below f96: the revisions under f97 ask again
+        after the column is gone."""
+        engine, ids = seeded
+        target = "f95_3324_mcp_notice_prompt"
+        _upgrade("head")
+        _downgrade(target)
+        with engine.begin() as conn:
+            assert _version(conn) == target
+            assert _shape(conn) == ABSENT
+            assert (
+                conn.scalar(text("SELECT count(*) FROM measurements WHERE context_id = :ctx"), ids)
+                == 1
+            )
+
+    def test_a_target_at_f97_is_not_refused(self, seeded: tuple[Engine, dict[str, object]]) -> None:
+        engine, ids = seeded
+        _upgrade("head")
+        with engine.begin() as conn:
+            conn.execute(_ATTACH, ids)
+        _downgrade(F97_REV)
+        with engine.begin() as conn:
+            assert _version(conn) == F97_REV
+            assert _shape(conn) == PRESENT
+            assert set(_above(conn).values()) == {None}
+            assert _links(conn, ids) == [(1, None), (2, ids["mem"])]
+
+    @pytest.mark.parametrize("target", [PRIOR_REV, "f95_3324_mcp_notice_prompt"])
+    def test_a_lower_target_is_refused_before_anything_changes(
+        self, seeded: tuple[Engine, dict[str, object]], target: str
+    ) -> None:
+        """From the head: g00, f99 and f98 still have what they added."""
+        engine, ids = seeded
+        _upgrade("head")
+        with engine.begin() as conn:
+            head = _version(conn)
+            conn.execute(_ATTACH, ids)
+        with pytest.raises(RuntimeError, match=_REFUSAL):
+            _downgrade(target)
+        with engine.begin() as conn:
+            assert _version(conn) == head
+            assert _above(conn) == ABOVE_PRESENT
+            assert _shape(conn) == PRESENT
+            assert _links(conn, ids) == [(1, None), (2, ids["mem"])]
+
+
 class TestF97MeasurementMemoryLink:
     def test_revision_ids(self) -> None:
+        assert F97_REV == MEASUREMENT_MEMORY_REVISION
         assert F97_REV == "f97_3345_measurement_memory_link"
         assert len(F97_REV) <= 32
         assert PRIOR_REV == "f96_3344_measurements_time_idx"
@@ -154,20 +315,11 @@ class TestF97MeasurementMemoryLink:
             with engine.begin() as conn:
                 assert _shape(conn) == PRESENT
 
-            # The cascade, and what the downgrade keeps.
-            attach = text(
-                "INSERT INTO measurements (id, context_id, memory_id, metric, value, measured_at)"
-                " VALUES (gen_random_uuid(), :ctx, :mem, 'weight', 2, '2026-03-10 09:00')"
-            )
+            # What the downgrade keeps, once no observation is attached.
             with engine.begin() as conn:
-                conn.execute(attach, ids)
-                conn.execute(
-                    text(
-                        "INSERT INTO memory_write_receipts (context_id, user_id, idempotency_key,"
-                        " request_hash, memory_id) VALUES (:ctx, :u, 'k', 'h', :mem)"
-                    ),
-                    ids,
-                )
+                conn.execute(_ATTACH, ids)
+                conn.execute(_RECEIPT, ids)
+                conn.execute(text("UPDATE measurements SET memory_id = NULL"))
             _downgrade(PRIOR_REV)
             with engine.begin() as conn:
                 assert _shape(conn) == ABSENT
@@ -176,14 +328,9 @@ class TestF97MeasurementMemoryLink:
             _upgrade(F97_REV)
             with engine.begin() as conn:
                 assert _shape(conn) == PRESENT
-                conn.execute(attach, ids)
-                conn.execute(
-                    text(
-                        "INSERT INTO memory_write_receipts (context_id, user_id, idempotency_key,"
-                        " request_hash, memory_id) VALUES (:ctx, :u, 'k', 'h', :mem)"
-                    ),
-                    ids,
-                )
+                # The cascade.
+                conn.execute(_ATTACH, ids)
+                conn.execute(_RECEIPT, ids)
                 conn.execute(text("DELETE FROM memories WHERE id = :mem"), ids)
                 assert conn.scalar(text("SELECT count(*) FROM memory_write_receipts")) == 0
                 assert conn.scalar(text("SELECT count(*) FROM measurements")) == 2

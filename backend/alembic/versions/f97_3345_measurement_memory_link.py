@@ -31,9 +31,11 @@ Re-runnable (``IF NOT EXISTS`` / ``DROP CONSTRAINT IF EXISTS``; an INVALID
 leftover of the index is dropped and built again).
 
 Downgrade drops the column and the receipts table; the foreign key goes, and is
-committed, before its index, so it never exists without one. Lost: which observations
-belong to a memory (they stay, as standalone ones, also those of a memory in the
-trash) and the idempotency keys of earlier combined writes.
+committed, before its index, so it never exists without one. It refuses, before
+changing anything, while an observation has a ``memory_id``
+(``check_downgrade_floors``): without the column those of a memory in the trash
+would read as standalone ones. Delete or detach them first. Lost: the
+idempotency keys of earlier combined writes. Standalone observations stay.
 
 Revision ID: f97_3345_measurement_memory_link
 Revises: f96_3344_measurements_time_idx
