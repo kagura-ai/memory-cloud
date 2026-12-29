@@ -3275,7 +3275,11 @@ While `HOST_PROFILES` lists a host, the command prints a second block: the
 number of live rows of class `other` whose audience names a listed host, per
 `client_class`, and a total. The host is compared in lower case without a
 trailing dot, whatever the scheme, port or path; a name under a listed host
-does not count. No host is printed. Without a listed host the output is
+does not count. An audience stored with non-ASCII letters is compared in its
+IDNA 2003 form, so for the few characters that IDNA 2008 encodes differently
+(for example the German sharp s) the block can miss its row or count it for
+another listed name; an audience stored in ASCII, including an `xn--` name, is
+compared exactly. No host is printed. Without a listed host the output is
 unchanged.
 
 Set the variable the same way on every API process, then restart.

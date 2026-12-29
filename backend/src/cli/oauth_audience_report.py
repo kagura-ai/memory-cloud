@@ -121,7 +121,14 @@ def _listed_hosts() -> frozenset[str]:
 
 
 def build_listed_report(groups: Iterable[TokenGroup], hosts: frozenset[str]) -> Counter[str]:
-    """Live tokens per client class of class ``other`` whose audience names one of ``hosts``."""
+    """Live tokens per client class of class ``other`` whose audience names one of ``hosts``.
+
+    ``hosts`` are ASCII names. An audience stored with non-ASCII letters is
+    compared in its IDNA 2003 form (``audience_host``), so for the few characters
+    IDNA 2008 encodes differently (e.g. the German sharp s) its row can be missed,
+    or counted for another listed name. An audience stored in ASCII, an A-label
+    included, is compared exactly.
+    """
     counts: Counter[str] = Counter()
     for group in groups:
         if classify_audience(group.resource) == "other" and audience_host(group.resource) in hosts:
