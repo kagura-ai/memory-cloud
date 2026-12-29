@@ -45,17 +45,17 @@ names the entry by position and the key by name and never contains a value.
 The checks that need other settings (no listed host may be a name the
 deployment already uses) are in ``config.settings``.
 
-Three further keys are optional (#3385). They belong to the decision which
-host profiles an account may use (``auth.host_profile_access``), which nothing
-calls in this release:
+Three further keys are optional (#3385). The first two belong to the
+decision which host profiles an account may use
+(``auth.host_profile_access``):
 
 - ``self_signup``: a JSON boolean, ``false`` when absent: whether a new
   account may be created on the profile.
 - ``self_start``: a JSON boolean, ``false`` when absent: whether an account
   that cannot use the profile yet may start using it by itself.
 - ``terms_version``: the version of the terms document of the profile, in the
-  form of ``TERMS_VERSION``; empty (the default) means none. Nothing reads it
-  in this release.
+  form of ``TERMS_VERSION``; empty (the default) means the profile has no
+  terms document of its own.
 """
 
 from __future__ import annotations
@@ -260,7 +260,8 @@ def _enabled(value: Any, position: int) -> bool:
 
 # --- Account access keys (#3385) ----------------------------------------------
 # Optional keys of an entry. The first two are read by the access decision
-# (``auth.host_profile_access``); nothing reads the third in this release.
+# (``auth.host_profile_access``); the third names the terms document of the
+# profile.
 
 #: The optional keys of this block.
 ACCESS_KEYS = frozenset({"self_signup", "self_start", "terms_version"})

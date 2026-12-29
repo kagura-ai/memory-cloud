@@ -17,8 +17,8 @@ With a version set:
   accepted version differs, and the web UI asks them to accept.
 
 An acceptance belongs to one terms document (#3385): the deployment's own
-(``host_profile`` NULL) or that of a host profile. The callers of this release
-pass no profile, so they read and write the deployment's own;
+(``host_profile`` NULL) or that of a host profile. A call that passes no
+profile reads and writes the deployment's own;
 :meth:`TermsService.acceptance_required` asks about that one.
 """
 
