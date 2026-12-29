@@ -304,12 +304,23 @@ class WorkspaceService:
         through workspace soft-delete (`delete_workspace` does not hard-delete
         members), so a non-zero count = "user has been part of the system before".
 
+        #3354: past SKIP, the call takes the per-owner advisory lock and reads
+        the rows again before it decides, so of two first sign-ins at once the
+        second finds the workspace the first one created. The lock comes before
+        any row lock, the order of its other waiting acquirers (``POST
+        /workspaces``, the slot selection, the administrator's slot-bonus
+        change, the slot CLI); ``create_workspace`` locks the ``users`` row
+        after it. Do not call this in a transaction that holds a row lock or
+        has unwritten changes.
+
         Args:
             user_id: User ID (OAuth sub claim)
             email: User email (unused; kept for the callers' signature)
 
         Returns:
-            Workspace on branches (1) and (2); None on SKIP and (3).
+            Workspace on branches (1) and (2), and when a concurrent call
+            supplied it while this one waited; None on SKIP and (3), and when
+            the owner lock stayed busy (the next sign-in tries again).
 
         Note:
             - Does NOT create default context (user creates manually)
@@ -328,7 +339,7 @@ class WorkspaceService:
         try:
             # Single query: fetch user with optional active workspace via LEFT JOIN
             ws_alias = aliased(Workspace)
-            result = await self.db.execute(
+            user_and_current = (
                 select(User, ws_alias)
                 .outerjoin(
                     ws_alias,
@@ -339,7 +350,7 @@ class WorkspaceService:
                 )
                 .where(User.user_id == user_id)
             )
-            row = result.one_or_none()
+            row = (await self.db.execute(user_and_current)).one_or_none()
 
             if not row:
                 logger.warning("ensure_workspace_user_not_found", user_id=user_id)
@@ -355,6 +366,36 @@ class WorkspaceService:
                     f"account={account_id} already has active workspace: {user.current_workspace_id}"
                 )
                 return None
+
+            # #3354: two first sign-ins at once both read "no workspace" above.
+            # Serialize per owner and decide on rows read under the lock.
+            # Nothing is written before this point, so the transaction holds
+            # no row lock while it waits.
+            from services.workspace_slots import owner_slot_lock
+
+            if not await owner_slot_lock(self.db, user_id, wait=True):
+                logger.warning("ensure_workspace_owner_lock_busy", account_id=account_id)
+                return None
+
+            # populate_existing: the session still holds the rows read above.
+            row = (
+                await self.db.execute(user_and_current.execution_options(populate_existing=True))
+            ).one_or_none()
+            if not row:
+                logger.warning("ensure_workspace_user_gone_after_lock", account_id=account_id)
+                return None
+
+            user, existing_workspace = row
+            if user.current_workspace_id and existing_workspace:
+                # A concurrent call created or selected it while this one waited.
+                found_id = existing_workspace.id
+                await self.db.commit()  # releases the owner lock
+                logger.info(
+                    "ensure_workspace_found_after_lock",
+                    account_id=account_id,
+                    workspace_id=str(found_id),
+                )
+                return existing_workspace
 
             # `delete_workspace` already clears `current_workspace_id` for every
             # user that had the deleted workspace as current (Issue #218); this
