@@ -17,7 +17,7 @@ from auth.sync_identity import SyncPrincipal
 from config.settings import get_settings
 from models.auth import Context
 from models.management_schemas import digest
-from models.memory import REVISION_KIND_FORGOTTEN, Memory
+from models.memory import DELIVERY_MODE_ON_RECALL, REVISION_KIND_FORGOTTEN, Memory
 from models.resource import IndexerState, ResourceEvent
 from models.sync_feed import SyncFeed, SyncIndexOutbox, SyncRecord, SyncRun
 from models.sync_feed_schemas import MAX_RECORDS, MAX_RUN_BYTES, FeedRecord, SyncSchema
@@ -398,7 +398,9 @@ async def retained_state(
     - no other event followed the feed's own for its document, which a later
       ordinary run would refuse (``sync_feed_commit.owned_documents``);
     - no ``supersedes`` edge hides it from recall, which nobody could delete
-      in ``feed`` mode.
+      in ``feed`` mode;
+    - it is delivered on recall only: a pin (``delivery_mode``) set by hand in
+      ``manual`` mode changes no version and could not be undone in ``feed`` mode.
 
     Call it after ``manual_snapshot``: the rows are locked and the exclusive target
     fence is held, so the verdict holds until the transaction ends.
@@ -445,7 +447,13 @@ async def retained_state(
                 .union(
                     select(SyncRecord.id)
                     .join(Memory, feed_memory(installation))
-                    .where(live, hidden_by_supersedes(Memory))
+                    .where(
+                        live,
+                        or_(
+                            hidden_by_supersedes(Memory),
+                            Memory.delivery_mode != DELIVERY_MODE_ON_RECALL,
+                        ),
+                    )
                 )
             )
         ).all()

@@ -952,6 +952,21 @@ async def test_an_unversioned_field_does_not_count_as_an_edit(managed, monkeypat
     assert (await live_rows(managed))["a1"].id == rows["a1"].id
 
 
+async def test_a_row_pinned_by_hand_is_restored(managed, monkeypatch):
+    """A pin changes no version, and in ``feed`` mode nobody could remove it."""
+    rows = await published(managed, monkeypatch)
+    await edit(managed, rows["a1"].id, context=rows["a1"].context, delivery_mode="always")
+    await pin(managed, [product("b1")])
+    shown = await resumed(managed, managed.fid)
+    assert shown["totals"]["retained"] == 3
+    assert shown["totals"]["restore"] == 1
+    await apply_pending(managed, monkeypatch)
+    after = await live_rows(managed)
+    assert after["a1"].id != rows["a1"].id
+    assert after["a1"].delivery_mode == "on_recall"
+    assert after["a2"].id == rows["a2"].id
+
+
 async def test_a_deleted_record_of_a_retained_feed_stays_deleted(managed, monkeypatch):
     """``sync_records`` keeps deleted records without a payload: they are not
     restored, and a row a person left on such a document is retired."""

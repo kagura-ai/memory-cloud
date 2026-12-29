@@ -356,8 +356,9 @@ outcomes:
   point, searchable before, during and after the resume. This needs the proof
   `finalize` uses (exactly one live row, `version` 1, written by the indexer for
   the context creator, embedded, equal to the committed record), no later
-  ordinary event for the same document, and no `supersedes` edge that hides the
-  row from recall.
+  ordinary event for the same document, no `supersedes` edge that hides the
+  row from recall, and the default delivery mode (a row pinned by hand is
+  restored, because the pin could not be removed in `feed` mode).
 - **Restored.** Any other row returns to the last committed record, which is
   published again as a new resource version. The live rows it replaces are
   retired like every manual row, with their history.
@@ -400,8 +401,8 @@ Further notes:
   feed's candidate is pinned.
 - The `sync.management.resumed` audit row of such a resume stores the retained
   feeds as `retained_feed_ids`; the row of a full resume has no such key.
-- Fields without a version (delivery mode, the `context` metadata, access counters)
-  do not make a row "changed"; `finalize` does not compare them either.
+- The `context` metadata and the access counters have no version and do not
+  make a row "changed"; `finalize` does not compare them either.
 - A retained row keeps the event of the generation that published it, so an
   operator's cursor rewind does not apply that event again. The row is already
   there; a lost vector point is rebuilt by the embedding re-queue described above.
