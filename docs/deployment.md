@@ -3123,8 +3123,9 @@ The keys:
 - `enabled`: `false`. `true` fails startup.
 
 **Optional keys for account access (Issue #3385).** Besides the four required
-keys an entry accepts three optional ones: `self_signup` (`true` or `false`,
-default `false`: whether a new account may be created on the profile),
+keys an entry accepts three optional ones for account access: `self_signup`
+(`true` or `false`, default `false`: whether a new account may be created on
+the profile),
 `self_start` (`true` or `false`, default `false`: whether an account that
 cannot use the profile yet may start using it by itself) and `terms_version`
 (the version of the profile's terms document, in the form of `TERMS_VERSION`;
@@ -3148,10 +3149,10 @@ Example (placeholders only):
 HOST_PROFILES='[{"id":"second","hosts":["second.example.org","www.second.example.org"],"base_url":"https://second.example.org","enabled":false}]'
 ```
 
-**Optional keys for the workspace of a profile (Issue #3384).** Besides the
-four required keys an entry accepts two optional ones. They say what the
-workspace of that profile is created with; no profile can be enabled in this
-release and nothing calls the allocation, so they have no effect yet.
+**Optional keys for the workspace of a profile (Issue #3384).** Two more
+optional keys say what the workspace of that profile is created with; no
+profile can be enabled in this release and nothing calls the allocation, so
+they have no effect yet.
 
 | Key | Default | Value |
 |-----|---------|-------|
@@ -8567,9 +8568,11 @@ the new objects and keeps working on the migrated schema.
 - Nothing calls the new decision and no profile can be enabled: sign-in,
   sign-up and the terms prompt behave as before.
 - **Rollback.** The previous release runs on the migrated schema, provided
-  `HOST_PROFILES` uses none of the three new keys (it refuses an unknown key
-  at startup). `alembic downgrade f99_3378_workspace_kind` drops the table
-  and the two columns in one transaction. It refuses, before changing
+  `HOST_PROFILES` uses none of the five optional keys this release adds:
+  `self_signup`, `self_start`, `terms_version`, `workspace_plan` and
+  `initial_context_name`. It refuses each of them as an unknown key at startup,
+  so remove them first. `alembic downgrade f99_3378_workspace_kind` drops the
+  table and the two columns in one transaction. It refuses, before changing
   anything, while `account_host_profiles` has a row or a `terms_acceptances`
   row has a `host_profile`: without them such an account would read as one
   that may use the default profile, and such an acceptance as one of the
