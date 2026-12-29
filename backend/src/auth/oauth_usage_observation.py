@@ -1,4 +1,4 @@
-"""Aggregate counters for accepted OAuth Bearer requests (#3356).
+"""Aggregate counters for OAuth Bearer requests: accepted (#3356) and refused (#3361).
 
 Operators can see how OAuth Bearer access tokens are used on the REST API
 and on the MCP endpoint: which kind of client presents them, on which route
@@ -28,7 +28,20 @@ The unit is an authenticated HTTP request, not a tool call: ``GET`` and
 ``DELETE`` on the MCP endpoint are counted, a JSON-RPC batch is one. A
 request refused for authorization after its token was accepted is counted.
 API keys, web sessions, identity tokens of the OpenID provider, rejected
-tokens and tokens bound to another resource on MCP are not.
+tokens and tokens bound to another resource on MCP are not counted as
+accepted.
+
+Two refusals have a count of their own, kept apart from the accepted
+requests: ``audience_mismatch`` (MCP: the token is bound to another
+resource) and ``wrong_namespace`` (REST or MCP: the bearer has the shape of
+an identity-provider access token, was looked up as an OAuth access token and
+was not found). ``observe_oauth_refusal`` and
+``observe_wrong_namespace_bearer`` follow the same rules as the hooks above:
+they run after the refusal is decided and do not change it. The same task
+writes one ``oauth_bearer_refusal`` event per ``(route_family, reason,
+client_class)`` with ``count`` and ``window_seconds``; ``wrong_namespace``
+has no ``client_class``, because such a token belongs to no OAuth client. A
+failed window adds ``dropped_refusals`` to its warning when it had any.
 
 Never part of an event: the token or its digest, the token row id, the
 resource value, the client id or name, the user id or email, a workspace or
@@ -70,6 +83,14 @@ CLIENT_CLASSES = (
 )
 # ``client_class`` of the requests counted after the table was full.
 OVERFLOW_CLIENT_CLASS = "overflow"
+
+_WRONG_NAMESPACE = "wrong_namespace"
+REFUSAL_REASONS = ("audience_mismatch", _WRONG_NAMESPACE)
+
+# The shape of an identity-provider access token (``auth.oidc_server`` issues
+# it, ``auth.oidc_bearer`` accepts it): a fixed prefix and 43 characters.
+IDENTITY_ACCESS_TOKEN_PREFIX = "kmc_oidc_at_"  # noqa: S105 - a public prefix, not a token
+IDENTITY_ACCESS_TOKEN_LENGTH = 55
 
 # The public client the seed migration inserts
 # (``alembic/versions/e10_624_seed_kagura_cli_client.py``).
@@ -170,12 +191,32 @@ def classify_client(facts: ClientFacts | None) -> str:
     return "legacy_unowned"
 
 
+def has_identity_token_shape(token: object) -> bool:
+    """Whether a bearer value looks like an identity-provider access token.
+
+    A prefix and length check. It says nothing about the token being live, and
+    nothing is decided by it except what is counted.
+
+    Args:
+        token: The bearer value.
+
+    Returns:
+        True for the prefix and length of an identity-provider access token.
+    """
+    return (
+        isinstance(token, str)
+        and len(token) == IDENTITY_ACCESS_TOKEN_LENGTH
+        and token.startswith(IDENTITY_ACCESS_TOKEN_PREFIX)
+    )
+
+
 # ============================================================================
 # Counter and flusher
 # ============================================================================
 
 _CountKey = tuple[str, str | None, str, str]
 _ClassKey = tuple[str, str, str, str]
+_RefusalKey = tuple[str, str, str | None]
 
 
 class OAuthUsageObserver:
@@ -196,6 +237,10 @@ class OAuthUsageObserver:
         self._counts: dict[_CountKey, int] = {}
         # (route_family, audience_class, scope_class): bounded by the classes.
         self._overflow: dict[tuple[str, str, str], int] = {}
+        # (route_family, reason, client_id), at most ``max_keys`` entries as well.
+        self._refusals: dict[_RefusalKey, int] = {}
+        # (route_family, reason): bounded by the reasons.
+        self._refusal_overflow: dict[tuple[str, str], int] = {}
         self._window_started = time.monotonic()
         self._task: asyncio.Task[None] | None = None
         self._stop: asyncio.Event | None = None
@@ -229,9 +274,28 @@ class OAuthUsageObserver:
             bucket = (family, audience, scope_class)
             self._overflow[bucket] = self._overflow.get(bucket, 0) + 1
 
+    def record_refusal(self, route_family: object, reason: object, client_id: object) -> None:
+        """Count one refused request. No I/O; the caller guards exceptions."""
+        if route_family not in ROUTE_FAMILIES or reason not in REFUSAL_REASONS:
+            return
+        bucket = (str(route_family), str(reason))
+        key: _RefusalKey = (*bucket, client_id if isinstance(client_id, str) else None)
+        refusals = self._refusals
+        current = refusals.get(key)
+        if current is not None:
+            refusals[key] = current + 1
+        elif len(refusals) < self._max_keys:
+            refusals[key] = 1
+        else:
+            self._refusal_overflow[bucket] = self._refusal_overflow.get(bucket, 0) + 1
+
     def pending(self) -> int:
-        """Requests counted and not yet reported."""
+        """Accepted requests counted and not yet reported."""
         return sum(self._counts.values()) + sum(self._overflow.values())
+
+    def pending_refusals(self) -> int:
+        """Refused requests counted and not yet reported."""
+        return sum(self._refusals.values()) + sum(self._refusal_overflow.values())
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -284,13 +348,16 @@ class OAuthUsageObserver:
         # Taken with no await in between: a request counts in exactly one window.
         counts, self._counts = self._counts, {}
         overflow, self._overflow = self._overflow, {}
+        refusals, self._refusals = self._refusals, {}
+        refusal_overflow, self._refusal_overflow = self._refusal_overflow, {}
         now = time.monotonic()
         window_seconds = max(0, round(now - self._window_started))
         self._window_started = now
-        if not counts and not overflow:
+        if not (counts or overflow or refusals or refusal_overflow):
             return
         try:
-            client_ids = sorted({key[1] for key in counts if key[1] is not None})
+            seen = {key[1] for key in counts} | {key[2] for key in refusals}
+            client_ids = sorted(client_id for client_id in seen if client_id is not None)
             facts: dict[str, ClientFacts] = {}
             if client_ids:
                 facts = await asyncio.wait_for(
@@ -316,16 +383,49 @@ class OAuthUsageObserver:
                     count=folded[(family, client_class, audience, scope_class)],
                     window_seconds=window_seconds,
                 )
+            self._report_refusals(refusals, refusal_overflow, facts, window_seconds)
         except Exception as exc:  # noqa: BLE001 - a failed window is dropped, never raised
             try:
+                refused = sum(refusals.values()) + sum(refusal_overflow.values())
                 logger.warning(
                     "oauth_bearer_usage_flush_failed",
                     # The type only: a database error message can quote a statement.
                     error_type=type(exc).__name__,
                     dropped=sum(counts.values()) + sum(overflow.values()),
+                    **({"dropped_refusals": refused} if refused else {}),
                 )
             except Exception:  # noqa: BLE001, S110 - reporting the failure failed; nothing to add
                 pass
+
+    @staticmethod
+    def _report_refusals(
+        refusals: dict[_RefusalKey, int],
+        overflow: dict[tuple[str, str], int],
+        facts: dict[str, ClientFacts],
+        window_seconds: int,
+    ) -> None:
+        """One event per route family, reason and client class of a window."""
+        folded: dict[tuple[str, str, str], int] = {}
+
+        def add(family: str, reason: str, client_class: str, count: int) -> None:
+            # A token of the other namespace has no OAuth client to classify.
+            key = (family, reason, "" if reason == _WRONG_NAMESPACE else client_class)
+            folded[key] = folded.get(key, 0) + count
+
+        for (family, reason, client_id), count in refusals.items():
+            known = facts.get(client_id) if client_id is not None else None
+            add(family, reason, classify_client(known), count)
+        for (family, reason), count in overflow.items():
+            add(family, reason, OVERFLOW_CLIENT_CLASS, count)
+        for (family, reason, client_class), count in sorted(folded.items()):
+            logger.info(
+                "oauth_bearer_refusal",
+                route_family=family,
+                reason=reason,
+                **({"client_class": client_class} if client_class else {}),
+                count=count,
+                window_seconds=window_seconds,
+            )
 
     async def _resolve(self, client_ids: list[str]) -> dict[str, ClientFacts]:
         """The class-deciding columns of ``client_ids``, in a session of its own."""
@@ -393,6 +493,46 @@ def observe_oauth_accept(
         if observer is None:
             return
         observer.record(route_family, client_id, resource, scope)
+    except Exception:  # noqa: BLE001, S110 - the request path must not fail
+        pass
+
+
+def observe_oauth_refusal(route_family: str, reason: str, client_id: object = None) -> None:
+    """Count one request whose OAuth Bearer token was refused for ``reason``.
+
+    Synchronous, no I/O, never raises; does nothing while the observation is
+    off. Called after the refusal is decided.
+
+    Args:
+        route_family: ``rest`` or ``mcp``.
+        reason: One of ``REFUSAL_REASONS``.
+        client_id: The token's client id, if it has one (resolved to a class
+            later, never emitted).
+    """
+    try:
+        observer = _observer
+        if observer is None:
+            return
+        observer.record_refusal(route_family, reason, client_id)
+    except Exception:  # noqa: BLE001, S110 - the request path must not fail
+        pass
+
+
+def observe_wrong_namespace_bearer(route_family: str, token: object) -> None:
+    """Count a bearer that is not an OAuth access token but has an identity token's shape.
+
+    Called where the OAuth lookup missed. The token is only compared with the
+    shape: it is not kept and is no part of a key. Never raises.
+
+    Args:
+        route_family: ``rest`` or ``mcp``.
+        token: The bearer value of the refused request.
+    """
+    try:
+        if _observer is None:
+            return
+        if has_identity_token_shape(token):
+            observe_oauth_refusal(route_family, _WRONG_NAMESPACE)
     except Exception:  # noqa: BLE001, S110 - the request path must not fail
         pass
 

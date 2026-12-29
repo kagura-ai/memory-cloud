@@ -3185,10 +3185,10 @@ occurred in the window:
   `DELETE` on the MCP endpoint are counted, and a JSON-RPC batch is one
   request. A request that is refused afterwards for authorization (not a member
   of the workspace, a tool the scope does not cover) is counted.
-- Not counted: API keys, web sessions, identity tokens of the OpenID provider,
-  rejected tokens (`401`), a REST request refused for its scope (`403
-  insufficient_scope`), and a token bound to another resource on the MCP
-  endpoint.
+- Not counted as accepted: API keys, web sessions, identity tokens of the
+  OpenID provider, rejected tokens (`401`), a REST request refused for its
+  scope (`403 insufficient_scope`), and a token bound to another resource on
+  the MCP endpoint. Two of these refusals have a count of their own (below).
 - The events carry no token, client id or name, user, workspace, address, user
   agent, path, resource value or scope string. Client ids are held in memory
   for at most one window and resolved to a class with one read of
@@ -3198,8 +3198,8 @@ occurred in the window:
   reported with `client_class: overflow`.
 - A window whose client lookup fails is not reported: one
   `oauth_bearer_usage_flush_failed` warning carries the error type and the
-  number of requests (`dropped`). The last window is reported at shutdown; a
-  process that is killed loses it.
+  number of requests (`dropped`, and `dropped_refusals` when there were any).
+  The last window is reported at shutdown; a process that is killed loses it.
 - If the counters cannot be started, the API starts without them and logs one
   `oauth_bearer_usage_observer_failed` warning with the error type.
 
@@ -3208,6 +3208,21 @@ occurred in the window:
   value. The class does not exist when `MCP_BASE_PATH` is `/` or a path above
   `/resource/api-mcp`: such a value is then a form of the MCP resource and
   counted as `mcp`.
+
+Two refusals are counted as well (Issue #3361), with the same setting, window
+and limits. The answer to the request does not change. One
+`oauth_bearer_refusal` event (level `info`) is written per combination that
+occurred in the window:
+
+| Field | Values |
+|---|---|
+| `route_family` | `rest`, `mcp` |
+| `reason` | `audience_mismatch` (MCP only: the token is bound to another resource), `wrong_namespace` (an access token of the OpenID provider was sent to the REST API or to the MCP endpoint, recognised by its prefix and length only) |
+| `client_class` | As above. Not present for `wrong_namespace`: such a token belongs to no OAuth client |
+| `count` | Requests in the window |
+| `window_seconds` | Length of the window |
+
+Any other `401` (an unknown, expired or revoked token) is not counted.
 
 Set the variable the same way on every API process, then restart.
 

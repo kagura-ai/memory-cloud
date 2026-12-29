@@ -30,7 +30,11 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from auth.mcp_resource import is_same_mcp_resource, is_surface_resource
-from auth.oauth_usage_observation import observe_oauth_accept
+from auth.oauth_usage_observation import (
+    observe_oauth_accept,
+    observe_oauth_refusal,
+    observe_wrong_namespace_bearer,
+)
 from auth.session import SESSION_COOKIE_NAME
 from utils.exceptions import AuthenticationError, InvalidTokenError
 
@@ -324,6 +328,7 @@ async def authenticate_mcp_request(
                 and not is_surface_resource(grant.resource)
             ):
                 logger.warning("MCP auth failed: method=oauth2, reason=audience_mismatch")
+                observe_oauth_refusal("mcp", "audience_mismatch", grant.client_id)
                 raise InvalidTokenError(
                     "The access token was issued for a different resource. "
                     "Re-authorize this server to get a token for it."
@@ -360,6 +365,7 @@ async def authenticate_mcp_request(
     # Authentication failed: OAuth credentials never contribute log fragments.
     if oauth_bearer:
         logger.warning("MCP auth failed: method=oauth2, reason=invalid_or_expired_token")
+        observe_wrong_namespace_bearer("mcp", token)
     else:
         logger.warning(f"MCP auth failed: token={token[:8]}...")
     # #3164: off by default (``AUDIT_REJECTED_CREDENTIALS``); no request here,
