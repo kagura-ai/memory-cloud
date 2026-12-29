@@ -48,6 +48,7 @@ def _workspace(**overrides) -> SimpleNamespace:
         "id": uuid4(),
         "owner_user_id": "owner-1",
         "plan_name": "free",
+        "host_profile_id": None,
         "effective_memories_per_day": 50,
         "addon_memories_per_day_bonus": 0,
         # A workspace far older than the window: only the owner's
@@ -144,6 +145,17 @@ class TestResetStatus:
     async def test_a_plan_not_listed_reads_no_owner(self, resets_on) -> None:
         db = _db_owner(_owner())
         assert await daily_limit_reset.status_for(db, _workspace(plan_name="pro"), NOW) is None  # type: ignore[arg-type]
+        assert db.execute.await_count == 0
+
+    def test_a_workspace_of_a_host_profile_has_none(self, resets_on) -> None:
+        """#3383: the resets belong to the account's standard workspaces."""
+        assert _status(_workspace(host_profile_id="second")) is None
+
+    async def test_a_workspace_of_a_host_profile_reads_no_owner(self, resets_on) -> None:
+        ws = _workspace(host_profile_id="second")
+        db = _db_owner(_owner())
+        assert await daily_limit_reset.status_for(db, ws, NOW) is None  # type: ignore[arg-type]
+        assert await daily_limit_reset.refusal_details(db, ws, NOW, used_today=50) == {}  # type: ignore[arg-type]
         assert db.execute.await_count == 0
 
     def test_a_tier_that_cannot_create_gets_none(self, resets_on) -> None:

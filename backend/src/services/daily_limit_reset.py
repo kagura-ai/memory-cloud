@@ -46,6 +46,8 @@ Rules:
   limit is 0 (it cannot create memories) gets no resets. A workspace at its
   total memory limit cannot use one (``memory_limit_reached``): its writes
   are refused by the total limit first, so the reset would add nothing.
+* A workspace of a host profile (``services.workspace_kind``) has no resets
+  (#3383): the readouts show none and a use is refused with ``not_offered``.
 * The stored-turn day counter (``turns_per_day``) is a separate limit checked
   by its own gate on its own key; a reset does not change it.
 * Plan and window are checked when a reset is used (the plan again under
@@ -155,11 +157,16 @@ class OwnerResets:
 
 
 def applies_to(workspace: Workspace) -> bool:
-    """The feature is on and the workspace's plan and daily limit qualify.
+    """The feature is on, the workspace is of the standard kind, and its plan
+    and daily limit qualify.
 
     Reads no column of the workspace while the feature is off."""
     settings = get_settings()
     if settings.daily_limit_reset_count <= 0:
+        return False
+    # #3383: the resets belong to the standard workspaces of the owner's
+    # account; a workspace of a host profile (services.workspace_kind) has none.
+    if workspace.host_profile_id is not None:
         return False
     if workspace.plan_name not in settings.daily_limit_reset_plan_keys:
         return False

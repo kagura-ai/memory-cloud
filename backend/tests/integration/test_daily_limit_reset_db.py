@@ -331,6 +331,20 @@ async def test_a_plan_not_listed_is_not_offered(db_session, world, counter, rese
     assert (await _refused(db_session, world, world.owner)).details["reason"] == "not_offered"
 
 
+async def test_a_workspace_of_a_host_profile_is_not_offered(
+    db_session, world, counter, resets_on
+) -> None:
+    """#3383: none shown, and a use is refused without spending the owner's
+    count. The column is written directly: no code path makes such a workspace."""
+    row = await _row(db_session, world.ws)
+    row.host_profile_id = "second"
+    await db_session.commit()
+    counter.set_today(world.ws, BASE)
+    assert (await _refused(db_session, world, world.owner)).details["reason"] == "not_offered"
+    assert await _used(db_session, world.owner) == 0
+    assert "daily_limit_resets" not in await _usage(db_session, world, world.owner)
+
+
 async def test_off_refuses_every_use(db_session, world, counter) -> None:
     assert get_settings().daily_limit_reset_count == 0
     counter.set_today(world.ws, BASE)
