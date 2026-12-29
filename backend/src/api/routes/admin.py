@@ -25,6 +25,8 @@ from config.settings import get_settings
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from models.auth import (
+    WORKSPACE_KIND_PROFILE,
+    WORKSPACE_KIND_STANDARD,
     APIKey,
     AuditLog,
     Context,
@@ -46,6 +48,7 @@ from services.audit_log_catalog import USER_DELETED_ACTION
 from services.email_service import get_email_service
 from services.memory_origin import ADMIN_RECOVERY_SOURCE
 from services.system_admin_service import SystemAdminService
+from services.workspace_kind import is_standard
 from services.workspace_locks import owner_lock_key
 from services.workspace_ownership_service import WorkspaceOwnershipService
 from utils import db_transaction, get_user_id
@@ -751,11 +754,11 @@ async def get_user_detail(
 
         # 5. Build workspace_summary (#676 admin slot bonus UI)
         # owned_count + cap come from the canonical helper so /usage/current
-        # and this admin view never drift. owned_workspaces is read with the
-        # same condition (owned_live_workspace: soft-deleted rows excluded,
-        # #681) — reusing the already-fetched workspace_memberships list would
-        # conflate "owned" with "member of" since membership covers all four
-        # roles, not just owner.
+        # and this admin view never drift; they are about standard workspaces.
+        # owned_workspaces lists every live workspace the user owns (soft-deleted
+        # rows excluded, #681), each with its kind (#3383) — reusing the
+        # already-fetched workspace_memberships list would conflate "owned" with
+        # "member of" since membership covers all four roles, not just owner.
         from models.schemas import (
             OwnedWorkspaceInfo,
             UserDetailResponse,
@@ -765,12 +768,25 @@ async def get_user_detail(
         cap_summary = await get_user_workspace_cap_summary(db, user_id)
         owned_count, cap = cap_summary.owned_count, cap_summary.cap
         owned_ws_result = await db.execute(
-            select(Workspace.id, Workspace.name, Workspace.plan_name)
-            .where(owned_live_workspace(user_id))
+            select(
+                Workspace.id,
+                Workspace.name,
+                Workspace.plan_name,
+                is_standard(Workspace).label("standard"),
+            )
+            # #3383: every live workspace the user owns, of either kind, so
+            # an administrator reaches all of them. Not owned_live_workspace:
+            # that is the standard ones, which owned_count counts.
+            .where(Workspace.owner_user_id == user_id, Workspace.deleted_at.is_(None))
             .order_by(Workspace.created_at.desc())
         )
         owned_ws_list = [
-            OwnedWorkspaceInfo(id=str(row.id), name=row.name, plan_name=row.plan_name)
+            OwnedWorkspaceInfo(
+                id=str(row.id),
+                name=row.name,
+                plan_name=row.plan_name,
+                kind=WORKSPACE_KIND_STANDARD if row.standard else WORKSPACE_KIND_PROFILE,
+            )
             for row in owned_ws_result.all()
         ]
         workspace_summary = WorkspaceSummary(
@@ -782,6 +798,7 @@ async def get_user_detail(
             cap=cap,
             is_at_cap=(owned_count >= cap),
             owned_workspaces=owned_ws_list,
+            profile_workspaces=sum(1 for ws in owned_ws_list if ws.kind == WORKSPACE_KIND_PROFILE),
         )
 
         # 6. How the account was admitted (#2803). The inviter is read live:

@@ -16,7 +16,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from api.routes.admin import _fetch_workspace_caps
+from api.routes.admin import _fetch_workspace_caps, get_user_detail
 from api.routes.usage import _build_workspaces_usage
 from config.settings import get_settings
 from models.workspace_slots import WorkspaceSlotState
@@ -34,6 +34,7 @@ from services.workspace_slots import (
 from utils.exceptions import ValidationError
 from utils.plan_resolver import get_user_workspace_cap_summary
 
+from ._admin_helpers import mock_admin
 from ._slot_world import T0, SlotWorld, slot_mode
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -94,6 +95,34 @@ async def test_a_profile_workspace_changes_no_number(
         assert allowed is False and message
     else:
         assert allowed is True
+
+
+async def test_the_admin_detail_lists_every_kind(slot_world: SlotWorld) -> None:
+    """The list keeps every live workspace the user owns, each with its kind;
+    the count and the cap are about the standard ones."""
+    owner = await slot_world.user("kind-detail")
+    standard = await slot_world.workspace(owner, current=True)
+
+    async def summary():
+        detail = await _read(
+            slot_world, lambda s: get_user_detail(user_id=owner, admin=mock_admin(), db=s)
+        )
+        assert detail.workspace_summary is not None
+        return detail.workspace_summary
+
+    before = await summary()
+    assert before.profile_workspaces == 0
+    assert [(w.id, w.kind) for w in before.owned_workspaces] == [(str(standard), "standard")]
+
+    profile = await slot_world.workspace(owner, plan="promax", profile="second")
+    after = await summary()
+    assert (after.owned_count, after.cap, after.is_at_cap) == (1, 1, True)
+    assert after.profile_workspaces == 1
+    assert {(w.id, w.kind) for w in after.owned_workspaces} == {
+        (str(standard), "standard"),
+        (str(profile), "profile"),
+    }
+    assert after.owned_count == len(after.owned_workspaces) - after.profile_workspaces
 
 
 async def test_a_drop_suspends_standard_workspaces_only(slot_world: SlotWorld) -> None:

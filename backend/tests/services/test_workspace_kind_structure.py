@@ -45,6 +45,7 @@ _SOMEONE_ELSES = "A != comparison: the row's workspace belongs to someone else."
 # One entry per line.
 # fmt: off
 SITES: dict[tuple[str, str], tuple[int, str]] = {
+    ("api/routes/admin.py", "get_user_detail"): (1, "Lists every live workspace the user owns, each with its kind; profile_workspaces counts the others."),
     ("api/routes/admin_plans.py", "list_workspaces_with_plans"): (1, "An operator's owner filter over the list of every live workspace, not a count of what an account owns."),
     ("api/routes/me_workspaces.py", "_eligibility"): (1, STANDARD),
     ("auth/api_keys.py", "key_owner_holds_workspace"): (1, _ACCESS),

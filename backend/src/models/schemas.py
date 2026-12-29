@@ -2773,12 +2773,16 @@ class OwnedWorkspaceInfo(BaseModel):
     can see. ``OwnedWorkspaceInfo`` is the projection used by the admin slot
     bonus UI — owned workspaces only (Workspace.owner_user_id), no role/
     joined_at fields, since the admin lens does not care about membership
-    role when counting against the per-user cap.
+    role when counting against the per-user cap. Both kinds of workspace are
+    listed, each with its ``kind`` (#3383).
     """
 
     id: str
     name: str
     plan_name: str  # Workspace's current plan tier (free/basic/pro/promax)
+    # #3383: "profile" for a workspace that belongs to a host profile,
+    # "standard" otherwise. Only standard ones count in ``owned_count``.
+    kind: Literal["standard", "profile"] = "standard"
 
 
 class WorkspaceSummary(BaseModel):
@@ -2790,7 +2794,8 @@ class WorkspaceSummary(BaseModel):
     the highest owned tier (#1550: ``cap = base_cap + workspace_slot_bonus +
     tier_grant``), the effective cap, and the list of currently-owned
     workspaces. ``is_at_cap`` is precomputed so the badge variant in the UI
-    does not have to recompute the comparison.
+    does not have to recompute the comparison. The count, the cap and
+    ``is_at_cap`` are about standard workspaces only (#3383).
     """
 
     owned_count: int
@@ -2801,6 +2806,10 @@ class WorkspaceSummary(BaseModel):
     cap: int
     is_at_cap: bool
     owned_workspaces: list[OwnedWorkspaceInfo]
+    # #3383: how many of ``owned_workspaces`` belong to a host profile. They
+    # are listed but take no slot: ``owned_count`` is
+    # ``len(owned_workspaces) - profile_workspaces``.
+    profile_workspaces: int = 0
 
 
 class AdmissionInvitedBy(BaseModel):

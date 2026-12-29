@@ -2,8 +2,7 @@
 
 ``utils.plan_resolver.owned_live_workspace`` is the set the owned-workspace
 allowance counts: owner, live, and not a workspace of a host profile. The
-creation gate, ``/usage/current``, the administrator's user list and detail,
-the slot planner and account routes and the placement of a referral reward
+creation gate, ``/usage/current``, the administrator's user list, the slot planner and account routes and the placement of a referral reward
 build their statements on it. The SQL of the two joins and the callers are
 pinned. Every other comparison on ``Workspace.owner_user_id`` is classified in
 ``tests/services/test_workspace_kind_structure.py``. No database.
@@ -102,7 +101,6 @@ def test_the_allowance_reads_call_the_shared_condition() -> None:
     assert dict(calls) == {
         ("utils/plan_resolver.py", "get_user_workspace_cap_summary"): 1,
         ("api/routes/admin.py", "_fetch_workspace_caps"): 1,
-        ("api/routes/admin.py", "get_user_detail"): 1,
         ("services/workspace_slots.py", "_read_owner"): 1,
         ("api/routes/me_workspace_slots.py", "list_exportable_contexts"): 1,
         ("services/referral_service.py", "_resolve_owned_workspace_id"): 1,
