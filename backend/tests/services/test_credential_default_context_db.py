@@ -39,6 +39,7 @@ from services.credential_default_context import (
 )
 from services.memory_source import ClientSource
 from services.oauth_grant_revocation import revoke_user_client_grants
+from tests.integration._slot_world import StatementRecorder
 from utils.datetime import utcnow
 from utils.public_id import PublicIdPrefix, new_public_id
 
@@ -458,6 +459,38 @@ async def test_each_grant_carries_its_own_sources(db_session):
     # Read, and none: not the same as a failed read (#3381).
     assert grants[writer].sources_available is True
     assert grants[settings_only].sources_available is True
+
+
+@pytest.mark.asyncio
+async def test_the_number_of_queries_does_not_depend_on_the_clients(db_session):
+    """#3381: three connected clients, each with a token, a saved default and
+    a memory it wrote, are read with the statements one of them takes."""
+
+    async def connected(clients: int) -> str:
+        user = f"u-{uuid4().hex[:8]}"
+        _ws_a, _ws_b, ctx = await _seed(db_session, user)
+        for i, key in enumerate(("a1", "a2", "b1")[:clients]):
+            provider = DEPLOYMENT_PROVIDER if i == 1 else None
+            client_id = await _client(db_session, f"App {i}", provider=provider)
+            db_session.add(_token(client_id, user, "memory:write"))
+            await _written_by(db_session, user, client_id, ctx[key])
+            await set_grant_default_context(
+                db_session, user_id=user, client_id=client_id, context_id=ctx[key].id
+            )
+        await db_session.flush()
+        return user
+
+    issued = {}
+    for clients in (1, 3):
+        user = await connected(clients)
+        with StatementRecorder(db_session.bind) as recorder:
+            grants = await list_grants(db_session, user_id=user)
+        assert len(grants) == clients
+        assert all(g.sources and g.default_context_id and g.sources_available for g in grants)
+        issued[clients] = recorder.statements
+
+    assert any("oauth_tokens" in s for s in issued[1])  # the recorder saw the read
+    assert len(issued[3]) == len(issued[1]), issued[3]
 
 
 @pytest.mark.asyncio
