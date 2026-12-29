@@ -13,17 +13,23 @@ already stores the endpoint URL, so that is where the choice lives::
 ``tools`` is an explicit allowlist and wins over ``profile``. With neither, the
 list is the ``core`` profile (#1849 — ``DEFAULT_PROFILE``); ``profile=full`` is
 exactly ``get_tool_definitions()``. ``add_tools`` adds names to the profile
-the URL selects (#2354) and is ignored when ``tools`` is present. A tool left out of the list stays callable:
+the URL selects (#2354) and is ignored when ``tools`` is present. A tool left out of the list stays callable
+(unless the URL sets ``strict=1``, below):
 ``describe_tools`` names the hidden ones and returns their schemas on request.
 
 A profile is a VIEW, NOT AN AUTHORIZATION BOUNDARY. It filters ``tools/list``:
-``tools/call`` never gates on it (except that the google view refuses ``describe_tools``
-and ``guide``, see ``_google_profile``), so a tool left out of the list stays callable,
-subject to the same role checks as before. Two tools read the URL's view for
+without ``strict=1`` ``tools/call`` never gates on it (except that the google view refuses
+``describe_tools`` and ``guide``, see ``_google_profile``), so a tool left out of the list
+stays callable, subject to the same role checks as before. Two tools read the URL's view for
 their reply: ``describe_tools``, and ``recall``, which leaves out ``explore``
 hints where the URL does not list that tool (#2470). Do not use a profile
 to restrict what a key can do — that is what workspace and context roles are
 for.
+
+``strict=1`` (#3363) makes ``tools/call`` refuse a tool the same URL's view does
+not list (``_call_gate``), and ``describe_tools`` describe only the listed ones.
+The caller still chooses the URL: the switch reduces what an agent can be
+talked into calling on that connection, not what its credential may do.
 
 ``profile=google`` (#2773) is the core set without ``describe_tools`` and
 ``guide`` (Google's connected-apps policy refuses discovery functions and tool
@@ -118,7 +124,7 @@ PROFILES: dict[str, tuple[str, ...] | None] = {
 }
 
 # What ``tools/list`` returns when the URL selects nothing (#1849). ``full``
-# remains one query parameter away; ``tools/call`` never reads a profile.
+# remains one query parameter away; ``tools/call`` reads a profile only with ``strict=1``.
 DEFAULT_PROFILE = "core"
 
 # Names read from one ``tools`` (or ``add_tools``) value; the rest is ignored. The registry holds
@@ -130,9 +136,15 @@ MAX_TOOL_NAMES = 100
 _SHOWN_NAMES = 20
 _SHOWN_CHARS = 64
 
+# #3363: the switch that holds ``tools/call`` to the view, and its values
+# (``0`` is the same as no switch). Anything else is an error, so a typo does
+# not leave a connection open that was meant to be strict.
+STRICT_PARAM = "strict"
+_STRICT_VALUES = {"1": True, "0": False}
+
 
 class ToolProfileError(Exception):
-    """The URL's ``profile`` / ``tools`` / ``add_tools`` selection cannot be served.
+    """The URL's ``profile`` / ``tools`` / ``add_tools`` / ``strict`` cannot be served.
 
     The transports answer it with JSON-RPC ``-32602`` (invalid params);
     ``message`` is written for the person fixing their MCP configuration.
@@ -147,12 +159,14 @@ def _shown(names: list[str]) -> list[str]:
     return [name[:_SHOWN_CHARS] for name in names[:_SHOWN_NAMES]]
 
 
-def _read_names(value: str, param: str, known: set[str]) -> tuple[set[str], list[str]]:
+def _read_names(
+    value: str, param: str, known: set[str], *, quiet: bool = False
+) -> tuple[set[str], list[str]]:
     """The known and the unknown names in a comma-separated ``value``.
 
     Trimmed, case-sensitive, de-duplicated; only the first ``MAX_TOOL_NAMES``
     are read. Unknown names (and a cut-off tail) are logged once, with
-    ``param`` naming the query parameter they came from.
+    ``param`` naming the query parameter they came from, unless ``quiet``.
     """
     parts = value.split(",", MAX_TOOL_NAMES)
     truncated = len(parts) > MAX_TOOL_NAMES
@@ -161,7 +175,7 @@ def _read_names(value: str, param: str, known: set[str]) -> tuple[set[str], list
         dict.fromkeys(name for part in parts[:MAX_TOOL_NAMES] if (name := part.strip()))
     )
     unknown = [name for name in requested if name not in known]
-    if unknown or truncated:
+    if (unknown or truncated) and not quiet:
         logger.info(
             "mcp_tool_profile_names_ignored",
             param=param,
@@ -226,10 +240,35 @@ def tool_profile_label(query_string: bytes | str | None) -> str | None:
     return profile if profile in PROFILES else None
 
 
-def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
+def _strict_switch(params: dict[str, str]) -> bool:
+    """The ``strict`` switch in the parsed parameters; an invalid value raises."""
+    if STRICT_PARAM not in params:
+        return False
+    value = params[STRICT_PARAM].strip()
+    if value not in _STRICT_VALUES:
+        raise ToolProfileError(
+            f"Invalid params: unknown value {value[:_SHOWN_CHARS]!r} for the "
+            f"'{STRICT_PARAM}' query parameter. Valid values: {', '.join(_STRICT_VALUES)}."
+        )
+    return _STRICT_VALUES[value]
+
+
+def strict_view_requested(query_string: bytes | str | None) -> bool:
+    """Whether this URL holds ``tools/call`` to its view (``strict=1``, #3363).
+
+    Read like the other parameters: percent-decoded, trimmed, the first value
+    winning. ``False`` with no request, without the switch and for ``strict=0``.
+
+    Raises:
+        ToolProfileError: the switch has another value, a blank one included.
+    """
+    return _strict_switch(_read_params(query_string))
+
+
+def select_tool_definitions(query_string: bytes | str | None, *, quiet: bool = False) -> list[dict]:
     """Return the tool definitions the endpoint URL asks ``tools/list`` for.
 
-    Reads three query parameters (the first value wins when one repeats; every
+    Reads these query parameters (the first value wins when one repeats; every
     other parameter is left alone):
 
     - ``tools``: comma-separated tool names. Names are trimmed, case-sensitive
@@ -242,10 +281,14 @@ def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
       Ignored (and logged) when ``tools`` is present. Under ``profile=google``
       (and its aliases ``microsoft`` and ``muse``) ``describe_tools`` and ``guide`` are
       ignored (and logged) too.
+    - ``strict`` (#3363): ``1`` or ``0``. Checked here, so that an invalid
+      value fails ``tools/list``; it does not change the list.
 
     Args:
         query_string: The raw ASGI ``scope["query_string"]`` (percent-encoded
             bytes), the same as ``str``, or ``None``.
+        quiet: Leave out the log lines on ignored names (the strict check reads
+            the view on every call).
 
     Returns:
         The selected definitions, always in registry order. With no selection
@@ -255,15 +298,16 @@ def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
         (``_google_profile``).
 
     Raises:
-        ToolProfileError: ``profile`` names no known profile, or ``tools``
-            matches no known tool.
+        ToolProfileError: ``profile`` names no known profile, ``tools``
+            matches no known tool, or ``strict`` is neither ``1`` nor ``0``.
     """
-    definitions = get_tool_definitions()
     params = _read_params(query_string)
+    _strict_switch(params)
+    definitions = get_tool_definitions()
     known = {tool["name"] for tool in definitions}
 
     if "tools" in params:
-        if "add_tools" in params:
+        if "add_tools" in params and not quiet:
             # The allowlist keeps its exact meaning: a URL that already names
             # its tools is not widened by a second parameter.
             logger.info(
@@ -271,7 +315,7 @@ def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
                 reason="tools_present",
                 add_tools=params["add_tools"][:_SHOWN_CHARS],
             )
-        wanted, unknown = _read_names(params["tools"], "tools", known)
+        wanted, unknown = _read_names(params["tools"], "tools", known, quiet=quiet)
         if not wanted:
             named = f" (unknown: {', '.join(map(repr, _shown(unknown)))})" if unknown else ""
             raise ToolProfileError(
@@ -293,14 +337,15 @@ def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
         return definitions
     wanted = set(selected)
     if "add_tools" in params:
-        added, _ = _read_names(params["add_tools"], "add_tools", known)
+        added, _ = _read_names(params["add_tools"], "add_tools", known, quiet=quiet)
         if profile in GOOGLE_VIEW_PROFILES and added & GOOGLE_EXCLUDED_TOOLS:
-            logger.info(
-                "mcp_tool_profile_names_ignored",
-                param="add_tools",
-                excluded=sorted(added & GOOGLE_EXCLUDED_TOOLS),
-                profile=profile,
-            )
+            if not quiet:
+                logger.info(
+                    "mcp_tool_profile_names_ignored",
+                    param="add_tools",
+                    excluded=sorted(added & GOOGLE_EXCLUDED_TOOLS),
+                    profile=profile,
+                )
             added -= GOOGLE_EXCLUDED_TOOLS
         wanted |= added
     selected_tools = [tool for tool in definitions if tool["name"] in wanted]
@@ -309,13 +354,25 @@ def select_tool_definitions(query_string: bytes | str | None) -> list[dict]:
     return selected_tools
 
 
-def tool_view_names(query_string: bytes | str | None) -> frozenset[str]:
+def tool_view_names(query_string: bytes | str | None, *, quiet: bool = False) -> frozenset[str]:
     """Names ``tools/list`` returns for this URL (the default profile with no selection).
 
     Raises:
         ToolProfileError: the selection is broken — the same error ``tools/list`` fails with.
     """
-    return frozenset(tool["name"] for tool in select_tool_definitions(query_string))
+    return frozenset(tool["name"] for tool in select_tool_definitions(query_string, quiet=quiet))
+
+
+def strict_view_names(query_string: bytes | str | None) -> frozenset[str] | None:
+    """The names ``tools/call`` is held to on this URL, or ``None`` without the switch (#3363).
+
+    Raises:
+        ToolProfileError: the switch or, next to ``strict=1``, the selection is
+            broken: the URL has no view to call into.
+    """
+    if not strict_view_requested(query_string):
+        return None
+    return tool_view_names(query_string, quiet=True)
 
 
 def not_listed_reason(name: str, query_string: bytes | str | None) -> str | None:

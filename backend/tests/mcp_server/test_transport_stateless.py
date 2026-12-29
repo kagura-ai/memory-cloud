@@ -1671,3 +1671,42 @@ async def test_asgi_app_stores_the_selection_and_passes_the_query_string(asgi, m
     assert send.status == 200
     assert seen["selection"].mode == "off"
     assert send.body["result"]["cacheScope"] == "private"
+
+
+@pytest.mark.asyncio
+async def test_an_unlisted_call_is_refused_on_a_strict_url_only(monkeypatch):
+    """#3363: a complete tool result, with no session header."""
+    import mcp_server.tools as tools_mod
+    from mcp_server.tools._helpers import set_mcp_tool_view_query
+
+    calls: list[str] = []
+
+    async def fake_guide(_args, _user_id, _workspace_id):
+        calls.append("guide")
+        return [SimpleNamespace(type="text", text='{"status":"success"}')]
+
+    registry = tools_mod._build_registry()
+    registry["guide"] = fake_guide
+    monkeypatch.setattr(tools_mod, "_TOOL_REGISTRY", registry)
+    body = _request("tools/call", {"name": "guide", "arguments": {}})
+
+    answers = {}
+    for query in (b"tools=recall&strict=1", b"tools=recall"):
+        # ``mcp_asgi_app`` stores the query for the dispatcher; this drives the
+        # handler directly.
+        set_mcp_tool_view_query(query)
+        try:
+            answers[query] = await _post(body, query_string=query)
+        finally:
+            set_mcp_tool_view_query(None)
+
+    refused, allowed = answers.values()
+    for send in (refused, allowed):
+        assert send.status == 200
+        _assert_stateless(send)
+        assert send.body["result"]["resultType"] == "complete"
+    envelope = json.loads(refused.body["result"]["content"][0]["text"])
+    assert refused.body["result"]["isError"] is True
+    assert envelope["error_code"] == "MCP-STRICT-001"
+    assert "isError" not in allowed.body["result"]
+    assert calls == ["guide"]

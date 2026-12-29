@@ -6,7 +6,7 @@ REST and MCP); this module applies it to the three MCP surfaces that depend on t
 credential:
 
 - ``tools/call``: ``connector_key_tool_refusal`` runs first in the tool
-  dispatcher, before argument validation, the rate limit, the default context,
+  dispatcher (through ``_call_gate``, ahead of the strict view), before argument validation, the rate limit, the default context,
   the slot and capacity gates and the handler. A refused call is a tool result (``isError``), the
   ``permission_denied`` envelope a role refusal has, with ``error_code``
   ``AUTH-204``: the session stays usable for the listed tools.

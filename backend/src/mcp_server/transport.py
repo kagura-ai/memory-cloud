@@ -1036,6 +1036,13 @@ async def _reject_insufficient_scope(
     if required in granted:
         return False
 
+    # #3363: on a strict URL that does not list the tool, the dispatcher refuses
+    # the call as a tool result; more scope would not change that.
+    from mcp_server.tools._call_gate import strict_view_excludes
+
+    if strict_view_excludes(tool_name):
+        return False
+
     from mcp_server.tools._errors import insufficient_scope_failure
 
     failure = insufficient_scope_failure(tool_name, required)
@@ -1647,7 +1654,7 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
         # view, not an authorization boundary — ``tools/call`` below never
         # reads it, so an unlisted tool stays callable under the usual role
         # checks (clients, however, call listed tools only; ``describe_tools``
-        # names the rest).
+        # names the rest). The exception is ``?strict=1`` (#3363, ``_call_gate``).
         try:
             tools = select_tool_definitions(scope.get("query_string"))
         except ToolProfileError as e:

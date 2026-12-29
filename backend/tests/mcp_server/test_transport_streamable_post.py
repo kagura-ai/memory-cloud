@@ -702,3 +702,65 @@ async def test_initialize_with_guardrails_off_is_the_base_text_and_db_free(get_d
 
     assert send.body["result"]["instructions"] == SERVER_INSTRUCTIONS_BASE
     assert get_db_spy == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strict", [False, True])
+async def test_a_strict_url_refuses_the_unlisted_calls_of_a_batch_only(monkeypatch, strict):
+    """#3363: the other elements still run, and the batch is a 200."""
+    import mcp_server.tools as tools_mod
+    from mcp_server.tools._helpers import set_mcp_tool_view_query
+
+    calls: list[str] = []
+
+    def stub(name: str):
+        async def handler(_args, _user_id, _workspace_id):
+            calls.append(name)
+            return [SimpleNamespace(type="text", text='{"status":"success"}')]
+
+        return handler
+
+    registry = tools_mod._build_registry()
+    registry.update(guide=stub("guide"), describe_tools=stub("describe_tools"))
+    monkeypatch.setattr(tools_mod, "_TOOL_REGISTRY", registry)
+    query = b"tools=guide" + (b"&strict=1" if strict else b"")
+    batch = [{"jsonrpc": "2.0", "id": 0, "method": "ping"}] + [
+        {
+            "jsonrpc": "2.0",
+            "id": request_id,
+            "method": "tools/call",
+            "params": {"name": name, "arguments": {}},
+        }
+        for request_id, name in enumerate(("describe_tools", "no_such_tool", "guide"), 1)
+    ]
+    session = SimpleNamespace(
+        session_id="sess-1", user_id="user-1", workspace_id=None, protocol_version="2025-03-26"
+    )
+    send = _Recorder()
+    set_mcp_tool_view_query(query)
+    try:
+        await handle_streamable_http_post(
+            {"type": "http", "method": "POST", "path": "/mcp", "query_string": query},
+            _receive_for(batch),
+            send,
+            session,
+            {},
+        )
+    finally:
+        set_mcp_tool_view_query(None)
+
+    assert send.status == 200
+    by_id = {answer["id"]: answer["result"] for answer in send.body}
+    assert set(by_id) == {0, 1, 2, 3}
+    assert by_id[0] == {}
+    assert "isError" not in by_id[3]
+    unlisted, unknown = (json.loads(by_id[i]["content"][0]["text"]) for i in (1, 2))
+    assert by_id[2]["isError"] is True
+    if strict:
+        assert by_id[1]["isError"] is True
+        assert unlisted["error_code"] == unknown["error_code"] == "MCP-STRICT-001"
+        assert calls == ["guide"]
+    else:
+        assert unlisted == {"status": "success"}
+        assert unknown["error"] == "unknown_tool"
+        assert calls == ["describe_tools", "guide"]

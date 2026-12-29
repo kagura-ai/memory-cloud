@@ -567,3 +567,40 @@ async def test_a_call_sees_the_urls_query(asgi, monkeypatch, era):
     await _through_the_app(asgi, era, b"tools=recall", "tools/call", name="guide", arguments={})
 
     assert seen == [b"tools=recall"]
+
+
+# ------------------------------------------------------ ``strict=1`` (#3363)
+
+
+@DRIVERS
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", [b"", b"profile=write", b"tools=recall,reference"])
+async def test_strict_does_not_change_the_list(drive, query):
+    assert (await drive(query + b"&strict=1")).raw == (await drive(query)).raw
+
+
+@DRIVERS
+@pytest.mark.asyncio
+async def test_a_bad_strict_value_fails_the_list_like_a_bad_profile(drive):
+    send, bad_profile = await drive(b"strict=maybe"), await drive(b"profile=minimal")
+
+    assert send.status == bad_profile.status == (200 if drive is _legacy else 400)
+    assert send.headers.keys() == bad_profile.headers.keys()
+    assert send.body["error"]["code"] == -32602
+    assert "'maybe'" in send.body["error"]["message"]
+    assert "'strict'" in send.body["error"]["message"]
+
+
+@pytest.mark.asyncio
+@ERAS
+async def test_explore_is_refused_on_a_strict_url_that_does_not_list_it(asgi, explore_handler, era):
+    arguments = {"context_id": "00000000-0000-4000-8000-000000000001"}
+    send = await _through_the_app(
+        asgi, era, b"tools=recall&strict=1", "tools/call", name="explore", arguments=arguments
+    )
+
+    assert send.status == 200
+    assert send.body["result"]["isError"] is True
+    envelope = json.loads(send.body["result"]["content"][0]["text"])
+    assert envelope["error_code"] == "MCP-STRICT-001"
+    assert explore_handler == []

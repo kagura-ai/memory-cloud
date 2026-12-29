@@ -403,7 +403,7 @@ async def handle_stateless_post(
 
         # #1601: the endpoint URL (``?profile=`` / ``?tools=`` / ``?add_tools=``)
         # picks what is listed. A view, not an authorization boundary: ``tools/call`` below
-        # never reads it.
+        # never reads it, except with ``?strict=1`` (#3363, ``_call_gate``).
         try:
             tools = select_tool_definitions(query_string)
         except ToolProfileError as e:
