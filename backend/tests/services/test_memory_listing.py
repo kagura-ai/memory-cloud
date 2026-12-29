@@ -22,6 +22,7 @@ from services.memory_listing import (
     compile_memory_filters,
     decode_change_cursor,
     list_memories,
+    listing_order,
 )
 from services.memory_service import MemoryService
 from utils.datetime import utcnow
@@ -722,4 +723,16 @@ async def test_a_tombstone_stamped_by_an_older_forget_lists_no_updated_event(db_
     assert [(c.kind, c.memory_id) for c in page.changes] == [
         ("created", legacy.id),
         ("forgotten", legacy.id),
+    ]
+
+
+@pytest.mark.parametrize("nulls_last", [True, False])
+@pytest.mark.parametrize("direction", ["asc", "desc"])
+def test_listing_order(direction, nulls_last):
+    """#3380: the one order rule of the MCP and the REST list."""
+    order = listing_order(Memory.event_start, direction, nulls_last=nulls_last)
+    word = direction.upper()
+    assert [str(clause.compile()) for clause in order] == [
+        f"memories.event_start {word}{' NULLS LAST' if nulls_last else ''}",
+        f"memories.id {word}",
     ]

@@ -35813,8 +35813,24 @@
             "required": false,
             "schema": {
               "default": "created_at",
-              "pattern": "^(created_at|trigger_from)$",
+              "pattern": "^(created_at|trigger_from|event_start)$",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "direction",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(asc|desc)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           {

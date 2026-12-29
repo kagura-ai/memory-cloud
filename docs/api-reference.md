@@ -591,7 +591,7 @@ print(response.json()["content"])
 
 ### GET /api/v1/memory/list
 
-List memories without ranking, newest first. With `context_id`: every live memory of a shared context, or the caller's own in a private one. Without it: the caller's own memories in every context they reach. Stored conversation turns are left out unless asked for (see [the turn pool, the memory list and the other refusals](#the-turn-pool-the-memory-list-and-the-other-refusals)).
+List memories without ranking, newest first unless ordered otherwise. With `context_id`: every live memory of a shared context, or the caller's own in a private one. Without it: the caller's own memories in every context they reach. Stored conversation turns are left out unless asked for (see [the turn pool, the memory list and the other refusals](#the-turn-pool-the-memory-list-and-the-other-refusals)).
 
 | Query parameter | Type | Description |
 |-----------------|------|-------------|
@@ -612,7 +612,8 @@ List memories without ranking, newest first. With `context_id`: every live memor
 | `lat_min`, `lat_max`, `lon_min`, `lon_max` | number | Bounding box in degrees, each bound optional; only memories with a complete location match. `lon_min > lon_max` is the box across the 180° meridian |
 | `never_delivered` | boolean | Only the caller's own memories of the context that were never delivered; needs `context_id` |
 | `include_turns` | boolean | Also list stored conversation turns |
-| `order_by` | string | `created_at` (default, newest first) or `trigger_from` (soonest first) |
+| `order_by` | string | `created_at` (default), `trigger_from` or `event_start` (the day the event began) |
+| `direction` | string | `asc` or `desc`. Default: `desc` for `created_at` and `event_start`, `asc` for `trigger_from` |
 | `limit` | integer | 1–500, default 50 |
 | `offset` | integer | Rows to skip, default 0 |
 
@@ -645,7 +646,7 @@ List memories without ranking, newest first. With `context_id`: every live memor
 }
 ```
 
-**Order and pages** ([#3376](https://github.com/kagura-ai/memory-cloud/issues/3376)). Rows are ordered by `created_at` descending, then `id` descending; with `order_by=trigger_from` by `trigger_from` ascending, then `id` ascending. Rows with the same time therefore have a fixed order, and paging with `offset` returns each of them once. `total` is the number of rows that match all the filters and `has_more` says whether rows remain after this page. Paging is by offset: a memory written or removed between two requests can still shift a page.
+**Order and pages** ([#3376](https://github.com/kagura-ai/memory-cloud/issues/3376), [#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)). Rows are ordered by the `order_by` key in its `direction`, then by `id` in the same direction; without either parameter that is `created_at` descending. Rows with the same key therefore have a fixed order, and paging with `offset` returns each of them once. `order_by=event_start` orders by the day the event began, latest first unless `direction=asc`, as the MCP `list` tool does. Memories without an event date come after all dated ones in both directions (among themselves by `id`); add `event_after` or `event_before` to list dated memories only. Likewise, `order_by=trigger_from` puts memories without a trigger last in both directions. `total` is the number of rows that match all the filters and `has_more` says whether rows remain after this page. Paging is by offset: a memory written or removed between two requests can still shift a page.
 
 **Date filters.** All six join the other filters before `total` and the page are read. A lower bound is inclusive and an upper bound exclusive, as in the MCP `list` tool: `created_after=2026-03-01&created_before=2026-04-01` is all of March (UTC). `event_after` and `event_before` read the event's own days: a memory matches when its `event_start` to `event_end` overlaps the window, so `event_after=2026-03-01&event_before=2026-04-01` also returns an event that began in February and ended in March. `POST /api/v1/memory/recall` differs: its `created_before` and `updated_before` are inclusive. A value that is not an ISO 8601 date or datetime is `422` (`VAL-001`), an empty one included; a range that holds nothing is an empty list. Write the `+` of an offset as `%2B` in the URL.
 

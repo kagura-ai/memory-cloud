@@ -52,7 +52,12 @@ from services.capacity_lock import CapacityPolicy
 from services.identity_link_service import owned_by
 from services.measurement_service import count_measurements_by_memory
 from services.memory_cap_refusal import is_memory_cap, memory_cap_fields, refusal_message
-from services.memory_listing import compile_memory_filters, listing_scope
+from services.memory_listing import (
+    DIRECTIONS,
+    compile_memory_filters,
+    listing_order,
+    listing_scope,
+)
 from services.memory_service import MemoryService
 from services.memory_source import (
     SOURCE_REF_FILTER_PATTERN,
@@ -1349,6 +1354,30 @@ def _list_date_filters(
         raise ValidationError(str(e), field=e.argument.removeprefix("filters.")) from e
 
 
+# order_by -> (column, the direction when none is given). #3380
+_LIST_ORDER: dict[str, tuple[Any, str]] = {
+    "created_at": (Memory.created_at, "desc"),
+    "trigger_from": (Memory.trigger_from, "asc"),
+    "event_start": (Memory.event_start, "desc"),
+}
+
+
+def _list_order(order_by: Any, direction: Any) -> tuple[Any, Any]:
+    """The list's order (#3380): the key in its direction, then the id the same way.
+
+    ``direction`` applies to every key; left out, each keeps its own. A memory
+    without the key comes last in both directions, as in the MCP list;
+    ascending ``trigger_from`` needs no clause for that (Postgres sorts NULLs
+    last on ASC). Only a string is a choice: a direct call that omits one passes
+    the ``Query`` default object.
+    """
+    key = order_by if isinstance(order_by, str) and order_by in _LIST_ORDER else "created_at"
+    column, default = _LIST_ORDER[key]
+    chosen = direction if isinstance(direction, str) and direction in DIRECTIONS else default
+    nulls_last = key == "event_start" or (key == "trigger_from" and chosen == "desc")
+    return listing_order(column, chosen, nulls_last=nulls_last)
+
+
 async def _emit_list_all_rows(
     memories: list[Memory], *, user_id: str, extra: dict[str, Any] | None
 ) -> None:
@@ -1508,9 +1537,16 @@ async def list_memories(
     ),
     order_by: str = Query(
         "created_at",
-        pattern="^(created_at|trigger_from)$",
-        description="Sort key. 'created_at' (default, desc) or 'trigger_from' "
-        "(asc) for upcoming-first Time Memory listing (#877).",
+        pattern="^(created_at|trigger_from|event_start)$",
+        description="Sort key: `created_at` (default, newest first), `trigger_from` "
+        "(soonest first; Time Memory, #877) or `event_start` (the day the event began, "
+        "newest first; memories without an event date last in both directions).",
+    ),
+    direction: str | None = Query(
+        None,
+        pattern="^(asc|desc)$",
+        description="Sort direction. Default: `desc` for `created_at` and `event_start`, "
+        "`asc` for `trigger_from`. The id breaks ties in the same direction.",
     ),
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
@@ -1586,6 +1622,10 @@ async def list_memories(
             ``None`` (no filter). Independent of ``owner_filter`` — works
             for both private (creator-only) and shared (all-members)
             contexts.
+        order_by: ``created_at``, ``trigger_from`` or (#3380) ``event_start``,
+            the MCP list's order by event day.
+        direction: #3380: ``asc`` or ``desc``; left out, the key's own
+            default (:func:`_list_order`).
         limit: Maximum number of memories to return
         offset: Pagination offset
         never_delivered: #3022 review filter (``services.never_delivered``);
@@ -1728,12 +1768,9 @@ async def list_memories(
         # order_by=trigger_from (#877) sorts ascending for upcoming-first Time
         # Memory listing; default stays created_at desc. #3376: the id breaks
         # ties in the key's direction, as the MCP list does, so an offset page
-        # neither repeats nor skips a row of equal time.
-        order_clause = (
-            (Memory.trigger_from.asc(), Memory.id.asc())
-            if order_by == "trigger_from"
-            else (Memory.created_at.desc(), Memory.id.desc())
-        )
+        # neither repeats nor skips a row of equal time. #3380: event_start,
+        # and a direction for every key.
+        order_clause = _list_order(order_by, direction)
         result = await db.execute(
             select(Memory).where(*filters).order_by(*order_clause).limit(limit).offset(offset)
         )
