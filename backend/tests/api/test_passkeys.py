@@ -238,6 +238,7 @@ async def test_register_cap_authenticate_remove_and_erasure(db_session, ceremony
     assert pk.auth._create_password_session.await_args.kwargs == {
         "amr": "passkey",
         "host_profile": "default",
+        "db": db,
     }
     for bad in [
         {"count": 1},

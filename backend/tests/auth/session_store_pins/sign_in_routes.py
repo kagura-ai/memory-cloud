@@ -98,6 +98,10 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/auth.py", "mfa_verify", "_require_pending_profile"): 1,
     ("api/routes/auth.py", "mfa_verify", "require_profile_access"): 1,
     ("api/routes/auth.py", "_require_pending_profile", "flow_profile_matches"): 1,
+    # The same comparison (off the event loop) and decision at the passkey step.
+    ("api/routes/passkeys.py", "second_step_options", "to_thread"): 1,
+    ("api/routes/passkeys.py", "second_step_verify", "to_thread"): 1,
+    ("api/routes/passkeys.py", "second_step_verify", "require_profile_access"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {

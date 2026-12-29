@@ -321,7 +321,11 @@ async def test_the_passkey_route_completes_it_as_pwd_mfa_which_is_full(
     await finish(db_session, account, step.device, token, count=2)
 
     create = pk.auth._create_password_session
-    assert create.await_args.kwargs == {"amr": "pwd+mfa", "host_profile": "default"}
+    assert create.await_args.kwargs == {
+        "amr": "pwd+mfa",
+        "host_profile": "default",
+        "db": db_session,
+    }
     set_policy(monkeypatch, "all")
     verdict = await session_verdict({"user_id": account.user_id, "amr": "pwd+mfa"}, db_session)
     assert verdict.verdict == "full" and verdict.in_scope is True
