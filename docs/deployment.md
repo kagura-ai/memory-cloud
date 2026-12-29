@@ -3203,9 +3203,10 @@ occurred in the window:
 - If the counters cannot be started, the API starts without them and logs one
   `oauth_bearer_usage_observer_failed` warning with the error type.
 
-- No token is issued with the `surface` audience, so a count for it is not
-  expected; one appears only for a stored token that already holds that
-  value. The class does not exist when `MCP_BASE_PATH` is `/` or a path above
+- Only clients listed in `OAUTH_SURFACE_AUDIENCE_CLIENTS` (next section) are
+  given the `surface` audience, so without that setting a count for it is not
+  expected. A token that was given it keeps it after its client is taken off
+  the list. The class does not exist when `MCP_BASE_PATH` is `/` or a path above
   `/resource/api-mcp`: such a value is then a form of the MCP resource and
   counted as `mcp`.
 
@@ -3240,6 +3241,63 @@ container, from `backend/`): the audience class depends on `FRONTEND_URL` and
 as `other`.
 
 Set the variable the same way on every API process, then restart.
+
+## OAuth clients bound to the API and MCP audience (Issue #3360)
+
+A client that uses both the REST API and the MCP endpoint, such as a command
+line tool or an SDK, sends no `resource` when it asks for a token, so its
+tokens name no audience. `OAUTH_SURFACE_AUDIENCE_CLIENTS` lists the clients
+for which the server assigns one: the public base URL followed by
+`/resource/api-mcp`, which names the REST API and the MCP endpoint of this
+deployment together.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `OAUTH_SURFACE_AUDIENCE_CLIENTS` | *(empty)* | OAuth client ids, separated by commas. Whitespace around an id is ignored; ids are compared exactly, case included. An id is 1 to 48 characters of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. Any other entry, also an empty one (a trailing comma), fails startup with a message that names its position, never its value. Empty changes nothing. |
+
+For a listed client that sends no `resource`:
+
+- a token issued through the device flow gets the audience;
+- a token without an audience, issued before the client was listed or through
+  the authorization code flow, is moved to it at its next refresh.
+
+Nothing else changes: the scopes, the token response and the client stay as
+they are, and clients and SDKs need no update. A client that sends the MCP
+resource as `resource` gets the MCP audience, and an audience a token already
+has is never changed: once a token has this one, a refresh that sends any
+`resource` is refused with `invalid_target`. Only the client id counts, not the grant or the kind of
+client; an id that names no client has no effect. The token works on the REST
+API and on the MCP endpoint, and is revoked like any other.
+
+Startup fails when the list is not empty and the audience cannot be derived:
+`MCP_BASE_PATH` is `/` or a path above `/resource/api-mcp`, or `FRONTEND_URL`
+is not an absolute URL. The settings are loaded by the API, the CLI commands
+and the workers, so a refused value stops each of them.
+
+**Before you set the list.** A token that has the audience keeps it. No path
+takes it back, and emptying the list later does not either: bound tokens are
+still accepted and stay bound on refresh. Two constraints follow:
+
+- **Do not roll back to a version before v0.228.0 afterwards.** Such a version
+  does not accept the audience: it refuses the token on the MCP endpoint, and
+  a refresh does not repair it. Deploy v0.228.0 or later on every API process
+  first.
+- **Do not change the public base URL (`FRONTEND_URL`) afterwards** without
+  planning for it: bound tokens name the old one and are refused on the MCP
+  endpoint until the user logs in again with that client. Tokens without an
+  audience do not have this constraint.
+
+The audience is built from `FRONTEND_URL` and `MCP_BASE_PATH` as they are in
+the environment of the API process; a value that is only in the settings' env
+file is not used for it. Make sure both are set there, the same way on every
+API process, before you set the list. Which tokens have the audience is shown
+by the report and the counters of the previous section (`surface`).
+
+```bash
+OAUTH_SURFACE_AUDIENCE_CLIENTS=example-cli,another-cli
+```
+
+No migration. Restart every API process after a change.
 
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 

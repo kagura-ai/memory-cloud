@@ -38,6 +38,7 @@ from api.main import app  # noqa: E402
 from auth.mcp_resource import SURFACE_RESOURCE_PATH  # noqa: E402
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE  # noqa: E402
 from auth.oauth_token_storage import hash_oauth_token  # noqa: E402
+from config.settings import get_settings  # noqa: E402
 from models.auth import (  # noqa: E402
     AuditLog,
     OAuth2Client,
@@ -403,6 +404,90 @@ class TestDeviceSurfaceAudience:
         assert token.status_code == 200, token.text
         with db_factory() as db:
             assert [row.resource for row in db.query(OAuth2Token).all()] == [None]
+
+
+def _device_token(
+    api: TestClient, db_factory: sessionmaker, client_id: str = CLI_CLIENT, **extra: str
+) -> dict[str, Any]:
+    """The token response of one approved device flow."""
+    grant = _authorize(api, client_id, scope="memory:read").json()
+    _approve(api, db_factory, grant)
+    token = _poll(api, grant, client_id=client_id, **extra)
+    assert token.status_code == 200, token.text
+    return token.json()
+
+
+class TestDeviceSurfaceAudienceForListedClients:
+    """#3360: a listed client's token without ``resource`` gets the surface value."""
+
+    @pytest.fixture(autouse=True)
+    def _listed(self, api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(get_settings(), "oauth_surface_audience_clients", CLI_CLIENT)
+
+    def _audiences(self, db_factory: sessionmaker) -> list[str | None]:
+        with db_factory() as db:
+            return [row.resource for row in db.query(OAuth2Token).order_by(OAuth2Token.id).all()]
+
+    def test_no_resource_issues_the_surface_audience(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        token = _device_token(api, db_factory)
+
+        assert token["scope"] == "memory:read"
+        assert self._audiences(db_factory) == [SURFACE_RESOURCE]
+
+    def test_an_empty_resource_counts_as_none(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        _device_token(api, db_factory, resource="")
+        assert self._audiences(db_factory) == [SURFACE_RESOURCE]
+
+    @pytest.mark.parametrize(
+        "resource",
+        [MCP_RESOURCE, f"{MCP_RESOURCE}/", f"{MCP_RESOURCE}/w/workspace-id?profile=core"],
+    )
+    def test_the_mcp_resource_issues_the_mcp_audience(
+        self, api: TestClient, db_factory: sessionmaker, resource: str
+    ) -> None:
+        _device_token(api, db_factory, resource=resource)
+        assert self._audiences(db_factory) == [MCP_RESOURCE]
+
+    def test_the_surface_value_still_cannot_be_requested(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        grant = _authorize(api, scope="memory:read").json()
+        _approve(api, db_factory, grant)
+
+        token = _poll(api, grant, resource=SURFACE_RESOURCE)
+
+        assert token.status_code == 400
+        assert token.json()["error"] == "invalid_target"
+        assert self._audiences(db_factory) == []
+
+    def test_a_dynamically_registered_client_that_is_not_listed_stays_unbound(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        _device_token(api, db_factory, client_id=LEGACY_DCR_CLIENT)
+        assert self._audiences(db_factory) == [None]
+
+    def test_the_response_has_the_same_keys(
+        self, api: TestClient, db_factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        listed = _device_token(api, db_factory)
+        monkeypatch.setattr(get_settings(), "oauth_surface_audience_clients", "")
+        unlisted = _device_token(api, db_factory)
+
+        assert set(listed) == set(unlisted)
+        assert SURFACE_RESOURCE_PATH not in repr(listed)
+        assert self._audiences(db_factory) == [SURFACE_RESOURCE, None]
+
+    def test_no_surface_audience_to_assign(
+        self, api: TestClient, db_factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Startup refuses this combination; the grant does not rely on it.
+        monkeypatch.setenv("MCP_BASE_PATH", "/")
+        _device_token(api, db_factory)
+        assert self._audiences(db_factory) == [None]
 
 
 class TestDeviceConfirmLogging:

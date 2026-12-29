@@ -2,8 +2,9 @@
 
 ``auth.mcp_resource`` defines the value (``surface_resource_identifier``), the
 exact match (``is_surface_resource``) and the one classifier of a stored
-audience (``audience_class``). Validators accept the value; nothing issues it
-and a client cannot request it.
+audience (``audience_class``). Validators accept the value and a client cannot
+request it. The grants assign it to the clients the deployment lists, through
+``assignable_surface_audience`` only.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from auth import mcp_resource  # noqa: E402
 from auth.mcp_resource import (  # noqa: E402
     AUDIENCE_CLASSES,
     SURFACE_RESOURCE_PATH,
+    assignable_surface_audience,
     audience_class,
     is_same_mcp_resource,
     is_surface_resource,
@@ -145,6 +147,48 @@ class TestSurfaceResourceIdentifier:
         assert is_surface_resource(SURFACE) is False
         assert is_surface_resource(SURFACE_RESOURCE_PATH) is False
         assert audience_class(SURFACE_RESOURCE_PATH) == "other"
+
+
+class TestAssignableSurfaceAudience:
+    """The value a grant may store: the identifier, when the validators accept it."""
+
+    @pytest.mark.parametrize(
+        ("frontend", "base_path", "assignable"),
+        [
+            (ORIGIN, None, True),
+            (f"{ORIGIN}//", None, True),
+            ("http://127.0.0.1:8080", None, True),
+            ("https://example.org/app", None, True),
+            (ORIGIN, "/custom-mcp", True),
+            # The MCP base path swallows it.
+            (ORIGIN, "/", False),
+            (ORIGIN, "/resource", False),
+            (ORIGIN, "/resource/", False),
+            (ORIGIN, SURFACE_RESOURCE_PATH, False),
+            # The base URL has no usable origin: no validator would accept it.
+            ("", None, False),
+            ("/", None, False),
+            ("memory.example.test", None, False),
+            ("not a url", None, False),
+            ("https://memory..example.test", None, False),
+            ("https://user@memory.example.test", None, False),
+        ],
+    )
+    def test_equals_the_identifier_exactly_when_it_is_recognised(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        frontend: str,
+        base_path: str | None,
+        assignable: bool,
+    ) -> None:
+        monkeypatch.setenv("FRONTEND_URL", frontend)
+        if base_path is not None:
+            monkeypatch.setenv("MCP_BASE_PATH", base_path)
+        value = assignable_surface_audience()
+        assert (value is not None) is assignable
+        if value is not None:
+            assert value == surface_resource_identifier()
+            assert audience_class(value) == "surface"
 
 
 class TestBasePathRoot:
@@ -316,11 +360,15 @@ class TestOneBaseUrl:
         assert imported == {"__future__", "os", "urllib.parse", "utils.public_base_url"}
 
 
-class TestNothingIssuesTheSurfaceValue:
-    """The value is only compared: no other module builds it."""
+class TestOneSourceOfTheSurfaceValue:
+    """No other module builds the value; the start-up check and the grants ask for it."""
 
-    def test_only_this_module_names_the_identifier_or_its_path(self) -> None:
-        names = {"surface_resource_identifier", "SURFACE_RESOURCE_PATH"}
+    def test_other_modules_use_the_assignable_value_only(self) -> None:
+        names = {
+            "surface_resource_identifier",
+            "SURFACE_RESOURCE_PATH",
+            "assignable_surface_audience",
+        }
         found: list[str] = []
         for path in sorted(_BACKEND_SRC.rglob("*.py")):
             if path == Path(mcp_resource.__file__).resolve():
@@ -342,4 +390,7 @@ class TestNothingIssuesTheSurfaceValue:
                     found.extend(f"{path.relative_to(_BACKEND_SRC)}: {n}" for n in sorted(used))
                 elif name in names:
                     found.append(f"{path.relative_to(_BACKEND_SRC)}: {name}")
-        assert found == []
+        assert sorted(set(found)) == [
+            "auth/oauth2_server.py: assignable_surface_audience",
+            "config/settings.py: assignable_surface_audience",
+        ]

@@ -10,10 +10,11 @@ published identifier, so one comparison decides an audience everywhere (#1686).
 
 A second audience, the surface value, names the REST API and the MCP endpoint
 of the deployment together: the same base URL plus ``SURFACE_RESOURCE_PATH``.
-It is assigned by the server, never requested by a client, and matches by
-exact path only. This module defines and recognises it; nothing here or
-elsewhere issues it. ``audience_class`` is the one classifier of a stored
-audience.
+It is assigned by the server (to the clients the deployment lists, #3360),
+never requested by a client, and matches by exact path only. This module
+defines and recognises it; a grant takes the value from
+``assignable_surface_audience``. ``audience_class`` is the one classifier of a
+stored audience.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ _DEFAULT_PORTS = {"https": 443, "http": 80}
 
 # Path of the surface audience under the public base URL. No route is served
 # there and no client was ever told to send it. The value is compared with
-# stored audiences, so it stays as it is once a version issues it.
+# the audiences of issued tokens, so it stays as it is.
 SURFACE_RESOURCE_PATH = "/resource/api-mcp"
 
 # What ``audience_class`` returns.
@@ -163,6 +164,24 @@ def is_surface_resource(value: str) -> bool:
     except ValueError:  # an invalid port, a malformed IPv6 host or an invalid IDNA name
         return False
     return candidate.path == published.path
+
+
+def assignable_surface_audience() -> str | None:
+    """The surface audience a grant may store on a token, if there is one.
+
+    The start-up check of ``OAUTH_SURFACE_AUDIENCE_CLIENTS`` and the grants
+    both ask this function (#3360).
+
+    Returns:
+        :func:`surface_resource_identifier` when :func:`is_surface_resource`
+        recognises it. ``None`` when no identifier exists, or when the base URL
+        has no usable origin: a token bound to such a value would be refused on
+        the MCP endpoint, and a refresh would keep the value.
+    """
+    identifier = surface_resource_identifier()
+    if identifier is None or not is_surface_resource(identifier):
+        return None
+    return identifier
 
 
 def audience_class(value: object) -> str:

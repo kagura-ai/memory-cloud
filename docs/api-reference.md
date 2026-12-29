@@ -2152,8 +2152,11 @@ ignored (`/mcp?profile=full` names it). Any other origin or path is
   `/resource/api-mcp`, which names the REST API and the MCP endpoint
   together. The MCP endpoint accepts a token bound to exactly that value (a
   query, a fragment, a trailing slash, a path beneath it or another origin
-  does not match). No token is issued with it, and it cannot be requested:
-  sent as `resource` on an authorization or token request it gets
+  does not match). The server assigns it to the clients the deployment lists
+  in `OAUTH_SURFACE_AUDIENCE_CLIENTS` (empty by default; see the
+  [deployment guide](deployment.md)), when a device token request or the
+  refresh of a token without an audience sends no `resource`. It cannot be
+  requested: sent as `resource` on an authorization or token request it gets
   `invalid_target`, like any value that is not the MCP resource. A token
   bound to it keeps it on a refresh without `resource`; a refresh that sends
   any `resource` gets `invalid_target` and does not consume the refresh
@@ -3541,7 +3544,7 @@ Kagura Memory Cloud provides MCP tools for memory, contexts, agents, files, reso
 | OAuth token without the scope a `tools/call` needs | `403` | `Bearer realm="…", error="insufficient_scope", error_description="…", scope="<granted scopes plus the required one>", resource_metadata="…"` |
 
 - **Credentials that cannot be checked.** When the server cannot look a credential up (the database is unreachable, or the lookup fails unexpectedly) it answers `503` with `Retry-After: 5`, no `WWW-Authenticate` and `{"error": "temporarily_unavailable", "error_description": "Could not verify credentials right now; retry shortly.", "correlation_id": "…"}`. The credential may well be valid: retry the request instead of re-authorizing. A failed workspace membership check on `/mcp/w/{workspace_id}` answers the same way.
-- **Audience (RFC 8707).** An OAuth access token bound to a resource must be bound to this server's MCP resource. Every form the [resource rule](#authorization-code-grant-mcp-clients) accepts qualifies: `<origin>/mcp`, `<origin>/mcp/` and paths beneath it such as `/mcp/w/{workspace_id}`, the default port given or left out, the host in any case, any query. The rule applies on `/mcp/w/{workspace_id}` too. A token issued without `resource` is accepted. So is a token bound to exactly `<origin>/resource/api-mcp`, the audience that names the REST API and the MCP endpoint together (see the [resource rule](#authorization-code-grant-mcp-clients)); no token is issued with it.
+- **Audience (RFC 8707).** An OAuth access token bound to a resource must be bound to this server's MCP resource. Every form the [resource rule](#authorization-code-grant-mcp-clients) accepts qualifies: `<origin>/mcp`, `<origin>/mcp/` and paths beneath it such as `/mcp/w/{workspace_id}`, the default port given or left out, the host in any case, any query. The rule applies on `/mcp/w/{workspace_id}` too. A token issued without `resource` is accepted. So is a token bound to exactly `<origin>/resource/api-mcp`, the audience that names the REST API and the MCP endpoint together (see the [resource rule](#authorization-code-grant-mcp-clients)); it is issued only to the clients the deployment lists.
 - **Scope.** `memory:read` or `memory:write` per tool, checked on `tools/call` only; see [MCP Tools › OAuth scopes](mcp-tools.md#oauth-scopes). API keys, agent-bound keys and session cookies are not scope-checked.
 - **Origin.** Checked before authentication on every `/mcp` request. A request without `Origin` (server-side clients such as the Claude and ChatGPT backends, CLI clients) is served. One whose `Origin` is not `CORS_ORIGINS`, the `FRONTEND_URL` origin or an entry of `MCP_ALLOWED_ORIGINS` — including `null` — gets `403` with the JSON-RPC error `-32600` "Forbidden: the request Origin is not allowed for this MCP server".
 - **Sessions (session-based Streamable HTTP)** on `/mcp`, `/mcp/` and `/mcp/w/{workspace_id}`:

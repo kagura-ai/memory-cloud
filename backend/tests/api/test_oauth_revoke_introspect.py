@@ -33,6 +33,7 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from api.main import app  # noqa: E402
 from api.routes.oauth import _OAUTH_FORM_MAX_BODY_BYTES  # noqa: E402
+from auth.mcp_resource import SURFACE_RESOURCE_PATH  # noqa: E402
 from models.auth import OAuth2Client, OAuth2Token  # noqa: E402
 from utils.datetime import utcnow  # noqa: E402
 
@@ -273,6 +274,23 @@ class TestIntrospectionAuthentication:
         _revoke(api, {"token": "rt-c"}, _basic(CONFIDENTIAL, CONFIDENTIAL_SECRET))
         response = _introspect(api, {"token": "at-c"}, _basic(CONFIDENTIAL, CONFIDENTIAL_SECRET))
         assert response.json() == {"active": False}
+
+    def test_a_token_bound_to_the_api_and_mcp_audience(self, api, db_factory):
+        """#3360: described with its stored audience, revoked like any other."""
+        surface = f"https://memory.example.test{SURFACE_RESOURCE_PATH}"
+        bound = _token(CONFIDENTIAL, "surface")
+        bound.resource = surface
+        with db_factory() as db:
+            db.add(bound)
+            db.commit()
+        caller = _basic(CONFIDENTIAL, CONFIDENTIAL_SECRET)
+
+        described = _introspect(api, {"token": "at-surface"}, caller).json()
+        assert (described["active"], described["aud"]) == (True, surface)
+
+        assert _revoke(api, {"token": "rt-surface"}, caller).status_code == 200
+        assert _introspect(api, {"token": "at-surface"}, caller).json() == {"active": False}
+        assert not _stored(db_factory, "surface").is_refresh_token_active()
 
 
 # ---------------------------------------------------------------------------

@@ -997,8 +997,128 @@ class TestSurfaceAudienceCannotBeRequested:
         assert stored == {None, MCP_RESOURCE}
 
 
+class TestSurfaceAudienceForListedClients:
+    """#3360: a listed client's token without an audience is moved at refresh."""
+
+    @pytest.fixture(autouse=True)
+    def _listed(self, api: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._list(monkeypatch, PUBLIC_CLIENT)
+
+    @staticmethod
+    def _list(monkeypatch: pytest.MonkeyPatch, *client_ids: str) -> None:
+        monkeypatch.setattr(get_settings(), "oauth_surface_audience_clients", ",".join(client_ids))
+
+    @staticmethod
+    def _refreshed(api: TestClient, tokens: dict[str, Any], **extra: str) -> dict[str, Any]:
+        response = _refresh(api, tokens["refresh_token"], **extra)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def test_an_unbound_token_is_bound_and_stays_bound(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        # The code exchange itself assigns nothing.
+        tokens = _public_tokens(api, resource=None)
+        assert _stored_token(db_factory, tokens["access_token"]).resource is None
+
+        first = self._refreshed(api, tokens)
+        second = self._refreshed(api, first)
+
+        assert first["scope"] == second["scope"] == tokens["scope"]
+        # The refreshed row is not rewritten; each new row carries the value.
+        assert [row[1] for row in _token_rows(db_factory)] == [
+            None,
+            SURFACE_RESOURCE,
+            SURFACE_RESOURCE,
+        ]
+
+    def test_an_empty_stored_audience_counts_as_none(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        tokens = _public_tokens(api, resource=None)
+        _bind(db_factory, tokens["access_token"], "")
+        refreshed = self._refreshed(api, tokens, resource="")
+        assert _stored_token(db_factory, refreshed["access_token"]).resource == SURFACE_RESOURCE
+
+    def test_a_client_that_is_not_listed_stays_unbound(
+        self, api: TestClient, db_factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._list(monkeypatch, LEGACY_DCR_CLIENT, CONFIDENTIAL_CLIENT)
+        self._refreshed(api, _public_tokens(api, resource=None))
+        assert [row[1] for row in _token_rows(db_factory)] == [None, None]
+
+    @pytest.mark.parametrize("stored", [MCP_RESOURCE, FOREIGN_RESOURCE], ids=["mcp", "other"])
+    def test_a_stored_audience_is_not_changed(
+        self, api: TestClient, db_factory: sessionmaker, stored: str
+    ) -> None:
+        tokens = _public_tokens(api, resource=None)
+        _bind(db_factory, tokens["access_token"], stored)
+        refreshed = self._refreshed(api, tokens)
+        assert _stored_token(db_factory, refreshed["access_token"]).resource == stored
+
+    def test_the_mcp_resource_sent_explicitly_wins(
+        self, api: TestClient, db_factory: sessionmaker
+    ) -> None:
+        tokens = _public_tokens(api, resource=None)
+        refreshed = self._refreshed(api, tokens, resource=MCP_RESOURCE)
+        assert _stored_token(db_factory, refreshed["access_token"]).resource == MCP_RESOURCE
+
+    def test_emptying_the_list_keeps_a_bound_token_bound(
+        self, api: TestClient, db_factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bound = self._refreshed(api, _public_tokens(api, resource=None))
+        self._list(monkeypatch)
+        refreshed = self._refreshed(api, bound)
+        assert _stored_token(db_factory, refreshed["access_token"]).resource == SURFACE_RESOURCE
+
+    def test_the_scope_rules_do_not_change(self, api: TestClient, db_factory: sessionmaker) -> None:
+        tokens = _public_tokens(api, resource=None)
+        before = _token_rows(db_factory)
+
+        wider = _refresh(api, tokens["refresh_token"], scope="memory:read memory:admin")
+        assert wider.status_code == 400
+        assert wider.json()["error"] == "invalid_scope"
+        assert _token_rows(db_factory) == before
+
+        narrower = self._refreshed(api, tokens, scope="memory:read")
+        stored = _stored_token(db_factory, narrower["access_token"])
+        assert (stored.scope, stored.resource) == ("memory:read", SURFACE_RESOURCE)
+
+    def test_the_response_has_the_same_keys(
+        self, api: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        listed = self._refreshed(api, _public_tokens(api, resource=None))
+        self._list(monkeypatch)
+        unlisted = self._refreshed(api, _public_tokens(api, resource=None))
+        assert set(listed) == set(unlisted)
+        assert SURFACE_RESOURCE_PATH not in repr(listed)
+
+    def test_the_refresh_token_of_another_client_is_refused(
+        self, api: TestClient, db_factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        self._list(monkeypatch, LEGACY_DCR_CLIENT)
+        tokens = _public_tokens(api, resource=None)
+        before = _token_rows(db_factory)
+
+        refused = _refresh(api, tokens["refresh_token"], client_id=LEGACY_DCR_CLIENT)
+
+        assert refused.status_code == 400
+        assert refused.json()["error"] == "invalid_grant"
+        assert _token_rows(db_factory) == before
+        assert _stored_token(db_factory, tokens["access_token"]).is_refresh_token_active()
+
+    def test_no_surface_audience_to_assign(
+        self, api: TestClient, db_factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Startup refuses this combination; the grant does not rely on it.
+        tokens = _public_tokens(api, resource=None)
+        monkeypatch.setenv("MCP_BASE_PATH", "/")
+        refreshed = self._refreshed(api, tokens)
+        assert _stored_token(db_factory, refreshed["access_token"]).resource is None
+
+
 class TestSurfaceBoundToken:
-    """A token bound to the surface value (none is issued; the row is edited)."""
+    """A token bound to the surface value, of a client that is not listed (the row is edited)."""
 
     def test_refresh_without_resource_keeps_the_surface_value(
         self, api: TestClient, db_factory: sessionmaker
