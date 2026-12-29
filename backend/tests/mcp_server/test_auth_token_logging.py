@@ -150,7 +150,6 @@ async def test_oauth_auth_logs_no_raw_or_digest_prefix(caplog, outcome, credenti
     )
     with (
         patch("mcp_server.auth._verify_oauth2_token", new=AsyncMock(return_value=grant)),
-        patch("mcp_server.auth.is_same_mcp_resource", return_value=False),
         caplog.at_level(logging.DEBUG, logger="mcp_server.auth"),
     ):
         if outcome == "accepted":

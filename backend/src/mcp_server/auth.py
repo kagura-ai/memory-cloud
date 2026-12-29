@@ -12,10 +12,10 @@ A Bearer token is looked up in the one credential store its shape names
 Authentication is always required. No anonymous access is allowed.
 
 OAuth2 access tokens (#1686): a token bound to an RFC 8707 resource must be
-bound to this server's MCP resource (``auth.mcp_resource.is_same_mcp_resource``)
-or to the surface value that names the REST API and the MCP endpoint together
-(``auth.mcp_resource.is_surface_resource``, exact match), and its granted
-scopes are recorded per request for the ``tools/call`` scope check
+bound to this server's MCP resource or to the surface value that names the REST
+API and the MCP endpoint together. ``auth.audience_policy`` holds the table and
+``auth.mcp_resource.audience_class`` classifies the stored value. The token's
+granted scopes are recorded per request for the ``tools/call`` scope check
 (``mcp_server.tools._scopes``).
 
 Adapted from v4.4.0 mcp_auth.py for memory-cloud architecture.
@@ -29,7 +29,9 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from auth.mcp_resource import is_same_mcp_resource, is_surface_resource
+# In this form for the type checker: here ``from auth import ...`` names this file.
+import auth.audience_policy as audience_policy
+from auth.mcp_resource import audience_class
 from auth.oauth_usage_observation import (
     observe_oauth_accept,
     observe_oauth_refusal,
@@ -234,9 +236,10 @@ async def authenticate_mcp_request(
     Args:
         authorization_header: Authorization header value (e.g., "Bearer xyz...")
         cookie_header: Cookie header value (e.g., "kagura_session=...")
-        host_profile: The host profile of the request (#3374). A session
-            cookie of another profile is no credential and is not renewed;
-            Bearer credentials are not affected.
+        host_profile: The host profile of the request. A session cookie of
+            another profile is no credential and is not renewed (#3374). An
+            OAuth access token is judged by the audience table for the profile
+            (#3379). API keys are not affected.
 
     Returns:
         (user_id, context_id, workspace_id) tuple
@@ -333,10 +336,15 @@ async def authenticate_mcp_request(
             # A token issued without ``resource`` carries no audience and is accepted.
             # So is the surface value (REST API and MCP endpoint together), by
             # exact match and whatever the settings are.
+            # #3379: the verdict is the table of ``auth.audience_policy`` for the
+            # request's host profile; an additional profile accepts no OAuth token.
             if (
-                grant.resource
-                and not is_same_mcp_resource(grant.resource)
-                and not is_surface_resource(grant.resource)
+                audience_policy.verdict(
+                    "mcp",
+                    audience_policy.profile_kind(host_profile),
+                    audience_class(grant.resource),
+                )
+                != audience_policy.ACCEPT
             ):
                 logger.warning("MCP auth failed: method=oauth2, reason=audience_mismatch")
                 observe_oauth_refusal("mcp", "audience_mismatch", grant.client_id)

@@ -11,10 +11,13 @@ inside that memory's transaction (``MemoryService.remember``).
 ``copy_observations`` copies a context's observations into another one, inside
 the transaction of a context merge (``ContextService.merge_contexts``).
 ``recall_series`` buckets with PostgreSQL ``date_trunc`` and aggregates with
-an allowlist-gated aggregate, capped to a bounded lookback window.
+an allowlist-gated aggregate, capped to a bounded lookback window. It takes an
+optional unit selection (#3380), the rule of the observation list; left out,
+every unit of the metric is aggregated together.
 ``list_metrics`` / ``list_observations`` (#3344) enumerate what a context
 holds, keyset-paged and without a lookback window: every page is bounded by
-its row limit. Both take one ``MeasurementFilter`` (what the caller chose; it
+its row limit. The first takes an optional time window, the second also a
+``memory_id`` (#3380). Both take one ``MeasurementFilter`` (what the caller chose; it
 is fingerprinted into the cursor) and one ``MeasurementReadScope`` (what the
 caller may read; resolved again for every page, never part of the cursor).
 
@@ -45,6 +48,7 @@ import math
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from typing import cast as type_cast
 from uuid import UUID, uuid4
@@ -94,12 +98,14 @@ VALID_PERIODS: tuple[str, ...] = ("day", "week", "month")
 
 # Aggregate name → SQL fragment. The fragment is selected from this module
 # constant by allowlisted key — user input never reaches the SQL text, only
-# the key lookup. ``::float8`` so asyncpg returns floats, not Decimals.
+# the key lookup. ``::float8`` so asyncpg returns floats, not Decimals. A ``sum``
+# can exceed the float8 range, where the cast fails the statement and with it
+# the transaction: it stays exact and ``_series_value`` converts it.
 _AGG_SQL: dict[str, str] = {
     "avg": "AVG(value)::float8",
     "min": "MIN(value)::float8",
     "max": "MAX(value)::float8",
-    "sum": "SUM(value)::float8",
+    "sum": "SUM(value)",
     "count": "COUNT(value)::float8",
     "last": "(ARRAY_AGG(value ORDER BY measured_at DESC, id DESC))[1]::float8",
 }
@@ -144,6 +150,14 @@ def window_exceeds_cap(start: datetime, end: datetime) -> bool:
     ``cost_aggregation_service.window_exceeds_cap``).
     """
     return end - start > timedelta(days=MAX_LOOKBACK_DAYS)
+
+
+def _series_value(value: float | Decimal, agg: str) -> float:
+    """A bucket's aggregate as a float; an exact sum no float can hold is refused."""
+    converted = float(value)
+    if not math.isfinite(converted):
+        raise ValueError(f"{agg} is out of range for this window")
+    return converted
 
 
 def _to_naive_utc(dt: datetime) -> datetime:
@@ -265,12 +279,13 @@ class MeasurementFilter:
     tags: tuple[str, ...] = ()  # of the parent memory; sorted, no duplicates
     tags_match: str = "any"
     source_ref: str | None = None  # of the parent memory; 'unknown' = none recorded
+    memory_id: UUID | None = None  # the memory an observation was stored with
 
     @property
     def needs_parent(self) -> bool:
         """Whether a filter is about the memory an observation belongs to, so
         that a standalone observation cannot match it."""
-        return bool(self.tags) or self.source_ref is not None
+        return bool(self.tags) or self.source_ref is not None or self.memory_id is not None
 
 
 @dataclass(frozen=True, eq=False)
@@ -330,10 +345,12 @@ def build_measurement_filter(
     tags: Any = None,
     tags_match: Any = None,
     source_ref: Any = None,
+    memory_id: Any = None,
 ) -> MeasurementFilter:
     """Validate the caller's filters (MCP arguments or REST query parameters).
 
     ``unit_mode`` left out means ``exact`` when ``unit`` is given, else ``all``.
+    ``memory_id`` is a ``UUID``: one the caller cannot read matches nothing.
 
     Raises:
         ValueError: On any invalid value or combination.
@@ -355,6 +372,8 @@ def build_measurement_filter(
     if start_at is not None and end_at is not None and start_at >= end_at:
         raise ValueError("'start' must be before 'end'")
     tag_filter, match = _validate_tags(tags, tags_match)
+    if memory_id is not None and not isinstance(memory_id, UUID):
+        raise ValueError("'memory_id' must be a UUID")
     return MeasurementFilter(
         metric=metric,
         unit_mode=unit_mode,
@@ -364,6 +383,7 @@ def build_measurement_filter(
         tags=tag_filter,
         tags_match=match,
         source_ref=None if source_ref is None else parse_source_ref_filter(source_ref),
+        memory_id=memory_id,
     )
 
 
@@ -389,6 +409,8 @@ def _fingerprint(op: str, context_id: UUID, flt: MeasurementFilter) -> str:
         f["tags_match"] = flt.tags_match
     if flt.source_ref is not None:
         f["source_ref"] = flt.source_ref
+    if flt.memory_id is not None:
+        f["memory_id"] = str(flt.memory_id)
     raw = json.dumps(
         {"c": str(context_id), "op": op, "f": f},
         sort_keys=True,
@@ -508,6 +530,8 @@ def _scope(
         where.append(Measurement.unit.is_(None))
     elif flt.unit_mode == "exact":
         where.append(Measurement.unit == flt.unit)
+    if flt.memory_id is not None:
+        where.append(Measurement.memory_id == flt.memory_id)
     if flt.start is not None:
         where.append(Measurement.measured_at >= flt.start)
     if flt.end is not None:
@@ -763,6 +787,8 @@ class MeasurementService:
         agg: str = "avg",
         start: datetime | None = None,
         end: datetime | None = None,
+        unit_mode: str | None = None,
+        unit: str | None = None,
     ) -> list[dict[str, Any]]:
         """Aggregate one metric's series into time buckets.
 
@@ -776,14 +802,19 @@ class MeasurementService:
                 value in the bucket by ``measured_at``).
             start: Window start (inclusive); defaults to ``end - 30 days``.
             end: Window end (exclusive); defaults to now (UTC).
+            unit_mode: One of ``UNIT_MODES``; left out it is ``exact`` with a
+                ``unit``, else ``all``: every unit of the metric together.
+            unit: The exact unit as recorded. Values are never converted.
 
         Returns:
             ``[{"bucket": datetime, "value": float, "count": int}, ...]``
             ordered by bucket ascending. Empty buckets are omitted.
 
         Raises:
-            ValueError: On bad metric/period/agg or an inverted/oversized
-                window (maps to ``validation_error`` at the MCP boundary).
+            ValueError: On bad metric/period/agg, a unit selection that does
+                not fit, a bound out of range, an inverted/oversized window or
+                a bucket whose sum no float can hold (maps to
+                ``validation_error`` at the MCP boundary).
         """
         _require_storable(_validate_metric(metric), "metric")
         if period not in VALID_PERIODS:
@@ -791,20 +822,26 @@ class MeasurementService:
         if agg not in _AGG_SQL:
             raise ValueError(f"Invalid agg {agg!r}. Valid: {', '.join(VALID_AGGS)}")
 
-        end_at = _to_naive_utc(end) if end is not None else utcnow()
-        start_at = (
-            _to_naive_utc(start)
-            if start is not None
-            else end_at - timedelta(days=DEFAULT_WINDOW_DAYS)
-        )
+        end_at = _validate_bound(end, "end")
+        if end_at is None:
+            end_at = utcnow()
+        start_at = _validate_bound(start, "start")
+        if start_at is None:
+            try:
+                start_at = end_at - timedelta(days=DEFAULT_WINDOW_DAYS)
+            except OverflowError as exc:  # an end in the first days of year 1
+                raise ValueError("'end' is out of range") from exc
         if start_at >= end_at:
             raise ValueError("'start' must be before 'end'")
         if window_exceeds_cap(start_at, end_at):
             raise ValueError(f"Window too wide: maximum lookback is {MAX_LOOKBACK_DAYS} days")
+        flt = build_measurement_filter(
+            metric=metric, unit_mode=unit_mode, unit=unit, start=start_at, end=end_at
+        )
 
         # The aggregate fragment comes from the module-constant _AGG_SQL map
         # keyed by the allowlisted ``agg`` — never from user input. Everything
-        # user-controlled (period, metric, window, context) is a bind param.
+        # user-controlled (period, metric, unit, window, context) is a bind param.
         # Grouped by the column alias: a second ``date_trunc`` would bind
         # ``period`` again, and PostgreSQL does not take the two as equal.
         rows = (
@@ -814,18 +851,15 @@ class MeasurementService:
                     literal_column(_AGG_SQL[agg]).label("value"),
                     cast(func.count(), BigInteger).label("row_count"),
                 )
-                .where(
-                    *_scope(
-                        context_id,
-                        MeasurementFilter(metric=metric, start=start_at, end=end_at),
-                        access,
-                    )
-                )
+                .where(*_scope(context_id, flt, access))
                 .group_by(literal_column("bucket"))
                 .order_by(literal_column("bucket").asc())
             )
         ).all()
-        return [{"bucket": row.bucket, "value": row.value, "count": row.row_count} for row in rows]
+        return [
+            {"bucket": row.bucket, "value": _series_value(row.value, agg), "count": row.row_count}
+            for row in rows
+        ]
 
     async def list_metrics(
         self,
@@ -846,7 +880,9 @@ class MeasurementService:
 
         Args:
             context_id: A context the caller has been resolved for.
-            flt: Tag and source filters. Metric, unit and time filters belong to
+            flt: Tag, source and time filters. With a window, ``count`` and the
+                latest value are of the observations in it, and a pair with none
+                in it has no row. Metric and unit filters belong to
                 :meth:`list_observations` and are refused.
             access: The caller's access facts.
             limit: Page size, clamped to 1..``MAX_PAGE_SIZE``.
@@ -858,13 +894,8 @@ class MeasurementService:
         Raises:
             ValueError: On a refused filter or a cursor of another question.
         """
-        if (
-            flt.metric is not None
-            or flt.unit_mode != "all"
-            or flt.start is not None
-            or flt.end is not None
-        ):
-            raise ValueError("list_measurement_metrics takes no metric, unit or time filter")
+        if flt.metric is not None or flt.unit_mode != "all":
+            raise ValueError("list_measurement_metrics takes no metric or unit filter")
         limit = _clamp_page_size(limit)
         metric_c = Measurement.metric.collate("C")
         unit_c = Measurement.unit.collate("C")
@@ -933,7 +964,7 @@ class MeasurementService:
 
         Args:
             context_id: A context the caller has been resolved for.
-            flt: Metric, unit, time and tag filters.
+            flt: Metric, unit, time, tag, source and memory filters.
             access: The caller's access facts.
             limit: Page size, clamped to 1..``MAX_PAGE_SIZE``.
             cursor: ``next_cursor`` of the previous page.

@@ -29,6 +29,8 @@ Soft-delete:
     Workspaces with ``deleted_at IS NOT NULL`` are excluded from the
     count AND from the tier lookup — a tombstoned pro workspace grants
     nothing, matching the runtime predicate the migration uses.
+    ``owned_live_workspace`` is that condition; every read of the
+    allowance builds on it.
 
 Missing user (defensive):
     If the User row is not found, returns a summary with ``owned_count=0``
@@ -39,9 +41,11 @@ Missing user (defensive):
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from config.plan_tiers import PLAN_ORDER, PlanTier, get_plan_tier, plan_rank
 from models.auth import User, Workspace
@@ -137,6 +141,19 @@ def resolve_workspace_cap(
     )
 
 
+def owned_live_workspace(owner: Any, ws: Any = Workspace) -> ColumnElement[bool]:
+    """SQL: ``ws`` is a live workspace that ``owner`` owns (#3378).
+
+    The one definition of the set the owned-workspace allowance counts. The
+    creation gate and ``/usage/current`` (through
+    ``get_user_workspace_cap_summary``), the administrator's user list and user
+    detail, and the slot planner's per-row read build their statements on it,
+    so they cannot drift apart. ``owner`` is a user id or a column expression
+    (``User.user_id`` in a join); ``ws`` is ``Workspace`` or an alias of it.
+    """
+    return and_(ws.owner_user_id == owner, ws.deleted_at.is_(None))
+
+
 async def get_user_workspace_cap_summary(db: AsyncSession, user_id: str) -> WorkspaceCapSummary:
     """Resolve one user's owned-workspace cap in a single SELECT.
 
@@ -162,10 +179,7 @@ async def get_user_workspace_cap_summary(db: AsyncSession, user_id: str) -> Work
             User.workspace_slot_bonus,
             func.array_agg(Workspace.plan_name).label("owned_plan_names"),
         )
-        .outerjoin(
-            Workspace,
-            (Workspace.owner_user_id == User.user_id) & (Workspace.deleted_at.is_(None)),
-        )
+        .outerjoin(Workspace, owned_live_workspace(User.user_id))
         .where(User.user_id == user_id)
         # PostgreSQL allows non-aggregated SELECT columns when grouped by
         # the table's primary key (workspace_slot_bonus is functionally

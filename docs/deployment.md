@@ -2955,7 +2955,8 @@ The keys:
   server generates, and must be unique among the entries (compared
   case-insensitively).
 - `client_name`: 1 to 100 characters, shown on the consent page and under
-  Connected apps.
+  Connected apps (`client_name_source` is `deployment` there,
+  [#3381](https://github.com/kagura-ai/memory-cloud/issues/3381)).
 - `redirect_uris`: 1 to 10 `https://` URIs with a host, at most 512
   characters each, without user info, fragment, `*`, whitespace, backslash or
   non-ASCII characters, none listed twice. A request's `redirect_uri` must
@@ -3177,6 +3178,16 @@ can be enabled in this release, every request resolves to the default profile
 without its `Host` header being read for this, the stored session is the same
 as before, and sessions opened before the upgrade keep working.
 
+**OAuth access tokens (Issue #3379).** Which token audiences a route accepts
+is one table (`auth.audience_policy`), asked by the REST API and by the MCP
+endpoint with the host profile the request resolves to. For the default profile
+the table is what both did before: the REST API accepts a token whatever its
+audience, the MCP endpoint accepts a token without an audience, one bound to
+its MCP resource and one bound to the API and MCP audience. An additional
+profile accepts no OAuth access token. Because no profile can be enabled in
+this release, no request is answered differently. API keys and web sessions are
+not part of the table.
+
 No migration. Removing an entry and restarting removes its effect.
 
 ## OAuth Bearer usage counters (Issue #3356)
@@ -3259,6 +3270,17 @@ revoked. Expiry is not evaluated. Run it where the API runs (inside the API
 container, from `backend/`): the audience class depends on `FRONTEND_URL` and
 `MCP_BASE_PATH`, and with other values `mcp` and `surface` rows are reported
 as `other`.
+
+While `HOST_PROFILES` lists a host, the command prints a second block: the
+number of live rows of class `other` whose audience names a listed host, per
+`client_class`, and a total. The host is compared in lower case without a
+trailing dot, whatever the scheme, port or path; a name under a listed host
+does not count. An audience stored with non-ASCII letters is compared in its
+IDNA 2003 form, so for the few characters that IDNA 2008 encodes differently
+(for example the German sharp s) the block can miss its row or count it for
+another listed name; an audience stored in ASCII, including an `xn--` name, is
+compared exactly. No host is printed. Without a listed host the output is
+unchanged.
 
 Set the variable the same way on every API process, then restart.
 
@@ -8494,6 +8516,43 @@ schema; what it writes in between has an unknown source.
 - **Rollback.** `alembic downgrade f97_3345_measurement_memory_link` drops the
   column and the table. Every recorded source is lost, and a later upgrade starts
   from unknown.
+
+## Workspace kind — Issue #3378
+
+Migration `f99_3378_workspace_kind` (after `f98_3346_memory_source`) must run
+before the new code starts: every read of `workspaces` names the new column.
+The previous release does not name it and keeps working on the migrated schema.
+
+- It adds `workspaces.host_profile_id`, nullable and without a default: no
+  rewrite, a brief `ACCESS EXCLUSIVE` lock on `workspaces`. Every existing
+  workspace stays `NULL`, the standard kind; nothing is backfilled. A value is
+  the id of a host profile
+  ([Additional public host names](#additional-public-host-names-issue-3355));
+  nothing in this release writes one.
+- It adds the CHECK `valid_workspace_host_profile_id` (`NULL`, or an id of the
+  form `HOST_PROFILES` accepts, never `default`), `NOT VALID` first and then
+  validated in a transaction of its own, both bounded by the
+  [migration lock timeout](#migration-lock-timeout--issue-2300).
+- It builds the unique index `ux_workspaces_owner_host_profile` on
+  `(owner_user_id, host_profile_id)` over live rows that have a profile, with
+  `CREATE INDEX CONCURRENTLY` (writes go on): one live workspace per owner and
+  profile. Standard workspaces are not limited by it. An interrupted upgrade is
+  finished by running it again.
+- `POST`, `GET` and `PUT /api/v1/workspaces` return `kind` (`standard` or
+  `profile`); the profile id is not returned. The kind comes from the column,
+  not from `HOST_PROFILES`: removing a profile from the setting does not change
+  its workspaces.
+- At sign-in the personal workspace is decided on the account's standard
+  workspaces only: a workspace of a host profile is never chosen as the current
+  workspace automatically and does not stand in for the personal one. While no
+  such workspace exists the outcome is the same as before.
+- There is no setting.
+- **Rollback.** The previous release runs on the migrated schema.
+  `alembic downgrade f98_3346_memory_source` drops the CHECK, the index and the
+  column in one transaction. It refuses, before changing anything, while any
+  workspace (soft-deleted ones included) has a `host_profile_id`: without the
+  column that workspace would read as a standard one. A downgrade to a lower
+  revision refuses the same way before any revision above it changes anything.
 
 ## Migration lock timeout — Issue #2300
 

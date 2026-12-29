@@ -828,7 +828,9 @@ Sleep does not merge a memory that has observations ([Phase 2](sleep-maintenance
 - The idempotency keys are not copied. A `remember` with `observations` that is sent again to the target after the merge is a new write, not a replay: it stores the memory and its numbers a second time.
 - A merge does not recognize what an earlier one copied. Running it twice without `delete_source` leaves two copies of every memory and of every observation in the target, so counts and sums there double, and Sleep does not merge the copies that have observations.
 
-The REST twins, `GET /api/v1/contexts/{context_id}/measurements/metrics` and `GET /api/v1/contexts/{context_id}/measurements`, return the same rows and accept the same cursors: see the [API reference](api-reference.md#measurement-apis).
+The REST twins of the two lists, `GET /api/v1/contexts/{context_id}/measurements/metrics` and `GET /api/v1/contexts/{context_id}/measurements`, return the same rows and accept the same cursors; the twin of `recall_series` is `GET /api/v1/contexts/{context_id}/measurements/series` ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)), which can also select a unit: see the [API reference](api-reference.md#measurement-apis).
+
+`recall_series` answers `validation_error` with `'start' is out of range` or `'end' is out of range` for a bound that lies outside the years 1 to 9999 once converted to UTC, and for an `end` in the first 30 days of year 1 without a `start`. With `agg="sum"` it answers `sum is out of range for this window` when the sum of a bucket is too large for a 64-bit float.
 
 ## Usage notes
 

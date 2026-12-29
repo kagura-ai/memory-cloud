@@ -1,17 +1,24 @@
-"""REST routes for the measurement lists of a context (Issue #3344).
+"""REST routes for the measurement reads of a context (Issues #3344, #3380).
 
-``GET /api/v1/contexts/{context_id}/measurements/metrics`` and ``GET
-/api/v1/contexts/{context_id}/measurements``: the REST companions of the
-``list_measurement_metrics`` / ``list_measurements`` MCP tools. Both surfaces
-call the same ``MeasurementService`` methods, so rows, order, validation
-messages and cursors are the same: a ``next_cursor`` of one surface continues
-on the other. Differences: MCP clamps an out-of-range ``limit`` where this
-answers 422, and wraps the page in its own envelope.
+Three routes, the REST companions of the ``list_measurement_metrics``,
+``list_measurements`` and ``recall_series`` MCP tools:
+
+* ``GET /api/v1/contexts/{context_id}/measurements/metrics``
+* ``GET /api/v1/contexts/{context_id}/measurements``
+* ``GET /api/v1/contexts/{context_id}/measurements/series``
+
+Both surfaces call the same ``MeasurementService`` methods, so rows, order,
+validation messages and cursors are the same: a ``next_cursor`` of one surface
+continues on the other. Differences: MCP clamps an out-of-range ``limit`` where
+this answers 422, and wraps the page in its own envelope. Three parameters are
+REST additions the MCP tools do not take: the unit selection of the series
+(without one it is the tool's series), ``start`` / ``end`` on the metric summary
+and ``memory_id`` on the observation list.
 
 Access is the ``get_measurement_access`` dependency
 (``PermissionService.resolve_context_for_workspace_read``), on every page and
 before the filters and the cursor are looked at: an unreachable context is the uniform 404
-whatever the cursor says (CWE-639), as in the MCP handlers.
+whatever the arguments say (CWE-639), as in the MCP handlers.
 """
 
 from __future__ import annotations
@@ -92,6 +99,28 @@ class MeasurementListResponse(_PageFields):
     measurements: list[MeasurementItem]
 
 
+class MeasurementSeriesBucket(TZAwareBaseModel):
+    """One bucket of a series."""
+
+    bucket: datetime = Field(description="Start of the period (UTC)")
+    value: float = Field(description="The aggregate of the bucket's observations")
+    count: int = Field(description="Observations in the bucket")
+
+
+class MeasurementSeriesResponse(BaseModel):
+    """One metric, bucketed and aggregated. Empty buckets are omitted."""
+
+    metric: str
+    period: str
+    agg: str
+    unit_mode: str = Field(
+        description="`all`: every unit of the metric together; `unitless`; or `exact`"
+    )
+    unit: str | None = Field(description="The unit of an `exact` selection, else null")
+    series: list[MeasurementSeriesBucket]
+    count: int = Field(description="Buckets returned")
+
+
 # === Dependency factories ==================================================
 async def get_measurement_service(db: AsyncSession = Depends(get_db)) -> MeasurementService:
     return MeasurementService(db)
@@ -139,7 +168,22 @@ SourceRef = Annotated[
         "observation never matches."
     ),
 ]
+# Strings: a ``datetime`` parameter would read digits alone as a Unix time.
+Start = Annotated[str | None, Query(description="ISO 8601, inclusive; naive = UTC")]
+End = Annotated[str | None, Query(description="ISO 8601, exclusive; naive = UTC")]
+MemoryId = Annotated[
+    UUID | None,
+    Query(
+        description="Only observations stored with this memory. An id the caller cannot "
+        "read in this context matches nothing."
+    ),
+]
 Limit = Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE, description="Rows per page")]
+
+
+def _bound(raw: str | None, field: str) -> datetime | None:
+    """A window bound as given, read the way the MCP tools read it."""
+    return None if raw is None else parse_iso_argument(raw, field)
 
 
 def _failure(context_id: UUID, error: Exception) -> Exception:
@@ -166,6 +210,8 @@ def _failure(context_id: UUID, error: Exception) -> Exception:
 )
 async def list_measurement_metrics(
     context_id: UUID,
+    start: Start = None,
+    end: End = None,
     tags: Tags = None,
     tags_match: TagsMatch = None,
     source_ref: SourceRef = None,
@@ -181,11 +227,18 @@ async def list_measurement_metrics(
     One row per exact `(metric, unit)` pair, sorted by metric then unit in byte
     order, unitless first. Units are never merged or converted. `count` and the
     latest value are of the observations the caller can read that match `tags`
-    and `source_ref`.
-    Takes no metric, unit or time filter.
+    and `source_ref` and lie in the window from `start` (inclusive) to `end`
+    (exclusive); a pair with no observation in it has no row. There is no
+    default window. Takes no metric or unit filter.
     """
     try:
-        flt = build_measurement_filter(tags=tags, tags_match=tags_match, source_ref=source_ref)
+        flt = build_measurement_filter(
+            start=_bound(start, "start"),
+            end=_bound(end, "end"),
+            tags=tags,
+            tags_match=tags_match,
+            source_ref=source_ref,
+        )
         page = await service.list_metrics(context_id, flt, access, limit=limit, cursor=cursor)
     except Exception as e:
         raise _failure(context_id, e) from e
@@ -194,6 +247,70 @@ async def list_measurement_metrics(
         count=len(page.items),
         has_more=page.has_more,
         next_cursor=page.next_cursor,
+    )
+
+
+@router.get("/{context_id}/measurements/series", response_model=MeasurementSeriesResponse)
+async def read_measurement_series(
+    context_id: UUID,
+    metric: Annotated[str, Query(description="Exact series name")],
+    period: Annotated[
+        str, Query(description="Bucket size: `day`, `week` or `month`, on UTC boundaries")
+    ] = "day",
+    agg: Annotated[
+        str,
+        Query(description="`avg`, `min`, `max`, `sum`, `count` or `last` (newest of the bucket)"),
+    ] = "avg",
+    unit_mode: Annotated[
+        str | None,
+        Query(
+            description="`all`, `unitless` (recorded without a unit) or `exact`. "
+            "Default: `exact` when `unit` is given, else `all`."
+        ),
+    ] = None,
+    unit: Annotated[
+        str | None,
+        Query(description="Exact unit as recorded (case-sensitive, no conversion)"),
+    ] = None,
+    start: Start = None,
+    end: End = None,
+    access: MeasurementReadScope = Depends(get_measurement_access),
+    service: MeasurementService = Depends(get_measurement_service),
+) -> Any:
+    """Read one metric as a time series.
+
+    The observations of the metric in `[start, end)`, grouped into UTC buckets
+    and reduced to one value per bucket, oldest first. The default window is the
+    last 30 days; a window is at most 365 days. Empty buckets are omitted.
+
+    Without a unit selection every unit of the metric is aggregated together, as
+    the `recall_series` MCP tool does, and the reply says `unit_mode: all`. Select
+    `unit`, or `unit_mode=unitless`, to keep units apart.
+    """
+    try:
+        # Resolved here because the reply states it; the service checks it again.
+        flt = build_measurement_filter(metric=metric, unit_mode=unit_mode, unit=unit)
+        series = await service.recall_series(
+            context_id,
+            metric,
+            access,
+            period=period,
+            agg=agg,
+            start=_bound(start, "start"),
+            end=_bound(end, "end"),
+            unit_mode=flt.unit_mode,
+            unit=flt.unit,
+        )
+    except Exception as e:
+        raise _failure(context_id, e) from e
+    return MeasurementSeriesResponse(
+        metric=metric,
+        period=period,
+        agg=agg,
+        unit_mode=flt.unit_mode,
+        unit=flt.unit,
+        series=[MeasurementSeriesBucket.model_validate(item) for item in series],
+        count=len(series),
     )
 
 
@@ -215,6 +332,7 @@ async def list_measurements(
     tags: Tags = None,
     tags_match: TagsMatch = None,
     source_ref: SourceRef = None,
+    memory_id: MemoryId = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
     cursor: str | None = Query(
         None, description="next_cursor of the previous page, same context and filters"
@@ -226,18 +344,21 @@ async def list_measurements(
 
     Equal times are ordered by descending id. Without filters the pages cover
     every retained observation the caller can read; the observations of a memory
-    in the trash are not among them. `details` are not returned.
+    in the trash are not among them. `memory_id` lists the observations of one
+    memory; an id the caller cannot read in this context is an empty list.
+    `details` are not returned.
     """
     try:
         flt = build_measurement_filter(
             metric=metric,
             unit_mode=unit_mode,
             unit=unit,
-            start=None if start is None else parse_iso_argument(start, "start"),
-            end=None if end is None else parse_iso_argument(end, "end"),
+            start=_bound(start, "start"),
+            end=_bound(end, "end"),
             tags=tags,
             tags_match=tags_match,
             source_ref=source_ref,
+            memory_id=memory_id,
         )
         page = await service.list_observations(context_id, flt, access, limit=limit, cursor=cursor)
     except Exception as e:

@@ -30,7 +30,11 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth.deployment_clients import DEPLOYMENT_PROVIDER, DEPLOYMENT_SECRET_PLACEHOLDER
+from auth.deployment_clients import (
+    DEPLOYMENT_PROVIDER,
+    DEPLOYMENT_SECRET_PLACEHOLDER,
+    is_deployment_system_row,
+)
 from config.oauth_deployment_clients import (
     DEPLOYMENT_GRANT_TYPES,
     DEPLOYMENT_RESPONSE_TYPES,
@@ -77,7 +81,7 @@ def _desired(entry: DeploymentClient) -> dict[str, Any]:
 
 
 def _is_system_row(row: OAuth2Client) -> bool:
-    return row.provider == DEPLOYMENT_PROVIDER and row.owner_id is None and row.workspace_id is None
+    return is_deployment_system_row(row)
 
 
 async def sync_deployment_clients(

@@ -13,6 +13,7 @@ import base64
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
@@ -243,6 +244,24 @@ class TestRecallSeriesSQL:
         ]
 
     @pytest.mark.asyncio
+    async def test_an_exact_sum_is_returned_as_a_float(self):
+        rows = [SimpleNamespace(bucket=datetime(2026, 7, 1), value=Decimal("0.3"), row_count=2)]
+        (row,) = await MeasurementService(_db(rows)).recall_series(
+            CTX, "weight_kg", SHARED, agg="sum"
+        )
+        assert (type(row["value"]), row["value"]) == (float, 0.3)
+
+    @pytest.mark.asyncio
+    async def test_a_sum_no_float_can_hold_is_refused(self):
+        rows = [SimpleNamespace(bucket=datetime(2026, 7, 1), value=Decimal("2e308"), row_count=2)]
+        with pytest.raises(ValueError) as exc:
+            await MeasurementService(_db(rows)).recall_series(CTX, "weight_kg", SHARED, agg="sum")
+        assert (type(exc.value), str(exc.value)) == (
+            ValueError,
+            "sum is out of range for this window",
+        )
+
+    @pytest.mark.asyncio
     async def test_aware_window_bounds_are_normalized_to_naive_utc(self):
         db = _db()
         start = datetime(2026, 6, 1, tzinfo=UTC)
@@ -250,6 +269,74 @@ class TestRecallSeriesSQL:
         await MeasurementService(db).recall_series(CTX, "weight_kg", SHARED, start=start, end=end)
         bounds = sorted(v for v in _compiled(db)[1] if isinstance(v, datetime))
         assert bounds == [datetime(2026, 6, 1), datetime(2026, 7, 1)]
+
+
+class TestRecallSeriesUnits:
+    """#3380: the optional unit selection, by the rule of the observation list."""
+
+    START, END = datetime(2026, 6, 1), datetime(2026, 7, 1)
+
+    async def _sent(self, **kwargs) -> tuple[str, list]:
+        db = _db()
+        await MeasurementService(db).recall_series(
+            CTX, "weight_kg", SHARED, start=self.START, end=self.END, **kwargs
+        )
+        return _compiled(db)
+
+    @pytest.mark.asyncio
+    async def test_without_a_unit_the_statement_is_the_old_one(self):
+        sql, values = await self._sent()
+        assert (sql, values) == await self._sent(unit_mode="all")
+        assert "measurements.unit" not in sql
+
+    @pytest.mark.asyncio
+    async def test_an_exact_unit_is_bound(self):
+        sql, values = await self._sent(unit="kg")
+        assert "measurements.unit = " in sql
+        assert "kg" in values and "kg" not in sql
+
+    @pytest.mark.asyncio
+    async def test_unitless_reads_the_rows_without_a_unit(self):
+        sql, _values = await self._sent(unit_mode="unitless")
+        assert "measurements.unit IS NULL" in sql
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            ({"unit_mode": "exact"}, "'unit' is required when unit_mode is 'exact'"),
+            (
+                {"unit_mode": "all", "unit": "kg"},
+                "'unit' is only accepted with unit_mode 'exact'",
+            ),
+            ({"unit_mode": "some"}, "Invalid unit_mode 'some'. Valid: all, unitless, exact"),
+            ({"unit": ""}, "'unit' must be a non-empty string when provided"),
+            ({"unit": "u" * 33}, "'unit' must be at most 32 characters"),
+        ],
+    )
+    async def test_a_selection_that_does_not_fit_is_refused(self, kwargs, message):
+        db = _db()
+        with pytest.raises(ValueError) as exc:
+            await MeasurementService(db).recall_series(CTX, "weight_kg", SHARED, **kwargs)
+        assert (type(exc.value), str(exc.value)) == (ValueError, message)
+        db.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("bounds", "field"),
+        [
+            ({"start": datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=9)))}, "start"),
+            ({"end": datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-9)))}, "end"),
+            # Convertible, but the default start lies before year 1.
+            ({"end": datetime(1, 1, 5)}, "end"),
+        ],
+    )
+    async def test_a_bound_out_of_range_is_refused(self, bounds, field):
+        db = _db()
+        with pytest.raises(ValueError) as exc:
+            await MeasurementService(db).recall_series(CTX, "weight_kg", SHARED, **bounds)
+        assert (type(exc.value), str(exc.value)) == (ValueError, f"'{field}' is out of range")
+        db.execute.assert_not_awaited()
 
 
 class TestCrossModulePins:
@@ -382,6 +469,18 @@ class TestMeasurementFilter:
         assert flt.start == datetime(2026, 3, 10)
         assert flt.end is None
 
+    def test_memory_id(self):
+        """#3380: a filter about the parent, so a standalone row cannot match."""
+        assert build_measurement_filter().memory_id is None
+        assert not build_measurement_filter().needs_parent
+        memory = uuid4()
+        flt = build_measurement_filter(memory_id=memory)
+        assert flt.memory_id == memory
+        assert flt.needs_parent
+        with pytest.raises(ValueError) as exc:
+            build_measurement_filter(memory_id=str(memory))
+        assert (type(exc.value), str(exc.value)) == (ValueError, "'memory_id' must be a UUID")
+
 
 class TestMeasurementCursor:
     """#3344: opaque, and bound to the context, the operation and the filters."""
@@ -413,6 +512,7 @@ class TestMeasurementCursor:
             {"start": None},
             {"start": AT + timedelta(microseconds=1)},
             {"end": None},
+            {"memory_id": UUID("22222222-2222-4222-8222-222222222222")},
         ],
     )
     def test_refused_for_other_filters(self, change):
@@ -481,15 +581,26 @@ class TestMeasurementCursor:
 
 class TestMetricSummaryFilters:
     @pytest.mark.asyncio
-    async def test_metric_unit_and_time_filters_are_refused(self):
+    async def test_metric_and_unit_filters_are_refused(self):
         db = _db()
         access = MeasurementReadScope(owner_user_id=None, binding=None)
-        for kwargs in ({"metric": "m"}, {"unit": "kg"}, {"unit_mode": "unitless"}, {"end": AT}):
-            with pytest.raises(ValueError, match="takes no metric, unit or time filter"):
+        for kwargs in ({"metric": "m"}, {"unit": "kg"}, {"unit_mode": "unitless"}):
+            with pytest.raises(ValueError, match="takes no metric or unit filter"):
                 await MeasurementService(db).list_metrics(
                     CTX, build_measurement_filter(**kwargs), access
                 )
         db.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_time_window_reaches_the_summary(self):
+        db = _db()
+        end = AT + timedelta(days=1)
+        await MeasurementService(db).list_metrics(
+            CTX, build_measurement_filter(start=AT, end=end), SHARED
+        )
+        sql, values = _compiled(db)
+        assert "measurements.measured_at >=" in sql and "measurements.measured_at <" in sql
+        assert AT in values and end in values
 
     def test_unit_modes_match_the_tool_schema(self):
         from mcp_server.tools._definitions import get_tool_definitions
@@ -497,6 +608,21 @@ class TestMetricSummaryFilters:
         tools = {t["name"]: t for t in get_tool_definitions()}
         props = tools["list_measurements"]["inputSchema"]["properties"]
         assert tuple(props["unit_mode"]["enum"]) == UNIT_MODES
+
+
+class TestObservationFilters:
+    @pytest.mark.asyncio
+    async def test_memory_id_reaches_the_statement(self):
+        db = _db()
+        memory = uuid4()
+        await MeasurementService(db).list_observations(
+            CTX, build_measurement_filter(memory_id=memory), SHARED
+        )
+        sql, values = _compiled(db)
+        # Not only through the parent's EXISTS, whose join reads the other way round.
+        assert "measurements.memory_id = " in sql
+        assert memory in values
+        assert "measurements.memory_id IS NULL" not in sql
 
 
 class TestAddObservationsKeepsRequestOrder:

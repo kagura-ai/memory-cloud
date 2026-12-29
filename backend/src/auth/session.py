@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, get_args
 
 from auth.host_profile import record_profile_id, stored_profile
+from auth.session_grant import SessionGrant
 from config.database import INVALID_REDIS_URL_MESSAGE
 from config.settings import get_settings
 from utils.datetime import utcnow
@@ -205,6 +206,9 @@ _PROVEN_AT = "proven_at"
 # legacy flat ones included) belongs to the default profile.
 # ``update_session`` never writes it. Readers compare it with the profile of
 # the request through ``expected_profile``.
+# Every caller of ``create_session`` / ``add_account`` in ``src`` also passes a
+# ``SessionGrant`` (#3379): the account and the profile the write was allowed
+# for. It is compared with what is about to be written and never stored.
 _HOST_PROFILE = "host_profile"
 
 
@@ -262,6 +266,13 @@ def _other_profile(container: dict[str, Any], expected_profile: str | None) -> b
         expected_profile is not None
         and record_profile_id(container.get(_HOST_PROFILE)) != expected_profile
     )
+
+
+def _grant_differs(grant: SessionGrant, account_id: str, profile: str | None) -> bool:
+    """Whether ``grant`` was decided for another account or host profile (#3379)."""
+    return (grant.user_id or "") != account_id or record_profile_id(
+        grant.host_profile
+    ) != record_profile_id(profile)
 
 
 def _within(when: datetime | None, window: timedelta) -> bool:
@@ -525,6 +536,7 @@ class SessionManager:
         proven_at: datetime | None = None,
         amr: SessionAmr | None = None,
         host_profile: str | None = None,
+        grant: SessionGrant | None = None,
     ) -> str:
         """Create new session for authenticated user.
 
@@ -539,13 +551,18 @@ class SessionManager:
                 stores nothing, which readers take as ``pwd``.
             host_profile: The host profile of the request that signs in
                 (#3374). The default profile, or None, stores nothing.
+            grant: What allows this session (#3379,
+                ``auth.session_grant.decide_session_grant``). It must name the
+                account of ``user_info`` and ``host_profile``; it is not
+                stored. None checks nothing.
 
         Returns:
             Session ID (secure random token)
 
         Raises:
-            ValueError: ``amr`` or ``host_profile`` is not a valid value;
-                nothing was written.
+            ValueError: ``amr`` or ``host_profile`` is not a valid value, or
+                ``grant`` names another account or host profile; nothing was
+                written.
 
         Example:
             >>> user_info = {
@@ -558,6 +575,8 @@ class SessionManager:
         """
         identity = _identity_with_amr(user_info, amr)
         profile = stored_profile(host_profile)
+        if grant is not None and _grant_differs(grant, _account_id(user_info) or "", host_profile):
+            raise ValueError("The session grant does not match the session being written")
 
         # Generate secure session ID
         session_id = secrets.token_urlsafe(32)
@@ -968,6 +987,7 @@ class SessionManager:
         proven_at: datetime | None = None,
         amr: SessionAmr | None = None,
         expected_profile: str | None = None,
+        grant: SessionGrant | None = None,
     ) -> bool:
         """Add an identity to an existing session and make it active.
 
@@ -986,12 +1006,23 @@ class SessionManager:
         ``expected_profile`` is the host profile of the request (#3374). A
         session of another profile gains no account: False, nothing written
         or renewed. None compares nothing.
+
+        ``grant`` is as for ``create_session`` (#3379). It must name this
+        account and, when given, ``expected_profile``.
+
+        Raises:
+            ValueError: ``amr`` is not a valid value, or ``grant`` names
+                another account or host profile; nothing was read or written.
         """
         identity = _identity_with_amr(user_info, amr)
         account_id = _account_id(user_info)
         if not account_id:
             logger.warning("Refusing to add an account with no id")
             return False
+        if grant is not None and _grant_differs(
+            grant, account_id, grant.host_profile if expected_profile is None else expected_profile
+        ):
+            raise ValueError("The session grant does not match the account being added")
 
         def _add(container: dict[str, Any]) -> bool | None:
             if _other_profile(container, expected_profile):

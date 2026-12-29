@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import auth.oauth_browser as oauth_browser
 from api.routes import auth as auth_module
 from auth.host_profile import request_profile_id
+from auth.session_grant import decide_session_grant
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import get_redis_client, increment_counter
@@ -180,6 +181,7 @@ async def complete_provider_link(
             proven_at=None,
             amr="oauth",
             host_profile=request_profile_id(request),
+            grant=decide_session_grant(confirmed.user_id, host_profile=request_profile_id(request)),
         )
         try:
             unchanged = await account_stamp_unchanged(

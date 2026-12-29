@@ -591,7 +591,7 @@ print(response.json()["content"])
 
 ### GET /api/v1/memory/list
 
-List memories without ranking, newest first. With `context_id`: every live memory of a shared context, or the caller's own in a private one. Without it: the caller's own memories in every context they reach. Stored conversation turns are left out unless asked for (see [the turn pool, the memory list and the other refusals](#the-turn-pool-the-memory-list-and-the-other-refusals)).
+List memories without ranking, newest first unless ordered otherwise. With `context_id`: every live memory of a shared context, or the caller's own in a private one. Without it: the caller's own memories in every context they reach. Stored conversation turns are left out unless asked for (see [the turn pool, the memory list and the other refusals](#the-turn-pool-the-memory-list-and-the-other-refusals)).
 
 | Query parameter | Type | Description |
 |-----------------|------|-------------|
@@ -612,7 +612,8 @@ List memories without ranking, newest first. With `context_id`: every live memor
 | `lat_min`, `lat_max`, `lon_min`, `lon_max` | number | Bounding box in degrees, each bound optional; only memories with a complete location match. `lon_min > lon_max` is the box across the 180° meridian |
 | `never_delivered` | boolean | Only the caller's own memories of the context that were never delivered; needs `context_id` |
 | `include_turns` | boolean | Also list stored conversation turns |
-| `order_by` | string | `created_at` (default, newest first) or `trigger_from` (soonest first) |
+| `order_by` | string | `created_at` (default), `trigger_from` or `event_start` (the day the event began) |
+| `direction` | string | `asc` or `desc`. Default: `desc` for `created_at` and `event_start`, `asc` for `trigger_from` |
 | `limit` | integer | 1–500, default 50 |
 | `offset` | integer | Rows to skip, default 0 |
 
@@ -645,11 +646,11 @@ List memories without ranking, newest first. With `context_id`: every live memor
 }
 ```
 
-**Order and pages** ([#3376](https://github.com/kagura-ai/memory-cloud/issues/3376)). Rows are ordered by `created_at` descending, then `id` descending; with `order_by=trigger_from` by `trigger_from` ascending, then `id` ascending. Rows with the same time therefore have a fixed order, and paging with `offset` returns each of them once. `total` is the number of rows that match all the filters and `has_more` says whether rows remain after this page. Paging is by offset: a memory written or removed between two requests can still shift a page.
+**Order and pages** ([#3376](https://github.com/kagura-ai/memory-cloud/issues/3376), [#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)). Rows are ordered by the `order_by` key in its `direction`, then by `id` in the same direction; without either parameter that is `created_at` descending. Rows with the same key therefore have a fixed order, and paging with `offset` returns each of them once. `order_by=event_start` orders by the day the event began, latest first unless `direction=asc`, as the MCP `list` tool does. Memories without an event date come after all dated ones in both directions (among themselves by `id`); add `event_after` or `event_before` to list dated memories only. Likewise, `order_by=trigger_from` puts memories without a trigger last in both directions. `total` is the number of rows that match all the filters and `has_more` says whether rows remain after this page. Paging is by offset: a memory written or removed between two requests can still shift a page.
 
 **Date filters.** All six join the other filters before `total` and the page are read. A lower bound is inclusive and an upper bound exclusive, as in the MCP `list` tool: `created_after=2026-03-01&created_before=2026-04-01` is all of March (UTC). `event_after` and `event_before` read the event's own days: a memory matches when its `event_start` to `event_end` overlaps the window, so `event_after=2026-03-01&event_before=2026-04-01` also returns an event that began in February and ended in March. `POST /api/v1/memory/recall` differs: its `created_before` and `updated_before` are inclusive. A value that is not an ISO 8601 date or datetime is `422` (`VAL-001`), an empty one included; a range that holds nothing is an empty list. Write the `+` of an offset as `%2B` in the URL.
 
-**Fields.** `updated_at` is `created_at` for a memory that was never edited. `location` and `observed_at` are `null` when the memory has none. `event_start` and `event_end` are the days the event began and ended (`YYYY-MM-DD`, equal for a one-day event), both `null` when the memory has no event dates. `tags` is the memory's tags (`[]` when none), `context_id` its context, and `delivery_mode` one of `always` (pinned), `on_recall` or `on_trigger`. `measurement_count` is present only when measurements are stored with the memory, never `0` or `null`: the number of [observations of the memory](#measurement-apis), read with one statement for the whole page; if that read fails the page is returned without the key. `content` and `details` are not listed: read them with `POST /api/v1/memory/reference`.
+**Fields.** `updated_at` is `created_at` for a memory that was never edited. `location` and `observed_at` are `null` when the memory has none. `event_start` and `event_end` are the days the event began and ended (`YYYY-MM-DD`, equal for a one-day event), both `null` when the memory has no event dates. `tags` is the memory's tags (`[]` when none), `context_id` its context, and `delivery_mode` one of `always` (pinned), `on_recall` or `on_trigger`. `measurement_count` is present only when measurements are stored with the memory, never `0` or `null`: the number of [observations of the memory](#measurement-apis), read with one statement for the whole page; if that read fails the page is returned without the key. `GET /api/v1/contexts/{context_id}/measurements?memory_id=<id>` lists them. `content` and `details` are not listed: read them with `POST /api/v1/memory/reference`.
 
 **Errors.** `422` for a value outside a parameter's form or range, and for `never_delivered` without `context_id`; `404` for a context the caller cannot read, whatever the date bounds and the trigger window say.
 
@@ -1547,7 +1548,7 @@ Delete one entry.
 
 ## Measurement APIs
 
-The numeric series of a context (written with the `record_measurement` MCP tool, or with a memory: [Observations with a memory](#observations-with-a-memory)), kept apart from memories and never returned by `recall()`. The two routes are the REST companions of the `list_measurement_metrics` and `list_measurements` MCP tools. Both require `Viewer`, the access `recall_series` asks for; it is checked on every page, before the cursor is read. A context the caller cannot read is `404`, whatever the cursor.
+The numeric series of a context (written with the `record_measurement` MCP tool, or with a memory: [Observations with a memory](#observations-with-a-memory)), kept apart from memories and never returned by `recall()`. The three routes are the REST companions of the `list_measurement_metrics`, `list_measurements` and `recall_series` MCP tools. All require `Viewer`; it is checked on every request, before the arguments and the cursor are read. A context the caller cannot read is `404`, whatever the arguments.
 
 **Observations of a memory** ([#3345](https://github.com/kagura-ai/memory-cloud/issues/3345)). An observation stored with a memory carries its `memory_id`; one from `record_measurement` is standalone (`null`), as is every observation from before this release: no link is inferred. An attached observation is read only while the caller can read its memory now. It leaves the lists, their counts, `latest_value` and `recall_series` while the memory is in the trash, and for an agent whose binding does not show it the memory; restoring the memory brings back the observations that measurement retention left. Purging the memory deletes them. Standalone observations depend on the context alone. An attached observation stays with its memory: Sleep does not merge a memory that has some, and an `external_id` replacement, which is a new memory, starts without. A context merge (the `merge_contexts` MCP tool) copies the observations into the target context, attached ones under the copied memory and standalone ones as standalone, with new ids.
 
@@ -1561,6 +1562,8 @@ What has been recorded: one row per exact `(metric, unit)` pair, sorted by metri
 
 | Query parameter | Type | Description |
 |-----------------|------|-------------|
+| `start` | string | Only observations at or after this time. ISO 8601 (not a Unix time), inclusive; naive is UTC |
+| `end` | string | Only observations before this time. ISO 8601 (not a Unix time), exclusive; naive is UTC |
 | `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
 | `tags_match` | string | `any` (default) or `all`; needs `tags` |
 | `source_ref` | string | Only observations of memories with this creation source, or `unknown` |
@@ -1588,6 +1591,8 @@ What has been recorded: one row per exact `(metric, unit)` pair, sorted by metri
 
 `count` in a row is the number of observations of the pair the caller can read; the outer `count` is the number of rows on the page. `latest_value` is the value with the newest `measured_at`; of equal times, the one with the highest id. Each page aggregates the pairs after the cursor, so its cost grows with the context's observations.
 
+**Window** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)). With `start` or `end`, `count`, `latest_value` and `latest_measured_at` are of the observations in the window, and a pair with none in it has no row. There is no default window and no 365-day limit. A cursor belongs to its window: repeat the same `start` and `end` with it.
+
 ### GET /api/v1/contexts/{context_id}/measurements
 
 Single observations, newest first; equal times by descending id. Without filters the pages cover every retained observation the caller can read: there is no default time window and no 365-day limit, unlike `recall_series`. The free-form `details` of an observation are not returned.
@@ -1602,6 +1607,7 @@ Single observations, newest first; equal times by descending id. Without filters
 | `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
 | `tags_match` | string | `any` (default) or `all`; needs `tags` |
 | `source_ref` | string | Only observations of memories with this creation source, or `unknown` |
+| `memory_id` | string (UUID) | Only observations stored with this memory |
 | `limit` | integer | 1–100, default 50 |
 | `cursor` | string | `next_cursor` of the previous page |
 
@@ -1625,6 +1631,8 @@ Single observations, newest first; equal times by descending id. Without filters
 }
 ```
 
+**One memory** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)). `memory_id` lists the observations stored with that memory; it joins the other filters, before paging. An id the caller cannot read in this context is an empty list, not an error, whatever the reason: unknown, of another context, in the trash, another person's in a private context, or hidden from an agent by its binding. A value that is not a UUID is `422`.
+
 **Cursors.** `next_cursor` is opaque and belongs to one context, one of the two lists and one set of filters: repeat the same filters with it. `limit` may change between pages. A cursor of another question, or one that is not a cursor, is `422` (`VAL-001`), as are a `start` or `end` that is not ISO 8601, `start >= end`, a `unit_mode` that does not fit `unit` and a `tags_match` without `tags`. A valid question with no match is an empty list. Observations recorded while a client pages never shift a page; one that is newer than the page already read is seen on a new first page.
 
 **REST and MCP.** Rows, order, field names, validation messages and cursors are the same, and a cursor of one surface continues on the other. The differences:
@@ -1633,9 +1641,48 @@ Single observations, newest first; equal times by descending id. Without filters
 |---|------|-----|
 | `limit` outside 1–100 | `422` | clamped |
 | `tags` | the parameter repeated; none given is no filter | a list; an empty one is `validation_error` |
+| `start` / `end` on the metric summary, `memory_id` on the observations | filters | `invalid_argument`; a cursor of such a list continues on REST only |
 | An argument the list does not take | ignored | `invalid_argument` |
 | Envelope | the body above | the same keys plus `status` |
 | Context the caller cannot read | `404` | `context_not_found` |
+
+### GET /api/v1/contexts/{context_id}/measurements/series
+
+One metric as a time series ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)): its observations in `[start, end)`, grouped into UTC buckets and reduced to one value per bucket, oldest first.
+
+| Query parameter | Type | Description |
+|-----------------|------|-------------|
+| `metric` | string | Exact series name. Required |
+| `period` | string | Bucket size: `day` (default), `week` or `month` |
+| `agg` | string | `avg` (default), `min`, `max`, `sum`, `count` or `last` (the newest observation of the bucket; of equal times, the one with the highest id) |
+| `unit_mode` | string | `all`, `unitless` (recorded without a unit) or `exact` (needs `unit`). Default: `exact` when `unit` is given, else `all` |
+| `unit` | string | Exact unit as recorded: case-sensitive, no alias, no conversion |
+| `start` | string | ISO 8601 (not a Unix time), inclusive; naive is UTC. Default: 30 days before `end` |
+| `end` | string | ISO 8601 (not a Unix time), exclusive; naive is UTC. Default: now |
+
+**Response:**
+
+```json
+{
+  "metric": "weight",
+  "period": "week",
+  "agg": "avg",
+  "unit_mode": "exact",
+  "unit": "kg",
+  "series": [
+    { "bucket": "2026-03-09T00:00:00Z", "value": 71.2, "count": 3 }
+  ],
+  "count": 1
+}
+```
+
+`count` in a bucket is the number of observations in it; the outer `count` is the number of buckets.
+
+**Units.** Without `unit` and `unit_mode` a bucket aggregates every observation of the metric whatever its unit, as `recall_series` does, and the reply says `"unit_mode": "all"`. To keep units apart, read the `(metric, unit)` pairs from the [metric summary](#get-apiv1contextscontext_idmeasurementsmetrics) with the same `start` and `end` and ask for one series per pair: `unit=kg`, or `unit_mode=unitless` for the pair whose unit is `null`. Nothing is converted.
+
+**Window and buckets.** The default window is the last 30 days; one of more than 365 days is `422`. The cap is 365 days of 24 hours, so a calendar year that contains 29 February is refused; to ask for the widest window send both `start` and `end`, because `end` defaults to the server's current time. Buckets begin on UTC boundaries (a day at 00:00 UTC, a week on Monday, a month on its first day) and `bucket` is that beginning; an offset in `start` or `end` moves the window, not the boundaries. Empty buckets are omitted, and there are no pages.
+
+**Errors and MCP.** A missing `metric` and every refused value is `422` (`VAL-001`), a refused value with the MCP tool's message where the tool has the argument. So is `agg=sum` when the sum of a bucket is too large for a 64-bit float (`sum is out of range for this window`). For the same arguments and no unit selection, `series` equals the tool's. The tool takes no unit selection.
 
 ---
 
@@ -2397,6 +2444,7 @@ The OAuth clients the caller holds a live token for (an access token or a refres
   {
     "client_id": "abc123",
     "client_name": "Desktop App",
+    "client_name_source": "self_declared",
     "state": "active",
     "scopes": ["memory:read", "memory:write"],
     "default_context_id": "b3abeabe-7ab1-44bd-8e52-18a191bda66b",
@@ -2407,7 +2455,8 @@ The OAuth clients the caller holds a live token for (an access token or a refres
         "workspace_id": "0f0e3a52-6c0b-4a3e-9a53-0d5f1f8f2b11",
         "source_ref": "msrc_4fGh7KpQ2sTvWxYz1aBcDe"
       }
-    ]
+    ],
+    "sources_available": true
   }
 ]
 ```
@@ -2422,7 +2471,9 @@ The OAuth clients the caller holds a live token for (an access token or a refres
 
 `scopes` is the union of the scopes of the caller's usable tokens, so it is `[]` unless `state` is `active`. `last_issued_at` is when the newest token was issued (`null` for `settings_only`). It is neither the time the app last made a request nor a sign that the app is online. `default_context_name` is `null` when no default is set or the caller can no longer read the context.
 
-`sources` says which `source_ref` the memories the app created carry ([#3365](https://github.com/kagura-ai/memory-cloud/issues/3365)), so that `GET /api/v1/memory/list?source_ref=...` lists them (with `include_turns=true` also the stored conversation turns, which count here). There is one entry per workspace the caller is a member of and in which a memory of the caller, not in the trash and in a context the caller can read, carries the reference. It is `[]` before the app's first write for the caller, and it does not tell that another member used the app in a workspace. An app that registered again has another `client_id` and its own entries. A `source_ref` identifies a client registration within a workspace; it is not proof of who wrote a memory. See [creation source](mcp-tools.md#creation-source).
+`client_name_source` says where `client_name` comes from ([#3381](https://github.com/kagura-ai/memory-cloud/issues/3381)). It is `deployment` for a [deployment-defined client](deployment.md#deployment-defined-oauth-clients-issue-3262): the name is the one in the deployment's configuration, and it stays `deployment` while the client is listed, also after the operator removed its entry. It is `self_declared` for every other client: the name was sent by the client when it registered, or typed by the user who created the client, and the server did not check it. That includes a client that registered through an entry an operator added, because the entry allows a redirect URI, not a name. Treat a value not named here like `self_declared`. The field describes the origin of the stored name; it does not verify who runs the app.
+
+`sources` says which `source_ref` the memories the app created carry ([#3365](https://github.com/kagura-ai/memory-cloud/issues/3365)), so that `GET /api/v1/memory/list?source_ref=...` lists them (with `include_turns=true` also the stored conversation turns, which count here). There is one entry per workspace the caller is a member of and in which a memory of the caller, not in the trash and in a context the caller can read, carries the reference. It is `[]` before the app's first write for the caller, and it does not tell that another member used the app in a workspace. An app that registered again has another `client_id` and its own entries. A `source_ref` identifies a client registration within a workspace; it is not proof of who wrote a memory. `sources_available` is `false` when the server could not read the sources while it built this answer; `sources` is then `[]` and does not mean that the app wrote nothing. The other fields are complete, and disconnecting the app or changing its default does not depend on that read. See [creation source](mcp-tools.md#creation-source).
 
 #### PUT /api/v1/me/oauth/grants/{client_id}/default-context
 

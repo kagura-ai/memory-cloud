@@ -44,6 +44,7 @@ def _grant(**over) -> GrantSummary:
         "default_context_id": None,
         "last_issued_at": utcnow(),
         "state": "active",
+        "client_name_source": "self_declared",
     }
     base.update(over)
     return GrantSummary(**base)
@@ -280,7 +281,12 @@ async def test_list_returns_the_state_of_each_grant():
 async def test_put_returns_the_grant_it_changed(state):
     """Every field but the default context is the listed grant's."""
     source = ClientSource(workspace_id=uuid.uuid4(), source_ref=REF)
-    grant = _grant(state=state, sources=[source])
+    grant = _grant(
+        state=state,
+        sources=[source],
+        client_name_source="deployment",
+        sources_available=False,
+    )
     with (
         patch(f"{MODULE}.list_grants", new=AsyncMock(return_value=[grant])),
         patch(
@@ -300,6 +306,8 @@ async def test_put_returns_the_grant_it_changed(state):
     assert [s.source_ref for s in response.sources] == [REF]
     assert response.scopes == grant.scopes
     assert response.default_context_id == CONTEXT_ID
+    assert response.client_name_source == "deployment"
+    assert response.sources_available is False
 
 
 @pytest.mark.asyncio
@@ -339,15 +347,20 @@ def test_the_response_says_neither_online_nor_last_used():
     assert set(fields) == {
         "client_id",
         "client_name",
+        "client_name_source",
         "scopes",
         "default_context_id",
         "default_context_name",
         "last_issued_at",
         "state",
         "sources",
+        "sources_available",
     }
     assert get_args(fields["state"].annotation) == STATES
     assert fields["state"].is_required()
+    assert get_args(fields["client_name_source"].annotation) == ("deployment", "self_declared")
+    assert fields["client_name_source"].is_required()
+    assert fields["sources_available"].is_required()
 
 
 # --- the references the caller's memories carry (#3365) ---------------------
@@ -370,3 +383,45 @@ async def test_list_returns_the_sources_of_each_grant():
 
 def test_a_source_names_a_workspace_and_a_reference_only():
     assert set(OAuthGrantSource.model_fields) == {"workspace_id", "source_ref"}
+
+
+# --- the name's origin and the read of the sources (#3381) ------------------
+
+
+@pytest.mark.asyncio
+async def test_list_returns_the_name_source_of_each_grant():
+    grants = [_grant(client_name_source="deployment"), _grant(client_id="client-2")]
+    with patch(f"{MODULE}.list_grants", new=AsyncMock(return_value=grants)):
+        response = await list_oauth_grants(user=USER, db=_db())
+
+    assert [r.model_dump(mode="json")["client_name_source"] for r in response] == [
+        "deployment",
+        "self_declared",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_list_tells_unread_sources_from_none():
+    grants = [_grant(sources_available=False), _grant(client_id="client-2")]
+    with patch(f"{MODULE}.list_grants", new=AsyncMock(return_value=grants)):
+        response = await list_oauth_grants(user=USER, db=_db())
+
+    unread, none = (r.model_dump(mode="json") for r in response)
+    assert unread["sources"] == [] and unread["sources_available"] is False
+    assert none["sources"] == [] and none["sources_available"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_grant_whose_sources_were_not_read_can_be_disconnected():
+    db = _db()
+    revoke = AsyncMock()
+    with (
+        patch(
+            f"{MODULE}.list_grants", new=AsyncMock(return_value=[_grant(sources_available=False)])
+        ),
+        patch(f"{MODULE}.revoke_user_client_grants", new=revoke),
+    ):
+        await disconnect_oauth_grant(client_id="client-1", user=USER, db=db)
+
+    revoke.assert_awaited_once_with(db, "user-1", "client-1")
+    db.commit.assert_awaited_once()

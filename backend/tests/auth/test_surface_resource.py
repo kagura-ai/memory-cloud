@@ -26,6 +26,7 @@ from auth.mcp_resource import (  # noqa: E402
     SURFACE_RESOURCE_PATH,
     assignable_surface_audience,
     audience_class,
+    audience_host,
     is_same_mcp_resource,
     is_surface_resource,
     mcp_resource_identifier,
@@ -308,6 +309,43 @@ class TestAudienceClass:
     def test_class_of_a_stored_audience(self, value: object, expected: str) -> None:
         assert audience_class(value) == expected
         assert expected in AUDIENCE_CLASSES
+
+
+class TestAudienceHost:
+    """The host a stored audience names, for the audience report (#3379)."""
+
+    NAMED = [
+        ("https://listed.example.org/aud", "listed.example.org"),
+        ("https://LISTED.example.org./x", "listed.example.org"),
+        ("https://user@listed.example.org:8443/", "listed.example.org"),
+        ("http://listed.example.org", "listed.example.org"),
+        ("https://x.listed.example.org/", "x.listed.example.org"),
+        ("https://b\u00fccher.example/x", "xn--bcher-kva.example"),
+    ]
+
+    @pytest.mark.parametrize(("value", "host"), NAMED)
+    def test_the_host_of_a_stored_audience(self, value: str, host: str) -> None:
+        assert audience_host(value) == host
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            None,
+            "",
+            7,
+            "listed.example.org",  # no scheme
+            "not a url",
+            "https://",
+            "http://[::1",
+            "https://a..example/",  # an empty label
+        ],
+    )
+    def test_no_host(self, value: object) -> None:
+        assert audience_host(value) is None
+
+    def test_the_classes_are_not_changed(self) -> None:
+        assert AUDIENCE_CLASSES == ("none", "mcp", "surface", "other")
+        assert {audience_class(value) for value, _ in self.NAMED} == {"other"}
 
 
 class TestOneBaseUrl:

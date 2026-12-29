@@ -8,6 +8,7 @@ or a user.
 from __future__ import annotations
 
 from collections import Counter
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -18,6 +19,7 @@ from auth.oauth_usage_observation import AUDIENCE_CLASSES, CLIENT_CLASSES, Clien
 from cli import oauth_audience_report as report_cli
 from cli.oauth_audience_report import TokenGroup
 from models.auth import OAuth2Client, OAuth2Token
+from tests.auth._host_profiles import LISTED, SECOND
 from utils.datetime import utcnow
 
 OTHER = "https://other.example/api"
@@ -78,6 +80,103 @@ def test_render_prints_one_line_per_pair_in_class_order_and_a_total():
 
 def test_render_without_tokens():
     assert report_cli.render(Counter()).splitlines()[-1].split() == ["total", "0"]
+
+
+def test_the_text_without_a_listed_host():
+    """The whole text, written out: no listed host, no other line."""
+    text = report_cli.render(Counter({("dcr_builtin", "none"): 2, ("unknown", "other"): 6}))
+    assert text == (
+        "Live OAuth token rows per client class and audience class\n"
+        "\n"
+        "client_class    audience_class      tokens\n"
+        "dcr_builtin     none                     2\n"
+        "unknown         other                    6\n"
+        "total                                    8"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Audiences that name a listed host (#3379)
+# ---------------------------------------------------------------------------
+
+LISTED_TITLE = "Rows of audience class other whose audience names a host listed in HOST_PROFILES"
+_HOSTS = frozenset({"listed.example.org"})
+
+
+def test_rows_naming_a_listed_host_are_counted_per_client_class():
+    listed = report_cli.build_listed_report(
+        [
+            _group("c-1", "claude", "https://listed.example.org/aud", 2),
+            _group("c-2", "chatgpt", "https://LISTED.example.org.:8443/x", 3),
+            _group("c-3", "custom", "http://listed.example.org", 4),
+            # A name under the listed host, another host, no audience, this deployment.
+            _group("c-3", "custom", "https://x.listed.example.org/", 10),
+            _group("c-3", "custom", OTHER, 20),
+            _group("c-3", "custom", None, 30),
+            _group("c-1", "claude", mcp_resource_identifier(), 40),
+        ],
+        _HOSTS,
+    )
+    assert listed == {"dcr_builtin": 5, "legacy_unowned": 4}
+
+
+def test_only_rows_of_class_other_are_counted():
+    """The host of the public base URL, which no setting can list."""
+    listed = report_cli.build_listed_report(
+        [
+            _group("c-1", "claude", mcp_resource_identifier(), 1),
+            _group("c-1", "claude", surface_resource_identifier(), 2),
+            _group("c-1", "claude", "https://memory.example.com/api/v1", 4),
+        ],
+        frozenset({"memory.example.com"}),
+    )
+    assert listed == {"dcr_builtin": 4}
+
+
+def test_no_listed_host_counts_nothing():
+    groups = [
+        _group("c-1", "claude", "https://listed.example.org/aud", 2),
+        _group("c-1", "claude", None, 3),
+        _group("c-1", "claude", "not a url", 4),
+    ]
+    assert report_cli.build_listed_report(groups, frozenset()) == {}
+
+
+def test_the_text_with_a_listed_host():
+    counts = Counter({("dcr_builtin", "none"): 2, ("unknown", "other"): 6})
+    before = report_cli.render(counts)
+    text = report_cli.render(counts, Counter({"user_created": 2, "dcr_builtin": 1}))
+    assert text.startswith(f"{before}\n")
+    lines = text[len(before) + 1 :].split("\n")
+    assert lines[:3] == ["", LISTED_TITLE, ""]
+    assert [line.split() for line in lines[3:]] == [
+        ["client_class", "tokens"],
+        ["dcr_builtin", "1"],
+        ["user_created", "2"],
+        ["total", "3"],
+    ]
+    # The counts end in one column, as in the first block.
+    assert {len(line) for line in lines[3:]} == {len(before.split("\n")[-1])}
+
+
+def test_the_text_with_a_listed_host_and_no_such_row():
+    text = report_cli.render(Counter({("dcr_builtin", "none"): 2}), Counter())
+    assert LISTED_TITLE in text.split("\n")
+    assert [line.split() for line in text.split("\n")[-2:]] == [
+        ["client_class", "tokens"],
+        ["total", "0"],
+    ]
+
+
+def test_listed_hosts_are_every_profiles_hosts(monkeypatch):
+    settings = SimpleNamespace(host_profile_list=(SECOND, LISTED))
+    monkeypatch.setattr("config.settings.get_settings", lambda: settings)
+    assert not LISTED.enabled
+    assert report_cli._listed_hosts() == {
+        "second.example.org",
+        "www.second.example.org",
+        "listed.example.org",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +289,45 @@ async def test_run_prints_counts_only_and_changes_nothing(monkeypatch, capsys, d
         assert row[0] in CLIENT_CLASSES and row[1] in AUDIENCE_CLASSES
     # No client, user, token, scope or audience value; no URL.
     assert tag not in out
+    assert "sentinel" not in out.lower()
+    assert "://" not in out
+    assert await db_session.scalar(select(func.count()).select_from(OAuth2Token)) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False])
+async def test_run_prints_the_block_only_with_a_listed_host(
+    monkeypatch, capsys, db_session, listed
+):
+    tag, mine = await _world(db_session)
+    real_load = report_cli.load_rows
+
+    async def _mine(db):
+        return [group for group in await real_load(db) if group.client_id in mine]
+
+    async def _db():
+        yield db_session
+
+    monkeypatch.setattr(report_cli, "load_rows", _mine)
+    monkeypatch.setattr(report_cli, "get_db", _db)
+    monkeypatch.setattr(report_cli, "configure_logging", lambda level: None)
+    monkeypatch.setattr(db_session, "rollback", _noop)
+    if listed:
+        hosts = frozenset({f"{tag.lower()}.example"})
+        monkeypatch.setattr(report_cli, "_listed_hosts", lambda: hosts)
+    before = await db_session.scalar(select(func.count()).select_from(OAuth2Token))
+
+    assert await report_cli.run(report_cli.parse([])) == 0
+
+    out = capsys.readouterr().out
+    rows = [line.split() for line in out.splitlines()]
+    if listed:
+        block = rows[rows.index(["client_class", "tokens"]) + 1 :]
+        assert block == [["deployment", "1"], ["total", "1"]]
+    else:
+        assert LISTED_TITLE not in out
+        assert ["client_class", "tokens"] not in rows
+        assert rows[-1] == ["total", "6"]
     assert "sentinel" not in out.lower()
     assert "://" not in out
     assert await db_session.scalar(select(func.count()).select_from(OAuth2Token)) == before

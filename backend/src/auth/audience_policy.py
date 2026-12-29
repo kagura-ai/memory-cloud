@@ -1,4 +1,4 @@
-"""The audience verdict of a route (#3375).
+"""The audience verdict of a route (#3375, #3379).
 
 Whether a route accepts an OAuth access token, judged by the audience the
 token is bound to. ``verdict`` is one table over three plain values: the route
@@ -7,10 +7,12 @@ stored audience. It reads nothing else: no setting, no environment variable,
 no database, no clock. The caller classifies the stored value first
 (``auth.mcp_resource.audience_class``).
 
-Nothing calls this module yet. The MCP endpoint decides inline
-(``mcp_server.auth.authenticate_mcp_request``) and the REST API does not read
-the audience (``auth.dependencies.get_user_from_api_key_or_session``); the
-rows of the default profile state the results of those two today.
+Two functions ask it: ``mcp_server.auth.authenticate_mcp_request`` for the MCP
+endpoint and ``auth.oauth2_bearer.verify_oauth_bearer_token`` for the REST API.
+Each passes the kind of the request's host profile (``profile_kind``) and the
+class of the stored audience. The rows of the default profile are what the two
+did before they asked this module: the MCP endpoint decided inline, the REST
+API did not look at the audience.
 
 =====  ==========  ===================  =======
 route  profile     audience             verdict
@@ -76,3 +78,18 @@ def verdict(route: str, profile: str, audience: str) -> str:
         if not isinstance(value, str) or value not in known:
             raise ValueError(f"{name} must be one of: {', '.join(known)}")
     return ACCEPT if audience in _ACCEPTED[(route, profile)] else REFUSE
+
+
+def profile_kind(profile_id: object) -> str:
+    """The kind of the host profile with this id.
+
+    Takes the profile id a request resolves to
+    (``auth.host_profile.request_profile_id``), never a stored value. A stored
+    value (a missing key of a session record, a NULL column) goes through
+    ``auth.host_profile.record_profile_id`` first: there a missing value is the
+    default profile, here ``None`` is ``additional``.
+
+    ``default`` for the default profile's id, exactly; ``additional`` for
+    every other value, a missing or unknown one included.
+    """
+    return PROFILE_KINDS[0] if profile_id == PROFILE_KINDS[0] else PROFILE_KINDS[1]

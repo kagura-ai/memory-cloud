@@ -8504,6 +8504,64 @@
         ],
         "type": "object"
       },
+      "MeasurementSeriesBucket": {
+        "properties": {
+          "bucket": {},
+          "count": {},
+          "value": {}
+        },
+        "required": [
+          "bucket",
+          "count",
+          "value"
+        ],
+        "type": "object"
+      },
+      "MeasurementSeriesResponse": {
+        "properties": {
+          "agg": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer"
+          },
+          "metric": {
+            "type": "string"
+          },
+          "period": {
+            "type": "string"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/MeasurementSeriesBucket"
+            },
+            "type": "array"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unit_mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agg",
+          "count",
+          "metric",
+          "period",
+          "series",
+          "unit",
+          "unit_mode"
+        ],
+        "type": "object"
+      },
       "MemberAPIKeyResponse": {
         "properties": {
           "agent_id": {
@@ -9892,16 +9950,20 @@
         "properties": {
           "client_id": {},
           "client_name": {},
+          "client_name_source": {},
           "default_context_id": {},
           "default_context_name": {},
           "last_issued_at": {},
           "scopes": {},
           "sources": {},
+          "sources_available": {},
           "state": {}
         },
         "required": [
           "client_id",
           "client_name",
+          "client_name_source",
+          "sources_available",
           "state"
         ],
         "type": "object"
@@ -19371,6 +19433,14 @@
           },
           "id": {
             "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "profile"
+            ],
             "type": "string"
           },
           "max_contexts": {
@@ -30648,6 +30718,22 @@
           },
           {
             "in": "query",
+            "name": "memory_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
             "name": "limit",
             "required": false,
             "schema": {
@@ -30724,6 +30810,36 @@
             "schema": {
               "format": "uuid",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           {
@@ -30822,6 +30938,146 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MeasurementMetricListResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "measurements"
+        ]
+      }
+    },
+    "/api/v1/contexts/{context_id}/measurements/series": {
+      "get": {
+        "operationId": "read_measurement_series_api_v1_contexts__context_id__measurements_series_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "context_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "metric",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "default": "day",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agg",
+            "required": false,
+            "schema": {
+              "default": "avg",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "unit_mode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "unit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "end",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MeasurementSeriesResponse"
                 }
               }
             }
@@ -35561,8 +35817,24 @@
             "required": false,
             "schema": {
               "default": "created_at",
-              "pattern": "^(created_at|trigger_from)$",
+              "pattern": "^(created_at|trigger_from|event_start)$",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "direction",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^(asc|desc)$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           {

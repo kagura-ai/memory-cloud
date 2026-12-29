@@ -4,6 +4,34 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.232.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.232.0) — 2026-12-30
+
+REST clients can read a measurement series and order the memory list by event date; a workspace has a kind; connected apps say where their name came from. One migration, to run before the new code starts.
+
+### Added
+- **`GET /api/v1/contexts/{context_id}/measurements/series`** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)): one metric in `day`, `week` or `month` buckets with `avg`, `min`, `max`, `sum`, `count` or `last`, over `start` / `end` (default the last 30 days, at most 365). `unit=<unit>` selects exactly that unit and `unit_mode=unitless` the observations recorded without one; without a selection the result is what the MCP `recall_series` tool returns, and the reply says the units were not separated. Buckets begin on UTC boundaries.
+- **`start` / `end` on the metric summary and `memory_id` on the observation list** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)): `GET /api/v1/contexts/{context_id}/measurements/metrics` counts the observations of a half-open window; `GET /api/v1/contexts/{context_id}/measurements` returns the observations stored with one memory (an id the caller cannot read there is an empty list).
+- **`order_by=event_start` and `direction` on `GET /api/v1/memory/list`** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)): by the rule of the MCP `list` tool, memories without an event date come last in both directions.
+- **`kind` on workspace responses** ([#3378](https://github.com/kagura-ai/memory-cloud/issues/3378)): `standard`, or `profile` for a workspace that belongs to a host profile. Every workspace is `standard` today.
+- **`client_name_source` and `sources_available` on `GET /api/v1/me/oauth/grants`** ([#3381](https://github.com/kagura-ai/memory-cloud/issues/3381)): `deployment` when the operator's configuration names the client, `self_declared` for every other client; `sources_available: false` when the app's sources could not be read for this answer, so an empty `sources` no longer reads as "none". The default-context response carries both.
+- **The stored-audience report counts tokens bound to a listed host** ([#3379](https://github.com/kagura-ai/memory-cloud/issues/3379)): while `HOST_PROFILES` lists a host, `python -m src.cli.oauth_audience_report` prints a second block with counts per client class. No host is printed; without a listed host the output is unchanged.
+
+### Changed
+- **The personal workspace is decided on standard workspaces only** ([#3378](https://github.com/kagura-ai/memory-cloud/issues/3378)): a workspace of a host profile is never chosen as the current workspace automatically. Nothing creates such a workspace in this release, so sign-in behaves as before.
+
+### Fixed
+- **`recall_series` answers a validation error for a `start` or `end` it cannot place** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)): a bound in year 1 or 9999 that leaves the calendar when converted to UTC, or an `end` in the first 30 days of year 1 without `start`, was answered as a server error.
+- **A series `sum` outside the float range is a validation error** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)): `recall_series` with `agg=sum` answered a server error when a bucket's sum could not be represented; the MCP tool and the new REST route now refuse it with a message.
+
+### Internal
+- **The audience verdict is asked by both bearer checks** ([#3379](https://github.com/kagura-ai/memory-cloud/issues/3379)): the MCP endpoint and the REST API call `auth.audience_policy.verdict` with the host profile of the request. Literal tables pin today's results for the default profile, and no request is answered differently.
+- **Session writers take a grant** ([#3379](https://github.com/kagura-ai/memory-cloud/issues/3379)): `create_session` and `add_account` refuse to write a session for another account or host profile than the grant names. The decision always grants in this release, and the stored session is unchanged.
+- **One condition for "workspaces this account owns"** ([#3378](https://github.com/kagura-ai/memory-cloud/issues/3378)) in the allowance reads; two uncalled helpers removed.
+
+### Notes
+- **Migration `f99_3378_workspace_kind` must run before the new code starts.** It adds the nullable column `workspaces.host_profile_id` (no rewrite, a brief lock), a CHECK added `NOT VALID` and validated in its own transaction, and a partial unique index built concurrently. The previous release runs on the migrated schema. See "Workspace kind" in `docs/deployment.md`.
+- No new setting.
+
 ## [v0.231.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.231.0) — 2026-12-29
 
 The REST memory list pages in a stable order, filters by date and returns more of each memory; a web session records the host profile it was created under.

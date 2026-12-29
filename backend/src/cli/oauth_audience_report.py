@@ -18,6 +18,11 @@ without being revoked is counted.
 ``MCP_BASE_PATH`` of this process. With other values than the API has, their
 rows are reported as ``other``.
 
+While ``HOST_PROFILES`` lists a host, a second block counts, per client class,
+the rows of class ``other`` whose audience names a listed host (#3379). Hosts
+are compared without scheme, port or path; a name under a listed host does not
+count. No host is printed.
+
 Exit codes: 0 report printed · 1 error · 2 usage.
 """
 
@@ -36,6 +41,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+from auth.mcp_resource import audience_host  # noqa: E402
 from auth.oauth_usage_observation import (  # noqa: E402
     AUDIENCE_CLASSES,
     CLIENT_CLASSES,
@@ -104,8 +110,39 @@ def build_report(groups: Iterable[TokenGroup]) -> Counter[tuple[str, str]]:
     return counts
 
 
-def render(counts: Mapping[tuple[str, str], int]) -> str:
-    """The report as text: class names and counts only."""
+def _listed_hosts() -> frozenset[str]:
+    """Every host ``HOST_PROFILES`` lists, enabled or not (#3379).
+
+    Its own function: a test replaces it.
+    """
+    from config.settings import get_settings
+
+    return frozenset(host for profile in get_settings().host_profile_list for host in profile.hosts)
+
+
+def build_listed_report(groups: Iterable[TokenGroup], hosts: frozenset[str]) -> Counter[str]:
+    """Live tokens per client class of class ``other`` whose audience names one of ``hosts``.
+
+    ``hosts`` are ASCII names. An audience stored with non-ASCII letters is
+    compared in its IDNA 2003 form (``audience_host``), so for the few characters
+    IDNA 2008 encodes differently (e.g. the German sharp s) its row can be missed,
+    or counted for another listed name. An audience stored in ASCII, an A-label
+    included, is compared exactly.
+    """
+    counts: Counter[str] = Counter()
+    for group in groups:
+        if classify_audience(group.resource) == "other" and audience_host(group.resource) in hosts:
+            counts[classify_client(group.client)] += group.tokens
+    return counts
+
+
+def render(counts: Mapping[tuple[str, str], int], listed: Mapping[str, int] | None = None) -> str:
+    """The report as text: class names and counts only.
+
+    Args:
+        counts: Live tokens per ``(client_class, audience_class)``.
+        listed: The second block, per client class; ``None`` leaves it out.
+    """
     lines = [
         "Live OAuth token rows per client class and audience class",
         "",
@@ -117,6 +154,18 @@ def render(counts: Mapping[tuple[str, str], int]) -> str:
             if tokens:
                 lines.append(f"{client_class:<16}{audience:<16}{tokens:>10}")
     lines.append(f"{'total':<32}{sum(counts.values()):>10}")
+    if listed is not None:
+        lines += [
+            "",
+            "Rows of audience class other whose audience names a host listed in HOST_PROFILES",
+            "",
+            f"{'client_class':<32}{'tokens':>10}",
+        ]
+        for client_class in CLIENT_CLASSES:
+            tokens = listed.get(client_class, 0)
+            if tokens:
+                lines.append(f"{client_class:<32}{tokens:>10}")
+        lines.append(f"{'total':<32}{sum(listed.values()):>10}")
     return "\n".join(lines)
 
 
@@ -126,6 +175,7 @@ async def run(args: argparse.Namespace) -> int:
 
     configure_logging(args.log_level)
     require_settings()
+    hosts = _listed_hosts()
     groups: list[TokenGroup] = []
     try:
         async for db in get_db():
@@ -135,7 +185,8 @@ async def run(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001 - CLI boundary: report and exit non-zero
         print(f"error: {type(exc).__name__}", file=sys.stderr)
         return 1
-    print(render(build_report(groups)))
+    listed = build_listed_report(groups, hosts) if hosts else None
+    print(render(build_report(groups), listed))
     return 0
 
 

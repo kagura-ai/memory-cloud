@@ -66,6 +66,7 @@ from utils.logger import get_logger
 from utils.plan_resolver import (
     BASE_CAP,
     get_user_workspace_cap_summary,
+    owned_live_workspace,
     resolve_workspace_cap,
 )
 from utils.query_bounds import MAX_OFFSET, NO_NUL_PATTERN
@@ -269,8 +270,9 @@ async def _fetch_memory_counts(db: AsyncSession, user_ids: list[str]) -> dict[st
 async def _fetch_workspace_caps(db: AsyncSession, user_ids: list[str]) -> dict[str, dict[str, int]]:
     """Owned-workspace count + slot bonus + cap per user, in ONE query (#695).
 
-    Mirrors the SELECT in ``plan_resolver.get_user_workspace_cap_summary`` but
-    joined for every listed user — calling the per-user helper in the render
+    The SELECT of ``plan_resolver.get_user_workspace_cap_summary`` joined for
+    every listed user; both statements share the join condition
+    ``plan_resolver.owned_live_workspace``. Calling the per-user helper in the render
     loop would re-introduce the N+1 pattern fixed for memory counts. The cap
     itself still comes from ``plan_resolver.resolve_workspace_cap`` (#1550:
     the owned plan names ride the same JOIN) so the list and the detail view
@@ -287,13 +289,7 @@ async def _fetch_workspace_caps(db: AsyncSession, user_ids: list[str]) -> dict[s
             func.count(Workspace.id).label("owned_count"),
             func.array_agg(Workspace.plan_name).label("owned_plan_names"),
         )
-        .outerjoin(
-            Workspace,
-            and_(
-                Workspace.owner_user_id == User.user_id,
-                Workspace.deleted_at.is_(None),
-            ),
-        )
+        .outerjoin(Workspace, owned_live_workspace(User.user_id))
         .where(User.user_id.in_(user_ids))
         .group_by(User.id, User.user_id, User.workspace_slot_bonus)
     )
@@ -754,10 +750,11 @@ async def get_user_detail(
 
         # 5. Build workspace_summary (#676 admin slot bonus UI)
         # owned_count + cap come from the canonical helper so /usage/current
-        # and this admin view never drift. owned_workspaces is filtered
-        # inline (deleted_at IS NULL) — reusing the already-fetched
-        # workspace_memberships list would conflate "owned" with "member of"
-        # since membership covers all four roles, not just owner.
+        # and this admin view never drift. owned_workspaces is read with the
+        # same condition (owned_live_workspace: soft-deleted rows excluded,
+        # #681) — reusing the already-fetched workspace_memberships list would
+        # conflate "owned" with "member of" since membership covers all four
+        # roles, not just owner.
         from models.schemas import (
             OwnedWorkspaceInfo,
             UserDetailResponse,
@@ -768,10 +765,7 @@ async def get_user_detail(
         owned_count, cap = cap_summary.owned_count, cap_summary.cap
         owned_ws_result = await db.execute(
             select(Workspace.id, Workspace.name, Workspace.plan_name)
-            .where(
-                Workspace.owner_user_id == user_id,
-                Workspace.deleted_at.is_(None),  # #681 pattern: soft-delete safe
-            )
+            .where(owned_live_workspace(user_id))
             .order_by(Workspace.created_at.desc())
         )
         owned_ws_list = [

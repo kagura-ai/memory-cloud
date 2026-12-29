@@ -530,7 +530,7 @@ async def test_the_series_of_standalone_rows_is_what_the_old_statement_gave(
                 old = (
                     await db.execute(
                         text(
-                            f"SELECT date_trunc(:period, measured_at) AS bucket, {fragment} AS value,"  # noqa: S608
+                            f"SELECT date_trunc(:period, measured_at) AS bucket, ({fragment})::float8 AS value,"  # noqa: S608
                             " COUNT(*)::bigint AS n FROM measurements WHERE context_id = :c"
                             " AND metric = 'weight' AND measured_at >= :start AND measured_at < :end"
                             " GROUP BY bucket ORDER BY bucket ASC"

@@ -2071,6 +2071,10 @@ ENTITLEMENT_SOURCE_ADMIN_GRANT = "admin_grant"
 # the END so the literal stays stable, and the migration literal updated to match.
 ENTITLEMENT_SOURCES = (ENTITLEMENT_SOURCE_EXTERNAL_BILLING, ENTITLEMENT_SOURCE_ADMIN_GRANT)
 
+# #3378: the two values of ``Workspace.kind``.
+WORKSPACE_KIND_STANDARD = "standard"
+WORKSPACE_KIND_PROFILE = "profile"
+
 
 class Workspace(Base):
     """Workspace model for multi-user team management.
@@ -2086,6 +2090,7 @@ class Workspace(Base):
         name: Workspace display name
         description: Optional description
         owner_user_id: Owner user ID (creator)
+        host_profile_id: Host profile the workspace belongs to; NULL = standard kind
         plan_name: Billing plan (free/basic/pro/promax)
         daily_api_limit: Daily API call limit
         weekly_api_limit: Weekly API call limit
@@ -2115,6 +2120,14 @@ class Workspace(Base):
     # by a downstream consumer. The consumer (e.g. handoff-token epoch check) is
     # a separate follow-up — this column is the producer side of that contract.
     ownership_epoch: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # #3378: the id of the host profile (``config/host_profiles.py``) this
+    # workspace belongs to. NULL is the standard kind: every workspace this
+    # release creates. Read the kind from this column only, never from the
+    # ``HOST_PROFILES`` setting: a row keeps its kind when its profile leaves
+    # the setting. One live workspace per owner and profile
+    # (``ux_workspaces_owner_host_profile``). The API returns ``kind``, never
+    # this id.
+    host_profile_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     # Billing & Plan
     plan_name: Mapped[str] = mapped_column(String(50), nullable=False, server_default="free")
@@ -2263,6 +2276,11 @@ class Workspace(Base):
         from config.plan_tiers import get_plan_tier
 
         return get_plan_tier(self.plan_name)
+
+    @property
+    def kind(self) -> str:
+        """``"standard"``, or ``"profile"`` for a workspace of a host profile (#3378)."""
+        return WORKSPACE_KIND_STANDARD if self.host_profile_id is None else WORKSPACE_KIND_PROFILE
 
     @property
     def has_active_billing_contract(self) -> bool:
@@ -2557,6 +2575,23 @@ class Workspace(Base):
             "ix_workspaces_capacity_locked_since",
             "capacity_locked_since",
             postgresql_where=text("capacity_locked_since IS NOT NULL"),
+        ),
+        # #3378: the CHECK and the index are kept in lockstep with alembic
+        # f99_3378_workspace_kind. An id of the form HOST_PROFILES accepts,
+        # never its reserved ``default`` (NULL is the standard kind); one live
+        # workspace per owner and profile. ``~`` is PostgreSQL's; tests that
+        # create this table on SQLite get it without the CHECK.
+        CheckConstraint(
+            "host_profile_id IS NULL OR (host_profile_id ~ '^[a-z0-9][a-z0-9._-]{0,63}$' "
+            "AND host_profile_id <> 'default')",
+            name="valid_workspace_host_profile_id",
+        ).ddl_if(dialect="postgresql"),
+        Index(
+            "ux_workspaces_owner_host_profile",
+            "owner_user_id",
+            "host_profile_id",
+            unique=True,
+            postgresql_where=text("host_profile_id IS NOT NULL AND deleted_at IS NULL"),
         ),
     )
 

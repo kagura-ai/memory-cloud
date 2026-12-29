@@ -571,6 +571,20 @@ class ListPage:
     has_more: bool
 
 
+def listing_order(column: Any, direction: str, *, nulls_last: bool) -> tuple[Any, Any]:
+    """The ``ORDER BY`` of a list: ``column`` in ``direction``, then the id the same way.
+
+    Shared by the MCP list and ``GET /memory/list`` (#3380). ``nulls_last`` is
+    for a key that is NULL on some rows (#2330): they go last in both directions
+    (Postgres puts NULLs first on DESC by default).
+    """
+    if direction == "asc":
+        key, tie = column.asc(), Memory.id.asc()
+    else:
+        key, tie = column.desc(), Memory.id.desc()
+    return (key.nulls_last() if nulls_last else key), tie
+
+
 async def list_memories(
     db: AsyncSession,
     *,
@@ -612,21 +626,9 @@ async def list_memories(
         if predicates is not None
         else compile_memory_filters(filters, viewer_user_id=viewer_user_id)
     )
-    column = ORDER_COLUMNS[order_by]
-    if order_by in _NULLABLE_ORDER:
-        # #2330: the nullable sort keys — NULLS LAST both ways (Postgres
-        # puts NULLs first on DESC by default).
-        order = (
-            (column.asc().nulls_last(), Memory.id.asc())
-            if direction == "asc"
-            else (column.desc().nulls_last(), Memory.id.desc())
-        )
-    else:
-        order = (
-            (column.asc(), Memory.id.asc())
-            if direction == "asc"
-            else (column.desc(), Memory.id.desc())
-        )
+    order = listing_order(
+        ORDER_COLUMNS[order_by], direction, nulls_last=order_by in _NULLABLE_ORDER
+    )
     total = (await db.execute(select(func.count()).select_from(Memory).where(*where))).scalar_one()
     rows = (
         (

@@ -56,6 +56,7 @@ class _Workspace:
         self.plan_name = "free"
         self.effective_max_contexts = 1
         self.created_at = datetime(2026, 1, 1)
+        self.kind = "standard"
 
 
 @pytest.fixture

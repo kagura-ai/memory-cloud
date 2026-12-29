@@ -8,6 +8,7 @@ state of each). Needs the DB container (``TEST_DATABASE_URL``).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -15,6 +16,8 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
+from auth.deployment_clients import DEPLOYMENT_PROVIDER
+from auth.oauth_registration_clients import OPERATOR_REGISTERED_PROVIDER
 from models.auth import (
     APIKey,
     Context,
@@ -36,6 +39,7 @@ from services.credential_default_context import (
 )
 from services.memory_source import ClientSource
 from services.oauth_grant_revocation import revoke_user_client_grants
+from tests.integration._slot_world import StatementRecorder
 from utils.datetime import utcnow
 from utils.public_id import PublicIdPrefix, new_public_id
 
@@ -77,7 +81,7 @@ async def _seed(db, user: str):
     return ws_a, ws_b, contexts
 
 
-async def _client(db, name: str = "Desktop App") -> str:
+async def _client(db, name: str = "Desktop App", **columns) -> str:
     client_id = f"c-{uuid4().hex[:12]}"
     db.add(
         OAuth2Client(
@@ -89,6 +93,7 @@ async def _client(db, name: str = "Desktop App") -> str:
             response_types=["code"],
             scope="memory:read memory:write",
             token_endpoint_auth_method="none",
+            **columns,
         )
     )
     await db.flush()
@@ -451,6 +456,74 @@ async def test_each_grant_carries_its_own_sources(db_session):
 
     assert grants[writer].sources == [ClientSource(workspace_id=ws_a.id, source_ref=ref)]
     assert grants[settings_only].sources == []
+    # Read, and none: not the same as a failed read (#3381).
+    assert grants[writer].sources_available is True
+    assert grants[settings_only].sources_available is True
+
+
+@pytest.mark.asyncio
+async def test_the_number_of_queries_does_not_depend_on_the_clients(db_session):
+    """#3381: three connected clients, each with a token, a saved default and
+    a memory it wrote, are read with the statements one of them takes."""
+
+    async def connected(clients: int) -> str:
+        user = f"u-{uuid4().hex[:8]}"
+        _ws_a, _ws_b, ctx = await _seed(db_session, user)
+        for i, key in enumerate(("a1", "a2", "b1")[:clients]):
+            provider = DEPLOYMENT_PROVIDER if i == 1 else None
+            client_id = await _client(db_session, f"App {i}", provider=provider)
+            db_session.add(_token(client_id, user, "memory:write"))
+            await _written_by(db_session, user, client_id, ctx[key])
+            await set_grant_default_context(
+                db_session, user_id=user, client_id=client_id, context_id=ctx[key].id
+            )
+        await db_session.flush()
+        return user
+
+    issued = {}
+    for clients in (1, 3):
+        user = await connected(clients)
+        with StatementRecorder(db_session.bind) as recorder:
+            grants = await list_grants(db_session, user_id=user)
+        assert len(grants) == clients
+        assert all(g.sources and g.default_context_id and g.sources_available for g in grants)
+        issued[clients] = recorder.statements
+
+    assert any("oauth_tokens" in s for s in issued[1])  # the recorder saw the read
+    assert len(issued[3]) == len(issued[1]), issued[3]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_source_read_marks_every_grant_and_nothing_else(db_session):
+    """#3381: the grants say that their sources were not read; the rest of
+    each is what a working read returns."""
+    user = f"u-{uuid4().hex[:8]}"
+    system = await _client(db_session, "Example Connector", provider=DEPLOYMENT_PROVIDER)
+    other = await _client(db_session)
+    db_session.add_all(
+        [
+            _token(system, user, "memory:read", age_minutes=1),
+            _token(other, user, "memory:write", age_minutes=2),
+        ]
+    )
+    await db_session.flush()
+
+    async def fail(db, **_kwargs):
+        await db.execute(text("SELECT 1 / 0"))
+
+    with patch(
+        "services.credential_default_context.own_oauth_client_sources",
+        new=AsyncMock(side_effect=fail),
+    ):
+        unread = await list_grants(db_session, user_id=user)
+    read = await list_grants(db_session, user_id=user)
+
+    assert [(g.client_id, g.sources, g.sources_available) for g in unread] == [
+        (system, [], False),
+        (other, [], False),
+    ]
+    assert [g.client_name_source for g in unread] == ["deployment", "self_declared"]
+    assert [replace(g, sources_available=True) for g in unread] == read
 
 
 @pytest.mark.asyncio
@@ -473,9 +546,91 @@ async def test_a_failed_source_read_keeps_the_grant(db_session):
 
     read.assert_awaited_once()
     assert grant.state == "active" and grant.sources == []
+    assert grant.sources_available is False
     # The transaction is still usable.
     await revoke_user_client_grants(db_session, user, client_id)
     assert await list_grants(db_session, user_id=user) == []
+
+
+# --- where a grant's client name comes from (#3381) -------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "owned", "in_workspace", "expected"),
+    [
+        pytest.param(DEPLOYMENT_PROVIDER, False, False, "deployment", id="system-row"),
+        pytest.param(None, False, False, "self_declared", id="column-default"),
+        pytest.param(
+            OPERATOR_REGISTERED_PROVIDER,
+            False,
+            False,
+            "self_declared",
+            id="operator-allowed-registration",
+        ),
+        pytest.param("example", False, False, "self_declared", id="another-provider"),
+        pytest.param("custom", True, False, "self_declared", id="created-by-a-user"),
+        pytest.param(DEPLOYMENT_PROVIDER, True, False, "self_declared", id="marked-with-an-owner"),
+        pytest.param(DEPLOYMENT_PROVIDER, False, True, "self_declared", id="marked-in-a-workspace"),
+    ],
+)
+async def test_the_name_source_follows_the_client_row(
+    db_session, provider, owned, in_workspace, expected
+):
+    """No deployment client is configured in this test, so the system-row case
+    also shows that the answer does not read the settings."""
+    user = f"u-{uuid4().hex[:8]}"
+    ws_a, _ws_b, _ctx = await _seed(db_session, user)
+    columns: dict = {}
+    if provider is not None:
+        columns["provider"] = provider
+    if owned:
+        columns["owner_id"] = user
+    if in_workspace:
+        columns["workspace_id"] = ws_a.id
+    client_id = await _client(db_session, **columns)
+    db_session.add(_token(client_id, user, "memory:read"))
+    await db_session.flush()
+
+    (grant,) = await list_grants(db_session, user_id=user)
+
+    assert grant.client_name_source == expected
+
+
+@pytest.mark.asyncio
+async def test_a_settings_only_grant_has_a_name_source(db_session):
+    user = f"u-{uuid4().hex[:8]}"
+    _ws_a, _ws_b, ctx = await _seed(db_session, user)
+    client_id = await _client(db_session, "Example Connector", provider=DEPLOYMENT_PROVIDER)
+    await set_grant_default_context(
+        db_session, user_id=user, client_id=client_id, context_id=ctx["a1"].id
+    )
+
+    (grant,) = await list_grants(db_session, user_id=user)
+
+    assert (grant.state, grant.client_name_source) == ("settings_only", "deployment")
+
+
+@pytest.mark.asyncio
+async def test_the_name_source_changes_nothing_else(db_session):
+    user = f"u-{uuid4().hex[:8]}"
+    older = await _client(db_session, "Desktop App")
+    newer = await _client(db_session, "Example Connector", provider=DEPLOYMENT_PROVIDER)
+    db_session.add_all(
+        [
+            _token(older, user, "memory:read", age_minutes=30),
+            _token(newer, user, "memory:read memory:write", age_minutes=1),
+        ]
+    )
+    await db_session.flush()
+
+    grants = await list_grants(db_session, user_id=user)
+
+    assert [(g.client_id, g.client_name, g.scopes, g.state) for g in grants] == [
+        (newer, "Example Connector", ["memory:read", "memory:write"], "active"),
+        (older, "Desktop App", ["memory:read"], "active"),
+    ]
+    assert all(g.last_issued_at is not None for g in grants)
 
 
 @pytest.mark.asyncio

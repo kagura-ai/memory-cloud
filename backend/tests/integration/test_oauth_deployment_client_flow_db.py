@@ -399,7 +399,9 @@ async def test_users_of_two_workspaces_connect_call_and_refresh(
     async with world.factory() as s:
         for user_id in (world.a, world.b):
             grants = await list_grants(s, user_id=user_id)
-            assert [(g.client_id, g.client_name) for g in grants] == [(client.id, CLIENT_NAME)]
+            assert [(g.client_id, g.client_name, g.client_name_source) for g in grants] == [
+                (client.id, CLIENT_NAME, "deployment")
+            ]
 
     # Audit: the exchange and the refreshes name the client.
     async with world.factory() as s:
@@ -677,7 +679,8 @@ async def test_a_rotation_and_a_removal_in_the_settings(world, sync_factory, tes
 
         async with world.factory() as s:
             grants = await list_grants(s, user_id=world.a)
-        assert [g.client_id for g in grants] == [client.id]
+        # Still listed, by the name the operator wrote (#3381).
+        assert [(g.client_id, g.client_name_source) for g in grants] == [(client.id, "deployment")]
 
         # The removal revoked nothing: the same client_id configured again
         # refreshes the stored refresh token without a new consent.

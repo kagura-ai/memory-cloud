@@ -1,4 +1,4 @@
-"""Order, date filters and added item fields of ``GET /memory/list`` (#3376).
+"""Order (#3376, #3380), date filters and added item fields of ``GET /memory/list``.
 
 Mocked session and compiled SQL, as in ``test_memory_list.py``; the same rules
 run over HTTP against PostgreSQL in
@@ -62,6 +62,44 @@ async def test_the_trigger_order_breaks_ties_by_id():
     db = _db_with_rows(total=0, rows=[])
     await _list(db, type="time", order_by="trigger_from")
     assert "ORDER BY memories.trigger_from ASC, memories.id ASC" in _statement(db, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("direction", "order"),
+    [
+        (None, "memories.event_start DESC NULLS LAST, memories.id DESC"),
+        ("desc", "memories.event_start DESC NULLS LAST, memories.id DESC"),
+        ("asc", "memories.event_start ASC NULLS LAST, memories.id ASC"),
+    ],
+)
+async def test_the_event_order_puts_missing_dates_last(direction: str | None, order: str):
+    db = _db_with_rows(total=0, rows=[])
+    await _list(db, order_by="event_start", direction=direction)
+    assert f"ORDER BY {order}" in _statement(db, 1)
+    assert "ORDER BY" not in _statement(db, 0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("params", "order"),
+    [
+        ({"direction": "asc"}, "memories.created_at ASC, memories.id ASC"),
+        ({"direction": "desc"}, "memories.created_at DESC, memories.id DESC"),
+        (
+            {"order_by": "trigger_from", "direction": "desc"},
+            "memories.trigger_from DESC NULLS LAST, memories.id DESC",
+        ),
+        (
+            {"order_by": "trigger_from", "direction": "asc"},
+            "memories.trigger_from ASC, memories.id ASC",
+        ),
+    ],
+)
+async def test_direction_reverses_the_other_keys(params: dict[str, str], order: str):
+    db = _db_with_rows(total=0, rows=[])
+    await _list(db, **params)
+    assert f"ORDER BY {order}" in _statement(db, 1)
 
 
 # ------------------------------------------------------------------- the dates
