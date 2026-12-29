@@ -1,7 +1,7 @@
 """Versioned, content-free synchronization audit using the existing erasure boundary."""
 
 from asyncio import timeout
-from collections.abc import Awaitable, Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -176,8 +176,12 @@ def add_audit(
     management_epoch: int | None = None,
     stop_watermark: int | None = None,
     drain_generation: int | None = None,
+    retained_feed_ids: Sequence[UUID] = (),
 ) -> None:
-    """Append known scalar references in the caller's transaction; never accept payload metadata."""
+    """Append known references in the caller's transaction; never accept payload metadata.
+
+    ``retained_feed_ids`` (#3357) is stored only when it names a feed.
+    """
     if action not in ACTIONS:
         raise ValueError("Unregistered synchronization audit action")
     if reason not in {None, "unauthorized", "forbidden", "not_found"} or mode not in {
@@ -234,6 +238,8 @@ def add_audit(
     }.items():
         if value is not None:
             metadata[name] = str(value) if isinstance(value, UUID) else value
+    if retained_feed_ids:
+        metadata["retained_feed_ids"] = sorted(str(feed) for feed in retained_feed_ids)
     db.add(
         AuditLog(
             user_id=actor.subject,

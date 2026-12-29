@@ -23,6 +23,8 @@ reads, only while the caller can read that memory now: a trashed memory hides
 its observations and a restore brings back those that are left. A tag filter
 matches the memory's current tags and a source filter (#3346) its creation
 source, so a standalone observation never matches either, ``unknown`` included.
+``count_measurements_by_memory`` (#3372) puts the same rows' number on the
+memories a read reply shows.
 
 Retention (#1355): **unbounded by default** — series completeness is the
 lane's value, so nothing expires unless the operator opts in. Growth
@@ -40,7 +42,7 @@ import base64
 import hashlib
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -51,6 +53,7 @@ from sqlalchemy import (
     BigInteger,
     ColumnElement,
     DateTime,
+    Select,
     and_,
     cast,
     column,
@@ -510,6 +513,64 @@ def _scope(
     if flt.end is not None:
         where.append(Measurement.measured_at < flt.end)
     return where
+
+
+def _count_statement(memory_ids: Collection[UUID]) -> Select[UUID | None, int]:
+    """Observations per memory: a live memory's rows in the memory's own context."""
+    return (
+        select(Measurement.memory_id, func.count())
+        .join(Memory, Memory.id == Measurement.memory_id)
+        .where(
+            Measurement.memory_id.in_(memory_ids),
+            # Implied by the join; it lets the planner reach ``memories`` by primary key.
+            Memory.id.in_(memory_ids),
+            Measurement.context_id == Memory.context_id,
+            Memory.deleted_at.is_(None),
+        )
+        .group_by(Measurement.memory_id)
+    )
+
+
+async def count_measurements_by_memory(
+    db: AsyncSession, memory_ids: Iterable[UUID]
+) -> dict[UUID, int]:
+    """How many observations each of these memories carries (#3372).
+
+    The ids must be memories the reply already shows to the caller. An attached
+    observation is readable exactly while its memory is (``_readable_parent``),
+    so this counts the rows ``list_observations`` shows for each of them: the
+    memory is live and the row is in the memory's own context.
+
+    One statement for the whole page, however many contexts it spans, none for
+    an empty one. Fail-soft, in a savepoint: a read must not fail for an
+    annotation, so an error is logged and no memory gets a count.
+
+    Args:
+        db: The request's session.
+        memory_ids: The memories the reply ships.
+
+    Returns:
+        Memory id to count. A memory without observations has no entry.
+    """
+    ids = set(memory_ids)
+    if not ids:
+        return {}
+    try:
+        async with db.begin_nested():
+            rows = (await db.execute(_count_statement(ids))).all()
+    except Exception as exc:  # noqa: BLE001 — an annotation never fails a read
+        logger.warning("measurement_count_failed", error_class=type(exc).__name__)
+        return {}
+    return {memory_id: count for memory_id, count in rows if memory_id is not None}
+
+
+async def attach_measurement_counts(db: AsyncSession, rows: Iterable[Any]) -> None:
+    """Set ``measurement_count`` on each ``MemoryResponse`` that carries observations."""
+    rows = list(rows)
+    counts = await count_measurements_by_memory(db, (row.memory_id for row in rows))
+    for row in rows:
+        if count := counts.get(row.memory_id):
+            row.measurement_count = count
 
 
 def _clamp_page_size(limit: int) -> int:

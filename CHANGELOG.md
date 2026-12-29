@@ -4,6 +4,27 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.230.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.230.0) — 2026-12-29
+
+A synchronization installation can resume from manual mode while leaving some feeds out (off by default), memories show how many measurements they carry, and the OAuth consent page names the screen where the default context is changed.
+
+### Added
+- **Resume with retained feeds** ([#3357](https://github.com/kagura-ai/memory-cloud/issues/3357)). With `SYNC_RESUME_RETAINED_FEEDS_ENABLED=true` (advertised as `sync.resume.retained.v1`), `POST .../management/resume/preview` accepts `{"retained_feed_ids": [...]}`: the named feeds need no fresh candidate. Their unchanged records stay in place and searchable, with the same memory and vector point; records that were edited or deleted in manual mode return to the last committed version and are listed in the preview as `restore` items. The list is part of what the preview binds, so another list, an edit of a retained row or a configuration change needs a new preview. A retained feed stays configured and its next ordinary run is compared with its last committed records. Without the field the answers are unchanged.
+- **`measurement_count` on memories** ([#3372](https://github.com/kagura-ai/memory-cloud/issues/3372)). The MCP tools `reference`, `recall` and `list` carry `measurement_count` on a memory that has measurements the caller can read; the key is absent when there are none. It is read with one grouped query per call. The REST API is unchanged.
+- **A "Measurements" preset in the tool picker** ([#3372](https://github.com/kagura-ai/memory-cloud/issues/3372)). The MCP tool picker of the web UI adds the four measurement tools with one click.
+
+### Changed
+- **The resume preview reads its request body while `sync.resume.retained.v1` is advertised** ([#3357](https://github.com/kagura-ai/memory-cloud/issues/3357)). Then no body, an empty body and `{}` mean "resume every feed", and any other body that is not a valid request is answered with `400` (`413` over 8,192 bytes). While the capability is not advertised, which is the default, a body is ignored as before, except that a JSON object naming `retained_feed_ids` is refused with `400`.
+- **`GET .../management/resume/diff` accepts `offset` up to 20,020** (was 20,000), so a diff that starts with the retained feeds' items can be read to its end.
+- **The `sync.management.resumed` audit row names the retained feeds** (`retained_feed_ids`) when a resume retained any; the row of a full resume is unchanged.
+
+### Fixed
+- **The consent page names the real settings screen** ([#3371](https://github.com/kagura-ai/memory-cloud/issues/3371)): "Integrations > Connected apps" (「インテグレーション」の「接続済みアプリ」). The Japanese texts use one term, 「デフォルト」, for the default context on the consent page and in the web UI, and the MCP help texts say "Integrations".
+
+### Notes
+- No migration. One new setting, `SYNC_RESUME_RETAINED_FEEDS_ENABLED` (`false`); no operator action is needed to keep today's behaviour.
+- Turn the setting on only once every API instance runs this release: see `docs/ops/sync-contract-rollout.md`.
+
 ## [v0.229.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.229.0) — 2026-12-29
 
 An opt-in strict tool view for MCP connections, an explicit state and a memory link for connected apps, a clearer default-context choice on the OAuth consent page, and server-side audience binding for operator-listed clients (off by default). Five fixes close gaps in session renewal, workspace creation and the MCP `update_context` tool.

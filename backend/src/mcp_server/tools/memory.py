@@ -50,6 +50,7 @@ from mcp_server.tools._helpers import (
 from mcp_server.tools._profiles import is_google_view, not_listed_reason
 from mcp_server.tools._reference_adoption import mark_first_read, unmark_read
 from models.schemas import RecallHybridWeights
+from services.measurement_service import attach_measurement_counts, count_measurements_by_memory
 from services.memory_cap_refusal import is_memory_cap, memory_cap_fields, refusal_message
 from services.memory_origin import attach_origins, load_origins
 from services.memory_service import (
@@ -2041,6 +2042,8 @@ async def handle_recall(
             # #3288: before the reply is built, so max_chars counts the field.
             lane_rows = result.user_facts if isinstance(result.user_facts, list) else []
             await attach_origins(db, [*result.results, *lane_rows], user_id=user_id)
+            # #3372: likewise.
+            await attach_measurement_counts(db, [*result.results, *lane_rows])
 
             # Built before the usage row / commit, as the item projection always
             # was: a result that cannot be rendered fails the call as a whole.
@@ -3442,6 +3445,8 @@ async def handle_reference(
                 ),
             )
             origin = origins.get(result.memory_id)
+            measurement_counts = await count_measurements_by_memory(db, [result.memory_id])
+            measurement_count = measurement_counts.get(result.memory_id, 0)
 
             # Surface the FULL ReferenceResponse the service already builds: the
             # handler previously dropped scope/updated_at (#434), source provenance
@@ -3474,6 +3479,9 @@ async def handle_reference(
                 "source_ref": result.source_ref,  # #3346
                 # #3288: absent on the caller's own manual write.
                 **({"origin": origin} if origin else {}),
+                # #3372: absent when it carries none. A light key, and on an
+                # earlier version too: measurements belong to the memory.
+                **({"measurement_count": measurement_count} if measurement_count else {}),
                 "outgoing_links": [ref.model_dump(mode="json") for ref in result.outgoing_links],
                 "outgoing_has_more": result.outgoing_has_more,
                 "incoming_links": [ref.model_dump(mode="json") for ref in result.incoming_links],

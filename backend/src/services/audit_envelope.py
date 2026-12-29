@@ -710,6 +710,7 @@ def _per_action() -> dict[str, dict[str, Kind]]:
         actions[action] = dict(_PUBLIC_MCP_DOMAIN)
     for action in get_args(SyncActivityAction):
         actions[action] = dict(_SYNC)
+    actions["sync.management.resumed"]["retained_feed_ids"] = "id_list"
     return actions
 
 

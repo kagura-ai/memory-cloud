@@ -185,11 +185,17 @@ def _add_observed_at(item: dict[str, Any], r: Any) -> None:
 
 
 def _add_recall_annotations(item: dict[str, Any], r: Any) -> None:
-    """Copy the origin and the fact-succession annotations onto ``item`` when present."""
+    """Copy the origin, the measurement count and the fact-succession annotations
+    onto ``item`` when present."""
     # #3288: absent on the caller's own manual write.
     origin = getattr(r, "origin", None)
     if origin:
         item["origin"] = origin
+    # #3372: absent when the memory carries none. The type check keeps a loose
+    # stand-in row (a bare mock) from inventing one.
+    count = getattr(r, "measurement_count", None)
+    if type(count) is int and count > 0:
+        item["measurement_count"] = count
     # #1208: superseded_by is set under include_superseded=true and, #3020, on
     # the older memory of a link Sleep applied, which default recall keeps;
     # contradicts lists opposing memories (never hidden, both sides annotated).

@@ -665,6 +665,11 @@ def test_metadata_string_lists_are_answered_for_their_keys_only() -> None:
     assert _metadata("public_mcp_endpoint.text_updated", {"changed_fields": ["title"]}) == {
         "changed_fields": ["title"]
     }
+    # #3357: the feeds a resume left out; no other sync action lists the key.
+    assert _metadata("sync.management.resumed", {"retained_feed_ids": ids}) == {
+        "retained_feed_ids": ids
+    }
+    assert _metadata("sync.management.stopping", {"retained_feed_ids": ids}) == {}
     assert _metadata("audit_log_read", {"actions": ["a"], "categories": None}) == {
         "actions": ["a"],
         "categories": None,

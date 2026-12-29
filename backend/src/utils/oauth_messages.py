@@ -33,7 +33,7 @@ OAUTH_MESSAGES: dict[str, dict[str, str | dict[str, str]]] = {
             'With "No default", the app has to name a context on every call, '
             "and a call that names none fails. "
             "The default also decides the workspace this app's connection works in. "
-            "You can change it later under Credentials & Integrations."
+            "You can change it later under Integrations > Connected apps."
         ),
         # Shown while "No default" is selected and nothing was preselected (#3369).
         "default_context_recommend": (
@@ -112,24 +112,24 @@ OAUTH_MESSAGES: dict[str, dict[str, str | dict[str, str]]] = {
             "今サインインを始めた場合にのみ許可してください。そうでなければ"
             "キャンセルしてください。"
         ),
-        "default_context_label": "このアプリの既定のコンテキスト",
-        "default_context_none": "既定なし",
-        "default_context_keep": "現在の既定を変更しない",
+        "default_context_label": "このアプリのデフォルトコンテキスト",
+        "default_context_none": "デフォルトなし",
+        "default_context_keep": "現在のデフォルトを変更しない",
         "default_context_hint": (
             "このアプリがコンテキストを指定せずに呼び出すツールは、ここで選んだ"
-            "コンテキストを使います。「既定なし」の場合、アプリは呼び出しのたびに"
+            "コンテキストを使います。「デフォルトなし」の場合、アプリは呼び出しのたびに"
             "コンテキストを指定する必要があり、指定のない呼び出しは失敗します。"
-            "このアプリの接続が使うワークスペースも、既定のコンテキストで決まります。"
-            "あとから「認証情報・連携」で変更できます。"
+            "このアプリの接続が使うワークスペースも、デフォルトコンテキストで決まります。"
+            "あとから「インテグレーション」の「接続済みアプリ」で変更できます。"
         ),
         "default_context_recommend": (
-            "既定のコンテキストを選ぶことをおすすめします。選ばない場合、この"
+            "デフォルトコンテキストを選ぶことをおすすめします。選ばない場合、この"
             "アプリがコンテキストを指定せずに行う呼び出しは失敗します。"
         ),
         "default_context_preselected": (
             "利用できるコンテキストが 1 つだけのため、「{context}」 "
             "(ワークスペース「{workspace}」) をあらかじめ選択しました。"
-            "既定を設定せずに接続する場合は「既定なし」を選んでください。"
+            "デフォルトを設定せずに接続する場合は「デフォルトなし」を選んでください。"
         ),
         "permissions": {
             "read": "メモリーの読み取り",

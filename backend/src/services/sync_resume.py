@@ -1,18 +1,23 @@
 """Finite service-authenticated candidates and exact, current human resume consent."""
 
 import json
+from collections.abc import Sequence
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from datetime import timedelta
+from itertools import takewhile
+from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, false, func, or_, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.sync_identity import SyncPrincipal
+from config.settings import get_settings
 from models.auth import Context
 from models.management_schemas import digest
-from models.memory import REVISION_KIND_FORGOTTEN, Memory
+from models.memory import DELIVERY_MODE_ON_RECALL, REVISION_KIND_FORGOTTEN, Memory
 from models.resource import IndexerState, ResourceEvent
 from models.sync_feed import SyncFeed, SyncIndexOutbox, SyncRecord, SyncRun
 from models.sync_feed_schemas import MAX_RECORDS, MAX_RUN_BYTES, FeedRecord, SyncSchema
@@ -24,6 +29,8 @@ from models.sync_management import (
     SyncResumePreview,
 )
 from services.integration_entitlements import paid_integration_write
+from services.lane_picks import hidden_by_supersedes
+from services.sync_contract import retained_resume_served
 from services.sync_credentials import CredentialAuthority
 from services.sync_feed_authority import FeedFence, approved_schema, exact_target, locked
 from services.sync_feed_commit import document_id
@@ -40,13 +47,19 @@ from services.sync_management import (
     audit_mode,
     discard_pending_runs,
     enroll,
+    feed_memory,
     management_boundary,
+    memory_not_current,
     mode_view,
     operation_receipt,
     save_operation,
 )
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import ConflictError, LockBusyError, NotFoundException
+
+# Live records of all retained feeds together, and the bytes one resume publishes (#3357).
+MAX_RETAINED_RECORDS = 20_000
+MAX_RESUME_BYTES = MAX_RUN_BYTES
 
 
 def memory_hash(memory: Memory) -> str:
@@ -243,12 +256,31 @@ async def manual_snapshot(
     )
 
 
-async def candidates(
-    db: AsyncSession, installation: SyncInstallation, target: SyncManagedTarget, fence: FeedFence
-) -> tuple[SyncSchema, list[tuple[SyncFeed, SyncResumeCandidate]]]:
-    """Every configured feed must have a fresh strict snapshot at current authority.
+@dataclass(frozen=True)
+class ResumeSources:
+    """What a resume publishes from: the stored schema (read once), the feeds with
+    their candidates, and the feeds left out on request."""
 
-    Returns the stored schema (read once) with the feeds and their candidates.
+    schema: SyncSchema
+    rows: list[tuple[SyncFeed, SyncResumeCandidate]]
+    retained: list[SyncFeed]
+    # The service and client generations a run of this resume carries.
+    generations: list[int]
+
+
+async def candidates(
+    db: AsyncSession,
+    installation: SyncInstallation,
+    target: SyncManagedTarget,
+    fence: FeedFence,
+    retained: Sequence[UUID] = (),
+) -> ResumeSources:
+    """Every configured feed must have a fresh strict snapshot at current authority,
+    except the feeds named in ``retained`` (#3357).
+
+    Raises:
+        ConflictError: a retained id is not a feed of the installation, every feed
+            is retained, or another feed has no fresh candidate.
     """
     from models.sync_credential import SyncCredentialClient
     from models.sync_installation import SyncService
@@ -269,8 +301,15 @@ async def candidates(
     ).all()
     if not feeds:
         raise ConflictError("Configure a synchronization feed first")
+    names = set(retained)
+    if not names <= {feed.id for feed in feeds}:
+        raise ConflictError("A retained feed is not configured")
+    if len(names) == len(feeds):
+        raise ConflictError("At least one feed must resume from a candidate")
     result = []
     for feed in feeds:
+        if feed.id in names:
+            continue
         row = await db.scalar(
             select(SyncResumeCandidate).where(
                 SyncResumeCandidate.feed_id == feed.id, SyncResumeCandidate.active
@@ -296,37 +335,275 @@ async def candidates(
             )
         fence.deadlines.append(row.expires_at)
         result.append((feed, row))
-    return schema, result
-
-
-def source_hash(rows: list[tuple[SyncFeed, SyncResumeCandidate]]) -> str:
-    """Pin receipt identity, complete manifest, configuration and canonical revision."""
-    return digest(
-        [
-            {
-                "feed": str(feed.id),
-                "revision": feed.revision,
-                "candidate": str(row.id),
-                "manifest": row.manifest,
-                "epoch": row.epoch,
-                "generations": row.generations,
-            }
-            for feed, row in rows
-        ]
+    return ResumeSources(
+        schema,
+        result,
+        [feed for feed in feeds if feed.id in names],
+        [service.generation, client.generation],
     )
 
 
-async def resume_preview(db: AsyncSession, wid: UUID, iid: UUID, principal: SyncPrincipal) -> dict:
-    """Persist a fifteen-minute exact diff; replacement invalidates previous consent."""
+def source_hash(
+    rows: list[tuple[SyncFeed, SyncResumeCandidate]], retained: Sequence[dict[str, Any]] = ()
+) -> str:
+    """Pin receipt identity, complete manifest, configuration and canonical revision.
+
+    ``retained`` holds one ``RetainedFeed.entry`` per retained feed (#3357). Without
+    one the digest is the one of a full resume.
+    """
+    sources = [
+        {
+            "feed": str(feed.id),
+            "revision": feed.revision,
+            "candidate": str(row.id),
+            "manifest": row.manifest,
+            "epoch": row.epoch,
+            "generations": row.generations,
+        }
+        for feed, row in rows
+    ]
+    return digest({"candidates": sources, "retained": list(retained)} if retained else sources)
+
+
+@dataclass(frozen=True)
+class RetainedRecord:
+    """A committed record whose live row is not the current one, or is gone."""
+
+    record_id: UUID
+    external_id: str
+    reason: str
+    memory_ids: list[str]
+
+
+@dataclass(frozen=True)
+class RetainedFeed:
+    """One retained feed: the rows left untouched and the records to publish again."""
+
+    feed: SyncFeed
+    kept: frozenset[UUID]
+    restore: list[RetainedRecord]
+    # The feed's configuration and canonical state with every verdict, for the digest.
+    entry: dict[str, Any]
+
+
+async def retained_state(
+    db: AsyncSession, installation: SyncInstallation, feeds: list[SyncFeed]
+) -> list[RetainedFeed]:
+    """Decide for every live record of the retained feeds: leave its row, or restore it.
+
+    A row stays only when
+
+    - it passes the proof a later finalize evaluates (``feed_memory`` and
+      ``memory_not_current``): exactly one live row, current and indexed;
+    - no other event followed the feed's own for its document, which a later
+      ordinary run would refuse (``sync_feed_commit.owned_documents``);
+    - no ``supersedes`` edge hides it from recall, which nobody could delete
+      in ``feed`` mode;
+    - it is delivered on recall only: a pin (``delivery_mode``) set by hand in
+      ``manual`` mode changes no version and could not be undone in ``feed`` mode.
+
+    Call it after ``manual_snapshot``: the rows are locked and the exclusive target
+    fence is held, so the verdict holds until the transaction ends.
+    """
+    if not feeds:
+        return []
+    context = await db.get(Context, installation.context_id)
+    assert context is not None
+    live = and_(
+        SyncRecord.feed_id.in_([feed.id for feed in feeds]), SyncRecord.payload.is_not(None)
+    )
+    rows = (
+        await db.execute(
+            select(
+                SyncRecord.id,
+                SyncRecord.feed_id,
+                SyncRecord.external_id,
+                SyncRecord.version,
+                SyncRecord.last_event_id,
+                func.array_remove(func.array_agg(Memory.id), None),
+                func.coalesce(func.bool_or(memory_not_current(str(context.created_by))), false()),
+            )
+            .outerjoin(Memory, feed_memory(installation))
+            .where(live)
+            .group_by(SyncRecord.id)
+            .limit(MAX_RETAINED_RECORDS + 1)
+        )
+    ).all()
+    if len(rows) > MAX_RETAINED_RECORDS:
+        raise ConflictError("Resume canonical history limit exceeded")
+    blocked = set(
+        (
+            await db.scalars(
+                select(SyncRecord.id)
+                .join(
+                    ResourceEvent,
+                    and_(
+                        ResourceEvent.resource_pk == SyncRecord.resource_pk,
+                        ResourceEvent.doc_id == SyncRecord.doc_id,
+                        ResourceEvent.id > SyncRecord.last_event_id,
+                    ),
+                )
+                .where(live)
+                .union(
+                    select(SyncRecord.id)
+                    .join(Memory, feed_memory(installation))
+                    .where(
+                        live,
+                        or_(
+                            hidden_by_supersedes(Memory),
+                            Memory.delivery_mode != DELIVERY_MODE_ON_RECALL,
+                        ),
+                    )
+                )
+            )
+        ).all()
+    )
+    rows = sorted(rows, key=lambda row: row[2])
+    result = []
+    for feed in feeds:
+        kept, restore, records = [], [], []
+        for rid, fid, external_id, version, event_id, memory_ids, not_current in rows:
+            if fid != feed.id:
+                continue
+            current = len(memory_ids) == 1 and not not_current and rid not in blocked
+            if current:
+                kept.append(memory_ids[0])
+            else:
+                restore.append(
+                    RetainedRecord(
+                        rid,
+                        external_id,
+                        "changed" if memory_ids else "missing",
+                        sorted(str(mid) for mid in memory_ids),
+                    )
+                )
+            records.append(
+                [external_id, version, event_id, str(memory_ids[0]) if current else None]
+            )
+        result.append(
+            RetainedFeed(
+                feed,
+                frozenset(kept),
+                restore,
+                {
+                    "feed": str(feed.id),
+                    "revision": feed.revision,
+                    "config_hash": feed.config_hash,
+                    "config_version": feed.config_version,
+                    "records": records,
+                },
+            )
+        )
+    return result
+
+
+async def restored_records(
+    db: AsyncSession, state: RetainedFeed
+) -> list[tuple[RetainedRecord, SyncRecord]]:
+    """The committed records of a retained feed to publish again, by external id."""
+    ids = [item.record_id for item in state.restore]
+    records = {
+        record.id: record
+        for record in (
+            (await db.scalars(select(SyncRecord).where(SyncRecord.id.in_(ids)))).all()
+            if ids
+            else []
+        )
+    }
+    return [(item, records[item.record_id]) for item in state.restore]
+
+
+async def retained_items(
+    db: AsyncSession, states: list[RetainedFeed], rows: list[tuple[SyncFeed, SyncResumeCandidate]]
+) -> tuple[list[dict], list[dict]]:
+    """The preview items of the retained feeds: one ``retain`` each, then every
+    record that is published again, with its committed fields.
+
+    Raises:
+        ConflictError: the candidates and the restored records together exceed what
+            one resume may publish.
+    """
+    leading = [
+        {
+            "op": "retain",
+            "feed_id": str(state.feed.id),
+            "retained": len(state.kept),
+            "restore": len(state.restore),
+        }
+        for state in states
+    ]
+    count = sum(candidate.record_count for _feed, candidate in rows)
+    if count + sum(len(state.restore) for state in states) > MAX_RECORDS:
+        raise ConflictError("Resume snapshot exceeds installation limits")
+    items = [
+        {
+            "op": "restore",
+            "feed_id": str(state.feed.id),
+            "external_id": item.external_id,
+            "reason": item.reason,
+            "memory_ids": item.memory_ids,
+            "fields": record.payload,
+        }
+        for state in states
+        for item, record in await restored_records(db, state)
+    ]
+    size = sum(candidate.byte_count for _feed, candidate in rows) + sum(
+        len(json.dumps(item["fields"], ensure_ascii=False, separators=(",", ":")).encode())
+        for item in items
+    )
+    if size > MAX_RESUME_BYTES:
+        raise ConflictError("Resume snapshot exceeds installation limits")
+    return leading, items
+
+
+def stored_retained_ids(preview: SyncResumePreview | None) -> list[UUID]:
+    """The feeds a stored preview leaves out: its leading ``retain`` items."""
+    if preview is None:
+        return []
+    return [
+        UUID(item["feed_id"])
+        for item in takewhile(lambda item: item["op"] == "retain", preview.diff)
+    ]
+
+
+def confirmed_retained_ids(preview: SyncResumePreview | None, preview_id: UUID) -> list[UUID]:
+    """The list of the preview the caller names, while the deployment still serves it.
+
+    A replaced preview yields nothing: the caller's identity check refuses it.
+    """
+    if preview is None or preview.id != preview_id:
+        return []
+    ids = stored_retained_ids(preview)
+    if ids and not retained_resume_served(get_settings()):
+        raise ConflictError("Resume diff changed; obtain a fresh preview")
+    return ids
+
+
+async def resume_preview(
+    db: AsyncSession,
+    wid: UUID,
+    iid: UUID,
+    principal: SyncPrincipal,
+    *,
+    retained_feed_ids: Sequence[UUID] = (),
+) -> dict:
+    """Persist a fifteen-minute exact diff; replacement invalidates previous consent.
+
+    ``retained_feed_ids`` names feeds that need no candidate (#3357). The list is
+    part of the stored diff and of ``diff_hash``; only a new preview changes it.
+    """
     async with management_boundary(db, wid, iid, principal) as (installation, workspace, fence):
         target = (await enroll(db, installation)).mode
         if target is None or target.mode != "manual" or installation.state != "active":
             raise ConflictError("An active manual installation is required")
         await exact_target(db, installation)
-        schema, rows = await candidates(db, installation, target, fence)
+        sources = await candidates(db, installation, target, fence, retained_feed_ids)
+        schema, rows = sources.schema, sources.rows
         memories, _watermark, manual_hash = await manual_snapshot(
             db, installation, principal.user_id
         )
+        states = await retained_state(db, installation, sources.retained)
+        kept = {mid for state in states for mid in state.kept}
         # Hashes and normal identifiers, never arbitrary manual text, form the wire diff.
         diff = [
             {
@@ -336,7 +613,7 @@ async def resume_preview(db: AsyncSession, wid: UUID, iid: UUID, principal: Sync
                 "summary": memory.summary,
             }
             for memory in memories
-            if memory.deleted_at is None
+            if memory.deleted_at is None and memory.id not in kept
         ]
         diff += [
             {
@@ -348,11 +625,14 @@ async def resume_preview(db: AsyncSession, wid: UUID, iid: UUID, principal: Sync
             for feed, candidate in rows
             for record in candidate.records or []
         ]
+        if states:
+            leading, restored = await retained_items(db, states, rows)
+            diff = [*leading, *diff, *restored]
         previous = await db.get(SyncResumePreview, iid)
         if previous is not None:
             await db.delete(previous)
             await db.flush()
-        sid = source_hash(rows)
+        sid = source_hash(rows, [state.entry for state in states])
         preview_id = uuid4()
         value = digest(
             {
@@ -362,6 +642,7 @@ async def resume_preview(db: AsyncSession, wid: UUID, iid: UUID, principal: Sync
                 "epoch": target.epoch,
                 "generation": installation.generation,
                 "ownership_epoch": workspace.ownership_epoch,
+                **({"retained": [str(state.feed.id) for state in states]} if states else {}),
             }
         )
         now = utcnow()
@@ -378,6 +659,14 @@ async def resume_preview(db: AsyncSession, wid: UUID, iid: UUID, principal: Sync
             totals={
                 "retire": sum(item["op"] == "retire" for item in diff),
                 "publish": sum(item["op"] == "publish" for item in diff),
+                **(
+                    {
+                        "restore": sum(len(state.restore) for state in states),
+                        "retained": len(kept),
+                    }
+                    if states
+                    else {}
+                ),
             },
             diff=diff,
             created_at=now,
@@ -392,11 +681,13 @@ async def resume_preview(db: AsyncSession, wid: UUID, iid: UUID, principal: Sync
 
 def preview_view(row: SyncResumePreview) -> dict:
     """Finite confirmation identity, with separately paginated diff."""
+    retained = stored_retained_ids(row)
     return {
         "preview_id": str(row.id),
         "diff_hash": row.diff_hash,
         "totals": row.totals,
         "expires_at": to_utc_iso(row.expires_at),
+        **({"retained_feed_ids": [str(fid) for fid in retained]} if retained else {}),
     }
 
 
@@ -422,17 +713,20 @@ async def resume_diff(
             raise ConflictError("Obtain a fresh resume preview")
         assert target is not None
         fence.deadlines.append(preview.expires_at)
-        _schema, rows = await candidates(db, installation, target, fence)
+        sources = await candidates(
+            db, installation, target, fence, confirmed_retained_ids(preview, preview_id)
+        )
         _memories, _watermark, manual_hash = await manual_snapshot(
             db, installation, principal.user_id
         )
+        states = await retained_state(db, installation, sources.retained)
         if (
             target.mode != "manual"
             or target.epoch != preview.epoch
             or workspace.ownership_epoch != preview.ownership_epoch
             or installation.generation != preview.generation
             or manual_hash != preview.manual_hash
-            or source_hash(rows) != preview.source_hash
+            or source_hash(sources.rows, [state.entry for state in states]) != preview.source_hash
         ):
             raise ConflictError("Resume diff changed; obtain a fresh preview")
         result = {
@@ -634,6 +928,121 @@ async def publish_resumed_feed(
     await db.flush()
 
 
+async def restore_retained_feed(
+    db: AsyncSession,
+    installation: SyncInstallation,
+    state: RetainedFeed,
+    schema: SyncSchema,
+    generations: list[int],
+) -> SyncRun | None:
+    """Publish the last committed records again where a person changed or deleted the rows.
+
+    The events need a server receipt, so they belong to one committed run of the
+    feed. A feed with nothing to restore gets no run and keeps its revision.
+    """
+    records = [record for _item, record in await restored_records(db, state)]
+    if not records:
+        return None
+    feed, now, rid, operation_id = state.feed, utcnow(), uuid4(), uuid4()
+    versions = dict(
+        (
+            await db.execute(
+                select(ResourceEvent.doc_id, func.max(ResourceEvent.version))
+                .where(
+                    ResourceEvent.resource_pk == installation.resource_pk,
+                    ResourceEvent.doc_id.in_([record.doc_id for record in records]),
+                )
+                .group_by(ResourceEvent.doc_id)
+            )
+        ).all()
+    )
+    manifest = {
+        "feed_id": str(feed.id),
+        "operation_id": str(operation_id),
+        "config_hash": feed.config_hash,
+        "config_version": feed.config_version,
+        "schema_version": schema.version,
+        "schema_hash": schema.schema_hash,
+        "chunks": 0,
+        "records": len(records),
+        "origin": "resume_restore",
+    }
+    run = SyncRun(
+        id=rid,
+        feed_id=feed.id,
+        operation_id=operation_id,
+        request_hash=digest(manifest),
+        manifest=manifest,
+        generations=[*generations, installation.generation],
+        base_revision=feed.revision,
+        state="committed",
+        diff=[
+            {
+                "external_id": record.external_id,
+                "op": "upsert",
+                "before_hash": digest(record.payload),
+                "after_hash": digest(record.payload),
+            }
+            for record in records
+        ],
+        created_at=now,
+        expires_at=now + timedelta(hours=24),
+        committed_at=now,
+        commit_hash=digest({"resume": str(rid), "generation": installation.generation}),
+    )
+    db.add(run)
+    events = []
+    for record in records:
+        version = max(versions.get(record.doc_id) or 0, record.version) + 1
+        event = ResourceEvent(
+            resource_pk=installation.resource_pk,
+            resource_id=installation.resource_id,
+            op="upsert",
+            doc_id=record.doc_id,
+            version=version,
+            payload=record.payload,
+            idempotency_key=f"sync:{rid}:{record.doc_id}:{version}",
+            event_metadata={
+                "sync_run_id": str(rid),
+                "sync_feed_id": str(feed.id),
+                "installation_generation": installation.generation,
+            },
+        )
+        db.add(event)
+        events.append((record, event))
+    await db.flush()
+    for record, event in events:
+        assert event.version is not None  # Every feed event is version-specific.
+        record.version, record.last_event_id = event.version, event.id
+    feed.revision += 1
+    db.add(
+        SyncIndexOutbox(
+            run_id=rid,
+            resource_pk=installation.resource_pk,
+            context_id=installation.context_id,
+            last_event_id=events[-1][1].id,
+            event_ids=[event.id for _record, event in events],
+        )
+    )
+    await db.flush()
+    return run
+
+
+async def drop_retained_candidates(db: AsyncSession, feeds: list[SyncFeed]) -> None:
+    """A retained feed's own candidate is not published and does not outlive the resume."""
+    if not feeds:
+        return
+    for candidate in (
+        await db.scalars(
+            select(SyncResumeCandidate).where(
+                SyncResumeCandidate.feed_id.in_([feed.id for feed in feeds]),
+                SyncResumeCandidate.active,
+            )
+        )
+    ).all():
+        candidate.active, candidate.records = False, None
+
+
 async def confirm_resume(
     db: AsyncSession,
     wid: UUID,
@@ -643,7 +1052,11 @@ async def confirm_resume(
     preview_id: UUID,
     diff_hash: str,
 ) -> dict:
-    """One paid, human-authorized SQL commit publishes all feeds and reclaims the target."""
+    """One paid, human-authorized SQL commit publishes all feeds and reclaims the target.
+
+    The feeds the confirmed preview retains (#3357) keep their unchanged rows and
+    get their changed ones back from the committed records.
+    """
     initial = await db.scalar(
         select(SyncInstallation).where(
             SyncInstallation.id == iid, SyncInstallation.workspace_id == wid
@@ -672,10 +1085,13 @@ async def confirm_resume(
             ):
                 raise ConflictError("An active manual installation is required")
             await exact_target(db, installation)
-            schema, rows = await candidates(db, installation, target, fence)
+            sources = await candidates(
+                db, installation, target, fence, confirmed_retained_ids(preview, preview_id)
+            )
             memories, watermark, manual_hash = await manual_snapshot(
                 db, installation, principal.user_id
             )
+            states = await retained_state(db, installation, sources.retained)
             if (
                 preview is None
                 or preview.id != preview_id
@@ -686,7 +1102,8 @@ async def confirm_resume(
                 or installation.generation != preview.generation
                 or utcnow() >= preview.expires_at
                 or manual_hash != preview.manual_hash
-                or source_hash(rows) != preview.source_hash
+                or source_hash(sources.rows, [state.entry for state in states])
+                != preview.source_hash
             ):
                 raise ConflictError("Resume diff changed; obtain a fresh preview")
             fence.deadlines.append(preview.expires_at)
@@ -695,11 +1112,17 @@ async def confirm_resume(
             await worker_target(db, installation, content_write=True)
             installation.generation += 1
             await discard_pending_runs(db, installation.id)
-            await retire_manual(db, installation, memories, principal.user_id)
-            for feed, candidate in rows:
-                await publish_resumed_feed(db, installation, feed, candidate, schema)
-                from services.sync_audit import add_audit, human_actor
+            kept = {mid for state in states for mid in state.kept}
+            await retire_manual(
+                db,
+                installation,
+                [memory for memory in memories if memory.id not in kept],
+                principal.user_id,
+            )
+            from services.sync_audit import add_audit, human_actor
 
+            for feed, candidate in sources.rows:
+                await publish_resumed_feed(db, installation, feed, candidate, sources.schema)
                 add_audit(
                     db,
                     "sync.run.committed",
@@ -712,6 +1135,21 @@ async def confirm_resume(
                     if candidate.manifest.get("manual_request_id")
                     else None,
                 )
+            for state in states:
+                run = await restore_retained_feed(
+                    db, installation, state, sources.schema, sources.generations
+                )
+                if run is not None:
+                    add_audit(
+                        db,
+                        "sync.run.committed",
+                        human_actor(principal.user_id, principal.client_id),
+                        installation=installation,
+                        feed_id=run.feed_id,
+                        run_id=run.id,
+                        operation_id=run.operation_id,
+                    )
+            await drop_retained_candidates(db, sources.retained)
             target.mode, target.generation, target.event_floor = (
                 "feed",
                 installation.generation,
@@ -722,7 +1160,14 @@ async def confirm_resume(
             context = await db.get(Context, installation.context_id)
             assert context is not None
             target.manual_sleep_mode, context.sleep_mode = context.sleep_mode, "skip"
-            audit_mode(db, installation, "resumed", principal.user_id, target=target)
+            audit_mode(
+                db,
+                installation,
+                "resumed",
+                principal.user_id,
+                target=target,
+                retained_feed_ids=[feed.id for feed in sources.retained],
+            )
             result = mode_view(target)
             save_operation(db, iid, operation_id, "resume", request, principal.user_id, result)
             await db.delete(preview)

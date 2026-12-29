@@ -234,7 +234,7 @@ def _with_manual_help(tool_name: str, result: list[TextContent]) -> list[TextCon
 
 _CONTEXT_ID_REQUIRED_HELP = (
     "Pass context_id, or set a default for this connection with ?context=<uuid> on the "
-    "MCP URL (or on the API key or app under Credentials & Integrations). "
+    "MCP URL (or on the API key or app under Integrations). "
     "list_contexts() lists the contexts you can access."
 )
 _URL_CONTEXT_INVALID_MESSAGE = (
@@ -249,7 +249,7 @@ _DEFAULT_CONTEXT_DENIED_HELP = {
     ),
     "credential": (
         "The default context set on this API key or for this app is not readable; clear or "
-        "change it under Credentials & Integrations, or pass context_id explicitly."
+        "change it under Integrations, or pass context_id explicitly."
     ),
     "binding": (
         "The agent's default binding names a context you cannot use; pass context_id explicitly."

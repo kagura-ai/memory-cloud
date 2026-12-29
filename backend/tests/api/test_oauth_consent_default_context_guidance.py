@@ -9,7 +9,9 @@ without a picker shows no note.
 
 from __future__ import annotations
 
+import json
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,6 +23,7 @@ from api.main import app
 from api.routes import oauth as oauth_routes
 from utils.oauth_messages import OAUTH_MESSAGES
 
+REPO = Path(__file__).resolve().parents[3]
 _CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 # Fixed: they are part of parametrized test ids.
 CTX_A, CTX_B = str(uuid.UUID(int=1)), str(uuid.UUID(int=2))
@@ -106,6 +109,34 @@ def test_the_page_explains_no_default_in_the_users_language(locale):
 
     assert str(escape(OAUTH_MESSAGES[locale]["default_context_hint"])) in html
     assert str(escape(OAUTH_MESSAGES[locale]["default_context_recommend"])) in html
+
+
+def _web_messages(locale: str) -> dict:
+    path = REPO / f"frontend/src/messages/{locale}.json"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("locale", ["en", "ja"])
+def test_the_hint_names_the_menu_entry_and_the_tab(locale):
+    """The place named on the consent page is one the web app shows (#3371)."""
+    web = _web_messages(locale)
+    hint = OAUTH_MESSAGES[locale]["default_context_hint"]
+    assert web["sidebar"]["integrations"] in hint
+    assert web["sectionNavigation"]["connectedApps"] in hint
+
+
+@pytest.mark.parametrize("locale", ["en", "ja"])
+def test_no_default_is_called_the_same_on_both_screens(locale):
+    web = _web_messages(locale)
+    assert OAUTH_MESSAGES[locale]["default_context_none"] == web["defaultContext"]["noDefault"]
+
+
+def test_japanese_has_one_term_for_the_default_context():
+    for key, text in OAUTH_MESSAGES["ja"].items():
+        if key.startswith("default_context_"):
+            assert "既定" not in text, key
+    web = _web_messages("ja")
+    assert "既定" not in web["integrationEntry"]["tasks"]["connected"]["description"]
 
 
 # ---------------------------------------------------------------- one context

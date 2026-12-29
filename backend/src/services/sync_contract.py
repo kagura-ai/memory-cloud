@@ -13,6 +13,8 @@ DOMAIN_OPERATIONS_CAPABILITY = "public.domains.operations.v1"
 TEXT_OPERATIONS_CAPABILITY = "public.text.operations.v1"
 # #3035: the usage statistics of an installation's endpoint (experimental, optional).
 USAGE_STATS_CAPABILITY = "public.usage.stats.v1"
+# #3357: a resume preview may name feeds to leave out (optional).
+RETAINED_RESUME_CAPABILITY = "sync.resume.retained.v1"
 # #3055: this deployment stores record schema version 2, gives it to new
 # installations and serves the upgrade operation. Advertised last.
 SCHEMA_V2_CAPABILITY = "sync.schema.v2"
@@ -65,6 +67,9 @@ def sync_configuration(settings: Settings) -> SyncConfigurationV1:
         and settings.sync_publication_domain_operations_enabled,
         TEXT_OPERATIONS_CAPABILITY: controls and settings.sync_publication_text_operations_enabled,
         USAGE_STATS_CAPABILITY: controls and settings.sync_publication_usage_stats_enabled,
+        RETAINED_RESUME_CAPABILITY: feeds
+        and settings.sync_managed_enabled
+        and settings.sync_resume_retained_feeds_enabled,
         SCHEMA_V2_CAPABILITY: feeds and settings.sync_schema_v2_enabled,
     }
     # The pair a new installation gets: version 2's exactly while it is advertised.
@@ -78,6 +83,11 @@ def sync_configuration(settings: Settings) -> SyncConfigurationV1:
         service_scope="resource.sync",
         assertion_audience="issuer",
     )
+
+
+def retained_resume_served(settings: Settings) -> bool:
+    """Whether a resume may leave feeds out: exactly while discovery says so (#3357)."""
+    return RETAINED_RESUME_CAPABILITY in sync_configuration(settings).capabilities
 
 
 def new_installation_schema(settings: Settings) -> SyncSchema:

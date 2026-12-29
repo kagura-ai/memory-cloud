@@ -1,6 +1,6 @@
 """Durable ownership barrier; stopping never grants ordinary editing authority."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, TypeVar
@@ -271,6 +271,7 @@ def audit_mode(
     actor: str | None,
     *,
     target: SyncManagedTarget,
+    retained_feed_ids: Sequence[UUID] = (),
 ) -> None:
     """Attribute to the actual human or system, never to an impersonated owner."""
     from services.sync_audit import add_audit, current_actor
@@ -284,6 +285,7 @@ def audit_mode(
         management_epoch=target.epoch,
         stop_watermark=target.stop_event_id,
         drain_generation=target.drain_generation,
+        retained_feed_ids=retained_feed_ids,
     )
 
 

@@ -468,6 +468,8 @@ AUDIT_ACTIONS: dict[str, AuditActionSpec] = {
     ),
     # --- sync (pruned after 90 days) -------------------------------------------------
     **{action: _spec("sync", *_SYNC_KEYS) for action in get_args(SyncActivityAction)},
+    # The feeds a resume left out (#3357), absent on a full resume.
+    "sync.management.resumed": _spec("sync", *_SYNC_KEYS, "retained_feed_ids"),
     # --- feedback --------------------------------------------------------------------
     # ``verdict_reference`` and ``experiment_id`` are values the client sends.
     "host_feedback_recorded": _spec(
@@ -565,6 +567,7 @@ STRING_LIST_KEYS: frozenset[str] = frozenset(
         "redirect_uris",
         "suspended_agent_ids",
         "reowned_agent_ids",
+        "retained_feed_ids",
         "actions",
         "categories",
         "phases",

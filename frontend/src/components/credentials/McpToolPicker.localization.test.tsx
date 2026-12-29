@@ -32,4 +32,13 @@ describe("localized MCP tool choices", () => {
       }
     }
   });
+
+  it("has a label for every preset in every locale", () => {
+    const keys = MCP_TOOL_PRESETS.map((preset) => preset.key).sort();
+    for (const messages of [en, ja]) {
+      const labels = messages.mcpConnection.toolPicker.preset;
+      expect(Object.keys(labels).sort()).toEqual(keys);
+      for (const key of keys) expect(labels[key].trim()).not.toBe("");
+    }
+  });
 });
