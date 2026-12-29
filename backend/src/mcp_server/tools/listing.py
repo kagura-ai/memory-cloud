@@ -30,6 +30,7 @@ from mcp_server.tools._helpers import (
     lane_row,
 )
 from mcp_server.tools.bootstrap import SINCE_FORMS, is_duration, parse_since_value
+from services.measurement_service import count_measurements_by_memory
 from services.memory_access_event_writer import emit_read_success
 from services.memory_listing import (
     CHANGE_CURSOR_RESERVE,
@@ -64,7 +65,7 @@ from utils.response_budget import (
 )
 
 
-def _memory_item(m: Any, *, include_details: bool) -> dict[str, Any]:
+def _memory_item(m: Any, *, include_details: bool, measurement_count: int = 0) -> dict[str, Any]:
     item: dict[str, Any] = {
         "memory_id": str(m.id),
         "summary": m.summary,
@@ -85,6 +86,9 @@ def _memory_item(m: Any, *, include_details: bool) -> dict[str, Any]:
     item.update(observed_fields(observed_at_from_details(m.details)))
     start, end, _ = event_dates_from_details(m.details)
     item.update(event_fields(start, end))
+    # #3372: absent when the memory carries none.
+    if measurement_count > 0:
+        item["measurement_count"] = measurement_count
     if include_details:
         item["details"] = m.details
     return item
@@ -200,10 +204,18 @@ async def handle_list(
                 ),
                 operation_name="list",
             )
+            counts = await count_measurements_by_memory(db, [m.id for m in page.rows])
             await _log_tool_usage(db, user_id, "list", start, 200, context_id, workspace_id)
             envelope: dict[str, Any] = {
                 "status": "success",
-                "memories": [_memory_item(m, include_details=include_details) for m in page.rows],
+                "memories": [
+                    _memory_item(
+                        m,
+                        include_details=include_details,
+                        measurement_count=counts.get(m.id, 0),
+                    )
+                    for m in page.rows
+                ],
                 "count": len(page.rows),
                 "total": page.total,
                 "has_more": page.has_more,

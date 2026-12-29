@@ -31,7 +31,7 @@ Everything below applies only to a request whose URL selects `profile=google` wi
 | Service notices (#2762) | `bootstrap` carries the notices a person opted into when `MCP_NOTICES_ENABLED` is on | Never: the view carries no service notice, runs no notice query and uses none up |
 | Stored conversation turns (#3091) | `update_context` changes `store_turns`; `get_context_info` / `bootstrap` carry `context.store_turns` while a context stores turns | The `update_context` property `store_turns` is listed with a neutral description (`store_turns_ack` left the tool in #3104), changing the setting is refused (`validation_error`), and the `store_turns` block is not served |
 
-Stored data is never rewritten: memory text, context summaries and usage guides, and the guardrail memories `bootstrap` and `get_context_info` return pass through unchanged, and a context name quoted in a reply (`Context 'list_tags' created successfully.`) is kept even when it spells a tool name. A success reply is never turned into a failure message.
+Stored data is never rewritten: memory text, context summaries and usage guides, and the guardrail memories `bootstrap` and `get_context_info` return pass through unchanged, and a context name quoted in a reply (`Context 'list_tags' created successfully.`) is kept even when it spells a tool name. A success reply is never turned into a failure message. `measurement_count` on `recall`, `reference` and `list` rows ([#3372](https://github.com/kagura-ai/memory-cloud/issues/3372)) is carried as on the default view: a number, it names no tool.
 
 The OAuth scope a call needs still follows the global annotation table, so a read-scope token cannot call `recall` on one URL and not on another.
 

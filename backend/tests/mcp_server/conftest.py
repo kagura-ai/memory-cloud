@@ -18,3 +18,17 @@ def _no_origins():
         patch("mcp_server.tools.memory.load_origins", new=origins),
     ):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_measurement_counts():
+    """#3372: the count is one statement on the request session, which these
+    tests' mocked sessions do not answer. The real lookup is tested in
+    ``tests/integration/test_3372_measurement_count_db.py``."""
+    counts = AsyncMock(return_value={})
+    with (
+        patch("services.measurement_service.count_measurements_by_memory", new=counts),
+        patch("mcp_server.tools.memory.count_measurements_by_memory", new=counts),
+        patch("mcp_server.tools.listing.count_measurements_by_memory", new=counts),
+    ):
+        yield

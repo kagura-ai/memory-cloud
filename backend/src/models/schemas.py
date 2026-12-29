@@ -729,6 +729,10 @@ class MemoryResponse(TZAwareBaseModel):
     origin: Literal["connector", "turns", "agent", "member", "sleep", "unknown"] | None = Field(
         default=None, exclude=True
     )
+    # #3372: how many measurements the memory carries that the caller can read
+    # (``services.measurement_service``). Set by the MCP recall tool only; the
+    # REST /memory rows and the agent bootstrap stay as they were.
+    measurement_count: int | None = Field(default=None, exclude=True)
     client: str
     tags: list[str]
     context: dict | None
