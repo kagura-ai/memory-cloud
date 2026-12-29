@@ -57,6 +57,13 @@ pinned below. Three groups do not compare:
 - the readers behind a route that needs ``request.state.user``: the session
   middleware compared the same session in the same request.
 
+**Session grant (#3379).** Every ``create_session`` and ``add_account`` call
+passes ``grant=``, and the grant comes from ``decide_session_grant``: called in
+place, or through a local named ``session_grant``. Only
+``auth/session_grant.py`` constructs a ``SessionGrant``. The helpers
+``_create_password_session`` and ``_open_password_session`` take none: the
+first decides itself, for the account and profile it is given.
+
 ``mcp_server/session.py`` defines an unrelated ``MCPSessionManager.get_session``
 (the MCP transport's own sessions). Should the walk ever match a reference
 to it, pin that row as "not the browser session store"; do not loosen the
@@ -426,6 +433,11 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("mcp_server/transport.py", "mcp_asgi_app", "authenticate_mcp_request"): 1,
     # #3379: the REST bearer check judges the token's audience for the profile.
     ("auth/dependencies.py", "get_user_from_api_key_or_session", "verify_oauth_bearer_token"): 1,
+    # #3379: the grant is decided for the request's profile.
+    ("api/routes/auth.py", "google_callback", "decide_session_grant"): 1,
+    ("api/routes/auth.py", "github_callback", "decide_session_grant"): 1,
+    ("api/routes/auth.py", "_create_password_session", "decide_session_grant"): 1,
+    ("api/routes/provider_link_confirm.py", "complete_provider_link", "decide_session_grant"): 1,
 }
 
 # (file, function, callee) -> calls that pass ``expected_profile=``.
@@ -538,3 +550,110 @@ def test_the_walk_sees_a_profile_keyword():
         ("sample.py", "Store.renew", "get_session"): 1,
         ("sample.py", "outer.inner", "get_session"): 1,
     }
+
+
+# --- the session grant (#3379) ----------------------------------------------------
+
+_GRANT_MODULE = "auth/session_grant.py"
+_GRANTED_WRITERS = {"create_session", "add_account"}
+
+
+def _is_decision(value: ast.expr | None) -> bool:
+    """``decide_session_grant(<account id>, host_profile=...)``."""
+    return (
+        isinstance(value, ast.Call)
+        and _callee(value) == "decide_session_grant"
+        and len(value.args) == 1
+        and not isinstance(value.args[0], ast.Starred)
+        and [kw.arg for kw in value.keywords] == ["host_profile"]
+    )
+
+
+def _ungranted(tree: ast.AST, rel: str) -> list[str]:
+    """The session writers that pass no ``grant=``."""
+    return [
+        f"{rel}:{node.lineno} {_callee(node)}"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and _callee(node) in _GRANTED_WRITERS
+        and not any(kw.arg == "grant" for kw in node.keywords)
+    ]
+
+
+def _foreign_grants(tree: ast.AST, rel: str) -> list[str]:
+    """Grants that do not come from the decision, and calls of it in another form."""
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if _callee(node) == "decide_session_grant" and not _is_decision(node):
+                found.append(f"{rel}:{node.lineno} decide_session_grant")
+            if _callee(node) in _GRANTED_WRITERS:
+                found.extend(
+                    f"{rel}:{node.lineno} grant="
+                    for kw in node.keywords
+                    if kw.arg == "grant"
+                    and not _is_decision(kw.value)
+                    and not (isinstance(kw.value, ast.Name) and kw.value.id == "session_grant")
+                )
+            continue
+        # A local of that name holds the decision, nothing else.
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign | ast.NamedExpr):
+            targets = [node.target]
+        if any(isinstance(target, ast.Name) and target.id == "session_grant" for target in targets):
+            if not _is_decision(node.value):  # type: ignore[attr-defined]
+                found.append(f"{rel}:{node.lineno} session_grant")  # type: ignore[attr-defined]
+        elif isinstance(node, ast.arg) and node.arg == "session_grant":
+            found.append(f"{rel}:{node.lineno} session_grant")
+    return found
+
+
+def _constructions(tree: ast.AST) -> int:
+    return sum(
+        isinstance(node, ast.Call) and _callee(node) == "SessionGrant" for node in ast.walk(tree)
+    )
+
+
+def test_every_session_writer_passes_a_grant():
+    assert [item for rel, tree in _trees() for item in _ungranted(tree, rel)] == []
+
+
+def test_a_grant_comes_from_the_decision():
+    assert [item for rel, tree in _trees() for item in _foreign_grants(tree, rel)] == []
+
+
+def test_only_the_grant_module_builds_a_grant():
+    built = {rel: count for rel, tree in _trees() if (count := _constructions(tree))}
+    assert built == {_GRANT_MODULE: 1}
+    named = {
+        path.relative_to(SRC_ROOT).as_posix()
+        for path in SRC_ROOT.rglob("*.py")
+        if "SessionGrant" in path.read_text(encoding="utf-8")
+    }
+    assert named == {_GRANT_MODULE, "auth/session.py"}
+
+
+def test_the_walk_sees_a_grant_from_elsewhere():
+    sample = ast.parse(
+        "create_session(data, amr='pwd')\n"
+        "create_session(data, grant=SessionGrant('u', 'default'))\n"
+        "store.add_account(sid, data, grant=other)\n"
+        "session_grant = make()\n"
+        "session_grant = decide_session_grant('u', 'default')\n"
+        "session_grant = decide_session_grant('u', host_profile=host_profile)\n"
+        "store.create_session(data, grant=session_grant)\n"
+        "store.create_session(data, grant=decide_session_grant('u', host_profile=host_profile))\n"
+        "def write(session_grant): ...\n"
+    )
+    assert _ungranted(sample, "sample.py") == ["sample.py:1 create_session"]
+    assert sorted(set(_foreign_grants(sample, "sample.py"))) == [
+        "sample.py:2 grant=",
+        "sample.py:3 grant=",
+        "sample.py:4 session_grant",
+        "sample.py:5 decide_session_grant",
+        "sample.py:5 session_grant",
+        "sample.py:9 session_grant",
+    ]
+    assert _constructions(sample) == 1

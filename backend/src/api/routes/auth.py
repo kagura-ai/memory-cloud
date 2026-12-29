@@ -67,6 +67,7 @@ from auth.session import (
     browser_cookie_attrs,
     set_session_manager,
 )
+from auth.session_grant import decide_session_grant
 from auth.sign_in_policy import (
     RequestCheck,
     SecondStepMethod,
@@ -1628,6 +1629,8 @@ async def google_callback(
                 _link_proof_result(auth_time) if can_prove else _LINK_PROOF_RECENT_PROVIDER
             )
 
+        # #3379: what allows the session write below, whichever branch makes it.
+        session_grant = decide_session_grant(owner_id, host_profile=request_profile_id(request))
         if intent == "add" and add_to_session:
             if not _session_manager.add_account(
                 add_to_session,
@@ -1635,6 +1638,7 @@ async def google_callback(
                 proven_at=proven_at,
                 amr="oauth",
                 expected_profile=request_profile_id(request),
+                grant=session_grant,
             ):
                 # The session died between the check and the write. Refuse for
                 # the same reason — better a retryable error than a silent loss.
@@ -1648,6 +1652,7 @@ async def google_callback(
                 proven_at=proven_at,
                 amr="oauth",
                 host_profile=request_profile_id(request),
+                grant=session_grant,
             )
 
         # Issue #212: Auto-create personal workspace on first login
@@ -3448,6 +3453,8 @@ async def github_callback(
         proven_at = None
         if _identity_can_prove(owner, user_info["sub"]):
             proven_at = _oauth_proven_at(None)
+        # #3379: what allows the session write below, whichever branch makes it.
+        session_grant = decide_session_grant(db_user_id, host_profile=request_profile_id(request))
         if intent == "add" and add_to_session:
             if not _session_manager.add_account(
                 add_to_session,
@@ -3455,6 +3462,7 @@ async def github_callback(
                 proven_at=proven_at,
                 amr="oauth",
                 expected_profile=request_profile_id(request),
+                grant=session_grant,
             ):
                 logger.warning("add_account_write_failed")
                 return _oauth_error_redirect("github", "add_account_failed")
@@ -3466,6 +3474,7 @@ async def github_callback(
                 proven_at=proven_at,
                 amr="oauth",
                 host_profile=request_profile_id(request),
+                grant=session_grant,
             )
 
         # 6. Auto-create personal workspace
@@ -3631,6 +3640,7 @@ async def _create_password_session(
     build their own session. ``amr`` says how the sign-in authenticated
     (#3162): ``pwd``, ``pwd+mfa`` or, for a passkey sign-in, ``passkey``.
     ``host_profile`` is the host profile of the request that signs in (#3374).
+    The session's grant is decided here, for this account and profile (#3379).
     """
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
@@ -3645,7 +3655,11 @@ async def _create_password_session(
     }
     # #1818: a password (and MFA) sign-in proves the account here and now.
     return _session_manager.create_session(
-        session_data, proven_at=utcnow(), amr=amr, host_profile=host_profile
+        session_data,
+        proven_at=utcnow(),
+        amr=amr,
+        host_profile=host_profile,
+        grant=decide_session_grant(user_id, host_profile=host_profile),
     )
 
 
