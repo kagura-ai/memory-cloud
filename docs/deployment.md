@@ -3224,6 +3224,21 @@ occurred in the window:
 
 Any other `401` (an unknown, expired or revoked token) is not counted.
 
+The counters show the tokens in use. How the stored tokens are spread over
+the same classes is printed by a read-only command (Issue #3361):
+
+```bash
+python -m src.cli.oauth_audience_report
+```
+
+It prints the number of live `oauth_tokens` rows per `client_class` and
+`audience_class`, and a total; no row, client or user is named. A row is live
+when it is not revoked and its access token, or its refresh token, is not
+revoked. Expiry is not evaluated. Run it where the API runs (inside the API
+container, from `backend/`): the audience class depends on `FRONTEND_URL` and
+`MCP_BASE_PATH`, and with other values `mcp` and `surface` rows are reported
+as `other`.
+
 Set the variable the same way on every API process, then restart.
 
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)

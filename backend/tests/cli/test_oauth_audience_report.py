@@ -1,0 +1,218 @@
+"""``python -m src.cli.oauth_audience_report``: stored tokens per audience class (#3361).
+
+Read-only: live ``oauth_tokens`` rows summed per client class and audience
+class. The output is counts, never anything that identifies a row, a client
+or a user.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select
+
+from auth.mcp_resource import mcp_resource_identifier, surface_resource_identifier
+from auth.oauth_usage_observation import AUDIENCE_CLASSES, CLIENT_CLASSES, ClientFacts
+from cli import oauth_audience_report as report_cli
+from cli.oauth_audience_report import TokenGroup
+from models.auth import OAuth2Client, OAuth2Token
+from utils.datetime import utcnow
+
+OTHER = "https://other.example/api"
+
+
+@pytest.fixture(autouse=True)
+def _published_resource(monkeypatch):
+    monkeypatch.setenv("FRONTEND_URL", "https://memory.example.com")
+    monkeypatch.delenv("MCP_BASE_PATH", raising=False)
+
+
+def _group(client_id: str, provider: str | None, resource: str | None, tokens: int) -> TokenGroup:
+    facts = ClientFacts(client_id, provider, None, "none")
+    return TokenGroup(client_id=client_id, client=facts, resource=resource, tokens=tokens)
+
+
+# ---------------------------------------------------------------------------
+# Report and text
+# ---------------------------------------------------------------------------
+
+
+def test_groups_are_summed_per_client_and_audience_class():
+    mcp = mcp_resource_identifier()
+    counts = report_cli.build_report(
+        [
+            _group("c-1", "claude", mcp, 2),
+            # Another client of the class, another form of the same resource.
+            _group("c-2", "chatgpt", f"{mcp}/w/3f1c", 3),
+            _group("c-2", "chatgpt", None, 1),
+            _group("c-2", "chatgpt", "", 1),
+            _group("c-3", "custom", surface_resource_identifier(), 4),
+            _group("c-3", "custom", OTHER, 5),
+            TokenGroup(client_id="c-4", client=None, resource=None, tokens=6),
+        ]
+    )
+    assert counts == {
+        ("dcr_builtin", "mcp"): 5,
+        ("dcr_builtin", "none"): 2,
+        ("legacy_unowned", "surface"): 4,
+        ("legacy_unowned", "other"): 5,
+        ("unknown", "none"): 6,
+    }
+
+
+def test_render_prints_one_line_per_pair_in_class_order_and_a_total():
+    text = report_cli.render(
+        Counter({("unknown", "none"): 6, ("dcr_builtin", "mcp"): 5, ("dcr_builtin", "none"): 2})
+    )
+    lines = [line.split() for line in text.splitlines()]
+    assert lines[-5:] == [
+        ["client_class", "audience_class", "tokens"],
+        ["dcr_builtin", "none", "2"],
+        ["dcr_builtin", "mcp", "5"],
+        ["unknown", "none", "6"],
+        ["total", "13"],
+    ]
+
+
+def test_render_without_tokens():
+    assert report_cli.render(Counter()).splitlines()[-1].split() == ["total", "0"]
+
+
+# ---------------------------------------------------------------------------
+# On stored rows
+# ---------------------------------------------------------------------------
+
+
+async def _world(db) -> tuple[str, set[str]]:
+    """Clients of three classes with live and dead tokens; the fixture tag and the ids."""
+    tag = f"SENTINEL{uuid4().hex[:8]}"
+    kinds = {
+        f"dcr-{tag}": ("claude", None),
+        f"own-{tag}": ("custom", f"owner-{tag}"),
+        f"dep-{tag}": ("deployment", None),
+    }
+    for client_id, (provider, owner_id) in kinds.items():
+        db.add(
+            OAuth2Client(
+                client_id=client_id,
+                client_secret_hash="x" * 64,
+                client_name=f"Client {tag}",
+                owner_id=owner_id,
+                redirect_uris=["https://client.example/cb"],
+                grant_types=["authorization_code", "refresh_token"],
+                response_types=["code"],
+                scope="memory:read",
+                token_endpoint_auth_method="none",
+                provider=provider,
+            )
+        )
+    await db.flush()
+
+    def token(kind: str, resource: str | None, *, refresh: bool = True, **columns) -> None:
+        db.add(
+            OAuth2Token(
+                client_id=f"{kind}-{tag}",
+                user_id=f"user-{tag}",
+                access_token=f"access-{tag}-{uuid4().hex}",
+                refresh_token=f"refresh-{tag}-{uuid4().hex}" if refresh else None,
+                scope=f"memory:read {tag}",
+                issued_at=utcnow(),
+                resource=resource,
+                **columns,
+            )
+        )
+
+    now = utcnow()
+    mcp = mcp_resource_identifier()
+    token("dcr", mcp)
+    token("dcr", f"{mcp}?profile={tag}")
+    token("dcr", None)
+    token("own", None)
+    token("own", surface_resource_identifier())
+    # Its access token is revoked, its refresh token is not: live.
+    token("dep", f"https://{tag}.example/aud", access_token_revoked_at=now)
+    # Dead rows.
+    token("dcr", mcp, revoked=True)
+    token("dcr", None, access_token_revoked_at=now, refresh_token_revoked_at=now)
+    token("own", None, refresh=False, access_token_revoked_at=now)
+    await db.flush()
+    return tag, {f"{kind}-{tag}" for kind in ("dcr", "own", "dep")}
+
+
+_EXPECTED = {
+    ("deployment", "other"): 1,
+    ("dcr_builtin", "none"): 1,
+    ("dcr_builtin", "mcp"): 2,
+    ("user_created", "none"): 1,
+    ("user_created", "surface"): 1,
+}
+
+
+@pytest.mark.asyncio
+async def test_live_rows_only_are_counted(db_session):
+    _, mine = await _world(db_session)
+    groups = [g for g in await report_cli.load_rows(db_session) if g.client_id in mine]
+    assert report_cli.build_report(groups) == _EXPECTED
+
+
+async def _noop(*args) -> None:
+    return None
+
+
+@pytest.mark.asyncio
+async def test_run_prints_counts_only_and_changes_nothing(monkeypatch, capsys, db_session):
+    tag, mine = await _world(db_session)
+    real_load = report_cli.load_rows
+
+    async def _mine(db):
+        return [group for group in await real_load(db) if group.client_id in mine]
+
+    async def _db():
+        yield db_session
+
+    monkeypatch.setattr(report_cli, "load_rows", _mine)
+    monkeypatch.setattr(report_cli, "get_db", _db)
+    monkeypatch.setattr(report_cli, "configure_logging", lambda level: None)
+    # The rollback at the end would drop the fixture rows: keep them for the count below.
+    monkeypatch.setattr(db_session, "rollback", _noop)
+    before = await db_session.scalar(select(func.count()).select_from(OAuth2Token))
+
+    assert await report_cli.run(report_cli.parse([])) == 0
+
+    out = capsys.readouterr().out
+    rows = [line.split() for line in out.splitlines()]
+    table = rows[rows.index(["client_class", "audience_class", "tokens"]) + 1 :]
+    assert {(row[0], row[1]): int(row[2]) for row in table[:-1]} == _EXPECTED
+    assert table[-1] == ["total", "6"]
+    for row in table[:-1]:
+        assert row[0] in CLIENT_CLASSES and row[1] in AUDIENCE_CLASSES
+    # No client, user, token, scope or audience value; no URL.
+    assert tag not in out
+    assert "sentinel" not in out.lower()
+    assert "://" not in out
+    assert await db_session.scalar(select(func.count()).select_from(OAuth2Token)) == before
+
+
+@pytest.mark.asyncio
+async def test_a_failed_read_is_exit_1_without_the_message(monkeypatch, capsys):
+    async def _boom(db):
+        raise RuntimeError("SELECT ... SENTINEL")
+
+    async def _db():
+        yield object()
+
+    monkeypatch.setattr(report_cli, "load_rows", _boom)
+    monkeypatch.setattr(report_cli, "get_db", _db)
+    monkeypatch.setattr(report_cli, "configure_logging", lambda level: None)
+    assert await report_cli.run(report_cli.parse([])) == 1
+    captured = capsys.readouterr()
+    assert captured.err == "error: RuntimeError\n"
+    assert captured.out == ""
+
+
+def test_usage_errors_exit_2():
+    with pytest.raises(SystemExit) as caught:
+        report_cli.parse(["--apply"])
+    assert caught.value.code == 2
