@@ -9,7 +9,9 @@ Public: the emailed link is the credential. ``ENABLE_EMAIL_SIGNUP=false``
   (``process_signup_request``), so neither the answer nor its timing tells
   whether an address has an account or may sign up. 429 per client address;
   the per-address limit is silent. When the limiter cannot count (Redis
-  down) nothing is scheduled and the answer is still 202. There is no
+  down) nothing is scheduled and the answer is still 202. On a host profile
+  that does not offer sign-up: 403 ``AUTH-315`` before any limit, by the
+  host's settings alone (#3391). There is no
   return path in the body: the browser that started the sign-up keeps it.
 - ``POST /auth/signup/email/preview`` — the address and expiry of a live
   link; consumes nothing (mail scanners may open the page).
@@ -33,8 +35,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
 from auth.host_profile import request_profile_id
+from auth.session_grant import require_profile_access
 from auth.sign_in_policy import email_signup_enabled, session_verdict
 from auth.turnstile import TurnstileTokenField, require_turnstile
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import increment_counter
@@ -210,7 +214,16 @@ async def request_email_signup(
     action ``email_signup``: 403 ``AUTH-314`` otherwise, after the per-client
     limit and before the per-address one, so the refusal depends on the token
     alone and never on the address.
+
+    On a host profile that does not offer sign-up (#3391): 403 ``AUTH-315``
+    before anything is counted, whatever the address. It writes no sign-in
+    record: the request carries no credential and names no account.
     """
+    # #3391: whether a new account may be created on the host profile of this
+    # request. The settings alone decide it (no read), before anything is
+    # counted: the answer depends on the host, never on the address.
+    host_profile = request_profile_id(request)
+    await require_profile_access(None, host_profile=host_profile)
     ip = auth_module._login_client_ip(request)
     per_ip = await _count(f"email_signup_ip:{ip}")
     if per_ip is None:
@@ -229,13 +242,25 @@ async def request_email_signup(
     invite_hash: str | None = None
     if body.invite and get_settings().enable_beta_invites and _INVITE_RE.fullmatch(body.invite):
         invite_hash = sha256_hex(body.invite)
-    background_tasks.add_task(
-        process_signup_request,
-        email=body.email,
-        beta_invite_token_hash=invite_hash,
-        locale=body.locale,
-        timezone=body.timezone,
-    )
+    if host_profile == DEFAULT_PROFILE_ID:
+        background_tasks.add_task(
+            process_signup_request,
+            email=body.email,
+            beta_invite_token_hash=invite_hash,
+            locale=body.locale,
+            timezone=body.timezone,
+        )
+    else:
+        # An additional profile: the pending request records it, and the
+        # mail's links are built on the profile's base URL.
+        background_tasks.add_task(
+            process_signup_request,
+            email=body.email,
+            beta_invite_token_hash=invite_hash,
+            locale=body.locale,
+            timezone=body.timezone,
+            host_profile=host_profile,
+        )
     return EmailSignupAcceptedResponse()
 
 
