@@ -19,9 +19,13 @@ a context the owner deleted is not created again, and none is added beside the
 contexts the owner made (nor past the count the plan allows).
 
 Locks: the per-owner advisory lock of workspace creation and of the first
-sign-in, then the ``users`` row, the order of both. It is released at each
-commit and therefore taken twice: around the workspace with its membership,
-and around the read and the insert of the initial context. The unique index on
+sign-in, then the workspace row (the context step only), then the ``users``
+row. It is released at each commit and therefore taken twice: around the
+workspace with its membership, and around the reads and the insert of the
+initial context. The workspace row is read again there, ``FOR KEY SHARE``: a
+workspace deletion takes the row ``FOR UPDATE`` before the ``users`` rows and
+the owner lock only after its commit, so the call waits for it without a cycle,
+and a deletion that comes later waits for the context. The unique index on
 owner and profile is a second guard for the workspace. Context names have no
 unique index: only the lock keeps the initial context single. What follows the
 context row needs no lock, because each step can be repeated.
@@ -38,7 +42,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -77,7 +81,8 @@ class ProfileWorkspaceStatus(StrEnum):
     BUSY = "busy"
     #: The workspace exists, the rest is not complete. Call again.
     INCOMPLETE = "incomplete"
-    #: Only a soft-deleted workspace of the profile exists; nothing is created.
+    #: Only a soft-deleted workspace of the profile exists, or it was deleted
+    #: before its context was created; nothing is created.
     ENDED = "ended"
 
 
@@ -200,17 +205,26 @@ async def _pick_context(db: AsyncSession, workspace_id: UUID, name: str) -> _Pic
 
 async def _initial_context(
     db: AsyncSession, user_id: str, workspace_id: UUID, name: str
-) -> _Pick | None:
+) -> _Pick | Literal[ProfileWorkspaceStatus.BUSY, ProfileWorkspaceStatus.ENDED]:
     """The context to answer with; the initial one is created in a workspace that
-    never held a context. None when the owner lock stayed busy.
+    never held a context. ``BUSY``: the owner lock stayed busy. ``ENDED``: the
+    workspace was deleted since it was read.
 
-    The owner lock is released when this returns a pick.
+    The owner lock is not held when this returns.
     """
     pick = await _pick_context(db, workspace_id, name)
     if pick is not None:
         return pick
     if not await owner_slot_lock(db, user_id, wait=True):
-        return None
+        return ProfileWorkspaceStatus.BUSY
+    live_workspace = await db.scalar(
+        select(Workspace.id)
+        .where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None))
+        .with_for_update(read=True, key_share=True)
+    )
+    if live_workspace is None:
+        await db.commit()  # releases the owner lock
+        return ProfileWorkspaceStatus.ENDED
     pick = await _pick_context(db, workspace_id, name)
     if pick is not None:
         # Release the lock: the search settings may take another advisory lock.
@@ -317,7 +331,10 @@ async def ensure_profile_workspace(
         ``incomplete`` with the workspace: it exists, a later step failed or
         the owner lock stayed busy; the next call continues on the same rows.
         ``ended``: the account has only a soft-deleted workspace of the
-        profile, nothing is created. The session is usable after each of them.
+        profile, or the workspace was deleted before its context was created;
+        nothing is created. The session is usable after each of them. A
+        deletion during a call that finds a context can still be answered
+        ``ready``, like one right after it: the next call answers ``ended``.
 
     Raises:
         HostProfileNotEnabledError: ``profile_id`` names no enabled profile;
@@ -347,7 +364,9 @@ async def ensure_profile_workspace(
         pick = await _initial_context(
             db, user_id, workspace_id, profile.workspace.initial_context_name
         )
-        if pick is None:
+        if pick is ProfileWorkspaceStatus.ENDED:
+            return ProfileWorkspaceResult(ProfileWorkspaceStatus.ENDED)
+        if pick is ProfileWorkspaceStatus.BUSY:
             logger.warning(
                 "profile_workspace_owner_lock_busy",
                 step="context",

@@ -39,13 +39,14 @@ from services.profile_workspace import (
     ensure_profile_workspace,
 )
 from services.quota_service import QuotaService
+from services.workspace_locks import lock_workspace_for_update
 from services.workspace_service import WorkspaceService
 from tests.integration._slot_world import StatementRecorder, slot_mode
 from utils.datetime import utcnow
 from utils.exceptions import NotFoundException
 
 from .test_ensure_personal_workspace_race_db import _until_both_wait
-from .test_erasure_lock_order_db import _assert_global_order, _LockTrace
+from .test_erasure_lock_order_db import _assert_global_order, _done_or_blocked, _LockTrace, _pid
 
 pytestmark = pytest.mark.timeout(60)
 
@@ -874,6 +875,52 @@ async def test_only_a_soft_deleted_workspace_answers_ended(maker, user_id) -> No
     rows = await _rows(maker, user_id)
     assert (rows.live, rows.ended, len(rows.contexts)) == ([live_id], [ended_id], 1)
     assert result == ProfileWorkspaceResult(READY, live_id, rows.contexts[0])
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_workspace_deleted_between_the_two_locks_answers_ended(
+    maker, user_id, monkeypatch
+) -> None:
+    """The first read finds it live; the read under the second lock does not."""
+    workspace_id, _ = await _build(maker, user_id)
+    real_lock = profile_workspace.owner_slot_lock
+
+    async def _lock_after_a_deletion(db, owner_user_id, *, wait):
+        async with maker() as other:
+            await WorkspaceService(other).delete_workspace(workspace_id, deleted_by=user_id)
+        return await real_lock(db, owner_user_id, wait=wait)
+
+    monkeypatch.setattr(profile_workspace, "owner_slot_lock", _lock_after_a_deletion)
+    async with maker() as db, maker() as other:
+        result = await ensure_profile_workspace(db, user_id, "second")
+        assert result == ProfileWorkspaceResult(ENDED)
+        # The owner lock is free again.
+        assert await workspace_slots.owner_slot_lock(other, user_id, wait=False, tries=1)
+        await other.rollback()
+    assert await _context_rows(maker, workspace_id) == 0
+    assert (await _rows(maker, user_id)).ended == [workspace_id]
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_deletion_in_progress_is_waited_for(async_engine, maker, user_id) -> None:
+    """The deletion holds the workspace row and has not committed: the call
+    waits on the row and creates nothing. It holds the owner lock then, which
+    the deletion takes only after its commit."""
+    workspace_id, _ = await _build(maker, user_id)
+    with _LockTrace(async_engine) as trace:
+        async with maker() as deletion, maker() as db:
+            workspace = await lock_workspace_for_update(deletion, workspace_id)
+            pid = await _pid(db)
+            call = asyncio.create_task(ensure_profile_workspace(db, user_id, "second"))
+            await _done_or_blocked(maker, call, lambda: pid)
+            waited = not call.done()
+            workspace.deleted_at = func.now()
+            await deletion.commit()
+            result = await call
+    assert waited
+    assert result == ProfileWorkspaceResult(ENDED)
+    assert await _context_rows(maker, workspace_id) == 0
+    _assert_global_order(trace)
 
 
 @pytest.mark.asyncio(loop_scope="session")
