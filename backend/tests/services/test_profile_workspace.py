@@ -10,6 +10,7 @@ module must not use. What it writes is tested against PostgreSQL
 from __future__ import annotations
 
 import ast
+import re
 from collections.abc import Iterator
 from dataclasses import FrozenInstanceError
 from pathlib import Path
@@ -32,6 +33,8 @@ SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 MODULE = "services/profile_workspace.py"
 _MODULE_NAME = "services.profile_workspace"
 _FUNCTION = "ensure_profile_workspace"
+# The module or the function named in a text ("services.profile_workspace:...").
+_TEXT_REFERENCE = re.compile(r"\b(?:ensure_)?profile_workspace\b")
 
 SECOND = HostProfile(
     id="second",
@@ -52,24 +55,46 @@ def _trees() -> Iterator[tuple[str, ast.Module]]:
         yield path.relative_to(SRC_ROOT).as_posix(), ast.parse(path.read_text(encoding="utf-8"))
 
 
-def _imported_modules(node: ast.AST) -> set[str]:
-    """The dotted names an import statement may load (``from a import b``: a, a.b)."""
+def _package(file: str) -> str:
+    """The dotted package of a file given relative to ``src``."""
+    return ".".join(Path(file).parent.parts)
+
+
+def _imported_modules(node: ast.AST, package: str) -> set[str]:
+    """The dotted names an import statement may load (``from a import b``: a, a.b).
+
+    A relative import is resolved against ``package``, the package of the file.
+    """
     if isinstance(node, ast.Import):
         return {alias.name for alias in node.names}
-    if isinstance(node, ast.ImportFrom) and node.module:
-        return {node.module, *(f"{node.module}.{alias.name}" for alias in node.names)}
-    return set()
+    if not isinstance(node, ast.ImportFrom):
+        return set()
+    parents = package.split(".") if node.level and package else []
+    base = parents[: max(len(parents) - (node.level - 1), 0)]
+    if node.module:
+        base.append(node.module)
+    module = ".".join(base)
+    return {name for name in (module, *(".".join([*base, a.name]) for a in node.names)) if name}
 
 
-def _uses(tree: ast.AST) -> list[int]:
-    """Lines that import the module, name the function or hold the module's name."""
+def _uses(tree: ast.AST, package: str) -> list[int]:
+    """Lines that import the module, name the function or hold a string with
+    either name. A string that is a statement (a docstring) is no reference."""
+    prose = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Expr)}
     return sorted(
-        node.lineno  # type: ignore[attr-defined]
-        for node in ast.walk(tree)
-        if _MODULE_NAME in _imported_modules(node)
-        or (isinstance(node, ast.Name) and node.id == _FUNCTION)
-        or (isinstance(node, ast.Attribute) and node.attr == _FUNCTION)
-        or (isinstance(node, ast.Constant) and node.value == _MODULE_NAME)
+        {
+            node.lineno  # type: ignore[attr-defined]
+            for node in ast.walk(tree)
+            if _MODULE_NAME in _imported_modules(node, package)
+            or (isinstance(node, ast.Name) and node.id == _FUNCTION)
+            or (isinstance(node, ast.Attribute) and node.attr == _FUNCTION)
+            or (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and id(node) not in prose
+                and _TEXT_REFERENCE.search(node.value)
+            )
+        }
     )
 
 
@@ -92,7 +117,11 @@ def _identifiers(tree: ast.AST) -> set[str]:
 
 def test_nothing_under_src_calls_the_function() -> None:
     """The change that adds the first caller replaces ``{}`` by that caller."""
-    sites = {file: lines for file, tree in _trees() if file != MODULE and (lines := _uses(tree))}
+    sites = {
+        file: lines
+        for file, tree in _trees()
+        if file != MODULE and (lines := _uses(tree, _package(file)))
+    }
     assert sites == {}
 
 
@@ -107,23 +136,63 @@ def test_nothing_under_src_calls_the_function() -> None:
         "ensure_profile_workspace(db, u, p)",
         "module.ensure_profile_workspace(db, u, p)",
         "import_module('services.profile_workspace')",
+        "from services.profile_workspace import ensure_profile_workspace as allocate",
+        "run('services.profile_workspace:ensure_profile_workspace')",
+        "JOBS = {'allocate': 'services.profile_workspace.ensure_profile_workspace'}",
+        "import_module('.profile_workspace', 'services')",
+        "getattr(module, 'ensure_profile_workspace')",
+        "run(f'services.profile_workspace:{name}')",
     ],
 )
 def test_the_scan_sees_a_caller(source: str) -> None:
-    assert _uses(ast.parse(source)) == [1]
+    assert _uses(ast.parse(source), "api.routes") == [1]
+
+
+@pytest.mark.parametrize(
+    ("package", "source"),
+    [
+        ("services", "from .profile_workspace import ensure_profile_workspace as allocate"),
+        ("services", "from .profile_workspace import ProfileWorkspaceStatus"),
+        ("services", "from . import profile_workspace"),
+        ("services", "from . import workspace_service, profile_workspace as pw"),
+        ("services.operations", "from ..profile_workspace import ensure_profile_workspace as a"),
+        ("services.operations", "from .. import profile_workspace as pw"),
+        ("api.routes", "from ...services.profile_workspace import ProfileWorkspaceStatus"),
+        ("api.routes", "from ...services import profile_workspace as pw"),
+    ],
+)
+def test_the_scan_sees_a_relative_import(package: str, source: str) -> None:
+    assert _uses(ast.parse(source), package) == [1]
 
 
 @pytest.mark.parametrize(
     "source",
     [
         "# ensure_profile_workspace",
+        "from . import workspace_service",
+        "from .workspace_service import WorkspaceService",
+        "from .. import services",
+        "logger.info('profile_workspace_created')",
         "'''See services.profile_workspace.ensure_profile_workspace.'''",
         "from services import workspace_service",
         "ensure_personal_workspace(db)",
     ],
 )
 def test_the_scan_ignores_a_comment_and_an_unrelated_name(source: str) -> None:
-    assert _uses(ast.parse(source)) == []
+    assert _uses(ast.parse(source), "services") == []
+
+
+@pytest.mark.parametrize(
+    ("file", "package"),
+    [
+        ("main.py", ""),
+        ("services/x.py", "services"),
+        ("services/__init__.py", "services"),
+        ("services/operations/x.py", "services.operations"),
+    ],
+)
+def test_the_package_of_a_file(file: str, package: str) -> None:
+    assert _package(file) == package
 
 
 def test_the_module_stays_off_the_standard_side() -> None:
@@ -138,7 +207,8 @@ def test_the_module_stays_off_the_standard_side() -> None:
         "ReferralService",
         "apply_pending_grants",
     }
-    imported = {name for node in ast.walk(tree) for name in _imported_modules(node)}
+    package = _package(MODULE)
+    imported = {name for node in ast.walk(tree) for name in _imported_modules(node, package)}
     assert not imported & {
         "services.workspace_service",
         "services.quota_service",
