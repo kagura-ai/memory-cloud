@@ -5,12 +5,14 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, String
+from sqlalchemy import CheckConstraint, String, create_engine, func, select
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import Session, aliased
+from sqlalchemy.schema import CreateTable
 
-from models.auth import WORKSPACE_KIND_PROFILE, WORKSPACE_KIND_STANDARD, Workspace
+from models.auth import WORKSPACE_KIND_PROFILE, WORKSPACE_KIND_STANDARD, User, Workspace
 from services import workspace_kind
 from services.workspace_kind import is_standard
 
@@ -46,6 +48,32 @@ def test_the_model_declares_the_index_and_the_check() -> None:
     assert column.nullable
     assert isinstance(column.type, String) and column.type.length == 64
     assert column.default is None and column.server_default is None
+
+
+def test_the_check_is_part_of_the_postgresql_table() -> None:
+    ddl = str(CreateTable(Workspace.__table__).compile(dialect=postgresql.dialect()))
+    assert (
+        "CONSTRAINT valid_workspace_host_profile_id CHECK (host_profile_id IS NULL OR "
+        "(host_profile_id ~ '^[a-z0-9][a-z0-9._-]{0,63}$' AND host_profile_id <> 'default'))"
+    ) in ddl
+
+
+def test_the_tables_can_be_created_on_sqlite() -> None:
+    """Several API tests build a few tables on SQLite, which has no ``~``.
+
+    The unique index is not partial there; the NULLs of standard workspaces
+    are distinct, so one owner still has any number of them.
+    """
+    engine = create_engine("sqlite://")
+    try:
+        User.__table__.create(engine)
+        Workspace.__table__.create(engine)
+        with Session(engine) as db:
+            db.add_all(Workspace(id=uuid4(), name=name, owner_user_id="u") for name in ("a", "b"))
+            db.commit()
+            assert db.scalar(select(func.count()).select_from(Workspace)) == 2
+    finally:
+        engine.dispose()
 
 
 def test_the_module_reads_no_setting() -> None:

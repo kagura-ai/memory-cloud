@@ -2579,12 +2579,13 @@ class Workspace(Base):
         # #3378: the CHECK and the index are kept in lockstep with alembic
         # f99_3378_workspace_kind. An id of the form HOST_PROFILES accepts,
         # never its reserved ``default`` (NULL is the standard kind); one live
-        # workspace per owner and profile.
+        # workspace per owner and profile. ``~`` is PostgreSQL's; tests that
+        # create this table on SQLite get it without the CHECK.
         CheckConstraint(
             "host_profile_id IS NULL OR (host_profile_id ~ '^[a-z0-9][a-z0-9._-]{0,63}$' "
             "AND host_profile_id <> 'default')",
             name="valid_workspace_host_profile_id",
-        ),
+        ).ddl_if(dialect="postgresql"),
         Index(
             "ux_workspaces_owner_host_profile",
             "owner_user_id",
