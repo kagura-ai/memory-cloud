@@ -8,7 +8,7 @@ Manages workspaces, memberships, and workspace-level operations.
 from typing import Any, cast
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.workspace_roles import WorkspaceRole
@@ -19,6 +19,7 @@ from services.billing_contract import ensure_no_billing_contract
 from services.memory_counts import count_live_memories
 from services.plan_seats import seat_order
 from services.quota_service import QuotaService
+from services.workspace_kind import is_standard
 from services.workspace_locks import lock_workspace_for_update
 from utils.datetime import utcnow
 from utils.exceptions import FeatureNotAvailableError, NotFoundException, ValidationError
@@ -273,6 +274,21 @@ class WorkspaceService:
 
         return workspace
 
+    async def _has_standard_membership(self, user_id: str) -> bool:
+        """Whether ``user_id`` has a membership row on a workspace of the standard
+        kind, live or soft-deleted (#3378). One plain read, no lock."""
+        return bool(
+            await self.db.scalar(
+                select(
+                    exists().where(
+                        WorkspaceMember.user_id == user_id,
+                        WorkspaceMember.workspace_id == Workspace.id,
+                        is_standard(Workspace),
+                    )
+                )
+            )
+        )
+
     async def ensure_personal_workspace(
         self,
         user_id: str,
@@ -313,14 +329,27 @@ class WorkspaceService:
         after it. Do not call this in a transaction that holds a row lock or
         has unwritten changes.
 
+        #3378: only workspaces of the standard kind count
+        (``services.workspace_kind``). SKIP also needs the current workspace
+        to be standard, or the account to have a membership row on a standard
+        workspace: an account that made a host profile's workspace its current
+        one keeps it. Branches (1) to (3) read memberships on standard
+        workspaces only, so such a workspace is never picked here and is no
+        historical membership. On branch (2) a current workspace of a host
+        profile is cleared right before ``create_workspace``, which makes the
+        new workspace current in the same commit. Without a workspace of a
+        host profile the outcome is what it was.
+
         Args:
             user_id: User ID (OAuth sub claim)
             email: User email (unused; kept for the callers' signature)
 
         Returns:
             Workspace on branches (1) and (2), and when a concurrent call
-            supplied it while this one waited; None on SKIP and (3), and when
-            the owner lock stayed busy (the next sign-in tries again).
+            supplied it while this one waited; None on SKIP and (3), when a
+            standard membership appeared while this call waited beside a
+            current workspace of a host profile, and when the owner lock
+            stayed busy (the next sign-in tries again).
 
         Note:
             - Does NOT create default context (user creates manually)
@@ -362,10 +391,15 @@ class WorkspaceService:
             account_id = user.id
 
             if user.current_workspace_id and existing_workspace:
-                logger.debug(
-                    f"account={account_id} already has active workspace: {user.current_workspace_id}"
-                )
-                return None
+                # #3378: a current workspace of a host profile settles nothing
+                # by itself; the account may never have had a standard one.
+                if existing_workspace.host_profile_id is None or (
+                    await self._has_standard_membership(user_id)
+                ):
+                    logger.debug(
+                        f"account={account_id} already has active workspace: {user.current_workspace_id}"
+                    )
+                    return None
 
             # #3354: two first sign-ins at once both read "no workspace" above.
             # Serialize per owner and decide on rows read under the lock.
@@ -386,7 +420,11 @@ class WorkspaceService:
                 return None
 
             user, existing_workspace = row
-            if user.current_workspace_id and existing_workspace:
+            if (
+                user.current_workspace_id
+                and existing_workspace
+                and existing_workspace.host_profile_id is None
+            ):
                 # A concurrent call created or selected it while this one waited.
                 found_id = existing_workspace.id
                 await self.db.commit()  # releases the owner lock
@@ -408,18 +446,30 @@ class WorkspaceService:
                 )
                 user.current_workspace_id = None
 
+            # #3378: still set here = live, and then of a host profile (a live
+            # standard one returned above).
+            profile_current = bool(user.current_workspace_id and existing_workspace)
+
             # Fetch every WorkspaceMember row for this user — including those
             # pointing at soft-deleted workspaces. One query answers both
             # "any live membership for branch (1)?" and "any historical
-            # membership for the branch (2)/(3) discriminator?".
+            # membership for the branch (2)/(3) discriminator?". Only standard
+            # workspaces count, for both questions (#3378).
             all_memberships = (
                 await self.db.execute(
                     select(WorkspaceMember, Workspace)
                     .join(Workspace, Workspace.id == WorkspaceMember.workspace_id)
-                    .where(WorkspaceMember.user_id == user_id)
+                    .where(WorkspaceMember.user_id == user_id, is_standard(Workspace))
                 )
             ).all()
             live_memberships = [(m, w) for m, w in all_memberships if w.deleted_at is None]
+
+            if profile_current and all_memberships:
+                # A standard membership appeared while this call waited (the
+                # read before the lock found none). The account's own current
+                # workspace is kept, as on the fast path.
+                await self.db.commit()  # releases the owner lock
+                return None
 
             if live_memberships:
                 # Highest privilege first (owner > admin > member > viewer),
@@ -451,6 +501,11 @@ class WorkspaceService:
                 from config.plan_tiers import PlanName
 
                 plan = PlanName.PRO if user.is_initial_admin else PlanName.FREE
+                if profile_current:
+                    # create_workspace sets the current workspace only while it
+                    # is empty, in its one commit: the new workspace and the
+                    # changed current workspace land together.
+                    user.current_workspace_id = None
                 workspace = await self.create_workspace(
                     name="Personal Workspace",
                     owner_user_id=user_id,

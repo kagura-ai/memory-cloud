@@ -7,9 +7,10 @@ Heavy dependencies (ContextService, Qdrant) are mocked.
 from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 
 from auth.workspace_roles import WorkspaceRole
 from models.auth import Context, User, Workspace, WorkspaceMember
@@ -1179,3 +1180,169 @@ class TestEnsurePersonalWorkspace:
         second = await service.ensure_personal_workspace("u660-5", "u660-5@example.com")
         assert second is not None
         assert first.id == second.id
+
+    # ---- #3378: only workspaces of the standard kind count ----
+    #
+    # The method swallows every exception, so these assert on rows and on the
+    # mocks. The seeds are committed: a rollback on error would discard them.
+
+    @staticmethod
+    async def _account(db_session) -> User:
+        uid = f"k{uuid4().hex[:8]}"
+        user = User(user_id=uid, email=f"{uid}@example.com", name="Kind", role="user")
+        db_session.add(user)
+        await db_session.flush()
+        return user
+
+    @staticmethod
+    async def _workspace(
+        db_session,
+        user: User,
+        *,
+        host_profile_id: str | None = None,
+        role: WorkspaceRole = WorkspaceRole.OWNER,
+        deleted: bool = False,
+        current: bool = False,
+    ) -> UUID:
+        """A workspace with a membership row of ``user`` in ``role`` (another
+        account's unless ``OWNER``). No code path creates a workspace of a host
+        profile; the test builds the row."""
+        ws = Workspace(
+            id=uuid4(),
+            name="P" if host_profile_id else "S",
+            owner_user_id=user.user_id if role == WorkspaceRole.OWNER else f"o{uuid4().hex[:8]}",
+            plan_name="free",
+            host_profile_id=host_profile_id,
+            deleted_at=utcnow() if deleted else None,
+        )
+        db_session.add(ws)
+        await db_session.flush()
+        db_session.add(WorkspaceMember(workspace_id=ws.id, user_id=user.user_id, role=role))
+        if current:
+            user.current_workspace_id = ws.id
+        await db_session.flush()
+        return ws.id
+
+    @staticmethod
+    async def _owned(db_session, user_id: str) -> dict[UUID, tuple[str | None, bool]]:
+        """Every workspace the account owns: id -> (profile, soft-deleted)."""
+        rows = await db_session.execute(
+            select(Workspace.id, Workspace.host_profile_id, Workspace.deleted_at).where(
+                Workspace.owner_user_id == user_id
+            )
+        )
+        return {row.id: (row.host_profile_id, row.deleted_at is not None) for row in rows}
+
+    @staticmethod
+    async def _current_of(db_session, user_id: str) -> UUID | None:
+        return await db_session.scalar(
+            select(User.current_workspace_id).where(User.user_id == user_id)
+        )
+
+    async def _personal_beside_a_profile_workspace(self, db_session, *, current: bool) -> None:
+        user = await self._account(db_session)
+        uid = user.user_id
+        profile_id = await self._workspace(
+            db_session, user, host_profile_id="second", current=current
+        )
+        await db_session.commit()
+
+        ws = await WorkspaceService(db_session).ensure_personal_workspace(uid, "x")
+
+        assert ws is not None and ws.id != profile_id
+        assert ws.name == "Personal Workspace"
+        assert ws.host_profile_id is None
+        assert await self._current_of(db_session, uid) == ws.id
+        assert await self._owned(db_session, uid) == {
+            ws.id: (None, False),
+            profile_id: ("second", False),
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_profile_workspace_alone_does_not_stand_in_for_the_personal_one(
+        self, db_session
+    ) -> None:
+        await self._personal_beside_a_profile_workspace(db_session, current=False)
+
+    @pytest.mark.asyncio
+    async def test_a_profile_current_workspace_is_replaced_by_the_new_personal_one(
+        self, db_session
+    ) -> None:
+        await self._personal_beside_a_profile_workspace(db_session, current=True)
+
+    @pytest.mark.asyncio
+    async def test_a_failed_creation_keeps_the_profile_current_workspace(
+        self, db_session, monkeypatch
+    ) -> None:
+        """The cleared current workspace is never committed on its own."""
+        user = await self._account(db_session)
+        uid = user.user_id
+        profile_id = await self._workspace(db_session, user, host_profile_id="second", current=True)
+        await db_session.commit()
+        create = AsyncMock(side_effect=RuntimeError("boom"))
+        monkeypatch.setattr(WorkspaceService, "create_workspace", create)
+
+        assert await WorkspaceService(db_session).ensure_personal_workspace(uid, "x") is None
+
+        create.assert_awaited_once()
+        await db_session.refresh(user)
+        assert user.current_workspace_id == profile_id
+        assert await self._owned(db_session, uid) == {profile_id: ("second", False)}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("deleted", [False, True])
+    async def test_a_profile_current_workspace_with_standard_history_is_left_alone(
+        self, db_session, monkeypatch, deleted: bool
+    ) -> None:
+        """The account made it current; that is kept, and no lock is taken."""
+        user = await self._account(db_session)
+        uid = user.user_id
+        standard_id = await self._workspace(db_session, user, deleted=deleted)
+        profile_id = await self._workspace(db_session, user, host_profile_id="second", current=True)
+        await db_session.commit()
+        lock = AsyncMock(side_effect=AssertionError)
+        monkeypatch.setattr("services.workspace_slots.owner_slot_lock", lock)
+
+        assert await WorkspaceService(db_session).ensure_personal_workspace(uid, "x") is None
+
+        lock.assert_not_awaited()
+        assert await self._current_of(db_session, uid) == profile_id
+        assert await self._owned(db_session, uid) == {
+            standard_id: (None, deleted),
+            profile_id: ("second", False),
+        }
+
+    @pytest.mark.asyncio
+    async def test_deleted_standard_history_beside_a_profile_workspace_creates_nothing(
+        self, db_session
+    ) -> None:
+        """Branch (3): the profile workspace is not selected either."""
+        user = await self._account(db_session)
+        uid = user.user_id
+        standard_id = await self._workspace(db_session, user, deleted=True)
+        profile_id = await self._workspace(db_session, user, host_profile_id="second")
+        await db_session.commit()
+
+        assert await WorkspaceService(db_session).ensure_personal_workspace(uid, "x") is None
+
+        assert await self._current_of(db_session, uid) is None
+        assert await self._owned(db_session, uid) == {
+            standard_id: (None, True),
+            profile_id: ("second", False),
+        }
+
+    @pytest.mark.asyncio
+    async def test_a_standard_membership_is_picked_over_a_profile_workspace(
+        self, db_session
+    ) -> None:
+        """The higher role on the profile workspace does not win."""
+        user = await self._account(db_session)
+        uid = user.user_id
+        standard_id = await self._workspace(db_session, user, role=WorkspaceRole.VIEWER)
+        await self._workspace(db_session, user, host_profile_id="second")
+        await db_session.commit()
+
+        ws = await WorkspaceService(db_session).ensure_personal_workspace(uid, "x")
+
+        assert ws is not None and ws.id == standard_id
+        assert await self._current_of(db_session, uid) == standard_id
