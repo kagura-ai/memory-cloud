@@ -688,3 +688,26 @@ async def test_an_invalid_url_value_never_falls_back_to_the_binding(handlers):
     assert _payload(result)["error"] == "invalid_context_id_format"
     resolve.assert_not_awaited()
     assert "remember" not in handlers
+
+
+# ------------------------------------------------------------- bootstrap (#3368)
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_without_context_id_runs_in_the_connection_default(handlers):
+    set_mcp_default_context_selection(URL)
+
+    result = await execute_tool_call("bootstrap", {}, "user-1", None)
+
+    assert _payload(result)["status"] == "success"
+    assert handlers["bootstrap"]["context_id"] == str(DEFAULT)
+
+
+@pytest.mark.asyncio
+async def test_bootstrap_without_context_id_or_default_is_refused(handlers):
+    payload = _payload(await execute_tool_call("bootstrap", {}, "user-1", None))
+
+    assert payload["error"] == "context_id_required"
+    assert payload["help"].startswith("Pass context_id, or set a default for this connection")
+    assert "list_contexts()" in payload["help"]
+    assert "bootstrap" not in handlers
