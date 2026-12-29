@@ -8567,6 +8567,13 @@ the new objects and keeps working on the migrated schema.
   `self_start`, `terms_version`).
 - Nothing calls the new decision and no profile can be enabled: sign-in,
   sign-up and the terms prompt behave as before.
+- **Removing a profile from the setting.** A row of `account_host_profiles`
+  outlives its entry. While another profile stays listed, an account that only
+  has rows of removed profiles may use no host: its own profile is no longer an
+  enabled entry, and the default profile is refused because the account has
+  rows and none is for `default`. With no profile listed at all the rows are
+  not read and every account may use the default profile. Nothing writes a row
+  in this release, so neither case can occur yet.
 - **Rollback.** The previous release runs on the migrated schema, provided
   `HOST_PROFILES` uses none of the five optional keys this release adds:
   `self_signup`, `self_start`, `terms_version`, `workspace_plan` and

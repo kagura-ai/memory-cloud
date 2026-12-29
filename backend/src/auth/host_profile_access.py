@@ -26,6 +26,14 @@ restrictions of the accounts created on it. Every row of an account counts,
 also one of a profile that is no longer configured. ``start`` is an outcome
 only: nothing acts on it.
 
+Removing entries from the setting therefore has two different effects on an
+account that only has rows of removed profiles. While another profile stays
+listed it may use no host: its own profile is refused by row 2 and ``default``
+by row 8. With no profile listed, row 1 answers before any row is read and the
+account may use ``default``: emptying the setting opens the default profile to
+every account. Both are pinned in the table test; ``docs/deployment.md`` tells
+the operator.
+
 The reader writes nothing of its own and the writer never commits. The rows:
 
 - an account created on the default profile has no row; one created on an
