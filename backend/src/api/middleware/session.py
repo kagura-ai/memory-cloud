@@ -28,6 +28,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from auth.host_profile import request_profile_id
 from auth.session import SESSION_COOKIE_NAME, SessionManager
+from auth.session_grant import PROFILE_GATE_EXEMPT, profile_access_in_force, request_profile_access
 from auth.sign_in_policy import RequestCheck, check_request, unavailable_check, verdict_needed
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,8 @@ class SessionMiddleware(BaseHTTPMiddleware):
     4. Renews the session's lifetime, for admitted requests only (#3366)
     5. Accepts and renews a session only on a request of the host profile it
        was created under (#3374)
+    6. Asks the host profile access decision once per request while a profile
+       is listed, and holds a session that is not allowed (#3390)
 
     Args:
         app: FastAPI application
@@ -120,15 +123,17 @@ class SessionMiddleware(BaseHTTPMiddleware):
         session_id = request.cookies.get(SESSION_COOKIE_NAME)
 
         if session_id:
-            # Validate session. With REQUIRE_MFA_FOR_PASSWORD off and password
-            # sign-in on, every session is admitted: settings reads only, and
-            # one read that also renews the lifetime. Otherwise the sign-in
-            # policy may hold this session (#3162), and the lifetime is
+            # Validate session. With REQUIRE_MFA_FOR_PASSWORD off, password
+            # sign-in on and no host profile listed, every session is admitted:
+            # settings reads only, and one read that also renews the lifetime.
+            # Otherwise the host profile access decision (#3390) or the
+            # sign-in policy (#3162) may hold this session, and the lifetime is
             # renewed only once the request is admitted (#3366). Every read
             # compares the record's host profile with the request's (#3374).
             host_profile = request_profile_id(request)
-            gated = verdict_needed()
-            if gated:
+            policy_gated = verdict_needed()
+            profile_gated = profile_access_in_force()
+            if policy_gated or profile_gated:
                 session_data = self.session_manager.get_session(
                     session_id, update_access=False, expected_profile=host_profile
                 )
@@ -138,28 +143,56 @@ class SessionMiddleware(BaseHTTPMiddleware):
                 )
 
             if session_data:
-                # Inject user into request state, unless the policy holds it.
-                if not gated:
-                    request.state.user = session_data
-                else:
-                    check = await _policy_check(request, session_data)
-                    request.state.mfa_check = check
-                    if check.gate is not None:
-                        request.state.mfa_gate = check.gate
-                    if check.admitted:
-                        self.session_manager.renew_session(
-                            session_id, expected_profile=host_profile
+                # The read above did not renew whenever something may hold the
+                # session; the lifetime is renewed once the request is admitted.
+                renew = policy_gated or profile_gated
+                held: str | None = None
+                if profile_gated:
+                    try:
+                        outcome = await request_profile_access(
+                            session_data, host_profile=host_profile
                         )
+                    except Exception as exc:
+                        logger.error("host_profile_gate_check_failed: %s", type(exc).__name__)
+                        outcome = "unavailable"
+                    held, may_renew = _profile_hold(request.method, request.url.path, outcome)
+                    renew = renew and may_renew
+                    if held is not None:
+                        logger.info(
+                            "host_profile_session_held: outcome=%s method=%s path=%s",
+                            outcome,
+                            request.method,
+                            request.url.path,
+                        )
+                if held is not None:
+                    # Held: a request without a session, plus the reason. No
+                    # user id either, so it is no usage of the account.
+                    request.state.profile_gate = held
+                else:
+                    # Inject user into request state, unless the policy holds it.
+                    if not policy_gated:
+                        admitted = True
+                    else:
+                        check = await _policy_check(request, session_data)
+                        request.state.mfa_check = check
+                        if check.gate is not None:
+                            request.state.mfa_gate = check.gate
+                        admitted = check.admitted
+                    if admitted:
+                        if renew:
+                            self.session_manager.renew_session(
+                                session_id, expected_profile=host_profile
+                            )
                         request.state.user = session_data
 
-                # Set user_id for RequestLoggingMiddleware (Issue #93-1)
-                request.state.user_id = (
-                    session_data.get("user_id")
-                    or session_data.get("sub")
-                    or session_data.get("email")
-                )
+                    # Set user_id for RequestLoggingMiddleware (Issue #93-1)
+                    request.state.user_id = (
+                        session_data.get("user_id")
+                        or session_data.get("sub")
+                        or session_data.get("email")
+                    )
 
-                logger.debug(f"Authenticated request (role={session_data.get('role')})")
+                    logger.debug(f"Authenticated request (role={session_data.get('role')})")
             else:
                 logger.warning(f"Invalid session: {session_id[:8]}...")
         else:
@@ -169,6 +202,30 @@ class SessionMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
 
         return response
+
+
+def _profile_hold(method: str, path: str, outcome: str) -> tuple[str | None, bool]:
+    """What the access decision means for one request (#3390).
+
+    Args:
+        method: The request method.
+        path: The request path, compared exactly.
+        outcome: The answer of the access decision.
+
+    Returns:
+        The value of ``request.state.profile_gate`` (None when the session is
+        not held) and whether the session's lifetime may be renewed. ``start``
+        and anything unknown count as ``refuse``.
+    """
+    if outcome == "allow":
+        return None, True
+    if outcome == "unavailable":
+        return "unavailable", False
+    if (method, path) in PROFILE_GATE_EXEMPT:
+        # The account list and the account switch: a way out of a session
+        # whose active account is refused. Reached, never renewed.
+        return None, False
+    return "refused", False
 
 
 async def _policy_check(request: Request, session_data: dict) -> RequestCheck:

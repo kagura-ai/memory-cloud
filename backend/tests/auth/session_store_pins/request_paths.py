@@ -7,8 +7,10 @@ See ``tests/auth/session_store_pins/__init__.py`` for the six tables of
 from __future__ import annotations
 
 from tests.auth.session_store_pins.treatments import (
+    BEHIND_REQUEST_DECISION,
     CONSTRUCTED,
     CONSTRUCTION,
+    DECIDES,
     MCP,
     MIDDLEWARE,
     NOT_YET,
@@ -43,6 +45,8 @@ RENEWING_READS: dict[tuple[str, str], int] = {
 }
 
 HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
+    # #3390: the per-request access decision of the REST API.
+    ("api/middleware/session.py", "SessionMiddleware.dispatch", "request_profile_access"): 1,
     ("mcp_server/auth.py", "authenticate_mcp_request", "_verify_session_cookie"): 1,
     # #3379: the REST bearer check judges the token's audience for the profile.
     ("auth/dependencies.py", "get_user_from_api_key_or_session", "verify_oauth_bearer_token"): 1,
@@ -58,5 +62,15 @@ PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
 ACCESS_WRITES: dict[tuple[str, str], int] = {}
 
 # (file, function, reader) -> how the reader is treated for host profile access.
-# Not stated yet: the change that wires these readers states each row.
-ACCESS_TREATMENT: dict[tuple[str, str, str], str] = dict.fromkeys(READERS, NOT_YET)
+ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {
+    # The read the per-request decision is taken on.
+    ("api/middleware/session.py", "SessionMiddleware.dispatch", "get_session"): DECIDES,
+    # Only for a session the decision did not hold and the sign-in policy admitted.
+    ("api/middleware/session.py", "SessionMiddleware.dispatch", "renew_session"): (
+        BEHIND_REQUEST_DECISION
+    ),
+    # Stated by the change to the MCP cookie reader.
+    ("mcp_server/auth.py", "_verify_session_cookie", CONSTRUCTION): NOT_YET,
+    ("mcp_server/auth.py", "_verify_session_cookie", "get_session"): NOT_YET,
+    ("mcp_server/auth.py", "_verify_session_cookie", "renew_session"): NOT_YET,
+}
