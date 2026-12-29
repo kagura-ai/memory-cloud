@@ -56,3 +56,26 @@ def recording_store(monkeypatch, ttl: int) -> tuple[SessionManager, RecordingRed
         SessionManager, "_get_or_create_redis_client", staticmethod(lambda _url: recording)
     )
     return SessionManager(redis_url="redis://fake:6379", session_ttl=ttl), recording
+
+
+def no_access_read(monkeypatch) -> list[str]:
+    """Make every read of the access rows fail, and say so.
+
+    Returns the list the failing stand-ins append to: empty at the end of a
+    test means the reader never opened a session and never ran its statement.
+    (The reader answers a failed read as ``unavailable``, so the assertion on
+    this list is what proves it, not the absence of an exception.)
+    """
+    entered: list[str] = []
+
+    def _no_session() -> Any:
+        entered.append("session")
+        raise AssertionError("no database session expected")
+
+    async def _no_rows(*_args: Any) -> dict[str, str]:
+        entered.append("rows")
+        raise AssertionError("no statement expected")
+
+    monkeypatch.setattr("auth.host_profile_access._access_db", _no_session)
+    monkeypatch.setattr("auth.host_profile_access._account_rows", _no_rows)
+    return entered
