@@ -2314,6 +2314,7 @@
         "exploration": "関連メモリーの探索",
         "ingestion": "データ取り込み",
         "analysis": "メモリー分析",
+        "measurements": "数値・測定値",
         "secrets": "シークレット共有",
         "workspaces": "他のワークスペース"
       }

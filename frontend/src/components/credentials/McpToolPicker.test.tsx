@@ -37,6 +37,20 @@ describe("MCP additional tool picker", () => {
     expect(preset).toHaveAttribute("aria-pressed", "false");
     expect(screen.queryByRole("button", { name: "remove setup_resource" })).toBeNull();
   });
+  it("selects the four measurement tools with the measurements preset", async () => {
+    const names = ["list_measurement_metrics", "list_measurements", "recall_series", "record_measurement"];
+    get.mockResolvedValue({ tools: [...tools, ...names.map((name) => ({ name, description: "Numbers" }))] });
+    render(<Picker />);
+    const preset = screen.getByRole("button", { name: "preset.measurements" });
+    await waitFor(() => expect(preset).toBeEnabled());
+    fireEvent.click(preset);
+    expect(preset).toHaveAttribute("aria-pressed", "true");
+    const removers = () => screen.queryAllByRole("button", { name: /^remove / }).map((button) => button.getAttribute("aria-label"));
+    expect(removers().sort()).toEqual(names.map((name) => `remove ${name}`));
+    fireEvent.click(preset);
+    expect(preset).toHaveAttribute("aria-pressed", "false");
+    expect(removers()).toEqual([]);
+  });
   it("disables the selected tags and choices in full mode", async () => {
     render(<McpToolPicker value={["explore"]} onChange={vi.fn()} disabled />);
     expect(await screen.findByRole("checkbox", { name: /explore/ })).toBeDisabled();
