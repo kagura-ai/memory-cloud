@@ -1028,14 +1028,12 @@ class QuotaService:
         unrelated users to block each other under load (PR #686
         loop 4 review).
 
-        Coverage note: this helper only serializes callers of
-        ``check_workspace_creation_allowed``. The auto-create paths
-        ``WorkspaceService.ensure_personal_workspace`` and
-        ``ContextService._ensure_personal_workspace`` insert personal
-        workspaces directly without going through this gate. Closing
-        the cap on those paths is tracked separately (out of scope
-        for #677, which is the user-initiated ``POST /workspaces``
-        gate).
+        Coverage note: the cap is checked only for callers of
+        ``check_workspace_creation_allowed`` (``POST /workspaces``). The
+        automatic creation at a first sign-in
+        (``WorkspaceService.ensure_personal_workspace``) takes this same
+        per-owner lock (``services.workspace_slots.owner_slot_lock``, #3354)
+        and does not check the cap.
 
         Args:
             user_id: User ID (OAuth ``sub`` claim).

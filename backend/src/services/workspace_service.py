@@ -231,7 +231,7 @@ class WorkspaceService:
         # entirely when the user has pending team invitations. Those grants are
         # recorded with a NULL workspace_id and applied here, once a workspace
         # exists. This is the single funnel: ``ensure_personal_workspace`` and
-        # ``create_personal_workspace`` both route through this method.
+        # ``POST /workspaces`` both route through this method.
         #
         # Non-blocking on purpose: workspace creation must never fail because a
         # bonus could not be applied. The grant row survives either way and
@@ -2055,39 +2055,6 @@ class WorkspaceService:
         if role not in valid_roles:
             valid_values = ", ".join(r.value for r in WorkspaceRole)
             raise ValidationError(f"Invalid role: {role}. Must be one of: {valid_values}")
-
-    async def create_personal_workspace(
-        self,
-        user_id: str,
-        user_name: str,
-        openai_api_key: str,
-    ) -> Workspace:
-        """Create personal workspace for user.
-
-        Issue #146: OpenAI API key is required (stored in DB, no env var fallback)
-        Issue #276: Slug removed.
-
-        Args:
-            user_id: User ID
-            user_name: User display name
-            openai_api_key: OpenAI API key (required)
-
-        Returns:
-            Created workspace
-
-        Raises:
-            ValidationError: If workspace creation fails
-        """
-        # Create workspace with OpenAI key
-        workspace = await self.create_workspace(
-            name=f"{user_name}'s Workspace",
-            owner_user_id=user_id,
-            description="Personal workspace (auto-created)",
-            openai_api_key=openai_api_key,
-        )
-
-        logger.info(f"Created personal workspace for user: {user_id}")
-        return workspace
 
     # ========================================================================
     # Statistics Methods (Issue #204)
