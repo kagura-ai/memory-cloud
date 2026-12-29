@@ -522,6 +522,8 @@ def _count_statement(memory_ids: Collection[UUID]) -> Select[UUID | None, int]:
         .join(Memory, Memory.id == Measurement.memory_id)
         .where(
             Measurement.memory_id.in_(memory_ids),
+            # Implied by the join; it lets the planner reach ``memories`` by primary key.
+            Memory.id.in_(memory_ids),
             Measurement.context_id == Memory.context_id,
             Memory.deleted_at.is_(None),
         )

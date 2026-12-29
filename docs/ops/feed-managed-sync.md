@@ -333,16 +333,19 @@ Content-Type: application/json
 ```
 
 The list holds 1 to 20 different feed ids. No body, an empty body and `{}` all
-mean "resume every feed" and give the answer this route always gave. A
-non-empty body is read strictly in either case; releases before this feature
-ignored it.
+mean "resume every feed" and give the answer this route always gave.
+
+While the capability is advertised a non-empty body is read strictly (the
+table). While it is not, the body is ignored whatever its content type, shape
+or size, as in releases before this feature, with one exception: a JSON object
+of at most 8,192 bytes that has the key `retained_feed_ids` is refused.
 
 | Case | Answer |
 | --- | --- |
-| Not `application/json`, not an object, an unknown or repeated key | 400 `invalid_request` |
-| The list is `null`, empty, longer than 20, holds a duplicate or something other than a UUID | 400 `invalid_request` |
-| The list is sent while the switch is off | 400 `invalid_request` |
-| The body is larger than 8,192 bytes | 413 `request_too_large` |
+| `retained_feed_ids` is sent, with any value, while `sync.resume.retained.v1` is not advertised | 400 `invalid_request` |
+| Advertised: not `application/json`, not an object, an unknown or repeated key | 400 `invalid_request` |
+| Advertised: the list is `null`, empty, longer than 20, holds a duplicate or something other than a UUID | 400 `invalid_request` |
+| Advertised: the body is larger than 8,192 bytes | 413 `request_too_large` |
 | An id is not a feed of this installation, or the list names every feed | 409 `RES-002` |
 | A feed is neither in the list nor has a fresh candidate | 409 `RES-002` |
 
@@ -381,7 +384,8 @@ The confirmation body does not change and takes no list. The list, the
 configuration of each retained feed, its committed records and the outcome of
 each are part of what the preview binds, so only a new preview can change the
 list, and an edit or deletion of a retained row, a configuration change or a
-switched-off deployment refuses the old one with 409. A retry with the same
+deployment that no longer advertises `sync.resume.retained.v1` refuses the old
+one with 409. A retry with the same
 `operation_id` returns the first result.
 
 Further notes:
@@ -391,6 +395,11 @@ Further notes:
   `unattributed` and zero declared chunks. A feed with nothing to restore gets no
   run and keeps its revision.
 - An active candidate of a retained feed is ignored and dropped at confirmation.
+  Until it expires or is replaced, for example by an empty candidate, it still
+  counts toward the candidate limits (10,000 records, 20 MiB) when another
+  feed's candidate is pinned.
+- The `sync.management.resumed` audit row of such a resume stores the retained
+  feeds as `retained_feed_ids`; the row of a full resume has no such key.
 - Fields without a version (delivery mode, the `context` metadata, access counters)
   do not make a row "changed"; `finalize` does not compare them either.
 - A retained row keeps the event of the generation that published it, so an

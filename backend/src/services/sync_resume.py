@@ -30,6 +30,7 @@ from models.sync_management import (
 )
 from services.integration_entitlements import paid_integration_write
 from services.lane_picks import hidden_by_supersedes
+from services.sync_contract import retained_resume_served
 from services.sync_credentials import CredentialAuthority
 from services.sync_feed_authority import FeedFence, approved_schema, exact_target, locked
 from services.sync_feed_commit import document_id
@@ -565,7 +566,7 @@ def confirmed_retained_ids(preview: SyncResumePreview | None, preview_id: UUID) 
     if preview is None or preview.id != preview_id:
         return []
     ids = stored_retained_ids(preview)
-    if ids and not get_settings().sync_resume_retained_feeds_enabled:
+    if ids and not retained_resume_served(get_settings()):
         raise ConflictError("Resume diff changed; obtain a fresh preview")
     return ids
 
@@ -1151,7 +1152,14 @@ async def confirm_resume(
             context = await db.get(Context, installation.context_id)
             assert context is not None
             target.manual_sleep_mode, context.sleep_mode = context.sleep_mode, "skip"
-            audit_mode(db, installation, "resumed", principal.user_id, target=target)
+            audit_mode(
+                db,
+                installation,
+                "resumed",
+                principal.user_id,
+                target=target,
+                retained_feed_ids=[feed.id for feed in sources.retained],
+            )
             result = mode_view(target)
             save_operation(db, iid, operation_id, "resume", request, principal.user_id, result)
             await db.delete(preview)

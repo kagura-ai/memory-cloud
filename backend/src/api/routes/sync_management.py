@@ -9,6 +9,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from api.routes.sync_feeds import (
     Database,
+    body_names_key,
     bounded_body,
     exact_query,
     json_body,
@@ -19,6 +20,7 @@ from config.settings import get_settings
 from models.sync_feed_schemas import BASE_LIMITS, MAX_RECORDS, Hash, StrictBody
 from models.sync_mode_access_schemas import SyncModeAccess
 from models.sync_resume_receipt_schemas import SyncResumeReceiptCommand, SyncResumeReceiptView
+from services.sync_contract import retained_resume_served
 from services.sync_management import control_mode, management_enabled, read_mode_access
 from services.sync_resume import confirm_resume, reconnect, resume_diff, resume_preview
 from services.sync_resume_receipt import read_resume_receipt
@@ -210,9 +212,12 @@ async def preview_sync_resume(
     every feed, is refused with 409.
     """
     exact_query(request)
-    body = await optional_bounded_body(request, ResumePreviewCommand)
-    retained = body.retained_feed_ids if body is not None else None
-    if retained is not None and not get_settings().sync_resume_retained_feeds_enabled:
+    retained = None
+    if retained_resume_served(get_settings()):
+        body = await optional_bounded_body(request, ResumePreviewCommand)
+        retained = body.retained_feed_ids if body is not None else None
+    elif await body_names_key(request, "retained_feed_ids"):
+        # Any other body stays ignored, as before the field existed.
         raise SyncProtocolError("invalid_request")
     return await resume_preview(
         db, workspace_id, installation_id, principal, retained_feed_ids=retained or ()

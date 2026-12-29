@@ -9,6 +9,7 @@ a fresh candidate as before.
 import json
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -34,7 +35,7 @@ from models.sync_management import (
     SyncResumePreview,
 )
 from repositories.memory import MemoryRepository
-from services import sync_management, sync_resume
+from services import resource_indexer, sync_management, sync_resume
 from services.sync_feed_index import index_status
 from tests.integration import test_sync_management_db as management
 from tests.integration.sync_feed_fixtures import committed, human, product, request, service, staged
@@ -218,6 +219,22 @@ async def scenario(managed, monkeypatch):
     )
 
 
+async def resume_audits(subject):
+    """What the audit rows of this installation's confirmed resumes stored."""
+    async with subject.factory() as db:
+        rows = (
+            await db.scalars(
+                select(AuditLog)
+                .where(
+                    AuditLog.action == "sync.management.resumed",
+                    AuditLog.resource == f"sync:{subject.iid}",
+                )
+                .order_by(AuditLog.id)
+            )
+        ).all()
+        return [row.user_metadata for row in rows]
+
+
 async def resumed(subject, *retained):
     shown = await preview(subject, *retained)
     assert shown.status_code == 200, shown.text
@@ -300,6 +317,8 @@ async def test_unchanged_rows_stay_in_place_and_changed_ones_come_back(
         for mid in (scenario.rows["a2"].id, scenario.rows["a3"].id, scenario.note):
             assert (await db.get(Memory, mid)).deleted_at is not None
             assert await db.get(SyncManualRetirement, (managed.iid, mid)) is not None
+    point_deletes = AsyncMock()
+    monkeypatch.setattr(resource_indexer, "delete_points_from_qdrant", point_deletes)
     qdrant = await apply_pending(managed, monkeypatch)
     now = await live_rows(managed)
     assert set(now) == {"a1", "a2", "a3", "a4", "b1"}
@@ -310,9 +329,23 @@ async def test_unchanged_rows_stay_in_place_and_changed_ones_come_back(
     for name in ("a2", "a3"):
         assert json.loads(now[name].content)["title"] == f"Public product {name}"
     assert "Fresh source" in now["b1"].content
-    kept_points = {str(now[name].point_id) for name in ("a1", "a4")}
-    assert not any(point in str(qdrant.delete.await_args_list) for point in kept_points)
+    # Only the published rows are embedded; no kept row's point is written or deleted.
+    written = [
+        str(point.id) for call in qdrant.upsert.await_args_list for point in call.kwargs["points"]
+    ]
+    assert sorted(written) == sorted(str(now[name].point_id) for name in ("a2", "a3", "b1"))
+    kept = [now[name] for name in ("a1", "a4")]
+    deleted = {str(point) for call in point_deletes.await_args_list for point in call.args[0]}
+    assert not deleted & {str(row.point_id) for row in kept}
     async with managed.factory() as db:
+        assert (
+            await db.scalar(
+                select(func.count())
+                .select_from(DeferredPointDelete)
+                .where(DeferredPointDelete.memory_id.in_([row.id for row in kept]))
+            )
+            == 0
+        )
         installation = await db.get(SyncInstallation, managed.iid)
         assert await sync_management.canonical_index_complete(db, installation)
         for feed_id in (managed.fid, managed.other):
@@ -359,6 +392,8 @@ async def test_the_restore_is_a_committed_run_of_the_person_who_confirmed(manage
             )
         ).all()
         assert str(run.id) in json.dumps([entry.user_metadata for entry in audit], default=str)
+    (entry,) = await resume_audits(managed)
+    assert entry["retained_feed_ids"] == [str(managed.fid)]
     listed = await human(managed, "GET", f"runs/{run.id}/diff")
     assert listed.status_code == 200, listed.text
 
@@ -431,6 +466,11 @@ async def test_a_different_list_needs_a_new_preview(managed, scenario):
     # The candidate of the retained feed changes nothing in the confirmed state.
     async with managed.factory() as db:
         assert (await db.get(SyncResumePreview, managed.iid)).source_hash == first_source
+    # The route computes the hash again and compares it with the stored one.
+    page = await human(
+        managed, "GET", "management/resume/diff", params={"preview_id": first["preview_id"]}
+    )
+    assert page.status_code == 200, page.text
     second = await human(managed, "POST", "management/resume/preview")
     assert second.status_code == 200, second.text
     assert set(second.json()) == {"preview_id", "diff_hash", "totals", "expires_at"}
@@ -609,6 +649,175 @@ async def test_the_optional_body_is_bounded_and_strict(managed, monkeypatch):
     assert (result.status_code, result.json()) == (413, {"error": "request_too_large"})
 
 
+async def test_while_the_switch_is_off_only_the_field_is_refused(managed, monkeypatch):
+    """The route ignored its body before the feature; a client that sends one must
+    not get a new error from a deployment that does not serve the field."""
+    await published(managed, monkeypatch, names=("a1",))
+    await pin(managed, [product("b1")])
+    await pin(managed, [product("a1")], feed_id=managed.fid)
+    monkeypatch.setattr(sync_management.get_settings(), "sync_resume_retained_feeds_enabled", False)
+    json_type, form = "application/json", "application/x-www-form-urlencoded"
+    fid = str(managed.fid)
+    for content, content_type in (
+        (b"", None),
+        ("{}", json_type),
+        ("{}", None),
+        ("{}", "text/plain"),
+        ("{}", form),
+        ("a=b", form),
+        ("retained_feed_ids=" + fid, form),
+        ("null", json_type),
+        ("[]", json_type),
+        ('["retained_feed_ids"]', json_type),
+        ('"retained_feed_ids"', json_type),
+        ("{", json_type),
+        (b"\xff\xfe\xff", json_type),
+        ("[" * 8000, json_type),
+        (" ", json_type),
+        ("\n", json_type),
+        (json.dumps({"operation_id": str(uuid4())}), json_type),
+        (json.dumps({"padding": "x" * 9000}), json_type),
+        (b"x" * 100_000, "application/octet-stream"),
+        # Over the limit nothing is decoded, so the field is not seen either.
+        (json.dumps({"retained_feed_ids": [fid], "padding": "x" * 9000}), json_type),
+    ):
+        result = await raw_preview(managed, content, content_type)
+        assert result.status_code == 200, (content[:40], content_type, result.text)
+        assert list(result.json()) == ["preview_id", "diff_hash", "totals", "expires_at"]
+    async with managed.factory() as db:
+        last = (await db.get(SyncResumePreview, managed.iid)).id
+    for value in ([fid], [], None, "one"):
+        for content_type in (json_type, "text/plain", None):
+            result = await raw_preview(
+                managed, json.dumps({"retained_feed_ids": value}), content_type
+            )
+            assert (result.status_code, result.json()) == (400, {"error": "invalid_request"})
+    async with managed.factory() as db:
+        assert (await db.get(SyncResumePreview, managed.iid)).id == last
+
+
+@pytest.mark.parametrize(
+    "prerequisite", ["mcp_public_endpoints_enabled", "sync_credentials_enabled"]
+)
+async def test_the_switch_alone_does_not_serve_the_field(
+    managed, scenario, monkeypatch, prerequisite
+):
+    """The field is served exactly while discovery advertises the capability."""
+    shown = (await preview(managed, managed.fid)).json()
+    settings = sync_management.get_settings()
+    monkeypatch.setattr(settings, prerequisite, False)
+    assert settings.sync_resume_retained_feeds_enabled
+    refused = await preview(managed, managed.fid)
+    assert (refused.status_code, refused.json()) == (400, {"error": "invalid_request"})
+    late = await confirm(managed, shown)
+    assert late.status_code == 409, late.text
+    assert await mode(managed) == "manual"
+    # Nothing else was wrong with that preview.
+    monkeypatch.setattr(settings, prerequisite, True)
+    assert (await confirm(managed, shown)).status_code == 200
+
+
+async def test_two_retained_feeds_with_the_same_external_ids_stay_apart(managed, monkeypatch):
+    third = uuid4()
+    result = await human(
+        managed, "PUT", f"feeds/{third}", body={"kind": "product", "config_hash": "1" * 64}
+    )
+    assert result.status_code == 200, result.text
+    retained = (managed.fid, third)
+    for feed_id, title in zip(retained, ("First", "Third"), strict=True):
+        await committed(
+            managed,
+            [product(name, title=f"{title} {name}") for name in ("x1", "x2")],
+            feed_id=str(feed_id),
+        )
+    await committed(managed, [product("b1")], feed_id=str(managed.other))
+    await apply_pending(managed, monkeypatch)
+    await manual(managed)
+
+    async def rows():
+        async with managed.factory() as db:
+            found = (
+                await db.execute(
+                    select(SyncRecord.feed_id, SyncRecord.external_id, Memory)
+                    .join(Memory, Memory.resource_doc_id == SyncRecord.doc_id)
+                    .where(
+                        SyncRecord.resource_pk == pk(managed),
+                        Memory.context_id == ctx(managed),
+                        Memory.deleted_at.is_(None),
+                    )
+                )
+            ).all()
+            by_key = {(feed_id, name): row for feed_id, name, row in found}
+            assert len(by_key) == len(found)
+            return by_key
+
+    before = await rows()
+    assert len(before) == 5
+    await edit(managed, before[managed.fid, "x1"].id, content=json.dumps({"title": "By hand"}))
+    await forget(managed, before[third, "x2"].id)
+    await pin(managed, [product("b1", title="Fresh source")])
+    states = {feed_id: await feed_state(managed, feed_id) for feed_id in retained}
+
+    shown = await preview(managed, *retained)
+    assert shown.status_code == 200, shown.text
+    shown = shown.json()
+    assert shown["totals"] == {"retire": 2, "publish": 1, "restore": 2, "retained": 2}
+    page = await human(
+        managed, "GET", "management/resume/diff", params={"preview_id": shown["preview_id"]}
+    )
+    assert page.status_code == 200, page.text
+    items = page.json()["items"]
+    assert {
+        item["feed_id"]: (item["retained"], item["restore"])
+        for item in items
+        if item["op"] == "retain"
+    } == {str(feed_id): (1, 1) for feed_id in retained}
+    assert {
+        (item["feed_id"], item["external_id"], item["reason"], item["fields"]["title"])
+        for item in items
+        if item["op"] == "restore"
+    } == {
+        (str(managed.fid), "x1", "changed", "First x1"),
+        (str(third), "x2", "missing", "Third x2"),
+    }
+
+    result = await confirm(managed, shown)
+    assert result.status_code == 200, result.text
+    async with managed.factory() as db:
+        for feed_id, name in ((managed.fid, "x1"), (third, "x2")):
+            (run,) = (
+                await db.scalars(
+                    select(SyncRun).where(
+                        SyncRun.feed_id == feed_id, SyncRun.id.not_in(states[feed_id][1])
+                    )
+                )
+            ).all()
+            assert [item["external_id"] for item in run.diff] == [name]
+            events = (await db.get(SyncIndexOutbox, run.id)).event_ids
+            docs = (
+                await db.scalars(select(ResourceEvent.doc_id).where(ResourceEvent.id.in_(events)))
+            ).all()
+            assert docs == [
+                await db.scalar(
+                    select(SyncRecord.doc_id).where(
+                        SyncRecord.feed_id == feed_id, SyncRecord.external_id == name
+                    )
+                )
+            ]
+    (entry,) = await resume_audits(managed)
+    assert entry["retained_feed_ids"] == sorted(str(feed_id) for feed_id in retained)
+
+    await apply_pending(managed, monkeypatch)
+    after = await rows()
+    assert set(after) == set(before)
+    for key in ((managed.fid, "x2"), (third, "x1")):
+        assert after[key].id == before[key].id
+    assert json.loads(after[managed.fid, "x1"].content)["title"] == "First x1"
+    assert json.loads(after[third, "x2"].content)["title"] == "Third x2"
+    await stop(managed)
+    assert (await finalize(managed))["mode"] == "manual"
+
+
 async def test_without_the_field_the_answers_keep_their_shape(managed, monkeypatch):
     await published(managed, monkeypatch, names=("a1",))
     await pin(managed, [product("b1")])
@@ -637,6 +846,10 @@ async def test_without_the_field_the_answers_keep_their_shape(managed, monkeypat
             )
             assert list(page.json()) == [*shown, "items", "next_offset"]
             assert {item["op"] for item in page.json()["items"]} == {"retire", "publish"}
+    # A full resume's audit row does not have the key at all.
+    assert (await confirm(managed, shown)).status_code == 200
+    (entry,) = await resume_audits(managed)
+    assert "retained_feed_ids" not in entry
 
 
 async def test_a_candidate_of_a_retained_feed_is_ignored_and_dropped(

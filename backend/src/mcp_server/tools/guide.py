@@ -506,7 +506,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "degraded?, degraded_reason?, context_summary_omitted?, truncated?}. Keys "
         "marked ? are omitted when empty (absent, never null): context_summary when "
         "none was written; origin on your user's own manual write; "
-        "measurement_count unless the memory carries measurements you can read "
+        "measurement_count unless measurements are stored with the memory "
         "(remember.observations); superseded_by unless a later memory updates this one "
         "through a supersedes link (always for a link Sleep applied; for any other "
         "only with include_superseded=true or order='date', since those hide the "
@@ -630,7 +630,8 @@ GUIDE_TOPICS: dict[str, str] = {
         "memory; the key is not copied, so the same call to the target context is a new write. "
         "reference, recall and list show their number on the memory as measurement_count "
         "(absent when none). "
-        'Reading them needs tools outside the core profile; describe_tools(["list_measurements", '
+        "Listing the same rows needs access to the context and tools outside the core profile; "
+        'describe_tools(["list_measurements", '
         '"recall_series", "record_measurement"]) has their schemas.'
     ),
     # ----------------------------------------------------------- remember_batch
@@ -775,7 +776,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "origin (absent on your user's own manual write) says who wrote it, as on a "
         "recall row (guide(['recall.reading-results'])). "
         "measurement_count (absent when none; also on a version read) is how many "
-        "measurements stored with the memory you can read now (remember.observations). "
+        "measurements are stored with the memory (remember.observations). "
         "source_ref is the opaque reference of the client that created the memory "
         "('unknown': none was recorded); edits by other clients keep it, list filters by it. "
         "supersede_candidate is null, or {memory_id, summary, similarity, "
@@ -1067,7 +1068,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "(details_omitted) when the reply exceeds max_chars. In a private context "
         "only the owner's (identity-link set's) rows are listed; shared contexts list "
         "every member's. No ranking, no embedding, no Hebbian write. A row carries "
-        "measurement_count when the memory has measurements you can read (absent when none)."
+        "measurement_count when measurements are stored with the memory (absent when none)."
     ),
     "list.never_delivered": (
         "filters={'never_delivered': true} narrows list to your own memories (yours and "

@@ -129,6 +129,19 @@ async def optional_bounded_body(
     return strict_body(payload, model)
 
 
+async def body_names_key(request: Request, key: str, maximum: int = 8192) -> bool:
+    """Whether an otherwise ignored body is a JSON object that carries ``key``.
+
+    Reading stops at ``maximum`` bytes. A larger body, and one that is not JSON,
+    carries nothing; neither is an error, whatever its content type.
+    """
+    try:
+        value = json.loads(await bounded_bytes(request, maximum))
+    except (SyncProtocolError, ValueError, RecursionError):
+        return False
+    return isinstance(value, dict) and key in value
+
+
 @asynccontextmanager
 async def worker(
     db: AsyncSession, token: str, iid: UUID, operation: str, *, write: bool = False

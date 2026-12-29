@@ -214,9 +214,12 @@ after its sender has stopped scheduling and aborted or finished its open runs.
 
 ### Resume with retained feeds (`SYNC_RESUME_RETAINED_FEEDS_ENABLED`, #3357)
 
-Shipped off. With it off the discovery document keeps its exact bytes and a resume
-preview that names `retained_feed_ids` is refused with 400, never treated as a
-full resume. Turn it on once every API instance runs a release that has it and
+Shipped off. With it off, or while `sync.managed.v1` is not advertised, the
+discovery document keeps its exact bytes and a resume preview whose body is a
+JSON object (at most 8,192 bytes) with the key `retained_feed_ids` is refused
+with 400, never treated as a full resume. Any other preview body is ignored
+then, as before this feature; it is read strictly only while
+`sync.resume.retained.v1` is advertised. Turn it on once every API instance runs a release that has it and
 every consumer accepts an unknown capability name (they compare `capabilities`
 as a set). It needs no migration. Turning it off later is safe: an open preview
 with retained feeds is refused with 409, and an installation already resumed

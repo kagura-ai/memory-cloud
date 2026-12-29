@@ -85,6 +85,11 @@ def sync_configuration(settings: Settings) -> SyncConfigurationV1:
     )
 
 
+def retained_resume_served(settings: Settings) -> bool:
+    """Whether a resume may leave feeds out: exactly while discovery says so (#3357)."""
+    return RETAINED_RESUME_CAPABILITY in sync_configuration(settings).capabilities
+
+
 def new_installation_schema(settings: Settings) -> SyncSchema:
     """The record schema a first feed configuration stores (the advertised pair)."""
     return (

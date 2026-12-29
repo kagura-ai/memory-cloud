@@ -1804,15 +1804,15 @@ The worker and human feed routes of a synchronization installation are described
 
 ### Staged feed synchronization: resume with retained feeds
 
-`POST /api/v1/workspaces/{workspace_id}/sync-installations/{installation_id}/management/resume/preview` takes an optional JSON body `{"retained_feed_ids": ["<uuid>", ...]}` (1 to 20 different feed ids, [#3357](https://github.com/kagura-ai/memory-cloud/issues/3357)) while discovery advertises `sync.resume.retained.v1` (`SYNC_RESUME_RETAINED_FEEDS_ENABLED`). The named feeds need no resume candidate: their unchanged records stay published and searchable, their edited or deleted records return to the last committed version. Without a body the request and the answer are unchanged.
+`POST /api/v1/workspaces/{workspace_id}/sync-installations/{installation_id}/management/resume/preview` takes an optional JSON body `{"retained_feed_ids": ["<uuid>", ...]}` (1 to 20 different feed ids, [#3357](https://github.com/kagura-ai/memory-cloud/issues/3357)) while discovery advertises `sync.resume.retained.v1` (`SYNC_RESUME_RETAINED_FEEDS_ENABLED`). The named feeds need no resume candidate: their unchanged records stay published and searchable, their edited or deleted records return to the last committed version. Without a body the request and the answer are unchanged. While the capability is not advertised, a JSON object of at most 8,192 bytes that has the key `retained_feed_ids` is refused and any other body is ignored, whatever its content type, shape or size.
 
 With the list the answer also carries `retained_feed_ids`, `totals.restore` and `totals.retained`, and the pages of `GET .../management/resume/diff` hold `retain` and `restore` items. `POST .../management/resume/confirm` is unchanged; another list needs a new preview.
 
 | Status | `error` | When |
 |---|---|---|
-| `400` | `invalid_request` | A malformed body, a `null`, empty or repeated list, more than 20 ids, or the capability is not advertised |
+| `400` | `invalid_request` | While the capability is advertised: a malformed body, a `null`, empty or repeated list, or more than 20 ids. While it is not: `retained_feed_ids` is sent |
 | `409` | `RES-002` | An id that is not a feed of the installation, a list naming every feed, or another feed without a fresh candidate |
-| `413` | `request_too_large` | A body over 8,192 bytes |
+| `413` | `request_too_large` | A body over 8,192 bytes while the capability is advertised |
 
 Details: [Feed ownership and safe manual operation](ops/feed-managed-sync.md#retained-feeds).
 
@@ -3337,7 +3337,7 @@ Some actions and what their three columns hold:
 | `audit_export_read` | the exporter (`cli:audit-export` for the CLI, `audit_reader:<n>` for the audit reader token, the admin or `operator:<address>` over HTTP) | the exporter | `audit_export:<trail>` | `trail`, `workspace_id`, `categories`, `from`, `to` (the end actually exported), `cursor_given`, `max_rows`, `via`; written only for an export that wrote rows |
 
 - `old_value` and `new_value` are the stored values for `system_role_update`, `system_admin_promote`, `system_admin_demote`, `role_assign`, `workspace_slot_bonus_update` and `referral_grant_revoke` (roles and numbers) and for `agent_updated` and `agent_enforcement_widened` (the old and new agent status or enforcement mode), and `null` for every other action: their writers store nothing there or a keyed hash.
-- `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `redirect_uris`, `suspended_agent_ids`, `reowned_agent_ids`, `actions`, `categories` and `phases` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
+- `metadata` holds the keys listed for the row's action that the row has, each as stored when it is a string, a number, a boolean or null (`plans`, `changed_fields`, `redirect_uris`, `suspended_agent_ids`, `reowned_agent_ids`, `retained_feed_ids`, `actions`, `categories` and `phases` also a list of strings, `invitations` a list of objects with the three keys named). It is `null` for a row that stores none. `backend/src/services/audit_log_catalog.py` lists every action's keys; keys that hold free text, names, addresses or keyed hashes are never answered.
 - A row of an action no writer stores (a removed writer, a row written by hand) is not returned; asking for one with `action` is a `422`. Plan changes have their own read, `GET /api/v1/admin/plans/audit`.
 
 ### Access events

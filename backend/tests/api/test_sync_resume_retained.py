@@ -3,6 +3,7 @@
 Off (the default) the discovery document keeps its bytes for every switch
 combination. A preview that names no feed keeps the digest it had before the
 feature; the constant below was computed with the previous release's code.
+The capability table it checks is the one of docs/ops/sync-contract-rollout.md.
 """
 
 from __future__ import annotations
@@ -14,7 +15,9 @@ from uuid import UUID, uuid4
 
 import pytest
 from pydantic import ValidationError
+from starlette.requests import Request
 
+from api.routes.sync_feeds import body_names_key
 from api.routes.sync_management import ResumeCommand, ResumePreviewCommand
 from config.settings import Settings
 from services.sync_contract import (
@@ -23,6 +26,7 @@ from services.sync_contract import (
     SCHEMA_V2_CAPABILITY,
     USAGE_STATS_CAPABILITY,
     require_sync_contract,
+    retained_resume_served,
     sync_configuration,
 )
 from services.sync_resume import source_hash
@@ -90,8 +94,10 @@ def test_the_schema_capability_stays_the_last_element():
 
 @pytest.mark.parametrize("flag", FLAGS)
 def test_the_capability_is_advertised_exactly_with_managed_synchronization(flag):
-    advertised = sync_configuration(settings(**{flag: False})).capabilities
+    subject = settings(**{flag: False})
+    advertised = sync_configuration(subject).capabilities
     assert (RETAINED_RESUME_CAPABILITY in advertised) is ("sync.managed.v1" in advertised)
+    assert retained_resume_served(subject) is (RETAINED_RESUME_CAPABILITY in advertised)
 
 
 def test_the_capability_is_listed_in_the_rollout_doc():
@@ -139,6 +145,20 @@ FEED = "0f3c8a52-6d1b-4f7e-9a40-2b8d5c7e1a90"
 def test_a_malformed_preview_body_is_refused(body):
     with pytest.raises(ValidationError):
         ResumePreviewCommand.model_validate_json(body)
+
+
+async def test_an_ignored_body_is_read_only_up_to_the_limit():
+    """While the capability is not served, no body can make the server buffer it."""
+    chunk, sent = b"x" * 4096, 0
+
+    async def endless():
+        nonlocal sent
+        sent += 1
+        return {"type": "http.request", "body": chunk, "more_body": True}
+
+    request = Request({"type": "http", "headers": []}, endless)
+    assert await body_names_key(request, "retained_feed_ids") is False
+    assert sent == 3
 
 
 def test_the_confirmation_takes_no_retained_list():
