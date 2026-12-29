@@ -48,6 +48,7 @@ from utils.exceptions import (
     ReferralWindowClosedError,
 )
 from utils.logger import get_logger
+from utils.plan_resolver import owned_live_workspace
 
 logger = get_logger(__name__)
 
@@ -479,7 +480,7 @@ class ReferralService:
         )
 
     async def _resolve_owned_workspace_id(self, user_id: str) -> uuid.UUID | None:
-        """Return the user's oldest live OWNED workspace, or ``None``.
+        """The user's oldest live OWNED workspace of the standard kind, or ``None``.
 
         Deliberately not ``users.current_workspace_id``: that column is mutable
         and can point at a workspace the user merely belongs to, which would
@@ -489,14 +490,13 @@ class ReferralService:
         skips personal-workspace creation entirely when the user has pending
         team invitations, so a brand-new referee may genuinely own nothing yet.
         The grant is still recorded; it is applied by
-        :meth:`apply_pending_grants` once a workspace exists.
+        :meth:`apply_pending_grants` once a workspace exists. It is also the
+        answer for an account that owns only a workspace of a host profile
+        (#3383): its grant waits for a standard workspace.
         """
         return await self.db.scalar(
             select(Workspace.id)
-            .where(
-                Workspace.owner_user_id == user_id,
-                Workspace.deleted_at.is_(None),
-            )
+            .where(owned_live_workspace(user_id))
             .order_by(Workspace.created_at.asc())
             .limit(1)
         )
@@ -691,13 +691,11 @@ class ReferralService:
         return updated
 
     async def _owns_live_workspace(self, user_id: str, workspace_id: uuid.UUID) -> bool:
-        """Whether ``user_id`` still owns ``workspace_id`` and it is live."""
+        """Whether ``workspace_id`` is still a live standard workspace of ``user_id``."""
         return (
             await self.db.scalar(
                 select(Workspace.id).where(
-                    Workspace.id == workspace_id,
-                    Workspace.owner_user_id == user_id,
-                    Workspace.deleted_at.is_(None),
+                    Workspace.id == workspace_id, owned_live_workspace(user_id)
                 )
             )
             is not None
@@ -728,12 +726,12 @@ class ReferralService:
         )
 
     async def users_with_pending_grants(self, *, limit: int) -> list[str]:
-        """Users with a pending grant who own a live workspace, oldest grant first.
+        """Users with a pending grant who own a live standard workspace, oldest grant first.
 
         Pending is what :meth:`apply_pending_grants` re-homes: a grant that is
         not revoked and credits no live workspace on the user's side. A user
-        who owns no live workspace has nothing to credit yet and is left out,
-        so every user returned is one an apply would change (#2563).
+        who owns no live standard workspace has nothing to credit yet and is
+        left out, so every user returned is one an apply would change (#2563).
 
         Args:
             limit: The most users to return.
@@ -745,9 +743,7 @@ class ReferralService:
             select(user_col.label("user_id"), ReferralGrant.granted_at.label("granted_at")).where(
                 ReferralGrant.revoked_at.is_(None),
                 _uncredited(workspace_col),
-                select(Workspace.id)
-                .where(Workspace.owner_user_id == user_col, Workspace.deleted_at.is_(None))
-                .exists(),
+                select(Workspace.id).where(owned_live_workspace(user_col)).exists(),
             )
             for user_col, workspace_col in _GRANT_SIDES
         ]

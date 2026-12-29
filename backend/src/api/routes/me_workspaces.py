@@ -22,6 +22,7 @@ from models.auth import ENTITLEMENT_SOURCE_EXTERNAL_BILLING, Workspace, Workspac
 from services.capacity_lock import CapacityPolicy, capacity_lock_state
 from services.permission_service import PermissionService
 from services.plan_seats import context_writes_suspended
+from services.workspace_kind import is_standard
 from services.workspace_slot_gate import slot_suspended
 from utils.exceptions import (
     AuthorizationError,
@@ -162,14 +163,17 @@ def _eligibility(user_id: str, eligible_for: EligibleFor | None) -> list[ColumnE
     (#3114) either the plan comes from billing (``entitlement_source`` is
     ``external_billing``) or a system administrator has permitted the
     workspace (``eligible_on_grant``; not consulted while the plan comes from
-    billing). Applied in SQL next to the membership join, so it filters before
-    the page is cut. No value adds nothing.
+    billing). A workspace of a host profile is never eligible (#3383). Applied
+    in SQL next to the membership join, so it filters before the page is cut.
+    No value adds nothing.
     """
     if eligible_for is None:
         return []
     return [
         Workspace.plan_name == PlanName.PROMAX,
         Workspace.owner_user_id == user_id,
+        # #3383: a workspace of a host profile is never eligible.
+        is_standard(Workspace),
         WorkspaceMember.role == WorkspaceRole.OWNER,
         or_(
             Workspace.entitlement_source == ENTITLEMENT_SOURCE_EXTERNAL_BILLING,

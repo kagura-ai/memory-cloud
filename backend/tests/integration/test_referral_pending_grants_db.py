@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from config.settings import get_settings
 from models.auth import Workspace
 from models.referral import ReferralGrant
+from services.operations.backlogs import _referral_grants_pending
 from services.referral_service import ReferralService
 from services.workspace_service import WorkspaceService
 from tasks.referral_tasks import sweep_pending_referral_grants
@@ -370,3 +371,94 @@ async def test_the_summary_renders_while_the_workspace_is_busy(db_session, refer
     assert busy["user_id"] == referral.referee
     assert await _referee_workspace(db_session, referral.referee) is None
     assert await _bonus(db_session, workspace_id) == 0
+
+
+# --- workspaces of a host profile (#3383) --------------------------------------------
+
+
+async def _make_profile(db_session, workspace_id: UUID) -> None:
+    """Turn the row into a workspace of a host profile and commit. Written
+    directly: no code path creates one."""
+    await db_session.execute(
+        update(Workspace).where(Workspace.id == workspace_id).values(host_profile_id="second")
+    )
+    await db_session.commit()
+
+
+async def _selected(db_session) -> list[str]:
+    async with _sessions(db_session)() as db:
+        return await ReferralService(db).users_with_pending_grants(limit=1000)
+
+
+@pytest.mark.asyncio
+async def test_a_grant_waits_while_the_referee_owns_only_a_profile_workspace(
+    db_session, referral_world
+):
+    """The reward goes to a standard workspace: the grant stays pending, and
+    the sweep does not select the user, until they own one."""
+    world = referral_world
+    referral = await _referral(world)
+    profile_ws = referral.referee_ws
+    await _make_profile(db_session, profile_ws)
+    maker = _sessions(db_session)
+
+    async with maker() as db:
+        await ReferralService(db).redeem(referred_user_id=referral.referee, code=referral.code)
+    assert await _referee_workspace(db_session, referral.referee) is None
+    assert await _bonus(db_session, profile_ws) == 0
+    async with maker() as db:
+        assert await ReferralService(db).apply_pending_grants(referral.referee) == 0
+    assert referral.referee not in await _selected(db_session)
+
+    standard = (await world.workspace(referral.referee)).id
+    await db_session.commit()
+    assert referral.referee in await _selected(db_session)
+    async with maker() as db:
+        assert await ReferralService(db).apply_pending_grants(referral.referee) == 1
+    assert await _referee_workspace(db_session, referral.referee) == standard
+    assert await _bonus(db_session, standard) == get_settings().referral_referee_reward_memories
+    assert await _bonus(db_session, profile_ws) == 0
+
+
+@pytest.mark.asyncio
+async def test_an_older_profile_workspace_is_passed_over(db_session, referral_world):
+    world = referral_world
+    referral = await _referral(world)
+    profile_ws = referral.referee_ws
+    standard = (await world.workspace(referral.referee)).id
+    for workspace_id, year in ((profile_ws, 2001), (standard, 2002)):
+        await db_session.execute(
+            update(Workspace)
+            .where(Workspace.id == workspace_id)
+            .values(created_at=datetime(year, 1, 1))
+        )
+    await _make_profile(db_session, profile_ws)
+
+    async with _sessions(db_session)() as db:
+        await ReferralService(db).redeem(referred_user_id=referral.referee, code=referral.code)
+
+    assert await _referee_workspace(db_session, referral.referee) == standard
+    assert await _bonus(db_session, standard) == get_settings().referral_referee_reward_memories
+    assert await _bonus(db_session, profile_ws) == 0
+
+
+@pytest.mark.asyncio
+async def test_the_backlog_counts_what_the_sweep_selects(db_session, referral_world):
+    world = referral_world
+    referral = await _referral(world)
+    await _make_profile(db_session, referral.referee_ws)
+    maker = _sessions(db_session)
+
+    async def backlog() -> int:
+        async with maker() as db:
+            return (await _referral_grants_pending(db, utcnow()))[0]
+
+    before = await backlog()
+    async with maker() as db:
+        await ReferralService(db).redeem(referred_user_id=referral.referee, code=referral.code)
+    assert await _referee_workspace(db_session, referral.referee) is None
+    assert await backlog() == before
+
+    await world.workspace(referral.referee)
+    await db_session.commit()
+    assert await backlog() == before + 1
