@@ -12,7 +12,7 @@ from typing import Literal, get_args
 # Application Version (single source of truth for runtime)
 # ============================================================================
 
-APP_VERSION = "0.226.0"
+APP_VERSION = "0.228.0"
 
 # ============================================================================
 # Blue-green deploy colors (#1482)
