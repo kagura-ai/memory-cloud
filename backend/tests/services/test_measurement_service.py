@@ -252,6 +252,74 @@ class TestRecallSeriesSQL:
         assert bounds == [datetime(2026, 6, 1), datetime(2026, 7, 1)]
 
 
+class TestRecallSeriesUnits:
+    """#3380: the optional unit selection, by the rule of the observation list."""
+
+    START, END = datetime(2026, 6, 1), datetime(2026, 7, 1)
+
+    async def _sent(self, **kwargs) -> tuple[str, list]:
+        db = _db()
+        await MeasurementService(db).recall_series(
+            CTX, "weight_kg", SHARED, start=self.START, end=self.END, **kwargs
+        )
+        return _compiled(db)
+
+    @pytest.mark.asyncio
+    async def test_without_a_unit_the_statement_is_the_old_one(self):
+        sql, values = await self._sent()
+        assert (sql, values) == await self._sent(unit_mode="all")
+        assert "measurements.unit" not in sql
+
+    @pytest.mark.asyncio
+    async def test_an_exact_unit_is_bound(self):
+        sql, values = await self._sent(unit="kg")
+        assert "measurements.unit = " in sql
+        assert "kg" in values and "kg" not in sql
+
+    @pytest.mark.asyncio
+    async def test_unitless_reads_the_rows_without_a_unit(self):
+        sql, _values = await self._sent(unit_mode="unitless")
+        assert "measurements.unit IS NULL" in sql
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            ({"unit_mode": "exact"}, "'unit' is required when unit_mode is 'exact'"),
+            (
+                {"unit_mode": "all", "unit": "kg"},
+                "'unit' is only accepted with unit_mode 'exact'",
+            ),
+            ({"unit_mode": "some"}, "Invalid unit_mode 'some'. Valid: all, unitless, exact"),
+            ({"unit": ""}, "'unit' must be a non-empty string when provided"),
+            ({"unit": "u" * 33}, "'unit' must be at most 32 characters"),
+        ],
+    )
+    async def test_a_selection_that_does_not_fit_is_refused(self, kwargs, message):
+        db = _db()
+        with pytest.raises(ValueError) as exc:
+            await MeasurementService(db).recall_series(CTX, "weight_kg", SHARED, **kwargs)
+        assert (type(exc.value), str(exc.value)) == (ValueError, message)
+        db.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("bounds", "field"),
+        [
+            ({"start": datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=9)))}, "start"),
+            ({"end": datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-9)))}, "end"),
+            # Convertible, but the default start lies before year 1.
+            ({"end": datetime(1, 1, 5)}, "end"),
+        ],
+    )
+    async def test_a_bound_out_of_range_is_refused(self, bounds, field):
+        db = _db()
+        with pytest.raises(ValueError) as exc:
+            await MeasurementService(db).recall_series(CTX, "weight_kg", SHARED, **bounds)
+        assert (type(exc.value), str(exc.value)) == (ValueError, f"'{field}' is out of range")
+        db.execute.assert_not_awaited()
+
+
 class TestCrossModulePins:
     """#1333 review: clones and schemas must not drift silently."""
 

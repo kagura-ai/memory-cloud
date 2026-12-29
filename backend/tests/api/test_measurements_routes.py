@@ -1,14 +1,16 @@
-"""Route-surface tests for the measurement lists (#3344), service and access mocked.
+"""Route-surface tests for the measurement reads (#3344, #3380), service and access mocked.
 
 - the access dependency resolves the context with the key's workspace and the
   capacity lock, propagates a denial, and hands the access facts on;
-- both routes depend on it;
+- every route depends on it;
 - the service's plain ``ValueError`` is a 422 ``VAL-001``; any other failure,
   a ``ValueError`` subclass included, is a 500 without its text;
-- ``start`` / ``end`` are read as on MCP: ISO 8601 only, the same messages.
+- ``start`` / ``end`` are read as on MCP: ISO 8601 only, the same messages;
+- the series route hands the resolved unit selection on and states it.
 
 Rows, REST/MCP parity and access isolation are covered on Postgres in
-``tests/integration/test_measurement_listing_db.py``.
+``tests/integration/test_measurement_listing_db.py`` and
+``tests/integration/test_measurement_series_rest_db.py``.
 """
 
 from __future__ import annotations
@@ -40,7 +42,13 @@ ROUTES = [
 @pytest.fixture
 def service():
     empty = AsyncMock(return_value=MeasurementPage(items=[], next_cursor=None))
-    return MagicMock(list_metrics=empty, list_observations=empty)
+    return MagicMock(
+        list_metrics=empty,
+        list_observations=empty,
+        recall_series=AsyncMock(
+            return_value=[{"bucket": datetime(2026, 3, 9), "value": 71.2, "count": 3}]
+        ),
+    )
 
 
 async def _access(perm, db=None):
@@ -76,8 +84,11 @@ async def test_a_denial_propagates(denial):
         await _access(perm)
 
 
-@pytest.mark.parametrize(("route", "method", "defaults"), ROUTES)
-def test_both_routes_depend_on_the_access_check(route, method, defaults):
+@pytest.mark.parametrize(
+    "route",
+    [routes.list_measurement_metrics, routes.list_measurements, routes.read_measurement_series],
+)
+def test_every_route_depends_on_the_access_check(route):
     parameter = inspect.signature(route).parameters["access"]
     assert parameter.default.dependency is routes.get_measurement_access
 
@@ -135,7 +146,7 @@ async def test_a_bad_filter_is_422_and_reads_nothing(service):
     service.list_observations.assert_not_awaited()
 
 
-async def _get(service, params):
+async def _get(service, params, path=""):
     """One HTTP request, so the framework's own reading of the query runs."""
     import httpx
 
@@ -147,7 +158,7 @@ async def _get(service, params):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://t"
         ) as client:
-            return await client.get(f"/api/v1/contexts/{CTX}/measurements", params=params)
+            return await client.get(f"/api/v1/contexts/{CTX}/measurements{path}", params=params)
     finally:
         app.dependency_overrides.pop(routes.get_measurement_access)
         app.dependency_overrides.pop(routes.get_measurement_service)
@@ -201,3 +212,97 @@ async def test_a_bound_that_is_not_iso_8601_is_refused_as_on_mcp(field, raw, ser
     message = f"'{field}' is not a valid ISO 8601 datetime: {raw!r}"
     assert response.json()["message"] == mcp["message"] == message
     service.list_observations.assert_not_awaited()
+
+
+# ------------------------------------------------------------------ the series
+
+
+async def _series(service, **params):
+    return await routes.read_measurement_series(
+        context_id=CTX, access=ACCESS, service=service, **{"metric": "weight", **params}
+    )
+
+
+@pytest.mark.asyncio
+async def test_series_reads_one_window(service):
+    response = await _series(service, period="week", agg="max", unit="kg", start="2026-03-01")
+    service.recall_series.assert_awaited_once_with(
+        CTX,
+        "weight",
+        ACCESS,
+        period="week",
+        agg="max",
+        start=datetime(2026, 3, 1),
+        end=None,
+        unit_mode="exact",
+        unit="kg",
+    )
+    assert (response.metric, response.period, response.agg) == ("weight", "week", "max")
+    assert [b.model_dump() for b in response.series] == service.recall_series.return_value
+    assert response.count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("selection", "stated"),
+    [
+        ({}, ("all", None)),
+        ({"unit": "kg"}, ("exact", "kg")),
+        ({"unit_mode": "unitless"}, ("unitless", None)),
+    ],
+)
+async def test_series_states_the_unit_selection(selection, stated, service):
+    response = await _series(service, **selection)
+    assert (response.unit_mode, response.unit) == stated
+    call = service.recall_series.await_args.kwargs
+    assert (call["unit_mode"], call["unit"]) == stated
+
+
+@pytest.mark.asyncio
+async def test_series_caller_error_is_422(service):
+    service.recall_series.side_effect = ValueError("Window too wide: ...")
+    with pytest.raises(ValidationError) as exc:
+        await _series(service)
+    assert (exc.value.status_code, exc.value.message) == (422, "Window too wide: ...")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [UnicodeDecodeError("utf-8", b"\xff", 0, 1, "secret-value"), RuntimeError("secret-value")],
+)
+async def test_series_server_failure_is_500(error, service):
+    service.recall_series.side_effect = error
+    with pytest.raises(HTTPException) as exc:
+        await _series(service)
+    assert exc.value.status_code == 500
+    assert "secret-value" not in str(exc.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_series_bad_unit_selection_is_422_and_reads_nothing(service):
+    with pytest.raises(ValidationError, match="'unit' is required when unit_mode is 'exact'"):
+        await _series(service, unit_mode="exact")
+    service.recall_series.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_series_over_http(service):
+    response = await _get(service, {"metric": "weight", "period": "week"}, "/series")
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "metric": "weight",
+        "period": "week",
+        "agg": "avg",
+        "unit_mode": "all",
+        "unit": None,
+        "series": [{"bucket": "2026-03-09T00:00:00Z", "value": 71.2, "count": 3}],
+        "count": 1,
+    }
+    service.recall_series.reset_mock()
+
+    assert (await _get(service, {}, "/series")).status_code == 422
+    refused = await _get(service, {"metric": "weight", "start": "1700000000"}, "/series")
+    assert refused.status_code == 422
+    assert refused.json()["message"] == ("'start' is not a valid ISO 8601 datetime: '1700000000'")
+    service.recall_series.assert_not_awaited()

@@ -554,8 +554,9 @@ openapi_tags = [
         "name": "measurements",
         "description": (
             "The numeric measurement series of a context: the recorded (metric, unit) "
-            "pairs and the raw observations, keyset-paged. REST companion to the "
-            "list_measurement_metrics / list_measurements MCP tools."
+            "pairs and the raw observations, keyset-paged, and one metric bucketed by "
+            "day, week or month. REST companion to the list_measurement_metrics / "
+            "list_measurements / recall_series MCP tools."
         ),
     },
     {

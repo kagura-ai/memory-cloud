@@ -1547,7 +1547,7 @@ Delete one entry.
 
 ## Measurement APIs
 
-The numeric series of a context (written with the `record_measurement` MCP tool, or with a memory: [Observations with a memory](#observations-with-a-memory)), kept apart from memories and never returned by `recall()`. The two routes are the REST companions of the `list_measurement_metrics` and `list_measurements` MCP tools. Both require `Viewer`, the access `recall_series` asks for; it is checked on every page, before the cursor is read. A context the caller cannot read is `404`, whatever the cursor.
+The numeric series of a context (written with the `record_measurement` MCP tool, or with a memory: [Observations with a memory](#observations-with-a-memory)), kept apart from memories and never returned by `recall()`. The three routes are the REST companions of the `list_measurement_metrics`, `list_measurements` and `recall_series` MCP tools. All require `Viewer`; it is checked on every request, before the arguments and the cursor are read. A context the caller cannot read is `404`, whatever the arguments.
 
 **Observations of a memory** ([#3345](https://github.com/kagura-ai/memory-cloud/issues/3345)). An observation stored with a memory carries its `memory_id`; one from `record_measurement` is standalone (`null`), as is every observation from before this release: no link is inferred. An attached observation is read only while the caller can read its memory now. It leaves the lists, their counts, `latest_value` and `recall_series` while the memory is in the trash, and for an agent whose binding does not show it the memory; restoring the memory brings back the observations that measurement retention left. Purging the memory deletes them. Standalone observations depend on the context alone. An attached observation stays with its memory: Sleep does not merge a memory that has some, and an `external_id` replacement, which is a new memory, starts without. A context merge (the `merge_contexts` MCP tool) copies the observations into the target context, attached ones under the copied memory and standalone ones as standalone, with new ids.
 
@@ -1636,6 +1636,44 @@ Single observations, newest first; equal times by descending id. Without filters
 | An argument the list does not take | ignored | `invalid_argument` |
 | Envelope | the body above | the same keys plus `status` |
 | Context the caller cannot read | `404` | `context_not_found` |
+
+### GET /api/v1/contexts/{context_id}/measurements/series
+
+One metric as a time series ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)): its observations in `[start, end)`, grouped into UTC buckets and reduced to one value per bucket, oldest first.
+
+| Query parameter | Type | Description |
+|-----------------|------|-------------|
+| `metric` | string | Exact series name. Required |
+| `period` | string | Bucket size: `day` (default), `week` or `month` |
+| `agg` | string | `avg` (default), `min`, `max`, `sum`, `count` or `last` (the newest observation of the bucket; of equal times, the one with the highest id) |
+| `unit_mode` | string | `all`, `unitless` (recorded without a unit) or `exact` (needs `unit`). Default: `exact` when `unit` is given, else `all` |
+| `unit` | string | Exact unit as recorded: case-sensitive, no alias, no conversion |
+| `start` | string | ISO 8601 (not a Unix time), inclusive; naive is UTC. Default: 30 days before `end` |
+| `end` | string | ISO 8601 (not a Unix time), exclusive; naive is UTC. Default: now |
+
+**Response:**
+
+```json
+{
+  "metric": "weight",
+  "period": "week",
+  "agg": "avg",
+  "unit_mode": "exact",
+  "unit": "kg",
+  "series": [
+    { "bucket": "2026-03-09T00:00:00Z", "value": 71.2, "count": 3 }
+  ],
+  "count": 1
+}
+```
+
+`count` in a bucket is the number of observations in it; the outer `count` is the number of buckets.
+
+**Units.** Without `unit` and `unit_mode` a bucket aggregates every observation of the metric whatever its unit, as `recall_series` does, and the reply says `"unit_mode": "all"`. To keep units apart, read the `(metric, unit)` pairs from the [metric summary](#get-apiv1contextscontext_idmeasurementsmetrics) and ask for one series per pair: `unit=kg`, or `unit_mode=unitless` for the pair whose unit is `null`. Nothing is converted.
+
+**Window and buckets.** The default window is the last 30 days; one of more than 365 days is `422`. Buckets begin on UTC boundaries (a day at 00:00 UTC, a week on Monday, a month on its first day) and `bucket` is that beginning; an offset in `start` or `end` moves the window, not the boundaries. Empty buckets are omitted, and there are no pages.
+
+**Errors and MCP.** A missing `metric` and every refused value is `422`; a refused value carries `VAL-001` and, where the MCP tool has the argument, the tool's message. For the same arguments and no unit selection, `series` equals the tool's. The tool takes no unit selection.
 
 ---
 

@@ -11,7 +11,9 @@ inside that memory's transaction (``MemoryService.remember``).
 ``copy_observations`` copies a context's observations into another one, inside
 the transaction of a context merge (``ContextService.merge_contexts``).
 ``recall_series`` buckets with PostgreSQL ``date_trunc`` and aggregates with
-an allowlist-gated aggregate, capped to a bounded lookback window.
+an allowlist-gated aggregate, capped to a bounded lookback window. It takes an
+optional unit selection (#3380), the rule of the observation list; left out,
+every unit of the metric is aggregated together.
 ``list_metrics`` / ``list_observations`` (#3344) enumerate what a context
 holds, keyset-paged and without a lookback window: every page is bounded by
 its row limit. Both take one ``MeasurementFilter`` (what the caller chose; it
@@ -763,6 +765,8 @@ class MeasurementService:
         agg: str = "avg",
         start: datetime | None = None,
         end: datetime | None = None,
+        unit_mode: str | None = None,
+        unit: str | None = None,
     ) -> list[dict[str, Any]]:
         """Aggregate one metric's series into time buckets.
 
@@ -776,14 +780,18 @@ class MeasurementService:
                 value in the bucket by ``measured_at``).
             start: Window start (inclusive); defaults to ``end - 30 days``.
             end: Window end (exclusive); defaults to now (UTC).
+            unit_mode: One of ``UNIT_MODES``; left out it is ``exact`` with a
+                ``unit``, else ``all``: every unit of the metric together.
+            unit: The exact unit as recorded. Values are never converted.
 
         Returns:
             ``[{"bucket": datetime, "value": float, "count": int}, ...]``
             ordered by bucket ascending. Empty buckets are omitted.
 
         Raises:
-            ValueError: On bad metric/period/agg or an inverted/oversized
-                window (maps to ``validation_error`` at the MCP boundary).
+            ValueError: On bad metric/period/agg, a unit selection that does
+                not fit, a bound out of range or an inverted/oversized window
+                (maps to ``validation_error`` at the MCP boundary).
         """
         _require_storable(_validate_metric(metric), "metric")
         if period not in VALID_PERIODS:
@@ -791,20 +799,26 @@ class MeasurementService:
         if agg not in _AGG_SQL:
             raise ValueError(f"Invalid agg {agg!r}. Valid: {', '.join(VALID_AGGS)}")
 
-        end_at = _to_naive_utc(end) if end is not None else utcnow()
-        start_at = (
-            _to_naive_utc(start)
-            if start is not None
-            else end_at - timedelta(days=DEFAULT_WINDOW_DAYS)
-        )
+        end_at = _validate_bound(end, "end")
+        if end_at is None:
+            end_at = utcnow()
+        start_at = _validate_bound(start, "start")
+        if start_at is None:
+            try:
+                start_at = end_at - timedelta(days=DEFAULT_WINDOW_DAYS)
+            except OverflowError as exc:  # an end in the first days of year 1
+                raise ValueError("'end' is out of range") from exc
         if start_at >= end_at:
             raise ValueError("'start' must be before 'end'")
         if window_exceeds_cap(start_at, end_at):
             raise ValueError(f"Window too wide: maximum lookback is {MAX_LOOKBACK_DAYS} days")
+        flt = build_measurement_filter(
+            metric=metric, unit_mode=unit_mode, unit=unit, start=start_at, end=end_at
+        )
 
         # The aggregate fragment comes from the module-constant _AGG_SQL map
         # keyed by the allowlisted ``agg`` — never from user input. Everything
-        # user-controlled (period, metric, window, context) is a bind param.
+        # user-controlled (period, metric, unit, window, context) is a bind param.
         # Grouped by the column alias: a second ``date_trunc`` would bind
         # ``period`` again, and PostgreSQL does not take the two as equal.
         rows = (
@@ -814,13 +828,7 @@ class MeasurementService:
                     literal_column(_AGG_SQL[agg]).label("value"),
                     cast(func.count(), BigInteger).label("row_count"),
                 )
-                .where(
-                    *_scope(
-                        context_id,
-                        MeasurementFilter(metric=metric, start=start_at, end=end_at),
-                        access,
-                    )
-                )
+                .where(*_scope(context_id, flt, access))
                 .group_by(literal_column("bucket"))
                 .order_by(literal_column("bucket").asc())
             )
