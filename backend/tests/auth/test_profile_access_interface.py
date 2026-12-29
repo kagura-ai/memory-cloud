@@ -2,8 +2,9 @@
 
 What the sign-in paths, the request paths and e-mail sign-up build on: the two
 answers of a decision that does not allow, the functions of
-``auth.session_grant`` that ask it, the test helpers that stand in for it, and
-the failure reason a refusal is recorded under. How a grant is issued is in
+``auth.session_grant`` that ask it, the surfaces and the entry of a profile,
+the test helpers that stand in for the decision, and the failure reason a
+refusal is recorded under. How a grant is issued is in
 ``test_session_grant.py``. No test here opens a database.
 """
 
@@ -18,10 +19,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 import structlog
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
 from auth import host_profile_access as access
+from auth.host_profile import profile_entry
+from auth.profile_surfaces import provider_sign_in_offered, require_default_profile
 from auth.session_grant import (
     PROFILE_GATE_EXEMPT,
     SessionGrant,
@@ -40,6 +43,7 @@ from tests.auth._host_profiles import (
     LISTED,
     SECOND,
     THIRD,
+    http_scope,
     no_access_read,
     use_access,
     use_profiles,
@@ -48,6 +52,7 @@ from utils.exceptions import (
     HostProfileAccessRefusedError,
     HostProfileAccessUnavailableError,
     MemoryCloudException,
+    SurfaceSwitchedOffError,
 )
 
 ANSWERS = [HostProfileAccessRefusedError, HostProfileAccessUnavailableError]
@@ -322,6 +327,40 @@ async def test_another_profile_with_none_configured_is_refused_without_a_read(mo
     with pytest.raises(HostProfileAccessRefusedError):
         await decide_session_grant("u-1", host_profile="second")
     assert entered == []
+
+
+# --- surfaces and entries ----------------------------------------------------------
+
+
+def test_provider_sign_in_is_offered_on_the_default_profile_only(monkeypatch):
+    for profiles in ((), (SECOND, THIRD)):
+        use_profiles(monkeypatch, *profiles)
+        assert provider_sign_in_offered("default") is True
+        assert provider_sign_in_offered("second") is False
+        assert provider_sign_in_offered("") is False
+
+
+def test_the_default_profile_dependency(monkeypatch):
+    use_profiles(monkeypatch)
+    require_default_profile(Request(http_scope(b"second.example.org")))
+
+    use_profiles(monkeypatch, SECOND)
+    require_default_profile(Request(http_scope(b"app.example.org")))
+    with pytest.raises(SurfaceSwitchedOffError) as refused:
+        require_default_profile(Request(http_scope(b"second.example.org")))
+    error = refused.value
+    assert (error.status_code, error.error_code, error.message) == (404, "HTTP-404", "Not Found")
+
+
+def test_the_entry_of_a_profile(monkeypatch):
+    use_profiles(monkeypatch)
+    assert profile_entry("default") is None
+    assert profile_entry("second") is None
+
+    use_profiles(monkeypatch, SECOND, LISTED)
+    assert profile_entry("second") is SECOND
+    for profile_id in ("default", "listed", "third", ""):
+        assert profile_entry(profile_id) is None, profile_id
 
 
 # --- the test helpers --------------------------------------------------------------
