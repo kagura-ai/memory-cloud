@@ -7,7 +7,7 @@ Provides REST API for workspace CRUD and member management.
 
 import re
 from datetime import datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
@@ -158,6 +158,11 @@ class WorkspaceResponse(BaseModel):
     # than their allowance. Filled by the list (every row, members' too) and
     # false elsewhere; always false unless WORKSPACE_SLOT_SUSPENSION=enforce.
     slot_suspended: bool = False
+    # #3378: "profile" for a workspace that belongs to a host profile
+    # (HOST_PROFILES), "standard" otherwise. No workspace is created with a
+    # profile in this release, so every row reads "standard". The profile id
+    # is not returned.
+    kind: Literal["standard", "profile"] = "standard"
 
     class Config:
         from_attributes = True
@@ -462,6 +467,7 @@ async def create_workspace(
         member_count=stats["member_count"],
         context_count=stats["context_count"],
         max_contexts=workspace.effective_max_contexts,
+        kind=workspace.kind,
         created_at=to_utc_iso(workspace.created_at) or "",
         analyses_enabled=check_workspace_in_allowlist(workspace.id),
     )
@@ -501,6 +507,7 @@ async def list_workspaces(
                 member_count=stats["member_count"],
                 context_count=stats["context_count"],
                 max_contexts=workspace.effective_max_contexts,
+                kind=workspace.kind,
                 created_at=to_utc_iso(workspace.created_at) or "",
                 current_user_role=user_role,
                 analyses_enabled=check_workspace_in_allowlist(workspace.id),
@@ -539,6 +546,7 @@ async def get_workspace(
         member_count=stats["member_count"],
         context_count=stats["context_count"],
         max_contexts=workspace.effective_max_contexts,
+        kind=workspace.kind,
         created_at=to_utc_iso(workspace.created_at) or "",
         analyses_enabled=check_workspace_in_allowlist(workspace.id),
     )
@@ -581,6 +589,7 @@ async def update_workspace(
         member_count=stats["member_count"],
         context_count=stats["context_count"],
         max_contexts=workspace.effective_max_contexts,
+        kind=workspace.kind,
         created_at=to_utc_iso(workspace.created_at) or "",
         analyses_enabled=check_workspace_in_allowlist(workspace.id),
     )

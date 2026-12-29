@@ -23,6 +23,7 @@
 > Changed by #3162 (`PASSWORD_LOGIN_ENABLED`): `AuthConfigResponse.password_login_enabled` (`GET /api/v1/auth/config`) reports the setting instead of a constant `true`; `/system/info` gains `features.password_login` (a plain dict, outside this enumeration's scope; `true` by default). No model gains or loses a field. The refusal (`AUTH-312`) is in `error-responses.md`.
 > Changed by #3243 (Turnstile): `AuthConfigResponse` (`GET /api/v1/auth/config`) gains `turnstile_site_key: str | None` (null while Turnstile is off: `TURNSTILE_ENABLED=false`, or `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` unset, the default). The request models `PasswordLoginRequest`, `PasswordResetRequestBody` (`password.py`) and `EmailSignupRequestBody` (`email_signup.py`) gain the optional `turnstile_token` (documented as `str | None`; any JSON value is accepted and never a 422), ignored while Turnstile is off. No response body changes. The refusal (`AUTH-314`) is in `error-responses.md`.
 > Changed by #3261: `PublicSearchRequest` gains the optional `filters` (`{field: str | [str, ...]}`, at most 4 fields, 1–16 values of 1–256 characters each), matching resource rows by fields the context's schema makes filterable; absent, `null` or `{}` is an unfiltered search. The response models are unchanged.
+> Changed by #3378: `WorkspaceResponse` gains `kind` (`"standard"` | `"profile"`, default `"standard"`): `profile` for a workspace that belongs to a host profile (`HOST_PROFILES`). No workspace is created with a profile in this release, so every row reads `standard`; the profile id is not returned.
 
 Notes:
 
@@ -1871,6 +1872,7 @@ Notes:
 - `current_user_role: str | None` — optional
 - `analyses_enabled: bool` — optional (default `False`)
 - `slot_suspended: bool` — optional (default `False`). #2918: the workspace is suspended because its owner owns more workspaces than their allowance. Set by `GET /workspaces` on every row (members' rows too); false on the other routes and always false unless `WORKSPACE_SLOT_SUSPENSION=enforce`.
+- `kind: "standard" | "profile"` — optional (default `"standard"`). #3378: see the note above.
 
 ### CredentialsStatusInfo (BaseModel, L89)
 > Credentials status information for member.

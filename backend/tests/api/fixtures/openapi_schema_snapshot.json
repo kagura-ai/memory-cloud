@@ -19373,6 +19373,14 @@
             "format": "uuid",
             "type": "string"
           },
+          "kind": {
+            "default": "standard",
+            "enum": [
+              "standard",
+              "profile"
+            ],
+            "type": "string"
+          },
           "max_contexts": {
             "type": "integer"
           },
