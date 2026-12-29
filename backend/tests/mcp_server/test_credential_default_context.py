@@ -312,7 +312,18 @@ async def test_a_denied_credential_default_names_its_source(monkeypatch, handler
     assert payload["error"] == "context_not_found"
     assert payload["context_source"] == "credential"
     assert payload["help"] == _DEFAULT_CONTEXT_DENIED_HELP["credential"]
-    assert "Credentials & Integrations" in payload["help"]
+    assert "under Integrations" in payload["help"]
+
+
+def test_no_mcp_text_names_a_screen_the_web_app_does_not_have():
+    from mcp_server.tools import _CONTEXT_ID_REQUIRED_HELP
+    from mcp_server.tools.guide import GUIDE_TOPICS
+
+    guide_text = GUIDE_TOPICS["default-context"]
+    for text in (_CONTEXT_ID_REQUIRED_HELP, *_DEFAULT_CONTEXT_DENIED_HELP.values(), guide_text):
+        assert "Credentials" not in text
+    assert "Integrations" in _CONTEXT_ID_REQUIRED_HELP
+    assert "Integrations" in guide_text
 
 
 # ------------------------------------------------------------------ instructions

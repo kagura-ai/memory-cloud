@@ -2214,7 +2214,7 @@
       },
       "connected": {
         "title": "接続済みのアプリを確認する",
-        "description": "連携を許可したアプリと、アプリごとの既定コンテキストを管理します。"
+        "description": "連携を許可したアプリと、アプリごとのデフォルトコンテキストを管理します。"
       },
       "provider": {
         "title": "外部AIサービスのAPIキーを使う",
@@ -5348,7 +5348,7 @@
     "curlSampleNote": "同じ doc_id で再送するときは version を上げてください（既にある version は 409 duplicate version で拒否されます）。テストイベントはこのコネクタのコンテキストにメモリとして保存されるので、確認後に削除してください。",
     "copyResourceToken": "リソーストークンをコピー",
     "copyKmcApiKey": "KMC 書き込みキーをコピー",
-    "kmcApiKeyNote": "セルフホストワーカー設定専用。人間の CLI 用途には API Keys タブの個人 API キーを使ってください。",
+    "kmcApiKeyNote": "セルフホストワーカー設定専用。人間の CLI 用途には「APIキー」タブの個人 API キーを使ってください。",
     "localeHelp": "取り込み時の要約と、Slack でのボットの返信に使われます。",
     "sectionIngest": "取り込み対象",
     "sectionLanguage": "言語",

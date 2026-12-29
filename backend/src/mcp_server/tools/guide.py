@@ -92,7 +92,7 @@ GUIDE_TOPICS: dict[str, str] = {
         "context_source: 'url', and a value that is not a UUID fails "
         "invalid_context_id_format. Tools that change a context itself (delete_context, "
         "update_context) never use it: name that context. Without ?context=, a default "
-        "set on the API key or on the app's OAuth grant (Credentials & Integrations, or "
+        "set on the API key or on the app's OAuth grant (Integrations, or "
         "the consent page) applies, with context_source: 'credential'; an agent-bound key "
         "defaults to its default (or only) binding. Precedence: context_id > ?context= > "
         "the key or app default > the agent binding. Without a workspace in the URL or "

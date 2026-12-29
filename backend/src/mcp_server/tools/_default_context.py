@@ -8,10 +8,11 @@ An agent-bound key whose URL names no context falls back to the agent's
 default (or sole) binding.
 
 #2129: a user API key and an OAuth grant can carry a default of their own
-(``api_keys.default_context_id``, ``oauth_grant_settings``), set in
-Credentials & Integrations or on the consent page. The auth step stores it per
-request (``_helpers.set_mcp_credential_default_context``); it sits below the
-URL and above the agent binding (an agent-bound key never has one).
+(``api_keys.default_context_id``, ``oauth_grant_settings``), set under
+Integrations (API keys, Connected apps) or on the consent page. The auth step
+stores it per request (``_helpers.set_mcp_credential_default_context``); it
+sits below the URL and above the agent binding (an agent-bound key never has
+one).
 
 The default only fills an argument the caller could have sent. The
 dispatcher (``execute_tool_call``) writes it into ``args["context_id"]``
