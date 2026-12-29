@@ -184,5 +184,5 @@ async def test_foreign_host_with_a_session_cookie_reads_no_session(monkeypatch) 
         c.cookies.update(cookies)
         r = await c.post("/mcp", json=INIT)
     assert r.status_code == 401
-    sessions.get_session.assert_called_once_with("a-session-id")
+    sessions.get_session.assert_called_once_with("a-session-id", expected_profile="default")
     log_usage.assert_awaited_once()

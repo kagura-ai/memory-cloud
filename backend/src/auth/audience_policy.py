@@ -1,0 +1,78 @@
+"""The audience verdict of a route (#3375).
+
+Whether a route accepts an OAuth access token, judged by the audience the
+token is bound to. ``verdict`` is one table over three plain values: the route
+family, the kind of host profile the request arrived on, and the class of the
+stored audience. It reads nothing else: no setting, no environment variable,
+no database, no clock. The caller classifies the stored value first
+(``auth.mcp_resource.audience_class``).
+
+Nothing calls this module yet. The MCP endpoint decides inline
+(``mcp_server.auth.authenticate_mcp_request``) and the REST API does not read
+the audience (``auth.dependencies.get_user_from_api_key_or_session``); the
+rows of the default profile state the results of those two today.
+
+=====  ==========  ===================  =======
+route  profile     audience             verdict
+=====  ==========  ===================  =======
+rest   default     any                  accept
+mcp    default     none, mcp, surface   accept
+mcp    default     other                refuse
+rest   additional  any                  refuse
+mcp    additional  any                  refuse
+=====  ==========  ===================  =======
+
+``default`` is the host of the public base URL. ``additional`` is a host
+listed in ``HOST_PROFILES`` (``config.host_profiles``): none can be enabled,
+and a request for one is answered before any credential is read
+(``api.middleware.host_profile_gate``). Its rows are declared so that the
+table is complete and an unserved host accepts nothing.
+
+The verdict is about the audience only. An accepted token must still be
+active and carry the scope the request needs. API keys and session cookies
+have no audience and are not judged here.
+"""
+
+from __future__ import annotations
+
+ROUTES = ("rest", "mcp")
+PROFILE_KINDS = ("default", "additional")
+# The classes ``auth.mcp_resource.audience_class`` returns.
+AUDIENCE_CLASSES = ("none", "mcp", "surface", "other")
+
+ACCEPT = "accept"
+REFUSE = "refuse"
+
+# The audience classes each route accepts, per profile kind.
+_ACCEPTED: dict[tuple[str, str], frozenset[str]] = {
+    ("rest", "default"): frozenset({"none", "mcp", "surface", "other"}),
+    ("mcp", "default"): frozenset({"none", "mcp", "surface"}),
+    ("rest", "additional"): frozenset(),
+    ("mcp", "additional"): frozenset(),
+}
+
+
+def verdict(route: str, profile: str, audience: str) -> str:
+    """Whether ``route`` accepts a token of this audience class on ``profile``.
+
+    Args:
+        route: The route family, one of ``ROUTES``.
+        profile: The kind of host profile, one of ``PROFILE_KINDS``.
+        audience: The class of the token's stored audience, one of
+            ``AUDIENCE_CLASSES``. Never the stored value itself.
+
+    Returns:
+        ``ACCEPT`` or ``REFUSE``.
+
+    Raises:
+        ValueError: An argument is not one of its values. The message names
+            the argument and the values it may take, never the value given.
+    """
+    for name, value, known in (
+        ("route", route, ROUTES),
+        ("profile", profile, PROFILE_KINDS),
+        ("audience", audience, AUDIENCE_CLASSES),
+    ):
+        if not isinstance(value, str) or value not in known:
+            raise ValueError(f"{name} must be one of: {', '.join(known)}")
+    return ACCEPT if audience in _ACCEPTED[(route, profile)] else REFUSE

@@ -15,7 +15,7 @@ import pytest
 
 from api.routes.memory import list_memories
 
-pytestmark = pytest.mark.usefixtures("reach_everything")
+pytestmark = pytest.mark.usefixtures("reach_everything", "no_measurement_counts")
 
 
 MOCK_USER = {"user_id": "test_user_123"}
@@ -33,6 +33,9 @@ def _mock_memory_row(lat: float | None = None, lon: float | None = None):
     mem.updated_at = datetime(2026, 4, 2)
     mem.location_lat = lat
     mem.location_lon = lon
+    mem.tags = None
+    mem.context_id = None
+    mem.delivery_mode = "on_recall"
     return mem
 
 

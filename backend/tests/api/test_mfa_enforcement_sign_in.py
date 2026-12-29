@@ -158,7 +158,7 @@ async def test_a_held_sign_in_opens_a_pwd_session_and_writes_one_row(
         "mfa_session_token": None,
         "redirect_url": auth_routes._safe_redirect_url(None),
     }
-    assert signed_in.await_args.kwargs == {"amr": "pwd"}
+    assert signed_in.await_args.kwargs == {"amr": "pwd", "host_profile": "default"}
     rows = await _audit_rows(db_session, user.user_id)
     assert len(rows) == 1
     row = rows[0]
@@ -180,7 +180,7 @@ async def test_no_row_out_of_scope(db_session, monkeypatch, redis, signed_in, mo
 
     await _login(monkeypatch, user)
 
-    assert signed_in.await_args.kwargs == {"amr": "pwd"}
+    assert signed_in.await_args.kwargs == {"amr": "pwd", "host_profile": "default"}
     assert await _audit_rows(db_session, user.user_id) == []
 
 
@@ -321,7 +321,7 @@ async def test_the_passkey_route_completes_it_as_pwd_mfa_which_is_full(
     await finish(db_session, account, step.device, token, count=2)
 
     create = pk.auth._create_password_session
-    assert create.await_args.kwargs == {"amr": "pwd+mfa"}
+    assert create.await_args.kwargs == {"amr": "pwd+mfa", "host_profile": "default"}
     set_policy(monkeypatch, "all")
     verdict = await session_verdict({"user_id": account.user_id, "amr": "pwd+mfa"}, db_session)
     assert verdict.verdict == "full" and verdict.in_scope is True
@@ -385,7 +385,7 @@ async def test_a_password_only_session_on_a_passkey_account_signs_in_again_at_sw
     # With the mode off a password sign-in asks for no second step here.
     response = await _login(monkeypatch, user)
     assert json.loads(response.body)["mfa_required"] is False
-    assert signed_in.await_args.kwargs == {"amr": "pwd"}
+    assert signed_in.await_args.kwargs == {"amr": "pwd", "host_profile": "default"}
 
     set_policy(monkeypatch, "all")
     identity = {"sub": user.user_id, "user_id": user.user_id, "amr": "pwd", "role": "user"}

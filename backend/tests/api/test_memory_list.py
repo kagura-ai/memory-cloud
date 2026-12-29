@@ -18,7 +18,7 @@ from models.memory import Memory
 from services.capacity_lock import CapacityPolicy
 from utils.exceptions import NotFoundException
 
-pytestmark = pytest.mark.usefixtures("reach_everything")
+pytestmark = pytest.mark.usefixtures("reach_everything", "no_measurement_counts")
 
 
 MOCK_USER = {"user_id": "test_user_123"}
@@ -38,6 +38,9 @@ def _mock_memory_row():
     # location serialization takes the no-location branch.
     mem.location_lat = None
     mem.location_lon = None
+    mem.tags = None
+    mem.context_id = None
+    mem.delivery_mode = "on_recall"
     return mem
 
 
@@ -799,6 +802,10 @@ async def test_count_and_page_queries_carry_identical_filters():
             lat_max=36.0,
             lon_min=139.0,
             lon_max=140.0,
+            created_after="2026-01-01",
+            created_before="2026-02-01",
+            observed_after="2025-01-01",
+            observed_before="2025-02-01",
             order_by="created_at",
             limit=50,
             offset=0,
@@ -832,6 +839,10 @@ async def test_count_and_page_queries_carry_identical_filters():
         "memories.location_lat >=",
         "memories.location_lon <=",
         "memories.location_lat IS NOT NULL",
+        "memories.created_at >=",
+        "memories.created_at <",
+        "memories.observed_at >=",
+        "memories.observed_at <",
         # #1301 binding predicate — the one this test used to skip.
         "memories.type !=",
     ):

@@ -12,6 +12,7 @@ import time
 from datetime import datetime, timedelta
 from typing import Any, Literal, get_args
 
+from auth.host_profile import record_profile_id, stored_profile
 from config.database import INVALID_REDIS_URL_MESSAGE
 from config.settings import get_settings
 from utils.datetime import utcnow
@@ -156,6 +157,10 @@ def browser_cookie_attrs() -> dict[str, Any]:
 # Legacy flat records already in Redis are read transparently — a deploy must
 # not log everyone out — and are rewritten as containers the next time the
 # record is touched.
+#
+# A session created under a host profile other than the default one carries one
+# more envelope key, `host_profile` (#3374, see `_HOST_PROFILE`). A session of
+# the default profile is stored without it, exactly as above.
 _SESSION_VERSION = 2
 
 # Envelope keys belong to the container, not to an account identity.
@@ -169,6 +174,7 @@ _ENVELOPE_KEYS = frozenset(
         "updated_at",
         "signed_in_at",
         "proven_at",
+        "host_profile",
     }
 )
 
@@ -191,6 +197,15 @@ _SIGNED_IN_AT = "signed_in_at"
 # proves an older time, leaves it as it is. An identity link reads only this
 # key. Missing means "not proved" (fail closed).
 _PROVEN_AT = "proven_at"
+
+# The host profile the session was created under (#3374), on the container,
+# never on an identity. Only ``create_session`` writes it, and only for a
+# profile other than the default one, so a default record is the record it
+# always was. A record without it (every one written before the key existed,
+# legacy flat ones included) belongs to the default profile.
+# ``update_session`` never writes it. Readers compare it with the profile of
+# the request through ``expected_profile``.
+_HOST_PROFILE = "host_profile"
 
 
 # How an identity signed in (#3162), on the identity as ``amr``: a password
@@ -236,6 +251,17 @@ def _identity_with_amr(user_info: dict[str, Any], amr: SessionAmr | None) -> dic
     if amr is not None:
         identity[_AMR] = amr
     return identity
+
+
+def _other_profile(container: dict[str, Any], expected_profile: str | None) -> bool:
+    """Whether ``container`` belongs to another host profile than ``expected_profile`` (#3374).
+
+    ``None`` compares nothing (logout, the store's own steps).
+    """
+    return (
+        expected_profile is not None
+        and record_profile_id(container.get(_HOST_PROFILE)) != expected_profile
+    )
 
 
 def _within(when: datetime | None, window: timedelta) -> bool:
@@ -498,6 +524,7 @@ class SessionManager:
         *,
         proven_at: datetime | None = None,
         amr: SessionAmr | None = None,
+        host_profile: str | None = None,
     ) -> str:
         """Create new session for authenticated user.
 
@@ -510,9 +537,15 @@ class SessionManager:
             amr: How this sign-in authenticated (#3162). The only source of
                 the stored ``amr``: one inside ``user_info`` is dropped. None
                 stores nothing, which readers take as ``pwd``.
+            host_profile: The host profile of the request that signs in
+                (#3374). The default profile, or None, stores nothing.
 
         Returns:
             Session ID (secure random token)
+
+        Raises:
+            ValueError: ``amr`` or ``host_profile`` is not a valid value;
+                nothing was written.
 
         Example:
             >>> user_info = {
@@ -524,6 +557,7 @@ class SessionManager:
             >>> print(len(session_id))  # 43 (32 bytes URL-safe base64)
         """
         identity = _identity_with_amr(user_info, amr)
+        profile = stored_profile(host_profile)
 
         # Generate secure session ID
         session_id = secrets.token_urlsafe(32)
@@ -541,6 +575,8 @@ class SessionManager:
             _SIGNED_IN_AT: {account_id: now},
             _PROVEN_AT: {account_id: proven_at.isoformat()} if proven_at else {},
         }
+        if profile is not None:
+            session_data[_HOST_PROFILE] = profile
 
         # Store in Redis with TTL, and index it in the same transaction: a
         # session that cannot be found by its user cannot be signed out.
@@ -560,13 +596,23 @@ class SessionManager:
 
         return session_id
 
-    def get_session(self, session_id: str, update_access: bool = True) -> dict[str, Any] | None:
+    def get_session(
+        self,
+        session_id: str,
+        update_access: bool = True,
+        *,
+        expected_profile: str | None = None,
+    ) -> dict[str, Any] | None:
         """Get session data.
 
         Args:
             session_id: Session ID
             update_access: Renew the session's rolling lifetime (default: True).
                 False only reads; see ``renew_session``.
+            expected_profile: The host profile of the request (#3374). A
+                session of another profile is no session: None is returned,
+                the lifetime is not renewed and the record stays. None
+                compares nothing.
 
         Returns:
             Session data dict if session exists and is valid, None otherwise
@@ -598,6 +644,13 @@ class SessionManager:
             projected = project_active(container)
             if projected is None:
                 logger.warning(f"Discarding unusable session record: {session_id[:10]}...")
+                return None
+
+            # #3374: a session of another host profile is no session here.
+            # Before the refresh, so it is not renewed; the record stays (it
+            # is valid under its own profile).
+            if _other_profile(container, expected_profile):
+                logger.warning(f"Session of another host profile: {session_id[:10]}...")
                 return None
 
             # Refresh the rolling TTL.
@@ -659,7 +712,7 @@ class SessionManager:
             logger.error(f"Failed to get session: {e}")
             return None
 
-    def renew_session(self, session_id: str) -> bool:
+    def renew_session(self, session_id: str, *, expected_profile: str | None = None) -> bool:
         """Renew the rolling lifetime of a session and its index entries (#3366).
 
         The second step after ``get_session(..., update_access=False)``, for a
@@ -670,12 +723,17 @@ class SessionManager:
 
         Args:
             session_id: Session ID
+            expected_profile: As for ``get_session`` (#3374); compared again
+                on the record read here.
 
         Returns:
-            True if the session was renewed; False if the record is gone or
-            unusable, or Redis failed
+            True if the session was renewed; False if the record is gone,
+            unusable or of another host profile, or Redis failed
         """
-        return self.get_session(session_id, update_access=True) is not None
+        return (
+            self.get_session(session_id, update_access=True, expected_profile=expected_profile)
+            is not None
+        )
 
     def delete_session(self, session_id: str) -> bool:
         """Delete session (logout).
@@ -909,6 +967,7 @@ class SessionManager:
         *,
         proven_at: datetime | None = None,
         amr: SessionAmr | None = None,
+        expected_profile: str | None = None,
     ) -> bool:
         """Add an identity to an existing session and make it active.
 
@@ -923,6 +982,10 @@ class SessionManager:
 
         ``amr`` is as for ``create_session``. The identity is replaced, so a
         sign-in again to an account already present replaces its ``amr`` too.
+
+        ``expected_profile`` is the host profile of the request (#3374). A
+        session of another profile gains no account: False, nothing written
+        or renewed. None compares nothing.
         """
         identity = _identity_with_amr(user_info, amr)
         account_id = _account_id(user_info)
@@ -930,7 +993,10 @@ class SessionManager:
             logger.warning("Refusing to add an account with no id")
             return False
 
-        def _add(container: dict[str, Any]) -> None:
+        def _add(container: dict[str, Any]) -> bool | None:
+            if _other_profile(container, expected_profile):
+                logger.warning("Refusing to add an account from another host profile")
+                return False
             container.setdefault("accounts", {})[account_id] = dict(identity)
             container["active"] = account_id
             # A sign-in: the one place besides create_session that sets it.
@@ -951,6 +1017,7 @@ class SessionManager:
                     keep = False
                 if not keep:
                     proven[account_id] = proven_at.isoformat()
+            return None
 
         return self._mutate_container(session_id, _add)
 
@@ -993,16 +1060,25 @@ class SessionManager:
             logger.error(f"Failed to read session identity: {e}")
             return None
 
-    def switch_account(self, session_id: str, account_id: str) -> bool:
+    def switch_account(
+        self, session_id: str, account_id: str, *, expected_profile: str | None = None
+    ) -> bool:
         """Make an already-signed-in account the active one.
 
         Refuses an account that is not in the container. That refusal is the
         security boundary of this whole feature: without it, a caller could
         name ANY user id and the session would start acting as them. The check
         is membership in this session's own container — never a lookup.
+
+        ``expected_profile`` is the host profile of the request (#3374). A
+        session of another profile is not switched: False, nothing written
+        or renewed. None compares nothing.
         """
 
         def _switch(container: dict[str, Any]) -> bool:
+            if _other_profile(container, expected_profile):
+                logger.warning("Refusing to switch accounts from another host profile")
+                return False
             if account_id not in container.get("accounts", {}):
                 logger.warning(
                     f"Refusing to switch session {session_id[:10]}... to a non-member account"
@@ -1088,9 +1164,9 @@ class SessionManager:
             active = container.get("active", "")
             identity = dict(container.get("accounts", {}).get(active, {}))
             for key, value in updates.items():
-                if key in (_SIGNED_IN_AT, _PROVEN_AT, _AMR):
-                    # Only a sign-in sets them (#1803, #1818, #3162); an update
-                    # is not one.
+                if key in (_SIGNED_IN_AT, _PROVEN_AT, _AMR, _HOST_PROFILE):
+                    # Only a sign-in sets them (#1803, #1818, #3162, #3374); an
+                    # update is not one.
                     continue
                 if key in _ENVELOPE_KEYS:
                     container[key] = value

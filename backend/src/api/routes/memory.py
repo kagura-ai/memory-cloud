@@ -10,14 +10,19 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.dependencies import APIKeyOrSessionUser
 from config.constants import NEVER_DELIVERED_AGE_DAYS
 from db.base import get_db
-from models.memory import MEMORY_TYPE_CONVERSATION, Memory, not_turn_row_predicate
+from models.memory import (
+    DELIVERY_MODE_ON_RECALL,
+    MEMORY_TYPE_CONVERSATION,
+    Memory,
+    not_turn_row_predicate,
+)
 from models.schemas import (
     ExploreRequest,
     ExploreResponse,
@@ -45,8 +50,9 @@ from models.schemas import (
 from services.agent_binding_service import binding_memory_sql_predicate
 from services.capacity_lock import CapacityPolicy
 from services.identity_link_service import owned_by
+from services.measurement_service import count_measurements_by_memory
 from services.memory_cap_refusal import is_memory_cap, memory_cap_fields, refusal_message
-from services.memory_listing import listing_scope
+from services.memory_listing import compile_memory_filters, listing_scope
 from services.memory_service import MemoryService
 from services.memory_source import (
     SOURCE_REF_FILTER_PATTERN,
@@ -56,7 +62,8 @@ from services.memory_source import (
 from services.never_delivered import never_delivered_predicates
 from services.permission_service import PermissionService, reachable_memory_filter
 from services.sleep_jobs_policy import own_credential
-from utils.datetime import to_utc_iso, utcnow
+from utils.datetime import DateArgumentError, to_utc_iso, utcnow
+from utils.event_dates import event_row_kwargs
 from utils.exceptions import (
     MemoryCloudException,
     NotFoundException,
@@ -1030,12 +1037,48 @@ class MemoryListItem(BaseModel):
     location: MemoryListItemLocation | None = None
     # #2330: when the fact held (details.observed_at: a date or a UTC datetime).
     observed_at: str | None = None
+    # #3376: the event's own days (details.event_start / event_end).
+    event_start: str | None = Field(
+        default=None,
+        description="The day the event began (`YYYY-MM-DD`); null for a memory without event dates.",
+    )
+    event_end: str | None = Field(
+        default=None,
+        description="The day the event ended (`YYYY-MM-DD`), equal to `event_start` for a "
+        "one-day event; null for a memory without event dates.",
+    )
     # #3346
     source_ref: str = Field(
         default="unknown",
         description="Opaque reference of the client that created the memory (`msrc_…`), or "
         "`unknown`. Edits do not change it.",
     )
+    # #3376
+    tags: list[str] = Field(
+        default_factory=list, description="The memory's tags as stored; empty when it has none."
+    )
+    context_id: str | None = Field(
+        default=None,
+        description="The context the memory belongs to; null for a memory without one.",
+    )
+    delivery_mode: str = Field(
+        default=DELIVERY_MODE_ON_RECALL,
+        description="`always` (pinned), `on_recall` or `on_trigger`.",
+    )
+    measurement_count: int | None = Field(
+        default=None,
+        description="How many measurements are stored with the memory. Present only when "
+        "there are any: never `0` or `null`.",
+    )
+
+    # No return annotation: an annotated one would replace the model's
+    # serialization schema (and so the OpenAPI document) with that type.
+    @model_serializer(mode="wrap")
+    def _omit_absent_measurement_count(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("measurement_count") is None:
+            data.pop("measurement_count", None)
+        return data
 
 
 class MemoryListResponse(BaseModel):
@@ -1265,6 +1308,47 @@ def _list_geo_filters(
     return filters
 
 
+def _list_date_filters(
+    created_after: Any,
+    created_before: Any,
+    observed_after: Any,
+    observed_before: Any,
+    event_after: Any,
+    event_before: Any,
+) -> list[Any]:
+    """The date bounds of the list (#3376), compiled by the MCP list's rule.
+
+    ``compile_memory_filters`` is the one place the rule lives: a lower bound
+    is inclusive, an upper bound exclusive; ``created_*`` takes ISO 8601 (naive
+    is UTC); an ``observed_*`` date is the start of that day, UTC, and a memory
+    without an event time never matches; ``event_*`` keeps the memories whose
+    ``event_start``..``event_end`` overlaps the window, never one without event
+    dates. Only a string is a bound: a direct call that omits one passes the
+    ``Query`` default object.
+
+    Raises:
+        ValidationError: 422 when a bound is not a date the rule accepts.
+    """
+    given = {
+        name: value
+        for name, value in (
+            ("created_after", created_after),
+            ("created_before", created_before),
+            ("observed_after", observed_after),
+            ("observed_before", observed_before),
+            ("event_after", event_after),
+            ("event_before", event_before),
+        )
+        if isinstance(value, str)
+    }
+    if not given:
+        return []
+    try:
+        return list(compile_memory_filters(given))
+    except DateArgumentError as e:
+        raise ValidationError(str(e), field=e.argument.removeprefix("filters.")) from e
+
+
 async def _emit_list_all_rows(
     memories: list[Memory], *, user_id: str, extra: dict[str, Any] | None
 ) -> None:
@@ -1316,7 +1400,7 @@ async def _emit_list_all_rows(
         )
 
 
-def _list_memory_item(m: Memory) -> MemoryListItem:
+def _list_memory_item(m: Memory, measurement_count: int = 0) -> MemoryListItem:
     """Serialize one row for the list response.
 
     ``created_at`` / ``updated_at`` are stored naive UTC (DateTime without
@@ -1329,6 +1413,12 @@ def _list_memory_item(m: Memory) -> MemoryListItem:
     ``location`` (#1334) surfaces the generated columns so the UI can plot pins.
     A half-populated pair serializes as ``None`` rather than a partial point.
     ``observed_at`` (#2330) is the details form (the writer's precision).
+    ``event_start`` / ``event_end`` (#3376) are the event's own days as the MCP
+    list shows them: the end is the start when only a start is stored.
+
+    ``tags``, ``context_id`` and ``delivery_mode`` (#3376) are the stored values,
+    ``tags`` empty for NULL. ``measurement_count`` is set only when positive, so
+    the key is absent from the reply otherwise.
     """
     return MemoryListItem(
         id=str(m.id),
@@ -1344,7 +1434,12 @@ def _list_memory_item(m: Memory) -> MemoryListItem:
             else None
         ),
         observed_at=observed_at_from_details(m.details),
+        **event_row_kwargs(m.details),
         source_ref=public_source_ref(m.source_ref),
+        tags=list(m.tags or []),
+        context_id=str(m.context_id) if m.context_id is not None else None,
+        delivery_mode=m.delivery_mode,
+        measurement_count=measurement_count if measurement_count > 0 else None,
     )
 
 
@@ -1436,6 +1531,40 @@ async def list_memories(
         "`unknown` for memories without a recorded one. ANDs with the other filters and "
         "grants nothing; `total` is the count.",
     ),
+    # #3376. Strings: a ``datetime`` parameter would read digits alone as a Unix time.
+    created_after: str | None = Query(
+        None,
+        description="Only memories created at or after this time: an ISO 8601 date or "
+        "datetime, naive = UTC.",
+    ),
+    created_before: str | None = Query(
+        None,
+        description="Only memories created before this time (exclusive): an ISO 8601 date "
+        "or datetime, naive = UTC.",
+    ),
+    observed_after: str | None = Query(
+        None,
+        description="Only memories whose `observed_at` is at or after this bound: an ISO "
+        "8601 date (the start of that day, UTC) or datetime. A memory without "
+        "`observed_at` never matches.",
+    ),
+    observed_before: str | None = Query(
+        None,
+        description="Only memories whose `observed_at` is before this bound (exclusive); "
+        "the forms of `observed_after`.",
+    ),
+    event_after: str | None = Query(
+        None,
+        description="Only memories whose event (`event_start` to `event_end`) ends on or "
+        "after this day: an ISO 8601 date, or a datetime, read as its UTC day. With "
+        "`event_before`: the events that overlap the window. A memory without event "
+        "dates never matches.",
+    ),
+    event_before: str | None = Query(
+        None,
+        description="Only memories whose event starts before this day (exclusive); the forms "
+        "of `event_after`, a datetime past midnight UTC including its own day.",
+    ),
 ):
     """List memories for the authenticated user.
 
@@ -1466,6 +1595,10 @@ async def list_memories(
             this is true or ``type`` is ``conversation``.
         source_ref: #3346: the creation source. Only a string is a filter: a
             direct call that omits it passes the ``Query`` default object.
+        created_after, created_before, observed_after, observed_before,
+            event_after, event_before: #3376: date bounds by the MCP list's
+            rule, lower inclusive and upper exclusive
+            (:func:`_list_date_filters`). Only a string is a bound.
 
     Returns:
         Paginated list of memories
@@ -1505,6 +1638,17 @@ async def list_memories(
                 operation="list",
             )
             owner_filter = user_id if context.is_private else None
+
+        # #3376: after the access check (an unreadable context is 404 whatever
+        # the bounds say) and before any further statement.
+        date_filters = _list_date_filters(
+            created_after,
+            created_before,
+            observed_after,
+            observed_before,
+            event_after,
+            event_before,
+        )
 
         q_normalized, q_pattern = _list_q_pattern(q)
         tags_normalized = _list_tags(tags)
@@ -1570,6 +1714,7 @@ async def list_memories(
             filters.append(tag_filter)
         filters.extend(_list_window_filters(trigger_from, trigger_until))
         filters.extend(_list_geo_filters(lat_min, lat_max, lon_min, lon_max))
+        filters.extend(date_filters)
         if never_delivered is True:
             # #3022: the one predicate the MCP list and the count use too.
             filters.extend(never_delivered_predicates(user_id))
@@ -1581,15 +1726,22 @@ async def list_memories(
         total = count_result.scalar() or 0
 
         # order_by=trigger_from (#877) sorts ascending for upcoming-first Time
-        # Memory listing; default stays created_at desc.
+        # Memory listing; default stays created_at desc. #3376: the id breaks
+        # ties in the key's direction, as the MCP list does, so an offset page
+        # neither repeats nor skips a row of equal time.
         order_clause = (
-            Memory.trigger_from.asc() if order_by == "trigger_from" else Memory.created_at.desc()
+            (Memory.trigger_from.asc(), Memory.id.asc())
+            if order_by == "trigger_from"
+            else (Memory.created_at.desc(), Memory.id.desc())
         )
         result = await db.execute(
-            select(Memory).where(*filters).order_by(order_clause).limit(limit).offset(offset)
+            select(Memory).where(*filters).order_by(*order_clause).limit(limit).offset(offset)
         )
         memories = list(result.scalars().all())
-        memory_items = [_list_memory_item(m) for m in memories]
+        # #3376: one statement for the page, fail-soft; the rows are the ones
+        # this reply shows the caller, which is the helper's contract.
+        counts = await count_measurements_by_memory(db, [m.id for m in memories])
+        memory_items = [_list_memory_item(m, counts.get(m.id, 0)) for m in memories]
 
         has_more = offset + len(memories) < total
 

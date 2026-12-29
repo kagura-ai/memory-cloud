@@ -36,6 +36,7 @@ from auth.oauth_usage_observation import (
     observe_wrong_namespace_bearer,
 )
 from auth.session import SESSION_COOKIE_NAME
+from config.host_profiles import DEFAULT_PROFILE_ID
 from utils.exceptions import AuthenticationError, InvalidTokenError
 
 if TYPE_CHECKING:
@@ -205,6 +206,8 @@ def granted_scopes(
 async def authenticate_mcp_request(
     authorization_header: str | bytes | None,
     cookie_header: bytes | None = None,
+    *,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> tuple[str, "UUID | None", "UUID | None"]:
     """Authenticate MCP request using Bearer token or session cookie.
 
@@ -231,6 +234,9 @@ async def authenticate_mcp_request(
     Args:
         authorization_header: Authorization header value (e.g., "Bearer xyz...")
         cookie_header: Cookie header value (e.g., "kagura_session=...")
+        host_profile: The host profile of the request (#3374). A session
+            cookie of another profile is no credential and is not renewed;
+            Bearer credentials are not affected.
 
     Returns:
         (user_id, context_id, workspace_id) tuple
@@ -276,7 +282,7 @@ async def authenticate_mcp_request(
     # Try session cookie first (Issue #155: Claude Web UI support)
     # Issue #245: context_id is no longer returned from auth (now required in tool args)
     if not authorization_header and cookie_header:
-        user_id = await _verify_session_cookie(cookie_header)
+        user_id = await _verify_session_cookie(cookie_header, host_profile=host_profile)
         if user_id:
             # #2025: auth success fires once per MCP request — DEBUG, not INFO,
             # so it does not dominate the log volume. Failures stay at WARNING.
@@ -291,7 +297,12 @@ async def authenticate_mcp_request(
 
     # Parse Authorization header
     if isinstance(authorization_header, bytes):
-        auth_str = authorization_header.decode("utf-8")
+        try:
+            auth_str = authorization_header.decode("utf-8")
+        except UnicodeDecodeError:
+            # A malformed request (invalid_request, 401), not a failure of the
+            # credential store (503).
+            raise AuthenticationError("Malformed Authorization header: not valid UTF-8") from None
     else:
         auth_str = authorization_header
 
@@ -570,7 +581,9 @@ def _mcp_session_ref(cookie_header: bytes | str) -> str | None:
         return None
 
 
-async def _verify_session_cookie(cookie_header: bytes) -> str | None:
+async def _verify_session_cookie(
+    cookie_header: bytes, *, host_profile: str = DEFAULT_PROFILE_ID
+) -> str | None:
     """Verify session cookie and extract user_id.
 
     Issue #155: Support OAuth2 Web login via session cookie for Claude Web UI.
@@ -578,6 +591,8 @@ async def _verify_session_cookie(cookie_header: bytes) -> str | None:
 
     Args:
         cookie_header: Cookie header value (e.g., b"kagura_session=...; other=...")
+        host_profile: The host profile of the request (#3374). A session of
+            another profile is no credential and is not renewed.
 
     Returns:
         user_id if session is valid, None otherwise
@@ -605,9 +620,11 @@ async def _verify_session_cookie(cookie_header: bytes) -> str | None:
         session_manager = SessionManager(redis_url=get_redis_url())
         gated = verdict_needed()
         if gated:
-            session_data = session_manager.get_session(session_id, update_access=False)
+            session_data = session_manager.get_session(
+                session_id, update_access=False, expected_profile=host_profile
+            )
         else:
-            session_data = session_manager.get_session(session_id)
+            session_data = session_manager.get_session(session_id, expected_profile=host_profile)
 
         # Validate session data structure
         if not session_data or not isinstance(session_data, dict):
@@ -629,7 +646,7 @@ async def _verify_session_cookie(cookie_header: bytes) -> str | None:
             return None
 
         if gated:
-            session_manager.renew_session(session_id)
+            session_manager.renew_session(session_id, expected_profile=host_profile)
 
         logger.debug(f"Session cookie auth: user={user_id}")
         return user_id

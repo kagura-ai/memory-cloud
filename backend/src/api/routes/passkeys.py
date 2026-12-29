@@ -41,6 +41,7 @@ from webauthn.helpers.structs import (
 
 from api.routes import auth
 from auth.dependencies import SessionUser
+from auth.host_profile import request_profile_id
 from auth.password import verify_password
 from auth.session import SESSION_COOKIE_NAME, browser_cookie_attrs, session_amr
 from auth.sign_in_policy import (
@@ -563,7 +564,13 @@ async def authenticate_verify(
     # Write the session while the credential and user are still locked. Removing
     # a credential cannot race an in-flight assertion into creating a later session.
     sid = await auth._create_password_session(
-        account.user_id, account.email, account.name, account.role, account.picture, amr="passkey"
+        account.user_id,
+        account.email,
+        account.name,
+        account.role,
+        account.picture,
+        amr="passkey",
+        host_profile=request_profile_id(request),
     )
     try:
         await db.commit()
@@ -718,7 +725,13 @@ async def second_step_verify(
     # Write the session while the credential and user are still locked, as the
     # passkey sign-in does: a passkey removal or a password write waits for it.
     sid = await auth._create_password_session(
-        account.user_id, account.email, account.name, account.role, account.picture, amr="pwd+mfa"
+        account.user_id,
+        account.email,
+        account.name,
+        account.role,
+        account.picture,
+        amr="pwd+mfa",
+        host_profile=request_profile_id(request),
     )
     try:
         # Commit first: the completion stamps ``last_login_at`` in another

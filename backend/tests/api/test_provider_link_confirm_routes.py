@@ -188,7 +188,7 @@ class TestComplete:
         assert resp.status_code == 200
         assert b"evil.example" not in resp.body
         data, kwargs = confirmed.manager.create_session.call_args
-        assert kwargs == {"proven_at": None, "amr": "oauth"}
+        assert kwargs == {"proven_at": None, "amr": "oauth", "host_profile": "default"}
         assert "amr" not in data[0]
         assert data[0]["user_id"] == "email:abc" and data[0]["role"] == "user"
         confirmed.sweep.assert_awaited_once_with("email:abc", "a@example.test", "sess-1")

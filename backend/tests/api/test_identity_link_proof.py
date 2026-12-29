@@ -652,7 +652,9 @@ async def test_a_password_sign_in_proves_the_account_now(monkeypatch, strict) ->
     monkeypatch.setattr(auth_routes, "WorkspaceService", workspaces)
 
     before = utcnow()
-    await auth_routes._create_password_session("local:admin", "a@local", None, "admin", amr="pwd")
+    await auth_routes._create_password_session(
+        "local:admin", "a@local", None, "admin", amr="pwd", host_profile="default"
+    )
 
     assert before <= _proof(m) <= utcnow()
     assert m.create_session.call_args.kwargs["amr"] == "pwd"
