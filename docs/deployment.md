@@ -8581,6 +8581,15 @@ the new objects and keeps working on the migrated schema.
   `email_signup_requests.host_profile` is dropped with the column (those
   requests expire within the sign-up link lifetime).
 
+  The downgrade takes `ACCESS EXCLUSIVE` on `users` first, then on
+  `account_host_profiles`, `terms_acceptances` and `email_signup_requests`, and
+  holds them until the command ends: requests that read an account wait that
+  long. With a target below `f99_3378_workspace_kind` the same transaction
+  then waits for `workspaces` while it holds `users`, and a request that read
+  `workspaces` and next reads `users` closes a lock cycle. Run such a downgrade
+  in a quiet window or with the API stopped: it can stop with
+  `deadlock detected`, has changed nothing then, and is run again.
+
 ## Workspace kind — Issue #3378
 
 Migration `f99_3378_workspace_kind` (after `f98_3346_memory_source`) must run

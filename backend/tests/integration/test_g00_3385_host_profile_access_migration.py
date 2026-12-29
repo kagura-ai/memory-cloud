@@ -6,12 +6,16 @@
 - downgrade refuses, before changing anything, while the table has a row or a
   terms acceptance has a ``host_profile``, also when the target is a lower
   revision; otherwise it drops the table and the columns. A value of a pending
-  sign-up request does not stop it.
+  sign-up request does not stop it;
+- downgrade waits for ``users`` before it locks anything a request that holds a
+  ``users`` row reads next, so the two do not deadlock.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
@@ -28,6 +32,7 @@ from tests.integration.test_alembic_migrations import (
     _reset_alembic_state,
     _sync_engine,
 )
+from tests.integration.test_f70_3055_commit_point_lock_db import _lock_timeout
 
 _MIGRATION_PATH = (
     Path(__file__).resolve().parents[2]
@@ -305,3 +310,68 @@ def test_a_lower_target_is_refused_before_anything_changes(seed: _Seed) -> None:
         assert _shape(conn) == ABSENT
         assert "host_profile_id" not in _columns(conn, "workspaces")
         assert _version(conn) == target
+
+
+#: The backend that waits for ACCESS EXCLUSIVE on ``users`` behind ``:holder``.
+_WAITS_FOR_USERS = text(
+    "SELECT pid FROM pg_locks WHERE NOT granted AND locktype = 'relation'"
+    " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
+    " AND relation = 'users'::regclass AND mode = 'AccessExclusiveLock'"
+    " AND :holder = ANY (pg_blocking_pids(pid))"
+)
+_HELD_EXCLUSIVELY = text(
+    "SELECT relation::regclass::text FROM pg_locks WHERE granted AND locktype = 'relation'"
+    " AND pid = :pid AND mode = 'AccessExclusiveLock'"
+)
+
+
+def test_downgrade_waits_for_users_and_does_not_deadlock_with_a_request(seed: _Seed) -> None:
+    """The order of the terms record: a row lock on ``users``, then a read of
+    ``terms_acceptances``. The request goes on while the downgrade waits."""
+    _upgrade(G00_REV)
+    errors: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            with _lock_timeout("30s"):
+                _downgrade(PRIOR_REV)
+        except BaseException as exc:  # reported by the main thread
+            errors.append(exc)
+
+    worker = threading.Thread(target=_run, daemon=True)
+    with seed.engine.connect() as request, seed.engine.connect() as watch:
+        # Ends the request if the test stops early: no lock outlives it.
+        request.execute(text("SET idle_in_transaction_session_timeout = '40s'"))
+        request.commit()
+        holder = request.scalar(text("SELECT pg_backend_pid()"))
+        request.execute(
+            text("SELECT user_id FROM users WHERE user_id = :u FOR UPDATE"), {"u": seed.user_id}
+        ).one()
+        worker.start()
+        try:
+            waiter = None
+            deadline = time.monotonic() + 20
+            while waiter is None and worker.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.05)
+                waiter = watch.scalar(_WAITS_FOR_USERS, {"holder": holder})
+                watch.rollback()
+            assert waiter is not None, errors
+            # Longer than ``deadlock_timeout`` (1 s): a cycle fails as one here.
+            request.execute(text("SET LOCAL lock_timeout = '5s'"))
+            version = request.scalar(
+                text("SELECT version FROM terms_acceptances WHERE user_id = :u"),
+                {"u": seed.user_id},
+            )
+            assert version == "v1"
+            # Still the downgrade that waits, and it blocks nobody meanwhile.
+            assert watch.scalar(_WAITS_FOR_USERS, {"holder": holder}) == waiter, errors
+            assert watch.scalars(_HELD_EXCLUSIVELY, {"pid": waiter}).all() == []
+            watch.rollback()
+        finally:
+            request.rollback()
+            worker.join(40)
+    assert not worker.is_alive()
+    assert errors == []
+    with seed.engine.begin() as conn:
+        assert _shape(conn) == ABSENT
+        assert _version(conn) == PRIOR_REV

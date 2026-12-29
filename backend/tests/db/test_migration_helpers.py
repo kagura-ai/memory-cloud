@@ -558,7 +558,8 @@ def test_the_access_revision_downgrades_in_one_transaction(
     up_to_the_probe = [
         call.check_downgrade_floors(),
         call.op.execute(
-            "LOCK TABLE account_host_profiles, terms_acceptances IN ACCESS EXCLUSIVE MODE"
+            "LOCK TABLE users, account_host_profiles, terms_acceptances, "
+            "email_signup_requests IN ACCESS EXCLUSIVE MODE"
         ),
         call.host_profile_access_rows_exist(),
     ]
