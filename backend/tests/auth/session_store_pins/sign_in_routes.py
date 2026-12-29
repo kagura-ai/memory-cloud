@@ -81,6 +81,16 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/auth.py", "github_callback", "decide_session_grant"): 1,
     ("api/routes/auth.py", "_create_password_session", "decide_session_grant"): 1,
     ("api/routes/provider_link_confirm.py", "complete_provider_link", "decide_session_grant"): 1,
+    # #3389: a sign-in completes within the request's profile.
+    ("api/routes/auth.py", "_complete_password_sign_in", "delete_user_sessions"): 1,
+    ("api/routes/auth.py", "_open_password_session", "_complete_password_sign_in"): 1,
+    ("api/routes/passkeys.py", "authenticate_verify", "_complete_password_sign_in"): 1,
+    ("api/routes/passkeys.py", "second_step_verify", "_complete_password_sign_in"): 1,
+    (
+        "api/routes/provider_link_confirm.py",
+        "complete_provider_link",
+        "_complete_password_sign_in",
+    ): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {

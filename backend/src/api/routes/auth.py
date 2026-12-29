@@ -86,6 +86,7 @@ from auth.sign_in_policy import (
 from auth.totp import verify_totp
 from auth.turnstile import TurnstileTokenField, require_turnstile, turnstile_site_key
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import TERMS_VERSION_RE
 from db.base import get_db
 from models.auth import AuditLog, User, UserOAuthProvider
@@ -3635,6 +3636,7 @@ async def _create_password_session(
     *,
     amr: SessionAmr,
     host_profile: str,
+    db: AsyncSession | None = None,
 ) -> str:
     """Write the session of a password (or password + MFA) sign-in, nothing else.
 
@@ -3645,6 +3647,8 @@ async def _create_password_session(
     (#3162): ``pwd``, ``pwd+mfa`` or, for a passkey sign-in, ``passkey``.
     ``host_profile`` is the host profile of the request that signs in (#3374).
     The session's grant is decided here, for this account and profile (#3379).
+    ``db`` is the caller's session when the caller holds the account's rows
+    locked: the decision then reads on it (#3389).
     """
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
@@ -3663,7 +3667,7 @@ async def _create_password_session(
         proven_at=utcnow(),
         amr=amr,
         host_profile=host_profile,
-        grant=await decide_session_grant(user_id, host_profile=host_profile),
+        grant=await decide_session_grant(user_id, host_profile=host_profile, db=db),
     )
 
 
@@ -3752,12 +3756,18 @@ def _release_sweep_lock(redis: Any, lock_key: str, lock_token: str, user_id: str
         logger.warning("password_login_sweep_lock_expired", user_id=user_id)
 
 
-async def _complete_password_sign_in(user_id: str, email: str, session_id: str) -> bool:
+async def _complete_password_sign_in(
+    user_id: str, email: str, session_id: str, *, host_profile: str
+) -> bool:
     """The side effects of an ACCEPTED password sign-in (#1878).
 
     Signs the account out everywhere else (#114) but spares ``session_id``,
     the session this sign-in just wrote, then ensures the personal workspace
     and stamps ``last_login_at``.
+
+    ``host_profile`` is the host profile of the sign-in (#3389): only the
+    account's sessions of that profile are swept. The personal workspace is
+    ensured on the default profile only.
 
     Returns False, having stamped nothing, when ``session_id`` is no longer
     live: an overlapping sign-in of the account completed first, or a
@@ -3803,7 +3813,11 @@ async def _complete_password_sign_in(user_id: str, email: str, session_id: str) 
         # strict: a sweep that failed must not read as "nothing to sweep".
         # fence: the deletes land only while no later sign-in has the lock.
         deleted_count = _session_manager.delete_user_sessions(
-            user_id, exclude_session_id=session_id, strict=True, fence=(fence_key, lock_token)
+            user_id,
+            exclude_session_id=session_id,
+            strict=True,
+            fence=(fence_key, lock_token),
+            host_profile=host_profile,
         )
         # A password write sweeps without this lock (it holds the ``users``
         # row instead). If it deleted the new session between the check and
@@ -3824,11 +3838,12 @@ async def _complete_password_sign_in(user_id: str, email: str, session_id: str) 
 
     try:
         async for db in get_db():
-            workspace_service = WorkspaceService(db)
-            await workspace_service.ensure_personal_workspace(
-                user_id=user_id,
-                email=email,
-            )
+            if host_profile == DEFAULT_PROFILE_ID:
+                workspace_service = WorkspaceService(db)
+                await workspace_service.ensure_personal_workspace(
+                    user_id=user_id,
+                    email=email,
+                )
             # Update last_login_at
             result = await db.execute(select(User).where(User.user_id == user_id))
             db_user = result.scalar_one_or_none()
@@ -4308,7 +4323,9 @@ async def _open_password_session(
         still_current = await _password_still_current(user.user_id, fingerprint)
         if still_current:
             step = "completion"
-            completed = await _complete_password_sign_in(user.user_id, user.email, session_id)
+            completed = await _complete_password_sign_in(
+                user.user_id, user.email, session_id, host_profile=host_profile
+            )
             if not completed:
                 # The new session is already gone: an overlapping sign-in
                 # won, or a password write swept it after the re-check. A

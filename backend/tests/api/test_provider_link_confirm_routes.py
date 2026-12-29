@@ -197,7 +197,9 @@ class TestComplete:
         }
         assert "amr" not in data[0]
         assert data[0]["user_id"] == "email:abc" and data[0]["role"] == "user"
-        confirmed.sweep.assert_awaited_once_with("email:abc", "a@example.test", "sess-1")
+        confirmed.sweep.assert_awaited_once_with(
+            "email:abc", "a@example.test", "sess-1", host_profile="default"
+        )
         # #1809 pattern: the account is re-read after the session is written.
         db = confirmed.recheck.await_args.args[0]
         assert confirmed.recheck.await_args.args[1:] == ("email:abc", "stamp-1")

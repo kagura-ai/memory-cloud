@@ -28,6 +28,7 @@ from auth.password import hash_password
 from auth.session import SessionManager
 from services.password_account_service import credential_fingerprint
 from tests.api._sign_in_plan import totp_only_plan
+from tests.auth._host_profiles import SECOND, use_profiles
 from tests.redis_fake_ops import SessionFakeOps
 from utils.exceptions import AuthenticationError, InvalidCredentialsError
 
@@ -97,9 +98,9 @@ def wired(monkeypatch, manager) -> SimpleNamespace:
 
     complete = AsyncMock(return_value=True)
 
-    async def _complete(*args):
+    async def _complete(*args, **kwargs):
         order.append("complete")
-        return await complete(*args)
+        return await complete(*args, **kwargs)
 
     recheck = AsyncMock(return_value=True)
 
@@ -133,7 +134,9 @@ class TestPasswordLogin:
         assert response.status_code == 200
         # #1878: the other sessions, the workspace and last_login_at come last.
         assert wired.order == ["session", "recheck", "complete"]
-        wired.complete.assert_awaited_once_with("u-1", "person@example.test", "sess-1")
+        wired.complete.assert_awaited_once_with(
+            "u-1", "person@example.test", "sess-1", host_profile="default"
+        )
         _db, user_id, fingerprint = wired.recheck.await_args.args
         assert user_id == "u-1"
         assert fingerprint == credential_fingerprint(wired.user.password_hash)
@@ -633,7 +636,9 @@ class TestARefusedSignInHasNoSideEffects:
 
         monkeypatch.setattr(auth_routes, "acquire_lock_sync", _acquire_then_lose_the_lease)
         with pytest.raises(TimeoutError):
-            await auth_routes._complete_password_sign_in("u-1", real.user.email, real.kept)
+            await auth_routes._complete_password_sign_in(
+                "u-1", real.user.email, real.kept, host_profile="default"
+            )
         assert redis.get("signin_sweep_fence:u-1") is None
         assert self._sessions(real) == {real.kept}
 
@@ -644,7 +649,11 @@ class TestARefusedSignInHasNoSideEffects:
         redis = real.manager._redis
         redis.set("signin_sweep_fence:u-1", "older-sweep", ex=3600)
 
-        assert await auth_routes._complete_password_sign_in("u-1", real.user.email, "gone") is False
+        completed = await auth_routes._complete_password_sign_in(
+            "u-1", real.user.email, "gone", host_profile="default"
+        )
+
+        assert completed is False
         assert redis.get("signin_sweep_fence:u-1") == "older-sweep"
         assert redis.get("signin_sweep_lock:u-1") is None
 
@@ -725,3 +734,75 @@ class TestARefusedSignInHasNoSideEffects:
         assert sweep.call_args.kwargs["strict"] is True
         self._assert_untouched(real)
         assert real.manager._redis.get("signin_sweep_lock:u-1") is None
+
+    def _new_session(self, real: SimpleNamespace, host_profile: str) -> str:
+        return real.manager.create_session(
+            {"sub": "u-1", "user_id": "u-1", "email": real.user.email, "role": "user"},
+            host_profile=host_profile,
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_completion_sweeps_within_its_profile(self, real, monkeypatch) -> None:
+        # #3389: a sign-in ends the account's other sessions of its own host
+        # profile and leaves those of another one.
+        use_profiles(monkeypatch, SECOND)
+        old_second = self._new_session(real, "second")
+        new_second = self._new_session(real, "second")
+
+        assert await auth_routes._complete_password_sign_in(
+            "u-1", real.user.email, new_second, host_profile="second"
+        )
+        assert old_second not in self._sessions(real)
+        assert self._sessions(real) == {real.kept, new_second}
+
+        new_default = self._new_session(real, "default")
+        assert await auth_routes._complete_password_sign_in(
+            "u-1", real.user.email, new_default, host_profile="default"
+        )
+        assert self._sessions(real) == {new_default, new_second}
+
+    @pytest.mark.asyncio
+    async def test_the_personal_workspace_is_for_the_default_profile(
+        self, real, monkeypatch
+    ) -> None:
+        use_profiles(monkeypatch, SECOND)
+        session_id = self._new_session(real, "second")
+
+        completed = await auth_routes._complete_password_sign_in(
+            "u-1", real.user.email, session_id, host_profile="second"
+        )
+
+        assert completed is True
+        real.workspace.assert_not_awaited()
+        assert real.user.last_login_at is not None
+        real.db.commit.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_the_profile_is_required(self, real) -> None:
+        with pytest.raises(TypeError, match="host_profile"):
+            await auth_routes._complete_password_sign_in("u-1", real.user.email, real.kept)
+        self._assert_untouched(real)
+
+    @pytest.mark.asyncio
+    async def test_completions_on_two_profiles_keep_both_sessions(self, real, monkeypatch) -> None:
+        # #3389: the sweep lock and its fence are per account. Two sign-ins
+        # of one account on two profiles both complete: neither overtakes the
+        # other, and neither sweeps the other's session.
+        use_profiles(monkeypatch, SECOND)
+        on_default = self._new_session(real, "default")
+        on_second = self._new_session(real, "second")
+
+        completed = await asyncio.gather(
+            auth_routes._complete_password_sign_in(
+                "u-1", real.user.email, on_default, host_profile="default"
+            ),
+            auth_routes._complete_password_sign_in(
+                "u-1", real.user.email, on_second, host_profile="second"
+            ),
+        )
+
+        assert completed == [True, True]
+        assert self._sessions(real) == {on_default, on_second}
+        assert real.manager._redis.get("signin_sweep_lock:u-1") is None
+        assert real.user.last_login_at is not None
+        real.workspace.assert_awaited_once()

@@ -574,7 +574,9 @@ async def authenticate_verify(
     )
     try:
         await db.commit()
-        if not await auth._complete_password_sign_in(account.user_id, account.email, sid):
+        if not await auth._complete_password_sign_in(
+            account.user_id, account.email, sid, host_profile=request_profile_id(request)
+        ):
             raise AuthenticationError("Sign in again", status_code=503, error_code="AUTH-307")
         await asyncio.to_thread(auth._clear_login_failures, auth._account_rate_key(account.user_id))
         await _clear_sign_in_attempts(account.user_id)
@@ -737,7 +739,9 @@ async def second_step_verify(
         # Commit first: the completion stamps ``last_login_at`` in another
         # database session, which would wait on this one's row lock.
         await db.commit()
-        if not await auth._complete_password_sign_in(account.user_id, account.email, sid):
+        if not await auth._complete_password_sign_in(
+            account.user_id, account.email, sid, host_profile=request_profile_id(request)
+        ):
             raise AuthenticationError("Sign in again", status_code=503, error_code="AUTH-307")
         await asyncio.to_thread(auth._clear_login_failures, auth._account_rate_key(account.user_id))
         await _clear_sign_in_attempts(account.user_id)

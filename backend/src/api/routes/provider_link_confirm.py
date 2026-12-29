@@ -197,7 +197,10 @@ async def complete_provider_link(
             logger.warning("provider_link_confirm_session_superseded", user_id=confirmed.user_id)
             raise unavailable
         completed = await auth_module._complete_password_sign_in(
-            confirmed.user_id, confirmed.email, session_id
+            confirmed.user_id,
+            confirmed.email,
+            session_id,
+            host_profile=request_profile_id(request),
         )
     except SignupSessionUnavailableError:
         raise
