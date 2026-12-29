@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -12,9 +13,15 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.schema import CreateTable
 
+from config import host_profiles
+from db.migration_helpers import WORKSPACE_KIND_REVISION
 from models.auth import WORKSPACE_KIND_PROFILE, WORKSPACE_KIND_STANDARD, User, Workspace
 from services import workspace_kind
 from services.workspace_kind import is_standard
+
+_REVISION_FILE = (
+    Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{WORKSPACE_KIND_REVISION}.py"
+)
 
 
 def _sql(clause: Any) -> str:
@@ -56,6 +63,31 @@ def test_the_check_is_part_of_the_postgresql_table() -> None:
         "CONSTRAINT valid_workspace_host_profile_id CHECK (host_profile_id IS NULL OR "
         "(host_profile_id ~ '^[a-z0-9][a-z0-9._-]{0,63}$' AND host_profile_id <> 'default'))"
     ) in ddl
+
+
+def test_the_check_and_the_column_follow_the_settings_parser() -> None:
+    """An id that ``HOST_PROFILES`` accepts can be stored, and no other id."""
+    check = next(
+        c
+        for c in Workspace.__table__.constraints
+        if isinstance(c, CheckConstraint) and c.name == "valid_workspace_host_profile_id"
+    )
+    sql = str(check.sqltext)
+    pattern = "'^" + host_profiles._ID_RE.pattern + "$'"
+    assert re.findall(r"host_profile_id ~ ('[^']*')", sql) == [pattern]
+    reserved = f"host_profile_id <> '{host_profiles.DEFAULT_PROFILE_ID}'"
+    assert re.findall(r"host_profile_id <> '[^']*'", sql) == [reserved]
+
+    revision = _REVISION_FILE.read_text(encoding="utf-8")
+    assert f"host_profile_id ~ {pattern}" in revision
+    assert reserved in revision
+
+    column_type = Workspace.__table__.c.host_profile_id.type
+    assert isinstance(column_type, String) and column_type.length is not None
+    accepted = [
+        n for n in range(column_type.length * 2 + 1) if host_profiles._ID_RE.fullmatch("a" * n)
+    ]
+    assert max(accepted) == column_type.length
 
 
 def test_the_tables_can_be_created_on_sqlite() -> None:
