@@ -6,14 +6,20 @@ finds each comparison on ``Workspace.owner_user_id`` under ``backend/src`` and
 ``SITES`` classifies it per function: it carries the predicate, or it is about
 every kind for a written reason. A new comparison fails until it is classified.
 The scan matches the name ``Workspace``: a comparison through an alias is
-outside it. No database.
+outside it.
+
+A second scan finds each hand-written NULL test on an attribute named
+``host_profile_id``, whatever object it is read from: only the kind module and
+the sites of ``KIND_TESTS`` spell one. A comparison with a profile id is not a
+kind test. Raw SQL text and a truth test (``if ws.host_profile_id``) are
+outside that scan. No database.
 """
 
 from __future__ import annotations
 
 import ast
 from collections import defaultdict
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, get_args
 
@@ -73,6 +79,17 @@ SITES: dict[tuple[str, str], tuple[int, str]] = {
     ("services/workspace_slots.py", "suspension_in_force"): (1, STANDARD),
     ("tasks/missing_points.py", "_under_erasure"): (1, _DELETION),
 }
+
+_LOADED_ROW = "Reads a loaded row in Python, as Workspace.kind does; no statement is built from it."
+
+# (file, function) -> (hand-written kind tests, reason). A statement uses
+# ``is_standard``; a loaded row has ``Workspace.kind``. One entry per line.
+KIND_TESTS: dict[tuple[str, str], tuple[int, str]] = {
+    ("models/auth.py", "kind"): (1, "Workspace.kind itself: the model cannot import the kind module, which imports it."),
+    ("services/daily_limit_reset.py", "applies_to"): (1, _LOADED_ROW),
+    ("services/workspace_kind.py", "is_standard"): (1, "The kind module: the one SQL spelling."),
+    ("services/workspace_service.py", "ensure_personal_workspace"): (2, _LOADED_ROW),
+}
 # fmt: on
 
 
@@ -104,6 +121,41 @@ def _owner_comparisons(tree: ast.AST) -> list[tuple[str, int]]:
     ]
 
 
+def _is_none(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value is None
+
+
+def _is_kind_column(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == "host_profile_id"
+
+
+def _is_kind_test(node: ast.AST) -> bool:
+    """``x.host_profile_id`` against NULL: ``.is_(None)`` and its negations, or a comparison."""
+    if isinstance(node, ast.Call):
+        return (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"is_", "is_not", "isnot"}
+            and _is_kind_column(node.func.value)
+            and any(_is_none(arg) for arg in node.args)
+        )
+    if isinstance(node, ast.Compare):
+        operands = [node.left, *node.comparators]
+        return any(
+            isinstance(op, ast.Is | ast.IsNot | ast.Eq | ast.NotEq)
+            and (
+                (_is_kind_column(left) and _is_none(right))
+                or (_is_none(left) and _is_kind_column(right))
+            )
+            for left, op, right in zip(operands, node.ops, operands[1:], strict=False)
+        )
+    return False
+
+
+def _kind_tests(tree: ast.AST) -> list[tuple[str, int]]:
+    """(function, line) of each hand-written kind test."""
+    return [(function, node.lineno) for node, function in _walk(tree) if _is_kind_test(node)]
+
+
 def _calls(tree: ast.AST) -> dict[str, set[str]]:
     """function -> the names it calls (``f()`` and ``x.f()`` both read as ``f``)."""
     called: dict[str, set[str]] = defaultdict(set)
@@ -123,19 +175,30 @@ def _sql(clause: Any) -> str:
     return " ".join(str(clause.compile(dialect=postgresql.dialect())).split())
 
 
-def test_every_owner_comparison_is_classified() -> None:
+def _differences(
+    scan: Callable[[ast.AST], list[tuple[str, int]]], pinned: dict[tuple[str, str], tuple[int, str]]
+) -> dict[tuple[str, str], str]:
+    """The sites under ``backend/src`` whose count is not the pinned one."""
     lines: dict[tuple[str, str], list[int]] = defaultdict(list)
     for path in sorted(SRC_ROOT.rglob("*.py")):
         file = path.relative_to(SRC_ROOT).as_posix()
-        for function, line in _owner_comparisons(_tree(file)):
+        for function, line in scan(_tree(file)):
             lines[(file, function)].append(line)
-    found = {site: len(at) for site, at in lines.items()}
-    pinned = {site: count for site, (count, _) in SITES.items()}
-    differs = {
-        site: f"expected {pinned.get(site, 0)}, found at lines {lines.get(site, [])}"
-        for site in found.keys() | pinned.keys()
-        if found.get(site) != pinned.get(site)
+    expected = {site: count for site, (count, _) in pinned.items()}
+    return {
+        site: f"expected {expected.get(site, 0)}, found at lines {lines.get(site, [])}"
+        for site in lines.keys() | expected.keys()
+        if len(lines.get(site, [])) != expected.get(site, 0)
     }
+
+
+def test_every_owner_comparison_is_classified() -> None:
+    differs = _differences(_owner_comparisons, SITES)
+    assert not differs, differs
+
+
+def test_no_other_module_spells_the_kind_test_by_hand() -> None:
+    differs = _differences(_kind_tests, KIND_TESTS)
     assert not differs, differs
 
 
@@ -152,6 +215,7 @@ def test_a_standard_site_calls_the_predicate() -> None:
 
 def test_every_exception_has_a_reason() -> None:
     reasons = {site: verdict for site, (_, verdict) in SITES.items() if verdict != STANDARD}
+    reasons |= {site: reason for site, (_, reason) in KIND_TESTS.items()}
     assert {site: r for site, r in reasons.items() if len(r.split()) < 4} == {}
 
 
@@ -198,3 +262,46 @@ def test_the_scan_sees_a_new_comparison() -> None:
         ("<module>", 2),
         ("g", 7),
     ]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Workspace.host_profile_id.is_(None)",
+        "aliased_ws.host_profile_id.is_not(None)",
+        "Workspace.host_profile_id.isnot(None)",
+        "Workspace.host_profile_id == None",
+        "Workspace.host_profile_id != None",
+        "None == Workspace.host_profile_id",
+        "ws.host_profile_id is None",
+        "row.workspace.host_profile_id is not None",
+        "x = 1 if ws.host_profile_id is None else 2",
+        "select(W.id).where(W.owner_user_id == u, W.host_profile_id.is_(None))",
+    ],
+)
+def test_the_kind_scan_sees_a_hand_written_test(source: str) -> None:
+    assert _kind_tests(ast.parse(source)) == [("<module>", 1)]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "Workspace.host_profile_id == profile_id",
+        "Workspace.host_profile_id != profile.id",
+        "Workspace.host_profile_id.is_(other)",
+        "Workspace.host_profile_id.in_(ids)",
+        "Workspace.deleted_at.is_(None)",
+        "host_profile_id is None",
+        "ws.host_profile_id == x is None",
+        "is_standard(Workspace)",
+        "ws.kind == 'profile'",
+        "'host_profile_id IS NULL'",
+    ],
+)
+def test_the_kind_scan_ignores_what_is_no_kind_test(source: str) -> None:
+    assert _kind_tests(ast.parse(source)) == []
+
+
+def test_the_kind_scan_names_the_innermost_function() -> None:
+    source = "class C:\n    async def f(self):\n        def g():\n            return w.host_profile_id is None\n"
+    assert _kind_tests(ast.parse(source)) == [("g", 4)]
