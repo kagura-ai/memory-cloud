@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 from pathlib import Path
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -395,6 +397,94 @@ def test_the_f89_floor_is_what_f89_refuses_with() -> None:
     assert "if sleep_revisions_exist():" in source
     assert "writer = 'sleep'" in migration_helpers._SLEEP_REVISION_EXISTS
     assert F89 in migration_helpers.SLEEP_WRITER_DOWNGRADE_REFUSAL
+
+
+F98 = "f98_3346_memory_source"
+F99 = migration_helpers.WORKSPACE_KIND_REVISION
+F99_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{F99}.py"
+
+
+@pytest.mark.parametrize(
+    ("destination", "rows", "refusal", "probes"),
+    [
+        # Below f99: is the column there, and does a row have a value.
+        (F98, [(1,), (1,)], "cannot go below f99_", 2),
+        (F98, [(1,), None], None, 2),
+        # f99's own downgrade dropped the column already: the rows are not read.
+        (F98, [None], None, 1),
+        # Below f89 too: the column, the rows, then f89's probe.
+        (F88, [(1,), None, None], None, 3),
+        # At f99: its downgrade does not run; nothing is read.
+        (F99, [], None, 0),
+    ],
+)
+def test_the_workspace_kind_floor(monkeypatch, destination, rows, refusal, probes) -> None:
+    """#3378: a workspace of a host profile stops a downgrade below f99
+    before any revision above it changes anything."""
+
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (F99,)), (F99,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    assert len(bind.calls) == probes
+    if probes:
+        assert bind.calls[0][0] == migration_helpers._HOST_PROFILE_COLUMN_EXISTS
+    if probes > 1:
+        assert bind.calls[1][0] == migration_helpers._PROFILE_WORKSPACE_EXISTS
+
+
+def test_the_workspace_kind_floor_is_what_the_revision_refuses_with() -> None:
+    source = F99_PATH.read_text(encoding="utf-8")
+    assert "raise RuntimeError(WORKSPACE_KIND_DOWNGRADE_REFUSAL)" in source
+    assert "if profile_workspaces_exist():" in source
+    assert f'revision: str = "{F99}"' in source
+    assert len(F99) <= 32
+    assert F99 in migration_helpers.WORKSPACE_KIND_DOWNGRADE_REFUSAL
+    assert "host_profile_id IS NOT NULL" in migration_helpers._PROFILE_WORKSPACE_EXISTS
+
+
+@pytest.mark.parametrize("found_under_the_lock", [False, True])
+def test_the_revision_downgrades_in_one_transaction(monkeypatch, found_under_the_lock) -> None:
+    """The second probe runs under the ALTER's lock, before anything is dropped."""
+    spec = importlib.util.spec_from_file_location("_workspace_kind_migration", F99_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    steps = MagicMock()
+    steps.profile_workspaces_exist.return_value = found_under_the_lock
+    for name in ("op", "check_downgrade_floors", "profile_workspaces_exist"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    up_to_the_probe = [
+        call.check_downgrade_floors(),
+        call.op.execute(
+            "ALTER TABLE workspaces DROP CONSTRAINT IF EXISTS valid_workspace_host_profile_id"
+        ),
+        call.profile_workspaces_exist(),
+    ]
+    if found_under_the_lock:
+        with pytest.raises(RuntimeError, match="cannot go below f99_"):
+            module.downgrade()
+        assert steps.mock_calls == up_to_the_probe
+        return
+    module.downgrade()
+    # No ``op.get_context()``: no autocommit block, so nothing commits early.
+    assert steps.mock_calls == [
+        *up_to_the_probe,
+        call.op.drop_index(
+            "ux_workspaces_owner_host_profile", table_name="workspaces", if_exists=True
+        ),
+        call.op.drop_column("workspaces", "host_profile_id", if_exists=True),
+    ]
 
 
 def test_the_f70_floor_matches_f70_itself() -> None:

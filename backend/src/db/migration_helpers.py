@@ -74,10 +74,12 @@ the same ``alembic downgrade`` refuses.
 - ``check_downgrade_floors()``: some downgrades refuse on what the database
   holds (``f72_3060_usage_epoch``: a usage epoch above 0;
   ``f70_3055_sync_schema_v2``: a ``page`` / ``review`` feed or an
-  installation on record schema version 2). The downgrade of every revision
-  after f70 that commits or changes anything calls it first, so a command
-  that would reach one of those refusals refuses with that revision's
-  message before any revision above it changes anything.
+  installation on record schema version 2; ``f89_3245_lane_decisions``: a
+  revision with writer ``sleep``; ``f99_3378_workspace_kind``: a workspace
+  with a ``host_profile_id``). The downgrade of every revision after f70 that
+  commits or changes anything calls it first, so a command that would reach
+  one of those refusals refuses with that revision's message before any
+  revision above it changes anything.
 """
 
 from __future__ import annotations
@@ -386,6 +388,36 @@ SLEEP_WRITER_DOWNGRADE_REFUSAL = (
 )
 
 
+# #3378: ``f99_3378_workspace_kind`` adds ``workspaces.host_profile_id``.
+# Without the column a workspace of a host profile reads as a standard one,
+# so its downgrade refuses while such a row exists (soft-deleted ones too).
+WORKSPACE_KIND_REVISION = "f99_3378_workspace_kind"
+_HOST_PROFILE_COLUMN_EXISTS = (
+    "SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+    "WHERE c.relname = 'workspaces' AND pg_catalog.pg_table_is_visible(c.oid) "
+    "AND a.attname = 'host_profile_id' AND NOT a.attisdropped"
+)
+_PROFILE_WORKSPACE_EXISTS = "SELECT 1 FROM workspaces WHERE host_profile_id IS NOT NULL LIMIT 1"
+WORKSPACE_KIND_DOWNGRADE_REFUSAL = (
+    "a workspaces row has a host_profile_id (a workspace that belongs to a host "
+    "profile); without the column it would read as a standard workspace, so this "
+    f"database cannot go below {WORKSPACE_KIND_REVISION}: delete those workspaces "
+    "or decide what they become first; this downgrade stops before changing anything"
+)
+
+
+def profile_workspaces_exist() -> bool:
+    """Whether a ``workspaces`` row has a ``host_profile_id`` (#3378).
+
+    False when the column is not there: a lower revision of the same command
+    asks after this revision's downgrade dropped it.
+    """
+    bind = op.get_bind()
+    if bind.execute(sa.text(_HOST_PROFILE_COLUMN_EXISTS)).first() is None:
+        return False
+    return bind.execute(sa.text(_PROFILE_WORKSPACE_EXISTS)).first() is not None
+
+
 def sleep_revisions_exist() -> bool:
     """Whether a ``memory_revisions`` row has writer ``'sleep'`` (#3245)."""
     return op.get_bind().execute(sa.text(_SLEEP_REVISION_EXISTS)).first() is not None
@@ -420,8 +452,12 @@ def check_downgrade_floors() -> None:
     applies, it raises that refusal while nothing is committed. A target at
     or above the refusing revision is not refused. It reads the database only
     for a floor the command goes below. #3245: ``f89_3245_lane_decisions``
-    (a revision with writer ``sleep``) is a floor too, checked first.
+    (a revision with writer ``sleep``) is a floor too, checked before those
+    two. #3378: ``f99_3378_workspace_kind`` (a workspace with a
+    ``host_profile_id``) is a floor, checked first.
     """
+    if downgrade_runs(WORKSPACE_KIND_REVISION) and profile_workspaces_exist():
+        raise RuntimeError(WORKSPACE_KIND_DOWNGRADE_REFUSAL)
     if downgrade_runs(SLEEP_WRITER_REVISION) and sleep_revisions_exist():
         raise RuntimeError(SLEEP_WRITER_DOWNGRADE_REFUSAL)
     if downgrade_runs(USAGE_EPOCH_REVISION) and usage_epoch_above_zero():

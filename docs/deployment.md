@@ -8495,6 +8495,43 @@ schema; what it writes in between has an unknown source.
   column and the table. Every recorded source is lost, and a later upgrade starts
   from unknown.
 
+## Workspace kind — Issue #3378
+
+Migration `f99_3378_workspace_kind` (after `f98_3346_memory_source`) must run
+before the new code starts: every read of `workspaces` names the new column.
+The previous release does not name it and keeps working on the migrated schema.
+
+- It adds `workspaces.host_profile_id`, nullable and without a default: no
+  rewrite, a brief `ACCESS EXCLUSIVE` lock on `workspaces`. Every existing
+  workspace stays `NULL`, the standard kind; nothing is backfilled. A value is
+  the id of a host profile
+  ([Additional public host names](#additional-public-host-names-issue-3355));
+  nothing in this release writes one.
+- It adds the CHECK `valid_workspace_host_profile_id` (`NULL`, or an id of the
+  form `HOST_PROFILES` accepts, never `default`), `NOT VALID` first and then
+  validated in a transaction of its own, both bounded by the
+  [migration lock timeout](#migration-lock-timeout--issue-2300).
+- It builds the unique index `ux_workspaces_owner_host_profile` on
+  `(owner_user_id, host_profile_id)` over live rows that have a profile, with
+  `CREATE INDEX CONCURRENTLY` (writes go on): one live workspace per owner and
+  profile. Standard workspaces are not limited by it. An interrupted upgrade is
+  finished by running it again.
+- `POST`, `GET` and `PUT /api/v1/workspaces` return `kind` (`standard` or
+  `profile`); the profile id is not returned. The kind comes from the column,
+  not from `HOST_PROFILES`: removing a profile from the setting does not change
+  its workspaces.
+- At sign-in the personal workspace is decided on the account's standard
+  workspaces only: a workspace of a host profile is never chosen as the current
+  workspace automatically and does not stand in for the personal one. While no
+  such workspace exists the outcome is the same as before.
+- There is no setting.
+- **Rollback.** The previous release runs on the migrated schema.
+  `alembic downgrade f98_3346_memory_source` drops the CHECK, the index and the
+  column in one transaction. It refuses, before changing anything, while any
+  workspace (soft-deleted ones included) has a `host_profile_id`: without the
+  column that workspace would read as a standard one. A downgrade to a lower
+  revision refuses the same way before any revision above it changes anything.
+
 ## Migration lock timeout — Issue #2300
 
 `alembic upgrade` / `alembic downgrade` start every migration transaction with
