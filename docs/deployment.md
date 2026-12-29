@@ -3105,7 +3105,7 @@ middleware is added.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`. Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`; optional: `self_signup`, `self_start`, `terms_version`, `workspace_plan`, `initial_context_name` (described below the table). Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
 
 The keys:
 

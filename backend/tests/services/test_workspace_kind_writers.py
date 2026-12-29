@@ -64,7 +64,7 @@ def _writes(tree: ast.AST) -> list[int]:
     return sorted(lines)
 
 
-def test_nothing_writes_the_column() -> None:
+def test_only_the_allocation_writes_the_column() -> None:
     sites = {
         path.relative_to(SRC_ROOT).as_posix(): lines
         for path in sorted(SRC_ROOT.rglob("*.py"))
