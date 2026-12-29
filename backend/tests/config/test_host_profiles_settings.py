@@ -431,7 +431,7 @@ def test_enabled_true_stops_startup(clean_env) -> None:
 # ---------------------------------------------------------------- workspace allocation keys (#3384)
 
 _CONTEXT_NAMES = ["default", "notes", "a", "a-b_c9", "x" * 100]
-_BAD_CONTEXT_NAMES = ["", "Notes", "my notes", "a.b", "x" * 101, "notes\n", "メモ"]
+_BAD_CONTEXT_NAMES = ["", "Notes", "my notes", "a.b", "x" * 101, "notes\n", "café"]
 
 
 def test_an_entry_without_the_allocation_keys_gets_the_defaults() -> None:
