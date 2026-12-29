@@ -3137,6 +3137,19 @@ Example (placeholders only):
 HOST_PROFILES='[{"id":"second","hosts":["second.example.org","www.second.example.org"],"base_url":"https://second.example.org","enabled":false}]'
 ```
 
+**Optional keys for the workspace of a profile (Issue #3384).** Besides the
+four required keys an entry accepts two optional ones. They say what the
+workspace of that profile is created with; no profile can be enabled in this
+release and nothing calls the allocation, so they have no effect yet.
+
+| Key | Default | Value |
+|-----|---------|-------|
+| `workspace_plan` | `free` | `free`, `basic`, `pro` or `promax`: the plan written on the workspace when it is created. Changing the entry later does not rewrite existing workspaces. |
+| `initial_context_name` | `default` | 1 to 100 characters of `a-z 0-9 _ -`: the name of the one private context prepared with the workspace. Do not change it once workspaces of the profile exist: a context of the new name would be prepared beside the old one. |
+
+A wrong value fails startup like the other keys. A release older than this one
+refuses an entry that carries either key, so remove them before rolling back.
+
 **What a listed host gets.** While the setting lists a host, a gate runs
 before every other step of the API (outside the custom-domain Host guard, the
 request log, the rate limit, the session and CORS):

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import json
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import Any
 
@@ -20,11 +21,17 @@ from pydantic import ValidationError
 from config.host_profiles import (
     DEFAULT_PROFILE_ID,
     MAX_HOSTS_PER_PROFILE,
+    WORKSPACE_PLANS,
     HostProfile,
+    WorkspaceAllocation,
     not_enabled_hosts,
     parse_host_profiles,
 )
+from config.plan_tiers import PlanName
 from config.settings import Settings
+from models.auth import Workspace
+from services.context_service import ContextService
+from utils.exceptions import ValidationError as AppValidationError
 
 ENV = "HOST_PROFILES"
 HOST = "second.example.org"
@@ -420,6 +427,96 @@ def test_enabled_true_stops_startup(clean_env) -> None:
     assert HOST not in message
 
 
+# ---------------------------------------------------------------- workspace allocation keys (#3384)
+
+_CONTEXT_NAMES = ["default", "notes", "a", "a-b_c9", "x" * 100]
+_BAD_CONTEXT_NAMES = ["", "Notes", "my notes", "a.b", "x" * 101, "notes\n", "メモ"]
+
+
+def test_an_entry_without_the_allocation_keys_gets_the_defaults() -> None:
+    (profile,) = _parse(_entry())
+    assert profile.workspace == WorkspaceAllocation(plan="free", initial_context_name="default")
+    assert profile == HostProfile(id="second", hosts=(HOST,), base_url=BASE_URL, enabled=False)
+
+
+@pytest.mark.parametrize("plan", ["free", "basic", "pro", "promax"])
+def test_workspace_plan_accepted(plan: str) -> None:
+    (profile,) = _parse(_entry(workspace_plan=plan))
+    assert profile.workspace == WorkspaceAllocation(plan=plan, initial_context_name="default")
+
+
+@pytest.mark.parametrize(
+    "plan", ["Free", "enterprise", "", " free", None, 1, True, ["free"], {"free": 1}]
+)
+def test_workspace_plan_refused(plan: Any) -> None:
+    assert _refused(_entry(workspace_plan=plan)) == (
+        "HOST_PROFILES: entry 1 has an invalid 'workspace_plan' (one of free, basic, pro, "
+        "promax required)"
+    )
+
+
+@pytest.mark.parametrize("name", _CONTEXT_NAMES)
+def test_initial_context_name_accepted(name: str) -> None:
+    (profile,) = _parse(_entry(initial_context_name=name))
+    assert profile.workspace == WorkspaceAllocation(plan="free", initial_context_name=name)
+
+
+@pytest.mark.parametrize("name", [*_BAD_CONTEXT_NAMES, None, 1, True, []])
+def test_initial_context_name_refused(name: Any) -> None:
+    assert _refused(_entry(initial_context_name=name)) == (
+        "HOST_PROFILES: entry 1 has an invalid 'initial_context_name' (1 to 100 characters "
+        "of a-z, 0-9, '_' or '-')"
+    )
+
+
+def test_the_allocation_keys_of_a_later_entry_name_that_entry() -> None:
+    third = _entry(
+        id="third",
+        hosts=["third.example.net"],
+        base_url="https://third.example.net",
+        workspace_plan="unlisted",
+    )
+    assert _refused(_entry(), third).startswith("HOST_PROFILES: entry 2 ")
+
+
+def test_a_wrong_allocation_key_stops_startup(clean_env) -> None:
+    message = _settings_refused(clean_env, _entry(workspace_plan="unlisted"))
+    assert "HOST_PROFILES: entry 1 has an invalid 'workspace_plan'" in message
+
+
+def test_the_allocation_is_immutable() -> None:
+    (profile,) = _parse(_entry())
+    with pytest.raises(FrozenInstanceError):
+        profile.workspace.plan = "pro"  # type: ignore[misc]
+    # The host profile resolver caches on a tuple of profiles.
+    assert hash(profile) == hash(_parse(_entry())[0])
+
+
+def test_the_plan_names_are_the_plan_tiers() -> None:
+    """The parser imports no application code, so its names are literals."""
+    assert WORKSPACE_PLANS == tuple(p.value for p in PlanName)
+    (check,) = [
+        str(c.sqltext)  # type: ignore[attr-defined]
+        for c in Workspace.__table__.constraints  # type: ignore[attr-defined]
+        if c.name == "valid_plan_name"
+    ]
+    for plan in WORKSPACE_PLANS:
+        assert f"'{plan}'" in check
+
+
+def test_accepted_context_names_pass_the_context_name_rule() -> None:
+    for name in _CONTEXT_NAMES:
+        ContextService.validate_context_name(name)
+    for name in _BAD_CONTEXT_NAMES:
+        if name == "notes\n":
+            # Stricter here: the rule's ``$`` matches before a final newline,
+            # which the CHECK of the column refuses.
+            ContextService.validate_context_name(name)
+            continue
+        with pytest.raises(AppValidationError):
+            ContextService.validate_context_name(name)
+
+
 # ---------------------------------------------------------------- startup
 
 
@@ -442,6 +539,8 @@ def test_malformed_value_stops_startup_without_repeating_it(clean_env) -> None:
         [_entry(enabled="marker-enabled")],
         [_entry(), _entry(id="marker-id", hosts=[HOST])],
         [_entry(**{"marker-key": 1})],
+        [_entry(workspace_plan="marker-plan")],
+        [_entry(initial_context_name="Marker Name")],
     ],
 )
 def test_no_refusal_repeats_a_configured_value(clean_env, entries: list[dict]) -> None:

@@ -28,6 +28,16 @@ Keys (all required, any other key is refused):
   Stored with the host in its normal form and without the port 443.
 - ``enabled``: a JSON boolean. Only ``false`` is accepted in this release.
 
+Two further keys are optional (#3384) and say what the workspace of the
+profile is created with (``services.profile_workspace``; nothing calls it in
+this release):
+
+- ``workspace_plan``: ``free`` (the default), ``basic``, ``pro`` or ``promax``.
+  Written on the workspace when it is created; a later change of the entry
+  does not rewrite existing workspaces.
+- ``initial_context_name``: 1 to 100 characters of ``[a-z0-9_-]`` (the
+  context-name rule); ``default`` when absent.
+
 The setting holds no secret. A malformed value refuses startup; the error
 names the entry by position and the key by name and never contains a value.
 The checks that need other settings (no listed host may be a name the
@@ -61,6 +71,59 @@ _KEYS = frozenset({"id", "hosts", "base_url", "enabled"})
 _DEFAULT_HTTPS_PORT = 443
 
 
+# --- Workspace allocation keys (#3384) ---------------------------------------
+# Optional keys of an entry. They say what the workspace of the profile is
+# created with (``services.profile_workspace``) and are read by nothing else.
+
+#: The optional keys of this block.
+WORKSPACE_KEYS = frozenset({"workspace_plan", "initial_context_name"})
+
+#: The plan names (``config.plan_tiers.PlanName``, the ``valid_plan_name``
+#: CHECK). Literals: this module imports no application code. Pinned by
+#: ``tests/config/test_host_profiles_settings.py``.
+WORKSPACE_PLANS = ("free", "basic", "pro", "promax")
+DEFAULT_WORKSPACE_PLAN = "free"
+DEFAULT_INITIAL_CONTEXT_NAME = "default"
+# The context-name rule (``ContextService.validate_context_name``), pinned by
+# the same test file.
+_CONTEXT_NAME_RE = re.compile(r"[a-z0-9_-]{1,100}")
+
+
+@dataclass(frozen=True)
+class WorkspaceAllocation:
+    """What the workspace of a host profile is created with.
+
+    Attributes:
+        plan: The plan written on the workspace when it is created. Existing
+            workspaces are not rewritten when the entry changes.
+        initial_context_name: The name of the one context prepared with it.
+    """
+
+    plan: str = DEFAULT_WORKSPACE_PLAN
+    initial_context_name: str = DEFAULT_INITIAL_CONTEXT_NAME
+
+
+def _workspace_allocation(entry: dict[str, Any], position: int) -> WorkspaceAllocation:
+    plan = entry.get("workspace_plan", DEFAULT_WORKSPACE_PLAN)
+    if "workspace_plan" in entry and (not isinstance(plan, str) or plan not in WORKSPACE_PLANS):
+        raise entry_error(
+            position,
+            f"has an invalid 'workspace_plan' (one of {', '.join(WORKSPACE_PLANS)} required)",
+        )
+    name = entry.get("initial_context_name", DEFAULT_INITIAL_CONTEXT_NAME)
+    if "initial_context_name" in entry and (
+        not isinstance(name, str) or not _CONTEXT_NAME_RE.fullmatch(name)
+    ):
+        raise entry_error(
+            position,
+            "has an invalid 'initial_context_name' (1 to 100 characters of a-z, 0-9, '_' or '-')",
+        )
+    return WorkspaceAllocation(plan=plan, initial_context_name=name)
+
+
+# --- end of the workspace allocation keys --------------------------------------
+
+
 @dataclass(frozen=True)
 class HostProfile:
     """One validated ``HOST_PROFILES`` entry."""
@@ -69,6 +132,8 @@ class HostProfile:
     hosts: tuple[str, ...]
     base_url: str
     enabled: bool
+    # #3384: optional keys, see WorkspaceAllocation.
+    workspace: WorkspaceAllocation = WorkspaceAllocation()
 
 
 def entry_error(position: int, message: str) -> ValueError:
@@ -179,6 +244,7 @@ def _parse_entry(entry: Any, position: int) -> HostProfile:
     if not isinstance(entry, dict):
         raise entry_error(position, "is not a JSON object")
     keys = set(entry)
+    keys -= WORKSPACE_KEYS  # optional (#3384), validated below
     missing = sorted(_KEYS - keys)
     if missing:
         raise entry_error(position, f"is missing required key(s): {', '.join(missing)}")
@@ -193,6 +259,7 @@ def _parse_entry(entry: Any, position: int) -> HostProfile:
         hosts=hosts,
         base_url=_base_url(entry["base_url"], hosts, position),
         enabled=_enabled(entry["enabled"], position),
+        workspace=_workspace_allocation(entry, position),
     )
 
 
