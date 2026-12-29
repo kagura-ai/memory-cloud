@@ -2388,6 +2388,34 @@ async def _consent_default_context_choices(
     return groups, CONSENT_KEEP_DEFAULT
 
 
+async def _consent_preselected_default_context(
+    user_id: str | None,
+    client_id: str,
+    groups: list[dict[str, Any]],
+    selected: str | None,
+) -> dict[str, str] | None:
+    """The context the consent page preselects (#3369): ``{"id", "context",
+    "workspace"}`` (the names shown on the page), or None.
+
+    Only the user's sole readable context, only when no default is stored
+    (``selected`` is empty) and only on the first authorization of the client:
+    on a later one, "no stored default" may be the user's own "No default",
+    which leaves no record.
+    """
+    if selected or not isinstance(user_id, str) or not user_id:
+        return None
+    if len(groups) != 1 or len(groups[0]["contexts"]) != 1:
+        return None
+    if not await _run_sync(partial(_consent_is_first_authorization, client_id, user_id)):
+        return None
+    context = groups[0]["contexts"][0]
+    return {
+        "id": context["id"],
+        "context": context["name"],
+        "workspace": groups[0]["workspace"],
+    }
+
+
 async def _save_consent_default_context(
     user_id: str | None, client_id: str | None, raw: object
 ) -> None:
@@ -2620,6 +2648,19 @@ async def oauth_authorize_get(
         page["context_groups"],
         page["selected_default_context"],
     ) = await _consent_default_context_choices(user.user_id, client_id)
+    # #3369: a sole context is preselected on the first authorization. The page
+    # names it, and the POST stores only what the form sends.
+    preselected = await _consent_preselected_default_context(
+        user.user_id, client_id, page["context_groups"], page["selected_default_context"]
+    )
+    page["default_context_preselected"] = preselected
+    if preselected is not None:
+        page["selected_default_context"] = preselected["id"]
+        # One pass: a name that contains a placeholder is shown as it is.
+        preselected["note"] = page["messages"]["default_context_preselected"].format(
+            context=preselected["context"], workspace=preselected["workspace"]
+        )
+        logger.info("oauth_consent_default_context_preselected", client_id=client_id)
     # Use Jinja2 template (Issue #52, #221 i18n).
     # Modern Starlette TemplateResponse takes ``request`` as the first
     # positional argument; the legacy form
@@ -2708,6 +2749,31 @@ def _consent_is_new(client_id: str | None, user_id: str | None, scope: str | Non
     except Exception as exc:
         logger.warning("oauth_first_authorization_check_failed", error_type=type(exc).__name__)
         return True
+    finally:
+        if session is not None:
+            session.close()
+
+
+def _consent_is_first_authorization(client_id: str | None, user_id: str | None) -> bool:
+    """Whether ``user_id`` never authorized ``client_id`` before (#3369).
+
+    :func:`is_first_authorization` on its own sync session (call it via
+    ``_run_sync``). A failed check answers False: the consent page then
+    preselects nothing.
+    """
+    if not client_id or not user_id:
+        return False
+    from services.security_notification_service import is_first_authorization
+
+    session = None
+    try:
+        session = get_sync_session()
+        return is_first_authorization(session, client_id=client_id, user_id=user_id)
+    except Exception as exc:  # noqa: BLE001 - the preselection is optional; consent is not
+        logger.warning(
+            "oauth_consent_first_authorization_check_failed", error_type=type(exc).__name__
+        )
+        return False
     finally:
         if session is not None:
             session.close()

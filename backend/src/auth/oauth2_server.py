@@ -65,6 +65,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from auth.deployment_clients import deployment_check
 from auth.google_connected_apps import keeps_refresh_token
 from auth.mcp_resource import (
+    assignable_surface_audience,
     is_same_mcp_resource,
     is_surface_resource,
     mcp_resource_identifier,
@@ -231,6 +232,23 @@ def settle_audience(requested: str | None, bound: str | None) -> str | None:
             description="The resource differs from the one this grant is bound to."
         )
     return bound
+
+
+def default_surface_audience(client: Any) -> str | None:
+    """The audience of a client's token when neither the request nor the grant names one.
+
+    Args:
+        client: The authenticated client.
+
+    Returns:
+        The value that names the REST API and the MCP endpoint together
+        (:func:`auth.mcp_resource.assignable_surface_audience`) when the client
+        id is in ``OAUTH_SURFACE_AUDIENCE_CLIENTS`` (#3360); ``None`` for every
+        other client. Nothing but the client id is considered.
+    """
+    if getattr(client, "client_id", None) not in get_settings().oauth_surface_audience_client_ids:
+        return None
+    return assignable_surface_audience()
 
 
 def _raise_if_no_scope(scope: str) -> None:
@@ -1054,7 +1072,8 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         - Client secret required for confidential clients
         - Rotation is atomic: one refresh per refresh token issues a token
         - The requested scope cannot exceed the original grant
-        - The new token keeps the audience of the refreshed one (RFC 8707)
+        - The new token keeps the audience of the refreshed one (RFC 8707);
+          one without an audience may get one (``default_surface_audience``)
         - A Google connected-apps client (``keeps_refresh_token``, #2773)
           is not rotated: its refresh answers with the same refresh token
           and rewrites the access token of the same row
@@ -1078,6 +1097,11 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         ``resource``, which can only name this server's MCP resource and so
         narrows it. See :func:`settle_audience`.
 
+        When neither names one, the token of a listed client gets the
+        audience of :func:`default_surface_audience` (#3360). A stored
+        audience is never changed by that rule, and the scope rules do not
+        depend on it.
+
         Raises:
             OAuth2Error: The request is invalid; ``invalid_target`` when the
                 ``resource`` is not this server's MCP resource or differs from
@@ -1085,9 +1109,17 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         """
         super().validate_token_request()
         credential = cast(OAuth2Token, self.request.refresh_token)
-        self.token_resource = settle_audience(
-            requested_resource(self.request.payload), credential.resource
-        )
+        client = cast(OAuth2Client, self.request.client)
+        requested_audience = requested_resource(self.request.payload)
+        audience = settle_audience(requested_audience, credential.resource)
+        if (
+            audience is None
+            and not credential.resource
+            and requested_audience is None
+            and credential.client_id == client.client_id
+        ):
+            audience = default_surface_audience(client)
+        self.token_resource = audience
         self.keep_refresh_token = keeps_refresh_token(self.request.client)
         requested = self.request.payload.scope
         self.token_scope = deployment_scope_cap(
@@ -1348,6 +1380,9 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
     def validate_token_request(self) -> None:
         """Validate the polling request; its ``resource`` sets the audience.
 
+        Without a ``resource`` the token of a listed client gets the audience
+        of :func:`default_surface_audience` (#3360), any other token none.
+
         Raises:
             OAuth2Error: The request is invalid or not yet approved;
                 ``invalid_target`` when ``resource`` is not this server's MCP
@@ -1356,7 +1391,7 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
         # Checked first so a polling client learns of it before approval.
         resource = requested_resource(self.request.payload)
         super().validate_token_request()
-        self.token_resource = resource
+        self.token_resource = resource or default_surface_audience(self.request.client)
 
     def generate_token(
         self,

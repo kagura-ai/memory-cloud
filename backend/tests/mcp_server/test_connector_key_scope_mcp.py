@@ -93,6 +93,9 @@ def dispatch(monkeypatch):
 
         return handler
 
+    async def charge(_tool, _args, _user_id, workspace_id):
+        return workspace_id
+
     from mcp_server.tools import _capacity_gate, _slot_gate
 
     rate = AsyncMock(return_value=(True, 1, 1000))
@@ -100,6 +103,7 @@ def dispatch(monkeypatch):
     slot = AsyncMock(return_value=None)
     capacity = AsyncMock(return_value=None)
     monkeypatch.setattr(tools_mod, "_TOOL_REGISTRY", {n: stub(n) for n in _build_registry()})
+    monkeypatch.setattr(tools_mod, "_charge_workspace", charge)
     monkeypatch.setattr(tools_mod, "_check_rate_limit", rate)
     monkeypatch.setattr(tools_mod, "_apply_default_context", default)
     monkeypatch.setattr(_slot_gate, "slot_suspension_refusal", slot)

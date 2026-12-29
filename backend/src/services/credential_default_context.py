@@ -15,9 +15,10 @@ makes the defaulted calls fail ``context_not_found``.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import and_, func, or_, select
@@ -33,6 +34,7 @@ from models.auth import (
     WorkspaceMember,
 )
 from services.capacity_lock import CapacityPolicy
+from services.memory_source import ClientSource, own_oauth_client_sources
 from utils.datetime import utcnow
 from utils.logger import get_logger
 
@@ -231,6 +233,10 @@ async def set_grant_default_context(
     await db.flush()
 
 
+# Whether a listed grant still works (#3364); see ``list_grants``.
+GrantState = Literal["active", "reconnect_required", "settings_only"]
+
+
 @dataclass(frozen=True)
 class GrantSummary:
     """One OAuth client the user has authorized, with its settings."""
@@ -240,6 +246,25 @@ class GrantSummary:
     scopes: list[str]
     default_context_id: UUID | None
     last_issued_at: datetime | None
+    state: GrantState
+    sources: list[ClientSource] = field(default_factory=list)
+
+
+async def _sources(
+    db: AsyncSession, user_id: str, client_ids: Collection[str]
+) -> dict[str, list[ClientSource]]:
+    """``own_oauth_client_sources``, or nothing when that read fails.
+
+    The routes that disconnect an app or clear its default find the grant
+    through ``list_grants`` too, and must work without the memory tables. The
+    savepoint keeps the transaction usable after a failed statement.
+    """
+    try:
+        async with db.begin_nested():
+            return await own_oauth_client_sources(db, user_id=user_id, client_ids=client_ids)
+    except Exception as exc:
+        logger.warning("oauth_grant_sources_unavailable", error_type=type(exc).__name__)
+        return {}
 
 
 async def list_grants(
@@ -247,14 +272,24 @@ async def list_grants(
 ) -> list[GrantSummary]:
     """The user's OAuth grants: clients with a live token, plus settings rows.
 
-    A live token is one whose access token or refresh token is still usable:
-    not ``revoked``, and either the access token is not revoked or it carries
-    a refresh token that is not (refresh rotation and RFC 7009 revocation set
-    the per-token ``*_revoked_at`` stamps, not ``revoked``). ``scopes`` is the
-    union of the live tokens' scopes; ``last_issued_at`` the newest live
-    issuance. A client with a settings row but no live token is listed too
-    (no scopes, no issuance), so its default can still be cleared. Newest
-    first. ``client_id`` narrows the answer to that one client.
+    A live token is not ``revoked``, and either its access token is not
+    revoked or it carries a refresh token that is not (refresh rotation and
+    RFC 7009 revocation set the per-token ``*_revoked_at`` stamps, not
+    ``revoked``). A live token is usable when that access token has not
+    expired or that refresh token exists (a refresh token has no time limit).
+    ``state`` (#3364) is
+
+    - ``active``: the client has a usable token;
+    - ``reconnect_required``: it has live tokens and none is usable;
+    - ``settings_only``: it has a settings row and no live token. It is
+      listed so that its default can still be cleared.
+
+    ``scopes`` is the union of the usable tokens' scopes; ``last_issued_at``
+    the newest issuance of a live token, usable or not. It is not the time
+    the app last made a request. ``sources`` (#3365) are the references the
+    user's own memories from the app carry, per workspace; empty when there is
+    none or that read failed. Newest first. ``client_id`` narrows the
+    answer to that one client.
     """
     live_filter = [
         OAuth2Token.user_id == user_id,
@@ -271,12 +306,27 @@ async def list_grants(
     if client_id is not None:
         live_filter.append(OAuth2Token.client_id == client_id)
         settings_filter.append(OAuthGrantSetting.client_id == client_id)
+    # The rules of ``OAuth2Token.is_expired`` and ``is_refresh_token_active``.
+    # Not part of the WHERE clause: a grant that needs reconnecting is listed.
+    usable = or_(
+        and_(
+            OAuth2Token.access_token_revoked_at.is_(None),
+            OAuth2Token.issued_at + func.make_interval(0, 0, 0, 0, 0, 0, OAuth2Token.expires_in)
+            >= utcnow(),
+        ),
+        and_(
+            OAuth2Token.refresh_token.is_not(None),
+            OAuth2Token.refresh_token != "",
+            OAuth2Token.refresh_token_revoked_at.is_(None),
+        ),
+    )
     live = (
         await db.execute(
             select(
                 OAuth2Token.client_id,
                 func.max(OAuth2Token.issued_at),
-                func.array_agg(func.distinct(OAuth2Token.scope)),
+                func.array_agg(func.distinct(OAuth2Token.scope)).filter(usable),
+                func.bool_or(usable),
             )
             .where(*live_filter)
             .group_by(OAuth2Token.client_id)
@@ -291,10 +341,12 @@ async def list_grants(
             )
         ).all()
     )
-    issued: dict[str, tuple[datetime | None, list[str]]] = {}
-    for granted_client, last_issued_at, scope_values in live:
+    issued: dict[str, tuple[datetime | None, list[str], GrantState]] = {}
+    for granted_client, last_issued_at, scope_values, any_usable in live:
         scopes = sorted({s for value in scope_values or [] if value for s in value.split()})
-        issued[granted_client] = (last_issued_at, scopes)
+        state: GrantState = "active" if any_usable else "reconnect_required"
+        issued[granted_client] = (last_issued_at, scopes, state)
+    no_live_token: tuple[None, list[str], GrantState] = (None, [], "settings_only")
     client_ids = set(issued) | set(settings)
     if not client_ids:
         return []
@@ -307,17 +359,21 @@ async def list_grants(
             )
         ).all()
     )
-    grants = [
-        GrantSummary(
-            client_id=cid,
-            client_name=names.get(cid, cid),
-            scopes=issued.get(cid, (None, []))[1],
-            default_context_id=settings.get(cid),
-            last_issued_at=issued.get(cid, (None, []))[0],
+    sources = await _sources(db, user_id, names.keys())
+    grants = []
+    for cid in names:
+        last_issued_at, scopes, state = issued.get(cid, no_live_token)
+        grants.append(
+            GrantSummary(
+                client_id=cid,
+                client_name=names[cid],
+                scopes=scopes,
+                default_context_id=settings.get(cid),
+                last_issued_at=last_issued_at,
+                state=state,
+                sources=sources.get(cid, []),
+            )
         )
-        for cid in client_ids
-        if cid in names
-    ]
     # Newest issuance first; grants without a live token last, by client id.
     grants.sort(key=lambda g: g.client_id)
     grants.sort(key=lambda g: (g.last_issued_at is not None, g.last_issued_at or 0), reverse=True)

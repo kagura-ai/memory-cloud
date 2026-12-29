@@ -1250,3 +1250,39 @@ def _returning(value):
         return value
 
     return _fn
+
+
+# ----------------------------------------------------- a strict URL (#3363)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("era", ["session", "stateless"])
+@pytest.mark.parametrize(
+    ("query", "challenged"),
+    [
+        (b"tools=recall", True),
+        (b"tools=remember&strict=1", True),
+        (b"tools=recall&strict=1", False),
+        (b"strict=bogus", False),
+    ],
+)
+async def test_a_call_a_strict_url_refuses_gets_no_scope_challenge(app, era, query, challenged):
+    """The dispatcher (stubbed here) refuses it as a tool result; that it does
+    is in ``test_strict_tool_view``."""
+    app.grant = OAuthGrant("user-1", "memory:read", None)
+    if era == "session":
+        await _open_session(app)
+        body = _rpc("tools/call", 9, name="remember", arguments={})
+        headers = {b"mcp-session-id": b"mcp-open"}
+    else:
+        body, headers = _modern("tools/call", 9, name="remember", arguments={})
+    send = await app.call(body, headers=headers, scope_extra={"query_string": query})
+
+    if challenged:
+        assert send.status == 403
+        assert send.challenge["error"] == "insufficient_scope"
+        assert app.executed == []
+    else:
+        assert send.status == 200
+        assert b"www-authenticate" not in send.headers
+        assert app.executed == ["remember"]

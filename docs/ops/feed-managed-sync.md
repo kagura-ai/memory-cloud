@@ -34,6 +34,11 @@ an unchanged feed row described below. Managed contexts use Sleep `skip`; the pr
 manual entry. Access counters and erasure/retention remain separate lifecycle
 operations. No caller-controlled bypass or owner impersonation exists.
 
+The context update shares the fence on both surfaces, for every field it takes:
+REST `PUT /api/v1/contexts/{id}` answers 409 `SYNC-LOCKED`, and MCP
+`update_context` answers the `conflict` envelope carrying `management_mode`.
+Nothing is written.
+
 Manual ingestion means every ordinary ingest route: the single-event
 `POST /api/v1/resources/{resource_id}/events`, the batch `/events/batch`, the
 management-grant `POST /api/v1/resource-management/events` and MCP

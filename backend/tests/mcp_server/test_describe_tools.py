@@ -196,3 +196,52 @@ async def test_handle_returns_full_schemas_for_names_and_reports_unknown():
 async def test_handle_validates_its_arguments(args):
     (block,) = await handle_describe_tools(args, "u", None)
     assert json.loads(block.text)["error"] == "validation_error"
+
+
+# ------------------------------------------------------ ``strict=1`` (#3363)
+
+
+@pytest.mark.asyncio
+async def test_a_strict_url_names_no_tool_outside_its_list():
+    set_mcp_tool_view_query(b"strict=1")
+    for args in ({}, {"query": "usage"}):
+        (block,) = await handle_describe_tools(args, "u", None)
+        payload = json.loads(block.text)
+        assert payload["strict"] is True
+        assert (payload["tools"], payload["count"]) == ([], 0)
+        assert payload["listed"] == sorted(CORE_TOOLS)
+        assert "get_usage" not in block.text
+        # Nothing tells the model to reconnect as if the tool were callable.
+        assert "reconnect" not in block.text
+
+
+@pytest.mark.asyncio
+async def test_a_strict_url_describes_its_listed_tools_only():
+    set_mcp_tool_view_query(b"strict=1")
+    names = ["recall", "get_usage", "bogus"]
+    (block,) = await handle_describe_tools({"names": names}, "u", None)
+    payload = json.loads(block.text)
+    assert payload["strict"] is True
+    assert payload["definitions"] == [t for t in REGISTRY if t["name"] == "recall"]
+    assert payload["unknown"] == ["get_usage", "bogus"]
+    assert "reconnect" not in payload["hint"] + json.dumps(payload["url"])
+
+
+@pytest.mark.asyncio
+async def test_a_url_with_an_invalid_switch_is_treated_as_strict():
+    """The dispatcher refuses every call there; a direct call names no hidden tool."""
+    set_mcp_tool_view_query(b"strict=yes")
+    (block,) = await handle_describe_tools({}, "u", None)
+    payload = json.loads(block.text)
+    assert payload["tools"] == [] and "'strict'" in payload["url_error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("args", [{}, {"names": ["get_usage", "bogus"]}])
+async def test_with_the_switch_off_the_reply_is_the_plain_one(args):
+    set_mcp_tool_view_query(b"")
+    (plain,) = await handle_describe_tools(args, "u", None)
+    set_mcp_tool_view_query(b"strict=0")
+    (off,) = await handle_describe_tools(args, "u", None)
+    assert off.text == plain.text
+    assert "strict" not in json.loads(plain.text)

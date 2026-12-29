@@ -10,7 +10,7 @@ guide(...)``), so ``?profile=google`` serves its own prose for the same tools:
 
 * ``GOOGLE_PROSE``: per tool, per description path, the text served instead of
   the core one. Only prose differs: ``tools/call`` reads the profile only to refuse ``describe_tools``
-  and ``guide`` and for recall's learning switch, so
+  and ``guide`` (with ``strict=1``, every unlisted tool) and for recall's learning switch, so
   names, types, enums, limits and ``required`` stay the core schema's. Each
   entry carries the fingerprint of the core text it replaces;
   ``tests/mcp_server/test_google_profile.py`` fails when a core description
@@ -452,7 +452,7 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
     },
     "bootstrap": {
         _D: (
-            "bcf1b6ba42cb4ebd",
+            "804f7c4517773bdf",
             "Open a session on one context in ONE call: the context block, guardrails, pinned "
             "memories, upcoming Time Memories and what changed since a time; fail-soft per "
             "component (degraded: true when one failed). Deterministic, not a search.\n"

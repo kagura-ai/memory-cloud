@@ -117,6 +117,14 @@ h1 {
     background: white;
     color: var(--kagura-ink);
 }
+.default-context .note {
+    margin-bottom: 8px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--kagura-tokiwa-tint);
+    color: var(--kagura-ink);
+    overflow-wrap: anywhere;
+}
 .default-context .hint {
     margin-top: 6px;
     font-size: 12px;
@@ -257,6 +265,11 @@ button:focus-visible {
 {% if context_groups %}
 <div class="default-context">
 <label for="default-context">{{ messages.default_context_label }}</label>
+{% if default_context_preselected %}
+<div class="note">{{ default_context_preselected.note }}</div>
+{% elif not selected_default_context %}
+<div class="note">{{ messages.default_context_recommend }}</div>
+{% endif %}
 <select id="default-context" name="default_context" form="approve-form">
 {% if selected_default_context == "keep" %}
 <option value="keep" selected>{{ messages.default_context_keep }}</option>

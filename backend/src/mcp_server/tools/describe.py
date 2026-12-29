@@ -15,6 +15,10 @@ user, which URL to reconnect with (``?profile=full``, ``?add_tools=a,b`` or
 transport stores per request (``set_mcp_tool_view_query``); the registry work
 happens here, once per call. A direct call with no request (tests) uses the
 core set; a URL whose selection is broken is reported, not papered over.
+
+With ``?strict=1`` (#3363) an unlisted tool cannot be called on the connection,
+so none is named or described: ``names`` returns the definitions of listed
+tools only, and the listing is empty next to ``listed``.
 """
 
 from __future__ import annotations
@@ -31,7 +35,12 @@ from mcp_server.tools._helpers import (
     _success_response,
     get_mcp_tool_view_query,
 )
-from mcp_server.tools._profiles import CORE_TOOLS, ToolProfileError, tool_view_names
+from mcp_server.tools._profiles import (
+    CORE_TOOLS,
+    ToolProfileError,
+    strict_view_requested,
+    tool_view_names,
+)
 
 MAX_NAMES = 20
 SUMMARY_CHARS = 160
@@ -43,6 +52,15 @@ URL_HINT: dict[str, str] = {
     "note": (
         "A profile only picks what tools/list shows; most clients let the model call "
         "listed tools only, so reconnect with one of these URLs to use a hidden tool."
+    ),
+}
+
+# #3363: on a strict URL no other URL is suggested, since the tool is not
+# callable here.
+STRICT_URL_HINT: dict[str, str] = {
+    "note": (
+        "This MCP URL sets strict=1: only the tools in its list can be called or described "
+        "here. The person who configured the connection chooses the list."
     ),
 }
 
@@ -76,6 +94,14 @@ def current_view() -> tuple[frozenset[str], str | None]:
         return tool_view_names(query), None
     except ToolProfileError as e:
         return frozenset(CORE_TOOLS), e.message
+
+
+def current_view_is_strict() -> bool:
+    """Whether the request's URL sets ``strict=1`` (#3363), or a value that is no switch."""
+    try:
+        return strict_view_requested(get_mcp_tool_view_query())
+    except ToolProfileError:
+        return True
 
 
 def hidden_tools(
@@ -125,6 +151,9 @@ async def handle_describe_tools(
     narrowed by ``query`` (case-insensitive substring on name, title, summary).
     Either way ``url`` says how to list more, and ``url_error`` carries the
     message ``tools/list`` fails with when the URL's selection is broken.
+
+    On a ``?strict=1`` URL only the listed tools exist here: another name is
+    ``unknown``, ``tools`` is empty and ``strict: true`` says why.
     """
     names = args.get("names")
     query = args.get("query")
@@ -145,6 +174,10 @@ async def handle_describe_tools(
     registry = get_tool_definitions()  # built once per call
     view, url_error = current_view()
     extra: dict[str, Any] = {"url": URL_HINT}
+    strict = current_view_is_strict()
+    if strict:
+        registry = [tool for tool in registry if tool["name"] in view]
+        extra = {"strict": True, "url": STRICT_URL_HINT}
     if url_error:
         extra["url_error"] = url_error
     if names:  # an empty (or all-blank) list means "list the hidden tools"
@@ -152,7 +185,11 @@ async def handle_describe_tools(
         payload: dict[str, Any] = {"definitions": found, **extra}
         if unknown:
             payload["unknown"] = unknown
-            payload["hint"] = "describe_tools() with no arguments lists every tool you can ask for."
+            payload["hint"] = (
+                "Only the tools tools/list returns can be described on this connection."
+                if strict
+                else "describe_tools() with no arguments lists every tool you can ask for."
+            )
         return _success_response(**payload)
     rows = hidden_tools(registry, view, query)
     return _success_response(
@@ -160,7 +197,9 @@ async def handle_describe_tools(
         count=len(rows),
         listed=sorted(view),
         hint=(
-            'describe_tools(names=["<tool>"]) returns a tool\'s full schema; to use it, '
+            'describe_tools(names=["<tool>"]) returns the full schema of a tool in listed.'
+            if strict
+            else 'describe_tools(names=["<tool>"]) returns a tool\'s full schema; to use it, '
             "reconnect with a URL that lists it (see url)."
         ),
         **extra,

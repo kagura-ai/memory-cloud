@@ -13,7 +13,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.api_keys import VerifiedKey
 from auth.oauth2_bearer import is_oauth_bearer_token, verify_oauth_bearer_token
-from auth.oauth_usage_observation import clear_noted_oauth_token, observe_rest_oauth_accept
+from auth.oauth_usage_observation import (
+    clear_noted_oauth_token,
+    observe_rest_oauth_accept,
+    observe_wrong_namespace_bearer,
+)
 from auth.sign_in_policy import refuse_gated_request
 from auth.single_authorization import sole_authorization
 from auth.system_admin_mode import (
@@ -764,6 +768,7 @@ async def get_user_from_api_key_or_session(
         result = await verify_oauth_bearer_token(api_key, db)
         if result is None:
             logger.warning("invalid_oauth_bearer_attempt")
+            observe_wrong_namespace_bearer("rest", api_key)
             await _record_rejected(request, "oauth_bearer", api_key)
             raise HTTPException(status_code=401, detail="Invalid or expired Bearer token")
 

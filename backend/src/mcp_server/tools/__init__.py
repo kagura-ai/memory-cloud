@@ -696,15 +696,16 @@ async def _execute_tool_call(
     if _TOOL_REGISTRY is None:
         _TOOL_REGISTRY = _build_registry()
 
-    # #2929: a connector key calls only the connector worker's tools. First of
-    # every per-call step: a refused call reaches no handler, charges no rate
-    # limit unit, reads no default context and writes no usage row. An unknown
-    # name is refused the same way.
-    from mcp_server.tools._connector_scope import connector_key_tool_refusal
+    # Whether this request may call this name at all: a connector key calls
+    # only the connector worker's tools (#2929), and a ``?strict=1`` URL only
+    # the tools it lists (#3363). First of every per-call step: a refused call
+    # reaches no handler, charges no rate limit unit, reads no default context
+    # and writes no usage row. An unknown name is refused the same way.
+    from mcp_server.tools._call_gate import tool_call_refusal
 
-    connector_refusal = connector_key_tool_refusal(tool_name)
-    if connector_refusal is not None:
-        return connector_refusal
+    refusal = tool_call_refusal(tool_name)
+    if refusal is not None:
+        return refusal
 
     # Validate tool exists before expensive checks (avoids DB query for unknown tools)
     handler = _TOOL_REGISTRY.get(tool_name)

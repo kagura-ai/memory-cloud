@@ -565,7 +565,8 @@ class SessionManager:
 
         Args:
             session_id: Session ID
-            update_access: Update last_accessed timestamp (default: True)
+            update_access: Renew the session's rolling lifetime (default: True).
+                False only reads; see ``renew_session``.
 
         Returns:
             Session data dict if session exists and is valid, None otherwise
@@ -657,6 +658,24 @@ class SessionManager:
         except Exception as e:
             logger.error(f"Failed to get session: {e}")
             return None
+
+    def renew_session(self, session_id: str) -> bool:
+        """Renew the rolling lifetime of a session and its index entries (#3366).
+
+        The second step after ``get_session(..., update_access=False)``, for a
+        caller that first decides whether the request is admitted. The record
+        is read again: one deleted since is not brought back, the index ids
+        are the current ones, and a legacy flat record gets its one-time
+        rewrite. Never raises.
+
+        Args:
+            session_id: Session ID
+
+        Returns:
+            True if the session was renewed; False if the record is gone or
+            unusable, or Redis failed
+        """
+        return self.get_session(session_id, update_access=True) is not None
 
     def delete_session(self, session_id: str) -> bool:
         """Delete session (logout).

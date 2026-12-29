@@ -30,7 +30,11 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from auth.mcp_resource import is_same_mcp_resource, is_surface_resource
-from auth.oauth_usage_observation import observe_oauth_accept
+from auth.oauth_usage_observation import (
+    observe_oauth_accept,
+    observe_oauth_refusal,
+    observe_wrong_namespace_bearer,
+)
 from auth.session import SESSION_COOKIE_NAME
 from utils.exceptions import AuthenticationError, InvalidTokenError
 
@@ -324,6 +328,7 @@ async def authenticate_mcp_request(
                 and not is_surface_resource(grant.resource)
             ):
                 logger.warning("MCP auth failed: method=oauth2, reason=audience_mismatch")
+                observe_oauth_refusal("mcp", "audience_mismatch", grant.client_id)
                 raise InvalidTokenError(
                     "The access token was issued for a different resource. "
                     "Re-authorize this server to get a token for it."
@@ -360,6 +365,7 @@ async def authenticate_mcp_request(
     # Authentication failed: OAuth credentials never contribute log fragments.
     if oauth_bearer:
         logger.warning("MCP auth failed: method=oauth2, reason=invalid_or_expired_token")
+        observe_wrong_namespace_bearer("mcp", token)
     else:
         logger.warning(f"MCP auth failed: token={token[:8]}...")
     # #3164: off by default (``AUDIT_REJECTED_CREDENTIALS``); no request here,
@@ -591,9 +597,17 @@ async def _verify_session_cookie(cookie_header: bytes) -> str | None:
             logger.debug("No kagura_session cookie found")
             return None
 
-        # Get session data from Redis (SessionManager uses singleton, no cleanup needed)
+        from auth.sign_in_policy import session_verdict, verdict_needed
+
+        # Get session data from Redis (SessionManager uses singleton, no cleanup needed).
+        # While the sign-in policy is on, the lifetime is renewed only after
+        # the verdict (#3366).
         session_manager = SessionManager(redis_url=get_redis_url())
-        session_data = session_manager.get_session(session_id)
+        gated = verdict_needed()
+        if gated:
+            session_data = session_manager.get_session(session_id, update_access=False)
+        else:
+            session_data = session_manager.get_session(session_id)
 
         # Validate session data structure
         if not session_data or not isinstance(session_data, dict):
@@ -609,12 +623,13 @@ async def _verify_session_cookie(cookie_header: bytes) -> str | None:
         # #3162: a session the sign-in policy holds (set up a second step,
         # sign in again, or the check failed) is no MCP credential. With
         # REQUIRE_MFA_FOR_PASSWORD off this reads settings only.
-        from auth.sign_in_policy import session_verdict
-
         verdict = await session_verdict(session_data)
         if not verdict.full:
             logger.info(f"Session held by the sign-in policy ({verdict.verdict})")
             return None
+
+        if gated:
+            session_manager.renew_session(session_id)
 
         logger.debug(f"Session cookie auth: user={user_id}")
         return user_id

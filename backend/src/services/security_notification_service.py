@@ -106,6 +106,7 @@ from models.auth import (
     OAuth2Client,
     OAuth2DeviceCode,
     OAuth2Token,
+    OAuthGrantSetting,
     User,
 )
 from services.email_service import (
@@ -846,6 +847,53 @@ async def _client_name(db: AsyncSession, client_id: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def earlier_grants(
+    session: Session, *, client_id: str, user_id: str
+) -> list[tuple[str | None, datetime | None]]:
+    """The grants ``user_id`` already gave ``client_id``: ``(scope, latest time)``.
+
+    Tokens (revoked or not), authorization codes and approved device codes,
+    one entry per kind and scope. Empty when there is none.
+    """
+    grants: list[tuple[str | None, datetime | None]] = []
+    for scope_column, time_column, *conditions in (
+        (OAuth2Token.scope, OAuth2Token.issued_at),
+        (OAuth2AuthorizationCode.scope, OAuth2AuthorizationCode.auth_time),
+        (
+            OAuth2DeviceCode.scope,
+            OAuth2DeviceCode.authorized_at,
+            OAuth2DeviceCode.authorized_at.is_not(None),
+        ),
+    ):
+        model = scope_column.class_
+        rows = (
+            session.query(scope_column, func.max(time_column))
+            .filter(model.client_id == client_id, model.user_id == user_id, *conditions)
+            .group_by(scope_column)
+            .all()
+        )
+        grants += [(row[0], row[1]) for row in rows]
+    return grants
+
+
+def is_first_authorization(session: Session, *, client_id: str, user_id: str) -> bool:
+    """Whether nothing of the (user, client) pair exists yet (#3369).
+
+    No earlier grant (:func:`earlier_grants`) and no ``oauth_grant_settings``
+    row: the set the user's Disconnect of the app deletes. Unlike
+    :func:`is_new_client_authorization`, a broader scope or a changed client
+    does not make a later authorization a first one.
+    """
+    if earlier_grants(session, client_id=client_id, user_id=user_id):
+        return False
+    settings = (
+        session.query(OAuthGrantSetting.client_id)
+        .filter(OAuthGrantSetting.client_id == client_id, OAuthGrantSetting.user_id == user_id)
+        .first()
+    )
+    return settings is None
+
+
 def is_new_client_authorization(
     session: Session,
     *,
@@ -886,24 +934,7 @@ def is_new_client_authorization(
     Returns:
         True when the owner should be told about this consent.
     """
-    grants: list[tuple[str | None, datetime | None]] = []
-    for scope_column, time_column, *conditions in (
-        (OAuth2Token.scope, OAuth2Token.issued_at),
-        (OAuth2AuthorizationCode.scope, OAuth2AuthorizationCode.auth_time),
-        (
-            OAuth2DeviceCode.scope,
-            OAuth2DeviceCode.authorized_at,
-            OAuth2DeviceCode.authorized_at.is_not(None),
-        ),
-    ):
-        model = scope_column.class_
-        rows = (
-            session.query(scope_column, func.max(time_column))
-            .filter(model.client_id == client_id, model.user_id == user_id, *conditions)
-            .group_by(scope_column)
-            .all()
-        )
-        grants += [(row[0], row[1]) for row in rows]
+    grants = earlier_grants(session, client_id=client_id, user_id=user_id)
     if not grants:
         return True
 

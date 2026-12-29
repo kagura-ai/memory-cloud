@@ -1880,6 +1880,10 @@ setting is turned on, existing sessions are judged on their next request:
   3. the session was opened with the password alone on 0.203.x and the second
      step was set up **from that same session**, before the upgrade to
      0.204.0.
+- While the setting is on, only an admitted request renews a session. A
+  request from a session that must sign in again, or that is held at the
+  set-up page (outside the set-up routes), does not renew it, so such a
+  session ends 7 days after its last admitted request.
 - A browser session that holds several accounts: when the active one must
   sign in again, the web UI signs only that account out of the browser session
   and continues as another account it holds. Signing that account in again
@@ -1970,7 +1974,10 @@ process and restart them all.
   step) must sign in again: its next request answers `401 AUTH-313`. Sessions
   opened with a passkey, Google or GitHub keep working. A session written
   before the sign-in method was recorded (before version 0.203.0) signs in
-  again when its account has a password, and keeps working otherwise.
+  again when its account has a password, and keeps working otherwise. A
+  session that must sign in again is not renewed by its requests, so it ends
+  7 days after its last admitted request; setting the switch back to `true`
+  later does not bring it back.
 - **`REQUIRE_MFA_FOR_PASSWORD` has no effect** while password sign-in is off
   (nobody signs in with a password); the API logs a warning at startup when
   both are set, and another when `ENABLE_EMAIL_SIGNUP=true` is set with it.
@@ -3185,10 +3192,10 @@ occurred in the window:
   `DELETE` on the MCP endpoint are counted, and a JSON-RPC batch is one
   request. A request that is refused afterwards for authorization (not a member
   of the workspace, a tool the scope does not cover) is counted.
-- Not counted: API keys, web sessions, identity tokens of the OpenID provider,
-  rejected tokens (`401`), a REST request refused for its scope (`403
-  insufficient_scope`), and a token bound to another resource on the MCP
-  endpoint.
+- Not counted as accepted: API keys, web sessions, identity tokens of the
+  OpenID provider, rejected tokens (`401`), a REST request refused for its
+  scope (`403 insufficient_scope`), and a token bound to another resource on
+  the MCP endpoint. Two of these refusals have a count of their own (below).
 - The events carry no token, client id or name, user, workspace, address, user
   agent, path, resource value or scope string. Client ids are held in memory
   for at most one window and resolved to a class with one read of
@@ -3198,18 +3205,111 @@ occurred in the window:
   reported with `client_class: overflow`.
 - A window whose client lookup fails is not reported: one
   `oauth_bearer_usage_flush_failed` warning carries the error type and the
-  number of requests (`dropped`). The last window is reported at shutdown; a
-  process that is killed loses it.
+  number of requests (`dropped`, and `dropped_refusals` when there were any).
+  The last window is reported at shutdown; a process that is killed loses it.
 - If the counters cannot be started, the API starts without them and logs one
   `oauth_bearer_usage_observer_failed` warning with the error type.
 
-- No token is issued with the `surface` audience, so a count for it is not
-  expected; one appears only for a stored token that already holds that
-  value. The class does not exist when `MCP_BASE_PATH` is `/` or a path above
+- Only clients listed in `OAUTH_SURFACE_AUDIENCE_CLIENTS` (next section) are
+  given the `surface` audience, so without that setting a count for it is not
+  expected. A token that was given it keeps it after its client is taken off
+  the list. The class does not exist when `MCP_BASE_PATH` is `/` or a path above
   `/resource/api-mcp`: such a value is then a form of the MCP resource and
   counted as `mcp`.
 
+Two refusals are counted as well (Issue #3361), with the same setting, window
+and limits. The answer to the request does not change. One
+`oauth_bearer_refusal` event (level `info`) is written per combination that
+occurred in the window:
+
+| Field | Values |
+|---|---|
+| `route_family` | `rest`, `mcp` |
+| `reason` | `audience_mismatch` (MCP only: the token is bound to another resource), `wrong_namespace` (an access token of the OpenID provider was sent to the MCP endpoint or to a REST route that accepts OAuth access tokens, was looked up as one and answered `401`; recognised by its prefix and length only) |
+| `client_class` | As above. Not present for `wrong_namespace`: such a token belongs to no OAuth client |
+| `count` | Requests in the window |
+| `window_seconds` | Length of the window |
+
+Any other `401` (an unknown, expired or revoked token) is not counted, and
+neither is a bearer refused by a route that takes no OAuth access token (a
+browser-session route answers `403`, an API-key-only route `401`).
+
+The counters show the tokens in use. How the stored tokens are spread over
+the same classes is printed by a read-only command (Issue #3361):
+
+```bash
+python -m src.cli.oauth_audience_report
+```
+
+It prints the number of live `oauth_tokens` rows per `client_class` and
+`audience_class`, and a total; no row, client or user is named. A row is live
+when it is not revoked and its access token, or its refresh token, is not
+revoked. Expiry is not evaluated. Run it where the API runs (inside the API
+container, from `backend/`): the audience class depends on `FRONTEND_URL` and
+`MCP_BASE_PATH`, and with other values `mcp` and `surface` rows are reported
+as `other`.
+
 Set the variable the same way on every API process, then restart.
+
+## OAuth clients bound to the API and MCP audience (Issue #3360)
+
+A client that uses both the REST API and the MCP endpoint, such as a command
+line tool or an SDK, sends no `resource` when it asks for a token, so its
+tokens name no audience. `OAUTH_SURFACE_AUDIENCE_CLIENTS` lists the clients
+for which the server assigns one: the public base URL followed by
+`/resource/api-mcp`, which names the REST API and the MCP endpoint of this
+deployment together.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `OAUTH_SURFACE_AUDIENCE_CLIENTS` | *(empty)* | OAuth client ids, separated by commas. Whitespace around an id is ignored; ids are compared exactly, case included. An id is 1 to 48 characters of `A-Z a-z 0-9 . _ -`, starting with a letter or digit. Any other entry, also an empty one (a trailing comma), fails startup with a message that names its position, never its value. Empty changes nothing. |
+
+For a listed client that sends no `resource`:
+
+- a token issued through the device flow gets the audience;
+- a token without an audience, issued before the client was listed or through
+  the authorization code flow, is moved to it at its next refresh.
+
+Nothing else changes: the scopes, the token response and the client stay as
+they are, and clients and SDKs need no update. A client that sends the MCP
+resource as `resource` gets the MCP audience, and an audience a token already
+has is never changed: once a token has this one, a refresh that sends any
+`resource` is refused with `invalid_target`. Only the client id counts, not the grant or the kind of
+client; an id that names no client has no effect. The token works on the REST
+API and on the MCP endpoint, and is revoked like any other.
+
+Startup fails when the list is not empty and the audience cannot be derived:
+`FRONTEND_URL` in the process environment differs from the one the settings
+loaded (it is set only in the settings' env file), `FRONTEND_URL` is not an
+absolute URL, or `MCP_BASE_PATH` is `/` or a path above
+`/resource/api-mcp`. The settings are loaded by the API, the CLI commands
+and the workers, so a refused value stops each of them.
+
+**Before you set the list.** A token that has the audience keeps it. No path
+takes it back, and emptying the list later does not either: bound tokens are
+still accepted and stay bound on refresh. Two constraints follow:
+
+- **Do not roll back to a version before v0.228.0 afterwards.** Such a version
+  does not accept the audience: it refuses the token on the MCP endpoint, and
+  a refresh does not repair it. Deploy v0.228.0 or later on every API process
+  first.
+- **Do not change the public base URL (`FRONTEND_URL`) afterwards** without
+  planning for it: bound tokens name the old one and are refused on the MCP
+  endpoint until the user logs in again with that client. Tokens without an
+  audience do not have this constraint.
+
+The audience is built from `FRONTEND_URL` and `MCP_BASE_PATH` as they are in
+the environment of the API process; a value that is only in the settings' env
+file is not used for it, and a `FRONTEND_URL` that is only there stops the
+start. Make sure both are set in the environment, the same way on every API
+process, before you set the list. Which tokens have the audience is shown
+by the report and the counters of the previous section (`surface`).
+
+```bash
+OAUTH_SURFACE_AUDIENCE_CLIENTS=example-cli,another-cli
+```
+
+No migration. Restart every API process after a change.
 
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 

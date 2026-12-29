@@ -26,6 +26,7 @@ from config.google_connected_apps import (
 from config.host_profiles import HostProfile, entry_error, parse_host_profiles
 from config.muse_challenge import parse_challenge_tokens as parse_muse_challenge_tokens
 from config.oauth_deployment_clients import DeploymentClient, parse_deployment_clients
+from config.oauth_surface_clients import parse_surface_audience_clients
 from config.retention import (
     AUDIT_LOG_MIN_RETENTION_DAYS,
     AUDIT_TRAIL_MAX_RETENTION_DAYS,
@@ -460,6 +461,33 @@ class Settings(BaseSettings):
     def host_profile_list(self) -> tuple[HostProfile, ...]:
         """Parsed ``host_profiles`` (cached per raw value)."""
         return parse_host_profiles(self.host_profiles)
+
+    # #3360: OAuth clients whose tokens are bound to the audience that names
+    # the REST API and the MCP endpoint together
+    # (config/oauth_surface_clients.py). Empty (the default) lists none and
+    # changes nothing. Do not empty it to go back to a version that does not
+    # accept that audience: a bound token stays bound.
+    oauth_surface_audience_clients: str = Field(
+        default="",
+        description=(
+            "Comma-separated OAuth client ids (#3360). A token request of a listed "
+            "client that names no resource gets the audience that names the REST API "
+            "and the MCP endpoint together: on the device grant, and at refresh when "
+            "the refreshed token has no audience. Empty lists none."
+        ),
+    )
+
+    @field_validator("oauth_surface_audience_clients")
+    @classmethod
+    def _validate_oauth_surface_audience_clients(cls, value: str) -> str:
+        """Refuse an entry that is not a client id at startup."""
+        parse_surface_audience_clients(value)
+        return value
+
+    @property
+    def oauth_surface_audience_client_ids(self) -> frozenset[str]:
+        """Parsed ``oauth_surface_audience_clients`` (cached per raw value)."""
+        return parse_surface_audience_clients(self.oauth_surface_audience_clients)
 
     oauth_device_code_retention_seconds: int = Field(
         default=3600,
@@ -1879,6 +1907,37 @@ class Settings(BaseSettings):
                         "MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE or an entry of "
                         "MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES",
                     )
+        return self
+
+    @model_validator(mode="after")
+    def _surface_audience_clients_need_the_audience(self) -> "Settings":
+        """#3360: a listed client needs an API+MCP audience to be bound to.
+
+        Asks the function the grants ask, so both read the process environment.
+        An empty list checks nothing. The message holds no value.
+        """
+        if not self.oauth_surface_audience_client_ids:
+            return self
+        from auth.mcp_resource import (
+            assignable_surface_audience,
+            assignable_surface_audience_is_built_from,
+        )
+
+        if assignable_surface_audience() is None:
+            raise ValueError(
+                "OAUTH_SURFACE_AUDIENCE_CLIENTS needs an audience for the REST API and the "
+                "MCP endpoint together, and none can be derived: MCP_BASE_PATH covers it, or "
+                "FRONTEND_URL in the process environment is not an absolute URL"
+            )
+        if not assignable_surface_audience_is_built_from(self.frontend_url):
+            # The grants read the process environment. A base URL that is only
+            # in the settings env file would leave tokens bound to another
+            # origin for good, so the two readers have to agree.
+            raise ValueError(
+                "OAUTH_SURFACE_AUDIENCE_CLIENTS needs FRONTEND_URL set in the process "
+                "environment: the audience is built from it, and a value that is only "
+                "in the settings env file is not read"
+            )
         return self
 
     @model_validator(mode="after")

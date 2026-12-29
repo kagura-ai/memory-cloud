@@ -36,6 +36,7 @@ from structlog.testing import capture_logs  # noqa: E402
 
 from api.main import app  # noqa: E402
 from auth.google_connected_apps import keeps_refresh_token  # noqa: E402
+from auth.mcp_resource import SURFACE_RESOURCE_PATH  # noqa: E402
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE  # noqa: E402
 from auth.oauth_token_storage import hash_oauth_token, token_lookup_values  # noqa: E402
 from config.settings import get_settings  # noqa: E402
@@ -541,3 +542,60 @@ class TestRevocationEndsTheLink:
             db.commit()
 
         assert _refresh(api, GOOGLE_CLIENT, tokens["refresh_token"]).status_code == 400
+
+
+@pytest.mark.usefixtures("listed")
+class TestSurfaceAudienceOnAKeptRow:
+    """#3360: a kept refresh token follows the same audience rule, in its one row."""
+
+    SURFACE = f"{FRONTEND}{SURFACE_RESOURCE_PATH}"
+
+    def _unbound(self, db_factory: sessionmaker) -> dict[str, str]:
+        tokens = _issue(db_factory, GOOGLE_CLIENT)
+        with db_factory() as db:
+            db.query(OAuth2Token).filter_by(client_id=GOOGLE_CLIENT).update({"resource": None})
+            db.commit()
+        return tokens
+
+    def _refreshed_row(
+        self, api: TestClient, db_factory: sessionmaker, refresh_token: str, **extra: str
+    ) -> OAuth2Token:
+        response = _refresh(api, GOOGLE_CLIENT, refresh_token, **extra)
+        assert response.status_code == 200, response.text
+        assert response.json()["refresh_token"] == refresh_token
+        (row,) = _rows(db_factory, GOOGLE_CLIENT)
+        return row
+
+    @pytest.mark.parametrize("surface_clients", ["", CLAUDE_CLIENT])
+    def test_a_client_that_is_not_listed_stays_unbound(
+        self,
+        api: TestClient,
+        db_factory: sessionmaker,
+        monkeypatch: pytest.MonkeyPatch,
+        surface_clients: str,
+    ) -> None:
+        monkeypatch.setattr(get_settings(), "oauth_surface_audience_clients", surface_clients)
+        tokens = self._unbound(db_factory)
+        (before,) = _rows(db_factory, GOOGLE_CLIENT)
+
+        row = self._refreshed_row(api, db_factory, tokens["refresh_token"])
+
+        assert (row.id, row.resource, row.scope) == (before.id, None, before.scope)
+
+    def test_a_listed_client_is_bound_in_place_and_stays_bound(
+        self, api: TestClient, db_factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(get_settings(), "oauth_surface_audience_clients", GOOGLE_CLIENT)
+        tokens = self._unbound(db_factory)
+        (before,) = _rows(db_factory, GOOGLE_CLIENT)
+        for _ in range(2):
+            row = self._refreshed_row(api, db_factory, tokens["refresh_token"])
+            assert (row.id, row.resource, row.scope) == (before.id, self.SURFACE, before.scope)
+
+    def test_a_listed_client_that_sends_the_mcp_resource(
+        self, api: TestClient, db_factory: sessionmaker, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(get_settings(), "oauth_surface_audience_clients", GOOGLE_CLIENT)
+        tokens = self._unbound(db_factory)
+        row = self._refreshed_row(api, db_factory, tokens["refresh_token"], resource=MCP_RESOURCE)
+        assert row.resource == MCP_RESOURCE

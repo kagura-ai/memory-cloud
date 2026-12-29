@@ -4,6 +4,33 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.229.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.229.0) — 2026-12-29
+
+An opt-in strict tool view for MCP connections, an explicit state and a memory link for connected apps, a clearer default-context choice on the OAuth consent page, and server-side audience binding for operator-listed clients (off by default). Five fixes close gaps in session renewal, workspace creation and the MCP `update_context` tool.
+
+### Added
+- **Strict tool view on `tools/call`** ([#3363](https://github.com/kagura-ai/memory-cloud/issues/3363)). `?strict=1` on the MCP endpoint URL makes `tools/call` refuse a tool that the same URL's `?profile=` / `?tools=` / `?add_tools=` view does not list, with a `permission_denied` tool result (`error_code` `MCP-STRICT-001`). The refusal comes before argument validation, the rate limit, the default context and the usage row; the session stays usable, and `describe_tools` then describes only the tools of the view. An invalid value, or `strict=1` with a view that cannot be served, refuses every call. Without the switch nothing changes. The URL is chosen by the caller, so the switch limits what an agent can be talked into calling on that connection; roles remain the way to restrict a credential.
+- **A state for each connected app** ([#3364](https://github.com/kagura-ai/memory-cloud/issues/3364)). `GET /api/v1/me/oauth/grants` returns `state`: `active`, `reconnect_required` or `settings_only`. `scopes` now lists only the scopes of usable tokens. The connected apps list in the web UI shows the state.
+- **Which memories a connected app wrote** ([#3365](https://github.com/kagura-ai/memory-cloud/issues/3365)). Each entry of the grants list carries `sources: [{workspace_id, source_ref}]` for the workspaces where the caller is a member and has at least one memory of their own, not in the trash, written through that app. The web UI links each app to a read-only list of those memories.
+- **Audience binding for operator-listed clients** ([#3360](https://github.com/kagura-ai/memory-cloud/issues/3360)). `OAUTH_SURFACE_AUDIENCE_CLIENTS` (comma-separated client ids, empty by default) makes the server assign the audience that names the REST API and the MCP endpoint together when a listed client gets a device-flow token without `resource`, and moves such a client's token without an audience to it at refresh. An empty list changes nothing.
+- **Refusal counters and a stored-audience report** ([#3361](https://github.com/kagura-ai/memory-cloud/issues/3361)). With `OAUTH_USAGE_OBSERVATION_ENABLED=true` the API also counts MCP requests refused for their audience and identity-provider tokens sent to a general route or to MCP (`oauth_bearer_refusal` events: class names and counts only). `python -m src.cli.oauth_audience_report` prints how many live tokens are stored per client class and audience class. No request outcome changes.
+
+### Changed
+- **The OAuth consent page explains "No default"** ([#3369](https://github.com/kagura-ai/memory-cloud/issues/3369)). The hint now says that without a default context the app has to name a context on every call and that a call naming none fails. On the first authorization of an app by a user who can read exactly one context, that context is preselected and named together with its workspace; "No default" stays selectable. With several contexts the page recommends choosing one and preselects nothing. A stored default is never replaced.
+- **The `bootstrap` tool description names `list_contexts`** ([#3368](https://github.com/kagura-ai/memory-cloud/issues/3368)) as the first step when the context id is unknown, and says the argument can be omitted only when the connection has a default context.
+
+### Fixed
+- **MCP `update_context` on a feed-managed context** ([#3367](https://github.com/kagura-ai/memory-cloud/issues/3367)) is now refused like the REST update, before any field changes. This includes `store_turns=false`; the web UI and the REST store-turns route still turn stored turns off.
+- **A session the sign-in policy does not admit no longer has its lifetime renewed** ([#3366](https://github.com/kagura-ai/memory-cloud/issues/3366)), in the session middleware and on the MCP cookie path. With the policy off, the Redis commands per request are unchanged.
+- **Two concurrent first sign-ins create one personal workspace** ([#3354](https://github.com/kagura-ai/memory-cloud/issues/3354)), not two.
+
+### Tests
+- The separation between OAuth access tokens and identity-provider tokens is pinned with live credentials of both kinds ([#3362](https://github.com/kagura-ai/memory-cloud/issues/3362)).
+
+### Notes
+- No migration. One new setting, `OAUTH_SURFACE_AUDIENCE_CLIENTS` (empty); no operator action is needed to keep today's behaviour.
+- Before setting `OAUTH_SURFACE_AUDIENCE_CLIENTS`, read its section in `docs/deployment.md`: binding is one-way, v0.228.0 becomes the oldest version that can be rolled back to, the public base URL cannot change afterwards without a new login of the bound clients, and `FRONTEND_URL` must be set in the process environment.
+
 ## [v0.228.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.228.0) — 2026-12-28
 
 Groundwork for deployments that answer on more than one public host, and counters that show how OAuth bearer tokens are used. With the new settings at their defaults, request handling is unchanged.

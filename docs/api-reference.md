@@ -2152,8 +2152,11 @@ ignored (`/mcp?profile=full` names it). Any other origin or path is
   `/resource/api-mcp`, which names the REST API and the MCP endpoint
   together. The MCP endpoint accepts a token bound to exactly that value (a
   query, a fragment, a trailing slash, a path beneath it or another origin
-  does not match). No token is issued with it, and it cannot be requested:
-  sent as `resource` on an authorization or token request it gets
+  does not match). The server assigns it to the clients the deployment lists
+  in `OAUTH_SURFACE_AUDIENCE_CLIENTS` (empty by default; see the
+  [deployment guide](deployment.md)), when a device token request or the
+  refresh of a token without an audience sends no `resource`. It cannot be
+  requested: sent as `resource` on an authorization or token request it gets
   `invalid_target`, like any value that is not the MCP resource. A token
   bound to it keeps it on a refresh without `resource`; a refresh that sends
   any `resource` gets `invalid_target` and does not consume the refresh
@@ -2314,15 +2317,32 @@ The OAuth clients the caller holds a live token for (an access token or a refres
   {
     "client_id": "abc123",
     "client_name": "Desktop App",
+    "state": "active",
     "scopes": ["memory:read", "memory:write"],
     "default_context_id": "b3abeabe-7ab1-44bd-8e52-18a191bda66b",
     "default_context_name": "my-project",
-    "last_issued_at": "2026-10-20T09:00:00Z"
+    "last_issued_at": "2026-10-20T09:00:00Z",
+    "sources": [
+      {
+        "workspace_id": "0f0e3a52-6c0b-4a3e-9a53-0d5f1f8f2b11",
+        "source_ref": "msrc_4fGh7KpQ2sTvWxYz1aBcDe"
+      }
+    ]
   }
 ]
 ```
 
-`default_context_name` is `null` when no default is set or the caller can no longer read the context; `scopes` is `[]` and `last_issued_at` is `null` for a grant kept only by its setting.
+`state` says whether the grant still works ([#3364](https://github.com/kagura-ai/memory-cloud/issues/3364)):
+
+| `state` | Meaning |
+|---------|---------|
+| `active` | The caller holds a token for the client that is not revoked and has an unexpired access token or a usable refresh token. |
+| `reconnect_required` | The caller's tokens for the client have expired and none can be refreshed. The app has to be connected again. |
+| `settings_only` | Only the setting saved for the client (its default context) is left, no token. |
+
+`scopes` is the union of the scopes of the caller's usable tokens, so it is `[]` unless `state` is `active`. `last_issued_at` is when the newest token was issued (`null` for `settings_only`). It is neither the time the app last made a request nor a sign that the app is online. `default_context_name` is `null` when no default is set or the caller can no longer read the context.
+
+`sources` says which `source_ref` the memories the app created carry ([#3365](https://github.com/kagura-ai/memory-cloud/issues/3365)), so that `GET /api/v1/memory/list?source_ref=...` lists them (with `include_turns=true` also the stored conversation turns, which count here). There is one entry per workspace the caller is a member of and in which a memory of the caller, not in the trash and in a context the caller can read, carries the reference. It is `[]` before the app's first write for the caller, and it does not tell that another member used the app in a workspace. An app that registered again has another `client_id` and its own entries. A `source_ref` identifies a client registration within a workspace; it is not proof of who wrote a memory. See [creation source](mcp-tools.md#creation-source).
 
 #### PUT /api/v1/me/oauth/grants/{client_id}/default-context
 
@@ -2338,7 +2358,7 @@ Clears the grant's default. `204 No Content`.
 
 #### DELETE /api/v1/me/oauth/grants/{client_id}
 
-Disconnects the app from the caller's account ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)): the caller's access and refresh tokens for the client, the caller's pending authorization codes and approved device codes for it and the grant's setting (its default context) are deleted, so a code exchange or device poll that comes later gets no token. Other users' grants of the same app, the caller's grants of other apps and the client itself are unchanged; connecting again needs a new consent, which counts as a new authorization (the new-authorization email is sent again). Works for every client the caller holds a grant for, a deployment-defined client included, and for an app the caller approved that has not collected its token yet (a pending authorization code or an approved device code, which the list above does not show). `204 No Content`; `404` when the caller holds no grant, pending code or approved device code for `client_id`.
+Disconnects the app from the caller's account ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)): the caller's access and refresh tokens for the client, the caller's pending authorization codes and approved device codes for it and the grant's setting (its default context) are deleted, so a code exchange or device poll that comes later gets no token. Other users' grants of the same app, the caller's grants of other apps and the client itself are unchanged; connecting again needs a new consent, which counts as a new authorization (the new-authorization email is sent again). Works for every client the caller holds a grant for, a deployment-defined client included, and for an app the caller approved that has not collected its token yet (a pending authorization code or an approved device code, which the list above does not show). It works in every `state`. `204 No Content`; `404` when the caller holds no grant, pending code or approved device code for `client_id`.
 
 ---
 
@@ -3541,7 +3561,7 @@ Kagura Memory Cloud provides MCP tools for memory, contexts, agents, files, reso
 | OAuth token without the scope a `tools/call` needs | `403` | `Bearer realm="…", error="insufficient_scope", error_description="…", scope="<granted scopes plus the required one>", resource_metadata="…"` |
 
 - **Credentials that cannot be checked.** When the server cannot look a credential up (the database is unreachable, or the lookup fails unexpectedly) it answers `503` with `Retry-After: 5`, no `WWW-Authenticate` and `{"error": "temporarily_unavailable", "error_description": "Could not verify credentials right now; retry shortly.", "correlation_id": "…"}`. The credential may well be valid: retry the request instead of re-authorizing. A failed workspace membership check on `/mcp/w/{workspace_id}` answers the same way.
-- **Audience (RFC 8707).** An OAuth access token bound to a resource must be bound to this server's MCP resource. Every form the [resource rule](#authorization-code-grant-mcp-clients) accepts qualifies: `<origin>/mcp`, `<origin>/mcp/` and paths beneath it such as `/mcp/w/{workspace_id}`, the default port given or left out, the host in any case, any query. The rule applies on `/mcp/w/{workspace_id}` too. A token issued without `resource` is accepted. So is a token bound to exactly `<origin>/resource/api-mcp`, the audience that names the REST API and the MCP endpoint together (see the [resource rule](#authorization-code-grant-mcp-clients)); no token is issued with it.
+- **Audience (RFC 8707).** An OAuth access token bound to a resource must be bound to this server's MCP resource. Every form the [resource rule](#authorization-code-grant-mcp-clients) accepts qualifies: `<origin>/mcp`, `<origin>/mcp/` and paths beneath it such as `/mcp/w/{workspace_id}`, the default port given or left out, the host in any case, any query. The rule applies on `/mcp/w/{workspace_id}` too. A token issued without `resource` is accepted. So is a token bound to exactly `<origin>/resource/api-mcp`, the audience that names the REST API and the MCP endpoint together (see the [resource rule](#authorization-code-grant-mcp-clients)); it is issued only to the clients the deployment lists.
 - **Scope.** `memory:read` or `memory:write` per tool, checked on `tools/call` only; see [MCP Tools › OAuth scopes](mcp-tools.md#oauth-scopes). API keys, agent-bound keys and session cookies are not scope-checked.
 - **Origin.** Checked before authentication on every `/mcp` request. A request without `Origin` (server-side clients such as the Claude and ChatGPT backends, CLI clients) is served. One whose `Origin` is not `CORS_ORIGINS`, the `FRONTEND_URL` origin or an entry of `MCP_ALLOWED_ORIGINS` — including `null` — gets `403` with the JSON-RPC error `-32600` "Forbidden: the request Origin is not allowed for this MCP server".
 - **Sessions (session-based Streamable HTTP)** on `/mcp`, `/mcp/` and `/mcp/w/{workspace_id}`:

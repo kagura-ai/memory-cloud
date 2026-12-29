@@ -42,6 +42,7 @@ from auth.oauth2_server import (  # noqa: E402
     OAuth2AuthorizationServer,
     S256CodeChallenge,
     check_code_challenge,
+    default_surface_audience,
     repeated_parameter,
     requested_resource,
     settle_audience,
@@ -52,6 +53,7 @@ from auth.oauth_scope import (  # noqa: E402
     granted_scope,
     registration_scope,
 )
+from config.settings import get_settings  # noqa: E402
 from models.auth import OAuth2Client  # noqa: E402
 
 MCP = "https://memory.example.test/mcp"
@@ -709,3 +711,40 @@ class TestValidateAuthorizationParameters:
         )
         with pytest.raises(InvalidTargetError):
             validate_authorization_parameters(_client(), payload)
+
+
+class TestDefaultSurfaceAudience:
+    """#3360: the API+MCP audience for the clients the deployment lists."""
+
+    @pytest.fixture(autouse=True)
+    def _list(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(
+            get_settings(), "oauth_surface_audience_clients", "listed-cli,other-cli"
+        )
+
+    def test_a_listed_client(self) -> None:
+        assert default_surface_audience(OAuth2Client(client_id="listed-cli")) == SURFACE
+
+    @pytest.mark.parametrize("client_id", ["listed", "Listed-CLI", "listed-cli ", "", None])
+    def test_a_client_that_is_not_listed(self, client_id: str | None) -> None:
+        assert default_surface_audience(OAuth2Client(client_id=client_id)) is None
+
+    def test_membership_is_by_client_id_only(self) -> None:
+        public = OAuth2Client(
+            client_id="another-cli",
+            token_endpoint_auth_method="none",
+            grant_types=["urn:ietf:params:oauth:grant-type:device_code"],
+            provider="custom",
+        )
+        assert default_surface_audience(public) is None
+
+    def test_an_object_without_a_client_id(self) -> None:
+        assert default_surface_audience(None) is None
+
+    def test_an_empty_list(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(get_settings(), "oauth_surface_audience_clients", "")
+        assert default_surface_audience(OAuth2Client(client_id="listed-cli")) is None
+
+    def test_no_audience_to_assign(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MCP_BASE_PATH", "/")
+        assert default_surface_audience(OAuth2Client(client_id="listed-cli")) is None

@@ -25,6 +25,9 @@ from mcp_server.tools._profiles import (
     ToolProfileError,
     not_listed_reason,
     select_tool_definitions,
+    strict_view_names,
+    strict_view_requested,
+    tool_view_names,
 )
 
 # Measured after #1602 trimmed the descriptions: the ``core`` list serializes to
@@ -559,3 +562,76 @@ def test_a_query_with_thousands_of_parameters_is_still_served():
 
 def test_undecodable_query_bytes_do_not_raise():
     assert _names(b"tools=recall&junk=\xff\xfe") == ["recall"]
+
+
+# -------------------------------------------------- the strict switch (#3363)
+
+
+@pytest.mark.parametrize(
+    ("query", "on"),
+    [
+        (None, False),
+        (b"", False),
+        (b"profile=write&tools=recall", False),
+        (b"strict=0", False),
+        (b"strict=1", True),
+        ("strict=1", True),
+        (b"strict=%201%20", True),
+        (b"%73trict=1", True),
+        (b"strict=1&strict=0", True),
+        (b"strict=0&strict=1", False),
+        (b"Strict=1", False),  # names are case-sensitive, like the other parameters
+    ],
+)
+def test_the_strict_switch_is_read_like_the_other_parameters(query, on):
+    assert strict_view_requested(query) is on
+    assert strict_view_names(query) == (tool_view_names(query) if on else None)
+
+
+@pytest.mark.parametrize("value", ["", "%20", "true", "yes", "2", "on", "01", "x" * 5000])
+def test_an_invalid_strict_value_is_an_error_naming_the_valid_ones(value):
+    query = f"profile=core&strict={value}"
+    for read in (
+        strict_view_requested,
+        strict_view_names,
+        select_tool_definitions,
+        tool_view_names,
+    ):
+        with pytest.raises(ToolProfileError) as excinfo:
+            read(query)
+        assert "'strict'" in excinfo.value.message
+        assert "Valid values: 1, 0." in excinfo.value.message
+        assert "x" * 65 not in excinfo.value.message
+
+
+@pytest.mark.parametrize("query", ["", "profile=full", "tools=recall", "add_tools=get_usage"])
+def test_the_strict_switch_does_not_change_the_list(query):
+    plain = select_tool_definitions(query)
+    assert select_tool_definitions(f"{query}&strict=1") == plain
+    assert select_tool_definitions(f"{query}&strict=0") == plain
+
+
+@pytest.mark.parametrize("query", [b"profile=typo&strict=1", b"tools=bogus&strict=1"])
+def test_a_strict_url_with_a_broken_selection_has_no_view(query):
+    with pytest.raises(ToolProfileError):
+        strict_view_names(query)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        b"tools=recall,no_such_tool&add_tools=list_edges&strict=1",
+        b"add_tools=no_such_tool&strict=1",
+        b"profile=google&add_tools=guide&strict=1",
+    ],
+)
+def test_the_strict_view_is_computed_without_the_lists_log_lines(logs, query):
+    """It is computed on every call; ``tools/list`` logs the ignored names once."""
+    names = strict_view_names(query)
+    assert logs == []
+    assert names == tool_view_names(query)
+    assert logs != []
+
+
+def test_an_invalid_strict_value_is_the_reason_a_tool_is_not_listed():
+    assert "'strict'" in not_listed_reason("recall", b"strict=yes")
