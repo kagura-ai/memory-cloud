@@ -4,6 +4,27 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.231.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.231.0) — 2026-12-29
+
+The REST memory list pages in a stable order, filters by date and returns more of each memory; a web session records the host profile it was created under.
+
+### Added
+- **Date filters on `GET /api/v1/memory/list`** ([#3376](https://github.com/kagura-ai/memory-cloud/issues/3376)): `created_after` / `created_before`, `observed_after` / `observed_before` and `event_after` / `event_before`. A lower bound is inclusive and an upper bound exclusive, as in the MCP `list` tool; the event pair matches a memory whose event days overlap the window. `total` and `has_more` follow the filtered set.
+- **More fields on a list item** ([#3376](https://github.com/kagura-ai/memory-cloud/issues/3376)): `tags`, `context_id`, `delivery_mode`, `event_start`, `event_end`, and `measurement_count` when the memory has measurements the caller can read.
+- **A web session records its host profile** ([#3374](https://github.com/kagura-ai/memory-cloud/issues/3374)). A session is accepted and renewed only by requests that resolve to the profile it was created under, on the REST API and on the MCP endpoint's cookie sign-in; signing out is the exception. No profile can be enabled in this release, so every request resolves to the default profile, the stored session is byte-for-byte what it was, and sessions opened before the upgrade keep working.
+
+### Changed
+- **`GET /api/v1/memory/list` orders by `created_at`, then `id`** ([#3376](https://github.com/kagura-ai/memory-cloud/issues/3376)), so memories with the same timestamp no longer repeat or go missing across pages.
+
+### Fixed
+- **An `Authorization` header that is not valid UTF-8 is answered with `401 invalid_request` on the MCP endpoint** ([#3374](https://github.com/kagura-ai/memory-cloud/issues/3374)); it was `503` with an error-level log line.
+
+### Internal
+- **One function for the audience verdict of a route** ([#3375](https://github.com/kagura-ai/memory-cloud/issues/3375)): `auth.audience_policy.verdict(route, profile, audience)`, pure and covered by a table test that pins today's results for the default profile. Nothing calls it yet.
+
+### Notes
+- No migration and no new setting; no operator action.
+
 ## [v0.230.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.230.0) — 2026-12-29
 
 A synchronization installation can resume from manual mode while leaving some feeds out (off by default), memories show how many measurements they carry, and the OAuth consent page names the screen where the default context is changed.
