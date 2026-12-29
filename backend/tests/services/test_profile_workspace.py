@@ -20,13 +20,13 @@ import pytest
 
 from config.host_profiles import HostProfile
 from config.settings import get_settings
-from services import profile_workspace
 from services.profile_workspace import (
     HostProfileNotEnabledError,
     ProfileWorkspaceResult,
     ProfileWorkspaceStatus,
     ensure_profile_workspace,
 )
+from tests.auth._host_profiles import use_profiles
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 MODULE = "services/profile_workspace.py"
@@ -170,7 +170,7 @@ class _UntouchedSession:
 async def test_an_id_that_names_no_enabled_profile_raises_before_any_statement(
     monkeypatch, profile_id: Any
 ) -> None:
-    monkeypatch.setattr(profile_workspace, "_profiles", lambda: (SECOND, LISTED))
+    use_profiles(monkeypatch, SECOND, LISTED)
     with pytest.raises(HostProfileNotEnabledError) as excinfo:
         await ensure_profile_workspace(_UntouchedSession(), "u", profile_id)  # type: ignore[arg-type]
     assert isinstance(excinfo.value, LookupError)

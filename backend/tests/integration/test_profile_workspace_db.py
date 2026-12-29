@@ -3,7 +3,7 @@
 ``services.profile_workspace.ensure_profile_workspace`` against real PostgreSQL
 with independent sessions: advisory locks, the partial unique index, several
 commits and the state left between them. No profile can be enabled through the
-settings, so the tests build the profiles and replace the module's reader. No
+settings, so the tests build the profiles and use the shared replacement. No
 vector store runs here: the collection call is recorded.
 """
 
@@ -41,6 +41,7 @@ from services.profile_workspace import (
 from services.quota_service import QuotaService
 from services.workspace_locks import lock_workspace_for_update
 from services.workspace_service import WorkspaceService
+from tests.auth._host_profiles import use_profiles
 from tests.integration._slot_world import StatementRecorder, slot_mode
 from utils.datetime import utcnow
 from utils.exceptions import NotFoundException
@@ -123,13 +124,9 @@ async def user_id(maker) -> AsyncIterator[str]:
     await _remove_account(maker, uid)
 
 
-def _use_profiles(monkeypatch, *profiles: HostProfile) -> None:
-    monkeypatch.setattr(profile_workspace, "_profiles", lambda: profiles)
-
-
 @pytest.fixture(autouse=True)
 def profiles(monkeypatch) -> None:
-    _use_profiles(monkeypatch, SECOND, LISTED)
+    use_profiles(monkeypatch, SECOND, LISTED)
 
 
 @pytest.fixture(autouse=True)
@@ -364,7 +361,7 @@ async def test_a_second_call_is_ready_without_a_lock_or_a_write(
 @pytest.mark.asyncio(loop_scope="session")
 @pytest.mark.parametrize("plan", ["free", "pro"])
 async def test_the_plan_is_the_one_of_the_profile_entry(maker, user_id, monkeypatch, plan) -> None:
-    _use_profiles(
+    use_profiles(
         monkeypatch, replace(SECOND, workspace=replace(SECOND.workspace, plan=plan)), LISTED
     )
     result = await _ensure(maker, user_id)
@@ -387,7 +384,7 @@ async def test_a_changed_plan_in_the_entry_leaves_the_workspace_alone(
     maker, user_id, monkeypatch
 ) -> None:
     first = await _ensure(maker, user_id)
-    _use_profiles(monkeypatch, replace(SECOND, workspace=replace(SECOND.workspace, plan="pro")))
+    use_profiles(monkeypatch, replace(SECOND, workspace=replace(SECOND.workspace, plan="pro")))
     second = await _ensure(maker, user_id)
     assert second == first
     workspace_id, _ = await _assert_ready_on(maker, user_id, second)
@@ -847,8 +844,8 @@ async def test_a_removed_initial_context_is_not_created_again(maker, user_id, de
 @pytest.mark.asyncio(loop_scope="session")
 async def test_a_changed_initial_context_name_adds_nothing(maker, user_id, monkeypatch) -> None:
     first = await _ensure(maker, user_id)
-    workspace_id, initial = await _assert_ready_on(maker, user_id, first)
-    _use_profiles(
+    workspace_id, _ = await _assert_ready_on(maker, user_id, first)
+    use_profiles(
         monkeypatch,
         replace(SECOND, workspace=replace(SECOND.workspace, initial_context_name="other")),
     )

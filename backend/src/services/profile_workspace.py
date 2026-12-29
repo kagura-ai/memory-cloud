@@ -50,6 +50,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth.host_profile import configured_profiles
 from auth.workspace_roles import WorkspaceRole
 from config.constants import EMBEDDING_MODEL_REGISTRY
 from config.host_profiles import HostProfile
@@ -108,13 +109,8 @@ class HostProfileNotEnabledError(LookupError):
     """The id names no enabled host profile of this deployment."""
 
 
-def _profiles() -> tuple[HostProfile, ...]:
-    """The configured profiles. Its own function: a test replaces it."""
-    return get_settings().host_profile_list
-
-
 def _enabled_profile(profile_id: object) -> HostProfile:
-    for profile in _profiles():
+    for profile in configured_profiles():
         if profile.enabled and profile.id == profile_id:
             return profile
     raise HostProfileNotEnabledError("Host profile is not configured or not enabled")
