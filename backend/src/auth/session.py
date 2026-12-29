@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, get_args
 
 from auth.host_profile import record_profile_id, stored_profile
-from auth.session_grant import SessionGrant
+from auth.session_grant import SessionGrant, profile_access_in_force
 from config.database import INVALID_REDIS_URL_MESSAGE
 from config.settings import get_settings
 from utils.datetime import utcnow
@@ -1293,6 +1293,7 @@ class SessionManager:
         *,
         strict: bool = False,
         fence: tuple[str, str] | None = None,
+        host_profile: str | None = None,
     ) -> int:
         """Delete all sessions for a specific user.
 
@@ -1320,6 +1321,15 @@ class SessionManager:
                 nothing is deleted and ``SweepLeaseLostError`` is raised,
                 ``strict`` or not. A sweep with nothing to delete has
                 nothing to fence and returns 0 without reading the key.
+            host_profile: Delete only the sessions of this host profile
+                (#3388): a sign-in ends the account's other sessions on the
+                profile it signs in on. ``None`` (a password reset, a
+                second-factor change, account deletion, the recovery CLI)
+                deletes the sessions of every profile. While no host profile
+                is configured a value is ignored: every session goes, also a
+                record that still names a profile of a removed setting. The
+                comparison uses the record the loop reads anyway; no
+                additional command is sent.
 
         Returns:
             Number of sessions deleted
@@ -1345,6 +1355,10 @@ class SessionManager:
         """
         excluded_key = f"session:{exclude_session_id}" if exclude_session_id else None
         index_key = _user_index_key(user_id)
+        # None compares nothing (see ``_other_profile``).
+        only_profile = (
+            host_profile if host_profile is not None and profile_access_in_force() else None
+        )
         try:
             candidates: set[str] = {
                 f"session:{sid}" for sid in (self._redis.smembers(index_key) or ())
@@ -1375,6 +1389,9 @@ class SessionManager:
                     # Skip invalid session data
                     continue
                 if _record_belongs(record, user_id):
+                    if _other_profile(record, only_profile):
+                        # A session of another host profile stays, index entry included.
+                        continue
                     keys_to_delete.append(key)
                     try:
                         container = record if is_container(record) else to_container(record)
