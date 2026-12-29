@@ -1,9 +1,10 @@
-"""One condition for "live workspace owned by this user" (#3378).
+"""One condition for "live standard workspace owned by this user" (#3378, #3383).
 
 ``utils.plan_resolver.owned_live_workspace`` is the set the owned-workspace
-allowance counts. The creation gate, ``/usage/current``, the administrator's
-user list and detail and the slot planner build their statements on it. The
-SQL of the two joins is pinned, and so is every other comparison on
+allowance counts: owner, live, and not a workspace of a host profile. The
+creation gate, ``/usage/current``, the administrator's user list and detail and
+the slot planner and account routes build their statements on it. The SQL of the
+two joins is pinned, and so is every other comparison on
 ``Workspace.owner_user_id`` under ``backend/src``. No database.
 """
 
@@ -28,7 +29,7 @@ SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
 _JOIN = (
     "LEFT OUTER JOIN workspaces ON workspaces.owner_user_id = users.user_id "
-    "AND workspaces.deleted_at IS NULL"
+    "AND workspaces.deleted_at IS NULL AND workspaces.host_profile_id IS NULL"
 )
 
 # file -> comparisons on ``Workspace.owner_user_id``. Counted, not reviewed:
@@ -37,7 +38,6 @@ _JOIN = (
 # with the reason it is something else.
 PINNED: dict[str, int] = {
     "api/routes/admin_plans.py": 1,
-    "api/routes/me_workspace_slots.py": 1,
     "api/routes/me_workspaces.py": 1,
     "auth/api_keys.py": 1,
     "auth/sign_in_policy.py": 2,
@@ -107,14 +107,15 @@ def _condition_calls(tree: ast.Module) -> list[str]:
     return found
 
 
-def test_the_condition_is_owner_and_live() -> None:
-    sql = _sql(plan_resolver.owned_live_workspace(User.user_id))
-    assert sql == "workspaces.owner_user_id = users.user_id AND workspaces.deleted_at IS NULL"
-    assert "host_profile_id" not in sql
+def test_the_condition_is_owner_live_and_standard() -> None:
+    assert _sql(plan_resolver.owned_live_workspace(User.user_id)) == (
+        "workspaces.owner_user_id = users.user_id AND workspaces.deleted_at IS NULL "
+        "AND workspaces.host_profile_id IS NULL"
+    )
 
     alias = aliased(Workspace, name="w")
     assert _sql(plan_resolver.owned_live_workspace(User.user_id, alias)) == (
-        "w.owner_user_id = users.user_id AND w.deleted_at IS NULL"
+        "w.owner_user_id = users.user_id AND w.deleted_at IS NULL AND w.host_profile_id IS NULL"
     )
 
 
@@ -147,6 +148,7 @@ def test_the_allowance_reads_call_the_shared_condition() -> None:
         ("api/routes/admin.py", "_fetch_workspace_caps"): 1,
         ("api/routes/admin.py", "get_user_detail"): 1,
         ("services/workspace_slots.py", "_read_owner"): 1,
+        ("api/routes/me_workspace_slots.py", "list_exportable_contexts"): 1,
     }
 
 

@@ -38,6 +38,7 @@ from cli._env_guard import require_settings  # noqa: E402
 from db.base import get_db, isolated_session  # noqa: E402
 from models.auth import Workspace  # noqa: E402
 from models.workspace_slots import WorkspaceSlotState, WorkspaceSlotSuspension  # noqa: E402
+from services.workspace_kind import is_standard  # noqa: E402
 from services.workspace_slots import (  # noqa: E402
     SlotMode,
     get_slot_overview,
@@ -54,7 +55,7 @@ async def _over_allowance(db) -> int:
         (
             await db.execute(
                 select(Workspace.owner_user_id)
-                .where(Workspace.deleted_at.is_(None))
+                .where(Workspace.deleted_at.is_(None), is_standard(Workspace))
                 .group_by(Workspace.owner_user_id)
                 .having(func.count() > 1)
                 .order_by(Workspace.owner_user_id)

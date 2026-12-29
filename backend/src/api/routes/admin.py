@@ -278,7 +278,8 @@ async def _fetch_workspace_caps(db: AsyncSession, user_ids: list[str]) -> dict[s
     the owned plan names ride the same JOIN) so the list and the detail view
     never drift. LEFT OUTER JOIN so users with zero owned workspaces still
     surface (count = 0), and the join predicate excludes soft-deleted
-    workspaces (#681: cap math counts only live workspaces).
+    workspaces (#681: cap math counts only live workspaces). Workspaces of a
+    host profile are outside the count and the tier lookup (#3383).
     """
     if not user_ids:
         return {}

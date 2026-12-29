@@ -20,7 +20,8 @@ The surface is **experimental**: it may change in a minor release.
   redirect (307) and a body that is not JSON (422, read before any
   dependency) come from the framework as on any other path.
 - Ownership is ``Workspace.owner_user_id``; membership in somebody else's
-  workspace takes no slot and is not listed.
+  workspace takes no slot and is not listed. A workspace of a host profile
+  takes no slot either and is not part of this surface (#3383).
 """
 
 from __future__ import annotations
@@ -47,6 +48,7 @@ from services.workspace_slots import (
     save_selection,
 )
 from utils.exceptions import NotFoundException
+from utils.plan_resolver import owned_live_workspace
 
 # Upper bound of one selection list. Far above any allowance a plan grants;
 # it only bounds the request size (the service validates every id).
@@ -414,11 +416,7 @@ async def list_exportable_contexts(
     """
     user_id = user["user_id"]
     owned = await db.execute(
-        select(Workspace.id).where(
-            Workspace.id == workspace_id,
-            Workspace.owner_user_id == user_id,
-            Workspace.deleted_at.is_(None),
-        )
+        select(Workspace.id).where(Workspace.id == workspace_id, owned_live_workspace(user_id))
     )
     if owned.scalar_one_or_none() is None:
         raise NotFoundException("Workspace")
