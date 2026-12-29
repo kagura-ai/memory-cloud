@@ -405,7 +405,7 @@ class TestRefusals:
             await restore_deleted_context(db_session, context.id)
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("name", ["Has Caps", "default", "x" * 101, ""])
+    @pytest.mark.parametrize("name", ["Has Caps", "default", "x" * 101, "", "notes\n"])
     async def test_invalid_new_name(self, db_session, seed, name):
         with pytest.raises(ValidationError):
             await restore_deleted_context(db_session, uuid4(), new_name=name)

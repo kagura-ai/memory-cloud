@@ -509,11 +509,6 @@ def test_accepted_context_names_pass_the_context_name_rule() -> None:
     for name in _CONTEXT_NAMES:
         ContextService.validate_context_name(name)
     for name in _BAD_CONTEXT_NAMES:
-        if name == "notes\n":
-            # Stricter here: the rule's ``$`` matches before a final newline,
-            # which the CHECK of the column refuses.
-            ContextService.validate_context_name(name)
-            continue
         with pytest.raises(AppValidationError):
             ContextService.validate_context_name(name)
 
