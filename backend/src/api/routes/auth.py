@@ -53,6 +53,11 @@ import auth.oauth_browser as oauth_browser
 import auth.oauth_endpoints as oauth_endpoints
 from auth.admission import SignupAdmission
 from auth.dependencies import SessionUser
+from auth.flow_profile import (
+    MFA_PENDING_PROFILE_KEY,
+    flow_profile_matches,
+    remember_flow_profile,
+)
 from auth.host_profile import request_profile_id
 from auth.oauth2 import OAuth2Manager
 from auth.password import hash_password, verify_password
@@ -67,7 +72,7 @@ from auth.session import (
     browser_cookie_attrs,
     set_session_manager,
 )
-from auth.session_grant import decide_session_grant
+from auth.session_grant import decide_session_grant, require_profile_access
 from auth.sign_in_policy import (
     RequestCheck,
     SecondStepMethod,
@@ -122,6 +127,7 @@ from utils.encryption import get_encryptor
 from utils.exceptions import (
     AuthenticationError,
     ConflictError,
+    HostProfileAccessRefusedError,
     InvalidCredentialsError,
     PasswordLoginDisabledError,
     ProviderLinkConfirmable,
@@ -2705,7 +2711,12 @@ async def _record_terms_acceptance(
     A no-op unless it is exactly the current version. Never fails the sign-in:
     if the write fails the user simply still shows as needing to accept, and
     the web UI asks them.
+
+    A no-op for a request on another host profile (#3389): this records the
+    default document, and a sign-in elsewhere is not an acceptance of it.
     """
+    if request is not None and request_profile_id(request) != DEFAULT_PROFILE_ID:
+        return
     current = current_terms_version()
     if current is None or accepted_terms != current:
         return
@@ -4365,6 +4376,37 @@ async def _record_superseded_password(
     )
 
 
+async def _record_profile_refusal(
+    request: Request, user_id: str | None, method: sign_in_records.SignInMethod
+) -> None:
+    """Record a sign-in the host profile access decision refused (#3389)."""
+    await sign_in_records.record_failure(
+        request, method=method, reason="profile_not_allowed", user_id=user_id
+    )
+
+
+def _second_steps_offered(
+    methods: list[SecondStepMethod], host_profile: str
+) -> list[SecondStepMethod]:
+    """The second steps this host profile can finish: no passkey step off the default one."""
+    if host_profile == DEFAULT_PROFILE_ID:
+        return methods
+    return [method for method in methods if method != "passkey"]
+
+
+def _require_pending_profile(mfa_token: str, *, host_profile: str) -> None:
+    """Refuse a pending second step that another host profile issued, as an unknown token.
+
+    Nothing is consumed and no attempt is counted. No Redis command while no
+    host profile is configured.
+    """
+    redis = _session_manager._redis if _session_manager else None
+    if redis is not None and not flow_profile_matches(
+        redis, MFA_PENDING_PROFILE_KEY.format(token=mfa_token), host_profile=host_profile
+    ):
+        raise AuthenticationError("Invalid or expired MFA session")
+
+
 async def _record_password_failure(
     request: Request, counted: int, *, user_id: str | None = None, identifier: str | None = None
 ) -> None:
@@ -4468,6 +4510,12 @@ async def password_login(
     before any password work. A refusal counts no attempt against the
     identifier, and none against the client address either (see
     ``_login_rate_key``): Turnstile never answers 429 here.
+
+    The account's access to the request's host profile is decided once the
+    password is verified, before the second step is planned or a pending step
+    is written (#3389), and again when the session is written. A refusal is
+    403 ``AUTH-315`` with a ``sign_in_failed`` row; neither it nor a decision
+    that cannot be read (503 ``AUTH-304``) changes the attempt budget.
     """
     try:
         require_password_login()
@@ -4511,12 +4559,31 @@ async def password_login(
 
     verified = credential_fingerprint(user.password_hash, getattr(user, "mfa_generation", None))
 
+    host_profile = request_profile_id(request)
+    try:
+        await require_profile_access(user.user_id, host_profile=host_profile)
+    except HostProfileAccessRefusedError:
+        await _record_profile_refusal(request, user.user_id, "password")
+        raise
+
     # MFA check. The budget is NOT cleared here: the second factor draws on it
     # (see ``_refuse_second_factor``), and a correct password must not refill
     # it — someone who has the password would otherwise get unlimited guesses.
     plan = await _second_factor_plan(user)
-    if plan.methods:
+    methods = _second_steps_offered(plan.methods, host_profile)
+    if plan.methods and not methods:
+        # The account's only second step cannot be finished on this profile.
+        await _record_profile_refusal(request, user.user_id, "password")
+        raise HostProfileAccessRefusedError()
+    if methods:
         mfa_token = secrets.token_urlsafe(32)
+        # #3389: the step finishes only on the profile it was issued on.
+        remember_flow_profile(
+            _session_manager._redis,
+            MFA_PENDING_PROFILE_KEY.format(token=mfa_token),
+            300,
+            host_profile=host_profile,
+        )
         _session_manager._redis.setex(f"mfa_pending:{mfa_token}", 300, user.user_id)
         # #1809: the second step re-checks the password this step verified.
         _session_manager._redis.setex(_MFA_PENDING_CRED_KEY.format(token=mfa_token), 300, verified)
@@ -4525,17 +4592,20 @@ async def password_login(
         _remember_mfa_accepted_terms(mfa_token, body.accepted_terms)
 
         return PasswordLoginStep(
-            success=True, mfa_required=True, mfa_session_token=mfa_token, mfa_methods=plan.methods
+            success=True, mfa_required=True, mfa_session_token=mfa_token, mfa_methods=methods
         )
 
     # No MFA — create session. The budget is cleared only once the sign-in
     # stands (a superseded password is refused above as a wrong one).
     try:
         session_id = await _open_password_session(
-            user, verified, amr="pwd", host_profile=request_profile_id(request)
+            user, verified, amr="pwd", host_profile=host_profile
         )
     except InvalidCredentialsError:
         await _record_superseded_password(request, user.user_id, "password")
+        raise
+    except HostProfileAccessRefusedError:
+        await _record_profile_refusal(request, user.user_id, "password")
         raise
     _clear_login_failures(rate_key)
     if plan.enrolment_required:
@@ -4579,6 +4649,11 @@ async def mfa_verify(
 
     ``PASSWORD_LOGIN_ENABLED=false`` (#3162): 403 ``AUTH-312`` first, so a
     pending step issued before the restart cannot finish.
+
+    The step finishes only on the host profile that issued it; on another one
+    the token is unknown. The account's access to that profile is decided
+    again before the attempt is reserved (#3389): a refusal (403
+    ``AUTH-315``) there consumes nothing.
     """
     require_password_login()
     if not _session_manager:
@@ -4588,6 +4663,18 @@ async def mfa_verify(
     # ``totp_code`` of that kind is handled by ``verify_totp`` (a wrong code,
     # so the pending token is deleted).
     user_id = _pending_user_id(body.mfa_session_token)
+    host_profile = request_profile_id(request)
+    _require_pending_profile(body.mfa_session_token, host_profile=host_profile)
+    method: sign_in_records.SignInMethod = (
+        "password_recovery_code" if is_recovery_code(body.totp_code) else "password_totp"
+    )
+    # #3389: decided again before the attempt is reserved. The pending step
+    # lives five minutes; a refusal here consumes nothing.
+    try:
+        await require_profile_access(user_id, host_profile=host_profile)
+    except HostProfileAccessRefusedError:
+        await _record_profile_refusal(request, user_id, method)
+        raise
 
     async for db in get_db():
         result = await db.execute(select(User).where(User.user_id == user_id))
@@ -4630,9 +4717,6 @@ async def mfa_verify(
         accepted = verify_totp(totp_secret, body.totp_code) and _claim_totp_code(
             user.user_id, body.totp_code
         )
-    method: sign_in_records.SignInMethod = (
-        "password_recovery_code" if is_recovery_code(body.totp_code) else "password_totp"
-    )
     if not accepted:
         await record_second_factor_refusal(
             request, user.user_id, attempt, method=method, reason="invalid_code"
@@ -4650,10 +4734,13 @@ async def mfa_verify(
         _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
         try:
             session_id = await _open_password_session(
-                user, verified, amr="pwd+mfa", host_profile=request_profile_id(request)
+                user, verified, amr="pwd+mfa", host_profile=host_profile
             )
         except InvalidCredentialsError:
             await _record_superseded_password(request, user.user_id, method)
+            raise
+        except HostProfileAccessRefusedError:
+            await _record_profile_refusal(request, user.user_id, method)
             raise
         response = Response(
             content=PasswordLoginResponse(

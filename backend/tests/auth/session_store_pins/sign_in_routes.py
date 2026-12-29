@@ -91,6 +91,13 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
         "complete_provider_link",
         "_complete_password_sign_in",
     ): 1,
+    # #3389: decided after the password, and again at the second step, which
+    # finishes only on the profile that issued it.
+    ("api/routes/auth.py", "password_login", "require_profile_access"): 1,
+    ("api/routes/auth.py", "password_login", "remember_flow_profile"): 1,
+    ("api/routes/auth.py", "mfa_verify", "_require_pending_profile"): 1,
+    ("api/routes/auth.py", "mfa_verify", "require_profile_access"): 1,
+    ("api/routes/auth.py", "_require_pending_profile", "flow_profile_matches"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
