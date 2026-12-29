@@ -80,6 +80,19 @@ def test_render_without_tokens():
     assert report_cli.render(Counter()).splitlines()[-1].split() == ["total", "0"]
 
 
+def test_the_text_without_a_listed_host():
+    """The whole text, written out: no listed host, no other line."""
+    text = report_cli.render(Counter({("dcr_builtin", "none"): 2, ("unknown", "other"): 6}))
+    assert text == (
+        "Live OAuth token rows per client class and audience class\n"
+        "\n"
+        "client_class    audience_class      tokens\n"
+        "dcr_builtin     none                     2\n"
+        "unknown         other                    6\n"
+        "total                                    8"
+    )
+
+
 # ---------------------------------------------------------------------------
 # On stored rows
 # ---------------------------------------------------------------------------

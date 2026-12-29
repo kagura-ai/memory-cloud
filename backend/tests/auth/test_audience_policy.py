@@ -108,6 +108,22 @@ STORED: list[str | None] = [
     ORIGIN,
 ]
 
+# What the MCP endpoint accepts of ``STORED`` today, written out: the accepted
+# values of ``tests/mcp_server/test_transport_oauth.py``. It refuses the rest.
+MCP_ACCEPTED_TODAY: list[str | None] = [
+    None,
+    "",
+    f"{ORIGIN}/mcp",
+    f"{ORIGIN}/mcp/",
+    f"{ORIGIN}/mcp/w/0b7f2c1e-4d3a-4e5f-9a8b-1c2d3e4f5a6b",
+    f"{ORIGIN}/mcp?profile=core",
+    "https://memory.example.com:443/mcp",
+    "https://Memory.Example.COM/mcp",
+    SURFACE,
+    f"https://memory.example.com:443{SURFACE_RESOURCE_PATH}",
+    f"https://Memory.Example.COM{SURFACE_RESOURCE_PATH}",
+]
+
 # One stored audience or more of every class, for the REST API.
 REST_STORED: list[str | None] = [
     None,
@@ -195,26 +211,38 @@ async def _mcp_bearer_check(monkeypatch: pytest.MonkeyPatch, resource: str | Non
 class TestTheDefaultProfileIsTodaysMcpCheck:
     def test_the_stored_values_cover_every_class(self) -> None:
         assert {audience_class(value) for value in STORED} == set(AUDIENCE_CLASSES)
+        assert len(MCP_ACCEPTED_TODAY) == 11
+        assert set(MCP_ACCEPTED_TODAY) < set(STORED)
 
     @pytest.mark.parametrize("resource", STORED, ids=repr)
     async def test_same_result_as_the_mcp_endpoint(
         self, monkeypatch: pytest.MonkeyPatch, resource: str | None
     ) -> None:
+        expected = ACCEPT if resource in MCP_ACCEPTED_TODAY else REFUSE
         today = await _mcp_bearer_check(monkeypatch, resource)
-        assert verdict("mcp", "default", audience_class(resource)) == today
+        assert today == expected
+        assert verdict("mcp", "default", audience_class(resource)) == expected
 
     @pytest.mark.parametrize(
-        "resource",
-        [None, MCP, SURFACE, f"{SURFACE}/", f"{ORIGIN}/api/v1", "https://other.example.com/mcp"],
+        ("resource", "expected"),
+        [
+            (None, ACCEPT),
+            (MCP, ACCEPT),
+            (SURFACE, ACCEPT),
+            (f"{SURFACE}/", ACCEPT),
+            (f"{ORIGIN}/api/v1", ACCEPT),
+            ("https://other.example.com/mcp", REFUSE),
+        ],
         ids=repr,
     )
     async def test_same_result_when_the_endpoint_is_at_the_root(
-        self, monkeypatch: pytest.MonkeyPatch, resource: str | None
+        self, monkeypatch: pytest.MonkeyPatch, resource: str | None, expected: str
     ) -> None:
         """``MCP_BASE_PATH=/``: no surface class; every path of the origin is the MCP resource."""
         monkeypatch.setenv("MCP_BASE_PATH", "/")
         today = await _mcp_bearer_check(monkeypatch, resource)
-        assert verdict("mcp", "default", audience_class(resource)) == today
+        assert today == expected
+        assert verdict("mcp", "default", audience_class(resource)) == expected
 
 
 class TestTheDefaultProfileIsTodaysRestApi:
