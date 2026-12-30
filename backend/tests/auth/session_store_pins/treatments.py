@@ -39,7 +39,7 @@ EXEMPT_CONTAINER = (
 )
 #: A read inside a sign-in, which decides for its account early and late.
 SIGN_IN_PATH = "inside a sign-in: the account is decided by the sign-in's early and late decision"
-#: The owner of the pin module has not stated the row yet.
+#: A row not stated yet. The ratchet refuses it in every pin module.
 NOT_YET = "not stated yet"
 
 ACCESS_VOCABULARY: frozenset[str] = frozenset(

@@ -953,12 +953,12 @@ def test_the_walk_sees_the_access_names():
 # --- the pin modules ---------------------------------------------------------------
 
 
-def _lane_modules() -> list:
+def _pin_modules() -> list:
     return [module for module in MODULES if module.FILES is not None]
 
 
 def test_the_pin_modules_list_disjoint_files():
-    listed = [name for module in _lane_modules() for name in sorted(module.FILES)]
+    listed = [name for module in _pin_modules() for name in sorted(module.FILES)]
     assert len(listed) == len(set(listed))
     assert [module.__name__.rpartition(".")[2] for module in MODULES if module.FILES is None] == [
         "shared"
@@ -968,7 +968,7 @@ def test_the_pin_modules_list_disjoint_files():
 
 
 def test_every_pin_sits_in_the_module_that_lists_its_file():
-    owned = {name for module in _lane_modules() for name in module.FILES}
+    owned = {name for module in _pin_modules() for name in module.FILES}
     misplaced = []
     for module in MODULES:
         for table in TABLES:
@@ -1013,8 +1013,17 @@ def test_an_access_treatment_is_one_of_the_vocabulary():
     assert other == {}
 
 
-def test_the_rows_of_the_shared_module_are_stated():
-    """The other modules start as ``NOT_YET``; their owners state each row."""
+def test_no_reader_is_left_without_an_access_treatment():
+    """``NOT_YET`` keeps a new row visible while a change is written; none may stay."""
+    unstated = [
+        (module.__name__.rpartition(".")[2], *key)
+        for module in MODULES
+        for key, value in module.ACCESS_TREATMENT.items()
+        if value == NOT_YET
+    ]
+    assert unstated == []
+
+
+def test_the_shared_module_states_its_eight_rows():
     shared = next(module for module in MODULES if module.FILES is None)
     assert len(shared.ACCESS_TREATMENT) == 8
-    assert NOT_YET not in shared.ACCESS_TREATMENT.values()
