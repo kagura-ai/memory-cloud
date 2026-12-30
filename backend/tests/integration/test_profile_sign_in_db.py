@@ -7,6 +7,8 @@
 - An automatic link is not made for an account that may not use the profile.
 - A refused passkey is not counted as used; a sign-in ends only sessions of its
   own profile.
+- While a profile is listed the paths of the default host answer as before and
+  only add the reads named here.
 
 The harness is the one of ``test_sign_in_route_pins_db.py``: real routes,
 session store and services, with the provider exchange and mail replaced.
@@ -37,7 +39,7 @@ from tests.api._profile_requests import (
     open_provider_surface,
     profile_request,
 )
-from tests.auth._host_profiles import SECOND, use_access, use_profiles
+from tests.auth._host_profiles import LISTED, SECOND, use_access, use_profiles
 from tests.integration import test_sign_in_route_pins_db as pins
 from tests.integration.test_sign_in_route_pins_db import (  # noqa: F401
     World,
@@ -296,3 +298,70 @@ async def test_a_sign_in_ends_only_sessions_of_its_profile(monkeypatch, world) -
     assert world.manager.get_session(on_default, expected_profile="default") is not None
     assert world.manager.get_session(world.sid, expected_profile="second") is not None
     assert (await _rows(world, account.user_id))["workspace_members"] == []
+
+
+# --- a profile is listed, none is enabled ----------------------------------------------------
+
+#: What a listed profile adds to a path of ``pins.EXPECTED_DB``, in order.
+LISTED_STATEMENTS = {
+    # After the password check; the grant.
+    "password": ["SELECT account_host_profiles", "SELECT account_host_profiles"],
+    # The password step; the second step; the grant.
+    "password, then a code": [
+        "SELECT account_host_profiles",
+        "SELECT account_host_profiles",
+        "SELECT account_host_profiles",
+    ],
+    # Whom the identity reaches; before the gates; the grant.
+    "google, linked account": [
+        "SELECT users",
+        "SELECT account_host_profiles",
+        "SELECT account_host_profiles",
+    ],
+}
+LISTED_COMMANDS: dict[str, list[tuple[str, str]]] = {
+    "password": [],
+    "password, then a code": [("get", "mfa_pending_profile:<token>")],
+    "google, linked account": [("get", "oauth2_state_profile:st1")],
+}
+
+
+def _is_pinned_plus(recorded: list[Any], pinned: list[Any], added: list[Any]) -> bool:
+    """Whether ``recorded`` is ``pinned`` with ``added`` put in, both in their order."""
+    if len(recorded) != len(pinned) + len(added):
+        return False
+    reached = {0}  # how many entries of ``added`` the entries so far can account for
+    for position, entry in enumerate(recorded):
+        following = set()
+        for used in reached:
+            kept = position - used
+            if used < len(added) and added[used] == entry:
+                following.add(used + 1)
+            if kept < len(pinned) and pinned[kept] == entry:
+                following.add(used)
+        reached = following
+    return len(added) in reached
+
+
+@pytest.mark.parametrize("name", LISTED_STATEMENTS)
+async def test_a_listed_profile_adds_only_these_reads(monkeypatch, world, name) -> None:  # noqa: F811
+    """The real decision, on the default host: every answer is today's."""
+    use_profiles(monkeypatch, LISTED)
+    monkeypatch.setattr("auth.host_profile_access._access_db", lambda: world.maker())
+
+    await pins.PATHS[name](world)
+
+    expected = pins.EXPECTED_DB[name]
+    assert [seen[:3] for seen in world.seen] == [seen[:3] for seen in expected]
+    statements = [shape for seen in world.seen for shape in seen.sql]
+    pinned = [shape for seen in expected for shape in seen.sql]
+    assert _is_pinned_plus(statements, pinned, LISTED_STATEMENTS[name]), statements
+    commands = [command for seen in world.seen for command in seen.redis]
+    pinned_commands = [command for seen in expected for command in seen.redis]
+    assert _is_pinned_plus(commands, pinned_commands, LISTED_COMMANDS[name]), commands
+    # Reads only, without a lock and in no SAVEPOINT of their own.
+    on_the_rows = [sql for sql in world.statements if "account_host_profiles" in sql]
+    assert len(on_the_rows) == LISTED_STATEMENTS[name].count("SELECT account_host_profiles")
+    for sql in on_the_rows:
+        assert sql.startswith("SELECT ") and " FOR " not in sql
+    assert statements.count("SAVEPOINT") == pinned.count("SAVEPOINT")
