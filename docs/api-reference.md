@@ -184,6 +184,15 @@ identifier); `provider_name` is free text from the provider (at most 80
 characters, secondary); `provider_avatar_url` is `null` or an https URL on the
 provider's avatar host. Only `same_browser: true` can complete.
 
+### Starting a host profile
+
+Only while `HOST_PROFILES` lists a host profile ([deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)), and `404` on the default host profile. The credential is the start ticket cookie a password sign-in set when it answered `profile_start_required`; send requests with cookies.
+
+| Method / path | Body | Answers |
+|---|---|---|
+| `POST /api/v1/auth/profile-start/preview` | none | `200 {"terms_version", "expires_at"}` (`terms_version` is `null` when there is nothing to accept); `400 AUTH-316` no ticket, or one that is unknown, used, expired or of another host profile; `429` |
+| `POST /api/v1/auth/profile-start/confirm` | `{"accepted_terms"}` | `200 {"redirect_url"}` plus the session cookie; `409 AUTH-317` `accepted_terms` is not the current terms version of the profile (the ticket stays usable); `400 AUTH-316` no usable ticket, an account that changed since it signed in, or one that cannot start the profile any more (nothing is written; sign in again); `503 AUTH-304` the account's rows could not be read (the ticket is used); `503` the profile was started but no session could be opened (sign in again); `429` |
+
 ## Memory APIs
 
 ### POST /api/v1/memory/remember
