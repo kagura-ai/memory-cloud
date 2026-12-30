@@ -1158,6 +1158,17 @@ async def handle_update_context(
     if length_error:
         return length_error
 
+    # The columns are NOT NULL: a null failed at the commit as a server error
+    # (or, on a public context with a resource_id, as a resource_id conflict).
+    for flag in ("is_public", "is_locked"):
+        if flag in args and args[flag] is None:
+            return _error_response(
+                "invalid_argument",
+                f"{flag} must be true or false, not null.",
+                argument=flag,
+                help=f"Leave {flag} out to keep its value.",
+            )
+
     from db.base import get_db
 
     start_time = time.time()
