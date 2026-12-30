@@ -4635,7 +4635,7 @@ async def record_second_factor_refusal(
 
 
 @router.get("/config")
-async def get_auth_config():
+async def get_auth_config(request: Request):
     """Get authentication configuration (public).
 
     ``password_login_enabled`` is ``PASSWORD_LOGIN_ENABLED`` (#3162): the web
@@ -4643,12 +4643,17 @@ async def get_auth_config():
     ``turnstile_site_key`` (#3243) is set while Turnstile is on: the web UI
     then renders the widget on the password sign-in, password reset request
     and email sign-up forms and sends its token as ``turnstile_token``.
+    ``google_oauth_enabled`` and ``github_oauth_enabled`` are false on a host
+    profile where provider sign-in is not offered (#3389).
     """
+    host_profile = request_profile_id(request)
+    # #3389: a provider is offered only where its sign-in can start.
+    offered = profile_surfaces.provider_sign_in_offered(host_profile)
     providers = configured_sign_in_providers()
     return AuthConfigResponse(
         password_login_enabled=password_login_enabled(),
-        google_oauth_enabled="google" in providers,
-        github_oauth_enabled="github" in providers,
+        google_oauth_enabled=offered and "google" in providers,
+        github_oauth_enabled=offered and "github" in providers,
         turnstile_site_key=turnstile_site_key(),
     )
 
