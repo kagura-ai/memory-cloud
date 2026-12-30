@@ -79,6 +79,7 @@ class TestRefreshOAuthValidation:
             with pytest.raises(Exception) as exc_info:
                 await refresh_oauth(
                     payload=RefreshOAuthRequest(),
+                    request=object(),
                     user=_session(),
                     db=db,
                 )
@@ -102,6 +103,7 @@ class TestRefreshOAuthValidation:
             with pytest.raises(Exception) as exc_info:
                 await refresh_oauth(
                     payload=RefreshOAuthRequest(),
+                    request=object(),
                     user=_session(),
                     db=db,
                 )
@@ -125,6 +127,7 @@ class TestRefreshOAuthValidation:
             with pytest.raises(Exception) as exc_info:
                 await refresh_oauth(
                     payload=RefreshOAuthRequest(),
+                    request=object(),
                     user=_session(),
                     db=db,
                 )
@@ -147,6 +150,7 @@ class TestRefreshOAuthHappyPath:
             db = _mock_db(_db_user(auth_method="oauth", auth_provider="google"))
             result = await refresh_oauth(
                 payload=RefreshOAuthRequest(),
+                request=object(),
                 user=_session(user_id="u-google"),
                 db=db,
             )
@@ -196,6 +200,7 @@ class TestRefreshOAuthHappyPath:
             db = _mock_db(_db_user(auth_method="oauth", auth_provider="github"))
             result = await refresh_oauth(
                 payload=RefreshOAuthRequest(),
+                request=object(),
                 user=_session(user_id="u-gh"),
                 db=db,
             )
@@ -217,6 +222,7 @@ class TestRefreshOAuthHappyPath:
             db = _mock_db(_db_user(auth_method="oauth", auth_provider="google"))
             result = await refresh_oauth(
                 payload=RefreshOAuthRequest(return_to="/profile?refreshed=1&from=button"),
+                request=object(),
                 user=_session(),
                 db=db,
             )
@@ -266,6 +272,7 @@ class TestRefreshOAuthReturnToValidation:
             with pytest.raises(Exception) as exc_info:
                 await refresh_oauth(
                     payload=RefreshOAuthRequest(return_to=bad_value),
+                    request=object(),
                     user=_session(),
                     db=db,
                 )
@@ -297,6 +304,7 @@ class TestRefreshOAuthReturnToValidation:
             db = _mock_db(_db_user(auth_method="oauth", auth_provider="google"))
             result = await refresh_oauth(
                 payload=RefreshOAuthRequest(return_to=good_value),
+                request=object(),
                 user=_session(),
                 db=db,
             )
@@ -320,6 +328,7 @@ class TestRefreshOAuthReturnToValidation:
             db = _mock_db(_db_user(auth_method="oauth", auth_provider="google"))
             result = await refresh_oauth(
                 payload=RefreshOAuthRequest(return_to="  /profile?refreshed=1  "),
+                request=object(),
                 user=_session(),
                 db=db,
             )
@@ -351,6 +360,7 @@ class TestRefreshOAuthConfigGuardOrdering:
             with pytest.raises(Exception) as exc_info:
                 await refresh_oauth(
                     payload=RefreshOAuthRequest(),
+                    request=object(),
                     user=_session(),
                     db=db,
                 )
@@ -372,6 +382,7 @@ class TestRefreshOAuthConfigGuardOrdering:
             with pytest.raises(Exception) as exc_info:
                 await refresh_oauth(
                     payload=RefreshOAuthRequest(),
+                    request=object(),
                     user=_session(),
                     db=db,
                 )
@@ -399,6 +410,7 @@ class TestRefreshOAuthRateLimit:
             with pytest.raises(Exception) as exc_info:
                 await refresh_oauth(
                     payload=RefreshOAuthRequest(),
+                    request=object(),
                     user=_session(),
                     db=db,
                 )
@@ -428,6 +440,7 @@ class TestRefreshOAuthRateLimit:
             db = _mock_db(_db_user(auth_method="oauth", auth_provider="google"))
             result = await refresh_oauth(
                 payload=RefreshOAuthRequest(),
+                request=object(),
                 user=_session(),
                 db=db,
             )

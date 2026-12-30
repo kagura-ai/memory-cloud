@@ -1068,8 +1068,18 @@ async def google_login(
     Note:
         Frontend should redirect user to authorization_url.
         State token is stored in Redis for CSRF validation.
+
+    404 on a host profile that offers no provider sign-in, and for
+    ``add_account`` on any additional profile (#3389).
     """
     from fastapi.responses import RedirectResponse
+
+    host_profile = request_profile_id(request)
+    if add_account and host_profile != DEFAULT_PROFILE_ID:
+        # #3389: an additional profile holds one account per session.
+        raise SurfaceSwitchedOffError()
+    if not profile_surfaces.provider_sign_in_offered(host_profile):
+        raise SurfaceSwitchedOffError()
 
     if not _oauth2_manager:
         raise HTTPException(status_code=500, detail="OAuth2 manager not initialized")
@@ -1086,6 +1096,13 @@ async def google_login(
 
     # Store state in Redis (5 minute TTL)
     if _session_manager:
+        # #3389: the profile first, so the state never lives without it.
+        remember_flow_profile(
+            _session_manager._redis,
+            OAUTH_STATE_PROFILE_KEY.format(state=state),
+            300,
+            host_profile=host_profile,
+        )
         _session_manager._redis.setex(f"oauth2_state:{state}", 300, "pending")
 
         # Issue #102: Store return_to for later redirect after callback
@@ -1104,7 +1121,7 @@ async def google_login(
         _remember_beta_invite(state, invite)
 
         # #1665: the terms version the person agreed to, bound to this state.
-        _remember_accepted_terms(state, accepted_terms)
+        _remember_accepted_terms(state, accepted_terms, host_profile=host_profile)
 
         # #2700: the sign-in page's language / time zone, for a new account;
         # #2761: with the announcement-email opt-in shown on that page.
@@ -3138,8 +3155,16 @@ async def github_login(
     ``announcement_emails`` / ``announcement_consent_version`` the
     announcement-email opt-in for a NEW account (#2761) — see
     ``google_login``; both providers share ``_remember_beta_invite``,
-    ``_remember_accepted_terms`` and ``_remember_signup_prefs``.
+    ``_remember_accepted_terms`` and ``_remember_signup_prefs``. The 404s of a
+    host profile are those of ``google_login`` too (#3389).
     """
+    host_profile = request_profile_id(request)
+    if add_account and host_profile != DEFAULT_PROFILE_ID:
+        # #3389: an additional profile holds one account per session.
+        raise SurfaceSwitchedOffError()
+    if not profile_surfaces.provider_sign_in_offered(host_profile):
+        raise SurfaceSwitchedOffError()
+
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Auth managers not initialized")
 
@@ -3153,6 +3178,13 @@ async def github_login(
         return invite_bounce
 
     state = secrets.token_urlsafe(32)
+    # #3389: the profile first, so the state never lives without it.
+    remember_flow_profile(
+        _session_manager._redis,
+        OAUTH_STATE_PROFILE_KEY.format(state=state),
+        300,
+        host_profile=host_profile,
+    )
     _session_manager._redis.setex(f"oauth2_state:{state}", 300, "pending")
 
     if return_to:
@@ -3169,7 +3201,7 @@ async def github_login(
     _remember_beta_invite(state, invite)
 
     # #1665: the terms version the person agreed to, bound to this state.
-    _remember_accepted_terms(state, accepted_terms)
+    _remember_accepted_terms(state, accepted_terms, host_profile=host_profile)
 
     # #2700: the sign-in page's language / time zone, for a new account;
     # #2761: with the announcement-email opt-in shown on that page.

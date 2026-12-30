@@ -30,16 +30,20 @@ import os
 import secrets
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import auth.profile_surfaces as profile_surfaces
 from api.routes import auth as auth_module
 from auth.dependencies import SessionUser
+from auth.flow_profile import OAUTH_STATE_PROFILE_KEY, remember_flow_profile
+from auth.host_profile import request_profile_id
 from db.base import get_db
 from db.redis import increment_counter
 from models.auth import User
+from utils.exceptions import SurfaceSwitchedOffError
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -190,6 +194,7 @@ class RefreshOAuthResponse(BaseModel):
 @router.post("/refresh-oauth", response_model=RefreshOAuthResponse)
 async def refresh_oauth(
     payload: RefreshOAuthRequest,
+    request: Request,
     user: SessionUser,
     db: AsyncSession = Depends(get_db),
 ) -> RefreshOAuthResponse:
@@ -211,7 +216,13 @@ async def refresh_oauth(
             window. ``Retry-After`` header is set on the response.
         HTTPException(500): OAuth managers not initialised, or required
             environment variables missing.
+        SurfaceSwitchedOffError(404): the request's host profile offers no
+            provider sign-in (#3389).
     """
+    host_profile = request_profile_id(request)
+    if not profile_surfaces.provider_sign_in_offered(host_profile):
+        raise SurfaceSwitchedOffError()
+
     if not auth_module._session_manager:
         raise HTTPException(status_code=500, detail="Auth managers not initialized")
 
@@ -298,6 +309,13 @@ async def refresh_oauth(
     authorization_url = _build_authorization_url(provider, state)
 
     redis = auth_module._session_manager._redis
+    # #3389: the profile first, so the state never lives without it.
+    remember_flow_profile(
+        redis,
+        OAUTH_STATE_PROFILE_KEY.format(state=state),
+        STATE_TTL,
+        host_profile=host_profile,
+    )
     redis.setex(f"oauth2_state:{state}", STATE_TTL, "pending")
     redis.setex(INTENT_KEY.format(state=state), STATE_TTL, "refresh")
     # Pin the originating user_id so the callback can reject a same-state

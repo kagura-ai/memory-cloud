@@ -126,6 +126,14 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
         "require_profile_access",
     ): 1,
     ("api/routes/provider_link_confirm.py", "complete_provider_link", "complete"): 1,
+    # The four starts keep the profile beside the state; the two sign-ins carry
+    # the acceptance of the profile's terms.
+    ("api/routes/auth.py", "google_login", "remember_flow_profile"): 1,
+    ("api/routes/auth.py", "github_login", "remember_flow_profile"): 1,
+    ("api/routes/me_oauth.py", "refresh_oauth", "remember_flow_profile"): 1,
+    ("api/routes/me_account.py", "link_provider", "remember_flow_profile"): 1,
+    ("api/routes/auth.py", "google_login", "_remember_accepted_terms"): 1,
+    ("api/routes/auth.py", "github_login", "_remember_accepted_terms"): 1,
     # The provider callbacks: a state of another profile is an unknown one, the
     # early decision, the profile's terms, a new account, the sweep, the offer.
     ("api/routes/auth.py", "google_callback", "flow_profile_matches"): 1,
