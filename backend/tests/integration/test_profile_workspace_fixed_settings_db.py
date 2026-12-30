@@ -12,9 +12,10 @@ On real PostgreSQL. The MCP tools are in
 from __future__ import annotations
 
 import inspect
-from types import SimpleNamespace
+from collections.abc import Awaitable
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
-from unittest.mock import ANY
+from unittest.mock import ANY, AsyncMock
 from uuid import UUID, uuid4
 
 import httpx
@@ -31,6 +32,7 @@ from api.routes.public_mcp_endpoints import (
 from auth.dependencies import require_session_auth
 from db.base import get_db
 from models.auth import Context, Workspace
+from models.config import ContextSearchConfig
 from models.public_mcp import PublicMcpEndpoint
 from models.resource import Resource
 from models.schemas import ContextSearchConfigUpdate
@@ -61,7 +63,7 @@ from tests.integration._fixed_settings import (
     stored,
     unique,
 )
-from tests.integration._kind_checks import KindWorld, kind_world  # noqa: F401
+from tests.integration._kind_checks import KIND_READ, KindWorld, kind_world  # noqa: F401
 from tests.integration._slot_world import SlotWorld
 from tests.structlog_state import preserved_structlog_config
 from utils.exceptions import (
@@ -751,6 +753,136 @@ async def test_a_feed_target_is_refused(slot_world: SlotWorld, async_engine, pla
     assert_fixed_setting_error(done.answer, *FIXED_CONTEXT_SETTINGS)
     assert (done.statements, done.events) == ([], [])
     assert await stored(pair.maker, pair.workspaces["profile"]) == before
+
+
+# ----------------------------------- writers of settings not fixed today
+
+
+def fix_only(monkeypatch: pytest.MonkeyPatch, name: str, value: Any) -> None:
+    """A table with one row that this release does not have."""
+    monkeypatch.setattr(
+        "services.fixed_settings.FIXED_CONTEXT_SETTINGS", MappingProxyType({name: value})
+    )
+
+
+def store_turns_call(pair: Pair, kind: str, enabled: bool):
+    return lambda db: _committed(
+        db,
+        turn_store.set_store_turns(
+            db,
+            pair.contexts[kind],
+            user_id=pair.owner,
+            enabled=enabled,
+            ack=turn_store.TURN_NOTICE_VERSION,
+            via="web",
+            authorised_creator=pair.owner,
+            web_session=True,
+        ),
+    )
+
+
+def retention_call(pair: Pair, kind: str, days: int | None):
+    return lambda db: _committed(
+        db,
+        turn_store.set_turn_retention_days(
+            db, pair.contexts[kind], user_id=pair.owner, days=days, via="web"
+        ),
+    )
+
+
+async def _committed(db: Any, setter: Awaitable[Any]) -> Any:
+    """The setters leave the commit to their caller."""
+    done = await setter
+    await db.commit()
+    return done
+
+
+async def test_a_fixed_store_turns_would_be_refused(
+    slot_world: SlotWorld, async_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fix_only(monkeypatch, "store_turns", False)
+    monkeypatch.setattr(turn_store, "validate_target", AsyncMock())
+    pair = await make_pair(slot_world, NO_FEATURE)
+    before = await stored(pair.maker, pair.workspaces["profile"])
+    done = await run(async_engine, pair.maker, store_turns_call(pair, "profile", True))
+    assert_fixed_setting_error(done.answer, "store_turns")
+    assert_stopped_at_the_kind_read(done)
+    assert await stored(pair.maker, pair.workspaces["profile"]) == before
+
+    done = await run(async_engine, pair.maker, store_turns_call(pair, "standard", True))
+    assert done.answer.changed is True
+    assert done.kind_reads == [KIND_READ]
+    for kind, changed in (("profile", False), ("standard", True)):
+        done = await run(async_engine, pair.maker, store_turns_call(pair, kind, False))
+        assert done.answer == turn_store.SetResult(changed=changed)
+        assert done.kind_reads == []
+
+
+async def test_a_fixed_retention_period_would_be_refused(
+    slot_world: SlotWorld, async_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fix_only(monkeypatch, "turn_retention_days", None)
+    pair = await make_pair(slot_world, NO_FEATURE)
+    before = await stored(pair.maker, pair.workspaces["profile"])
+    done = await run(async_engine, pair.maker, retention_call(pair, "profile", 30))
+    assert_fixed_setting_error(done.answer, "turn_retention_days")
+    assert_stopped_at_the_kind_read(done)
+    assert await stored(pair.maker, pair.workspaces["profile"]) == before
+
+    done = await run(async_engine, pair.maker, retention_call(pair, "standard", 30))
+    assert (done.answer, done.kind_reads) == (True, [KIND_READ])
+    for kind, changed in (("profile", False), ("standard", True)):
+        done = await run(async_engine, pair.maker, retention_call(pair, kind, None))
+        assert (done.answer, done.kind_reads) == (changed, [])
+
+
+async def test_a_fixed_search_setting_would_be_refused(
+    slot_world: SlotWorld, async_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reset sends its default through the same update: it is refused too."""
+    fix_only(monkeypatch, "fetch_factor", 5)
+    pair = await make_pair(slot_world, NO_FEATURE)
+    await add_configs(pair)
+    fixed = {**CONFIG_UPDATE, "fetch_factor": 5}
+
+    async def config(kind: str) -> dict[str, Any]:
+        async with pair.maker() as db:
+            row = await ContextSearchConfigRepository(db).get_by_context(pair.contexts[kind])
+            return {c.key: getattr(row, c.key) for c in ContextSearchConfig.__table__.columns}
+
+    for body in (CONFIG_UPDATE, None):
+        before = await config("profile")
+        done = await run(async_engine, pair.maker, config_call(pair.contexts["profile"], body))
+        assert_fixed_setting_error(done.answer, "fetch_factor")
+        assert_stopped_at_the_kind_read(done)
+        assert await config("profile") == before
+        done = await run(async_engine, pair.maker, config_call(pair.contexts["standard"], body))
+        assert done.answer == (body or CONFIG_DEFAULTS)
+        assert done.kind_reads == [KIND_READ]
+    for kind in KINDS:
+        done = await run(async_engine, pair.maker, config_call(pair.contexts[kind], fixed))
+        assert (done.answer, done.kind_reads) == (fixed, [])
+
+
+async def test_these_writers_work_in_a_profile_workspace_today(
+    slot_world: SlotWorld, async_engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(turn_store, "validate_target", AsyncMock())
+    pair = await make_pair(slot_world, NO_FEATURE)
+    await add_configs(pair)
+    context_id = pair.contexts["profile"]
+    for call, answer in (
+        (retention_call(pair, "profile", 30), True),
+        (config_call(context_id, CONFIG_UPDATE), CONFIG_UPDATE),
+        (config_call(context_id, None), CONFIG_DEFAULTS),
+        (
+            store_turns_call(pair, "profile", True),
+            turn_store.SetResult(changed=True, lane_turned_on=True),
+        ),
+        (store_turns_call(pair, "profile", False), turn_store.SetResult(changed=True)),
+    ):
+        done = await run(async_engine, pair.maker, call)
+        assert (done.answer, done.kind_reads) == (answer, [])
 
 
 # ----------------------------------------- publication: no check of its own
