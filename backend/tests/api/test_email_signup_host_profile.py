@@ -178,13 +178,17 @@ def signup(monkeypatch, log) -> SimpleNamespace:
     service.complete = AsyncMock(return_value=ACCOUNT)
     monkeypatch.setattr(routes, "EmailSignupService", MagicMock(return_value=service))
     workspace, session, route_log = AsyncMock(), AsyncMock(return_value="sess-1"), Log()
+    prepare = AsyncMock()
     monkeypatch.setattr(routes, "ensure_first_workspace", workspace)
     monkeypatch.setattr(routes, "note_browser_sign_in", AsyncMock())
     monkeypatch.setattr(routes, "_held_at_enrolment", AsyncMock(return_value=False))
     monkeypatch.setattr(routes.auth_module, "_create_password_session", session)
+    monkeypatch.setattr(routes.auth_module, "_prepare_profile_workspace", prepare)
     monkeypatch.setattr(routes.auth_module, "_session_manager", MagicMock(session_ttl=3600))
     monkeypatch.setattr(routes, "logger", route_log)
-    return SimpleNamespace(service=service, workspace=workspace, session=session, log=route_log)
+    return SimpleNamespace(
+        service=service, workspace=workspace, session=session, prepare=prepare, log=route_log
+    )
 
 
 async def _complete(request: Any) -> Any:

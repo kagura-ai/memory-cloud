@@ -1,4 +1,4 @@
-"""The workspace of a host profile after a sign-in there, on PostgreSQL (#3400).
+"""The workspace of a host profile after a sign-in or sign-up there, on PostgreSQL (#3400).
 
 The real routes, session store and allocation; the harness is the one of
 ``test_sign_in_route_pins_db.py`` and the vector collection call is recorded as
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -27,13 +28,25 @@ from structlog.testing import capture_logs
 
 from api.routes import auth as auth_routes
 from auth.dependencies import require_session_auth
+from auth.host_profile_access import host_profile_access
+from config.settings import get_settings
 from models.auth import Workspace
 from services import profile_workspace
 from services.profile_workspace import ProfileWorkspaceStatus
 from tests.api._profile_requests import DEFAULT_HOST, SECOND_HOST
-from tests.auth._host_profiles import use_access
+from tests.auth._host_profiles import use_access, use_profiles
 from tests.integration import test_sign_in_route_pins_db as pins
 from tests.integration._slot_world import StatementRecorder
+from tests.integration.test_email_signup_host_profile_db import _read_from, _second_request
+from tests.integration.test_email_signup_statement_pins_db import (
+    account_of,
+    address,
+    ask,
+    finish_through_route,
+    route_store,
+    session_id_of,
+    token_of,
+)
 from tests.integration.test_sign_in_route_pins_db import (  # noqa: F401
     World,
     env,
@@ -41,10 +54,12 @@ from tests.integration.test_sign_in_route_pins_db import (  # noqa: F401
     someone,
     world,
 )
+from utils.exceptions import SignupSessionUnavailableError
 
 from .test_profile_session_workspace_db import _ask
 from .test_profile_workspace_db import (
     ONE_OF_EACH,
+    SECOND,
     Maker,
     _build,
     _current,
@@ -307,3 +322,70 @@ async def test_the_default_host_prepares_none_while_a_profile_is_enabled(
         assert await _current(world.maker, account.user_id) is not None
     finally:
         await _remove_account(world.maker, account.user_id)
+
+
+# --- after an e-mail sign-up ---
+
+
+@pytest.fixture
+def sign_up(monkeypatch, world) -> Any:
+    """The profile offers sign-up; the real decision; the session store of the route."""
+    use_profiles(monkeypatch, replace(SECOND, self_signup=True))
+    monkeypatch.setattr(get_settings(), "allow_registration", True)
+    monkeypatch.setattr("auth.session_grant.host_profile_access", host_profile_access)
+    manager, _recorder = route_store(monkeypatch)
+    _read_from(monkeypatch, world.maker)
+    return manager
+
+
+async def test_a_sign_up_on_a_profile_prepares_its_workspace(
+    world, sign_up, db_session, sign_in_sink, collections
+) -> None:
+    email = address()
+    token = token_of(await ask(world.maker, email, host_profile="second"))
+
+    response = await finish_through_route(world.maker, token, _second_request(), terms=None)
+
+    user = await account_of(db_session, email)
+    assert user is not None
+    user_id = user.user_id
+    await db_session.rollback()
+    try:
+        assert (response.status_code, json.loads(response.body)) == (200, {"redirect_url": ROOT})
+        session = sign_up.get_session(session_id_of(response), expected_profile="second")
+        assert session is not None and session["user_id"] == user_id
+        rows = await _rows(world.maker, user_id)
+        assert rows.counts() == ONE_OF_EACH
+        assert await _standard(world.maker, user_id) == 0
+        assert len(collections) == 1
+        assert await _current(world.maker, user_id) is None
+        assert await _session_workspace(world, user_id) == rows.live[0]
+        assert [(row.action, row.user_id) for row in sign_in_sink.rows] == [
+            ("sign_in_succeeded", user_id)
+        ]
+    finally:
+        await _remove_account(world.maker, user_id)
+
+
+async def test_a_sign_up_without_a_session_prepares_nothing(
+    monkeypatch, world, sign_up, db_session, collections
+) -> None:
+    email = address()
+    token = token_of(await ask(world.maker, email, host_profile="second"))
+    # The two decisions for the new account, then the one of the session write.
+    access = use_access(monkeypatch, {(None, "second"): "allow"}, default="refuse")
+
+    with pytest.raises(SignupSessionUnavailableError):
+        await finish_through_route(world.maker, token, _second_request(), terms=None)
+
+    user = await account_of(db_session, email)
+    assert user is not None
+    user_id = user.user_id
+    await db_session.rollback()
+    try:
+        assert access.calls == [(None, "second"), (None, "second"), (user_id, "second")]
+        assert (await _rows(world.maker, user_id)).counts() == (0, 0, 0, 0, 0)
+        assert await _standard(world.maker, user_id) == 0
+        assert collections == []
+    finally:
+        await _remove_account(world.maker, user_id)

@@ -362,6 +362,9 @@ async def complete_email_signup(
                 user_id=created.user_id,
             )
         raise SignupSessionUnavailableError() from None
+    # #3400: the workspace of an additional host profile, once the session is
+    # written. Never fails the sign-up; nothing on the default profile.
+    await auth_module._prepare_profile_workspace(created.user_id, host_profile=host_profile)
     response = Response(
         content=EmailSignupCompleteResponse(
             redirect_url=auth_module._safe_redirect_url(body.return_to, host_profile=host_profile)

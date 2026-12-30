@@ -51,6 +51,10 @@ SITES: dict[tuple[str, str, str], tuple[int, str]] = {
         1,
         DEFAULT_ONLY,
     ),
+    ("api/routes/email_signup.py", "complete_email_signup", "_prepare_profile_workspace"): (
+        1,
+        PREPARES,
+    ),
     ("services/workspace_service.py", "ensure_first_workspace", "ensure_personal_workspace"): (
         1,
         INNER,
