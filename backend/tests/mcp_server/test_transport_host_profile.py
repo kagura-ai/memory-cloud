@@ -2,7 +2,9 @@
 
 A session of the endpoint belongs to the host profile of the request that
 opened it, and a request of another profile is answered like one of another
-account. An additional profile serves its own ``Origin`` only.
+account. An additional profile serves its own ``Origin`` only, and accepts no
+credential: a session cookie and an API key are none there, and the audience
+table refuses every OAuth access token.
 ``mcp_asgi_app`` is called directly; the ``Host`` header selects the profile.
 """
 
@@ -13,10 +15,12 @@ from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 import mcp_server.transport as transport
+import mcp_server.transport_stateless as transport_stateless
 from tests.auth._host_profiles import SECOND, THIRD, use_profiles
 from tests.mcp_server.test_mcp_host_profile_pins import (
     ACCOUNT,
@@ -28,14 +32,21 @@ from tests.mcp_server.test_mcp_host_profile_pins import (
     KEY,
     LONG_AGO,
     MINTED,
+    NO_CREDENTIAL,
+    NO_CREDENTIAL_CHALLENGE,
     ORIGIN_REFUSED,
     TOKEN,
+    UNKNOWN_BEARER,
+    UNKNOWN_BEARER_CHALLENGE,
+    UNKNOWN_KEY_WARNINGS,
     Answer,
     Endpoint,
     admit,
     bearer,
+    era,
     make_endpoint,
     replace_stores,
+    warnings,
 )
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -321,3 +332,133 @@ async def test_the_origin_is_judged_before_the_credentials_on_every_profile(
         assert (await endpoint.call(INITIALIZE, headers, host=host)).status == 403
     assert endpoint.lookups == []
     assert reads == []
+
+
+# ---------------------------------------------------------------- credentials
+
+ERAS = pytest.mark.parametrize("era_name", ["session", "stateless"])
+OTHER_RESOURCE = (
+    "The access token was issued for a different resource. "
+    "Re-authorize this server to get a token for it."
+)
+
+
+@pytest.fixture
+def credentials(endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """The real authentication over readers that would accept every credential.
+
+    ``cookies`` and ``handled`` record the reads of a session cookie and the
+    requests that reached a handler.
+    """
+    replace_stores(monkeypatch, endpoint)
+    state = SimpleNamespace(endpoint=endpoint, cookies=[], handled=[])
+
+    async def verify(cookie: bytes, *, host_profile: str, **_kwargs: Any) -> str:
+        state.cookies.append((cookie, host_profile))
+        return ACCOUNT
+
+    async def answered(send: Any) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    async def handle_post(_scope: Any, _receive: Any, send: Any, *_rest: Any) -> None:
+        state.handled.append("session")
+        await answered(send)
+
+    async def handle_stateless(send: Any, *_args: Any, **_kwargs: Any) -> None:
+        state.handled.append("stateless")
+        await answered(send)
+
+    monkeypatch.setattr("mcp_server.auth._verify_session_cookie", verify)
+    monkeypatch.setattr(transport, "handle_streamable_http_post", handle_post)
+    monkeypatch.setattr(transport_stateless, "handle_stateless_post", handle_stateless)
+
+    async def send(
+        era_name: str, credential: dict[bytes, bytes], host: bytes = SECOND_HOST
+    ) -> Answer:
+        body, headers = era(era_name)
+        return await endpoint.call(body, headers | credential, host=host)
+
+    state.send = send
+    return state
+
+
+@pytest.mark.asyncio
+@ERAS
+async def test_a_session_cookie_is_no_credential_on_an_additional_profile(
+    credentials: SimpleNamespace, era_name: str
+) -> None:
+    # The answer of a request without credentials.
+    assert await credentials.send(era_name, {b"cookie": COOKIE}) == Answer(
+        401, [JSON_TYPE, [b"www-authenticate", NO_CREDENTIAL_CHALLENGE]], NO_CREDENTIAL
+    )
+    assert credentials.cookies == []
+
+
+@pytest.mark.asyncio
+@ERAS
+async def test_an_api_key_is_refused_without_a_lookup_on_an_additional_profile(
+    credentials: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    era_name: str,
+) -> None:
+    rejected = AsyncMock()
+    monkeypatch.setattr("services.sign_in_records.record_rejected_credential", rejected)
+    # The answer of an unknown key.
+    assert await credentials.send(era_name, bearer(KEY)) == Answer(
+        401, [JSON_TYPE, [b"www-authenticate", UNKNOWN_BEARER_CHALLENGE]], UNKNOWN_BEARER
+    )
+    assert credentials.endpoint.lookups == []
+    rejected.assert_awaited_once_with(None, kind="api_key", credential=KEY, surface="mcp")
+    assert warnings(caplog) == UNKNOWN_KEY_WARNINGS
+
+
+@pytest.mark.asyncio
+@ERAS
+async def test_a_live_token_is_refused_on_an_additional_profile(
+    credentials: SimpleNamespace, era_name: str
+) -> None:
+    answer = await credentials.send(era_name, bearer(TOKEN))
+    assert answer.status == 401
+    assert answer.body == (
+        f'{{"error": "invalid_token", "error_description": "{OTHER_RESOURCE}"}}'.encode()
+    )
+    assert credentials.endpoint.lookups == [("oauth", TOKEN)]
+
+
+@pytest.mark.asyncio
+@ERAS
+async def test_an_unknown_token_is_refused_on_an_additional_profile(
+    credentials: SimpleNamespace, era_name: str
+) -> None:
+    credentials.endpoint.token_known = False
+    assert await credentials.send(era_name, bearer(TOKEN)) == Answer(
+        401, [JSON_TYPE, [b"www-authenticate", UNKNOWN_BEARER_CHALLENGE]], UNKNOWN_BEARER
+    )
+    assert credentials.endpoint.lookups == [("oauth", TOKEN)]
+
+
+@pytest.mark.asyncio
+@ERAS
+async def test_no_credential_opens_a_session_on_an_additional_profile(
+    credentials: SimpleNamespace, era_name: str
+) -> None:
+    for credential in ({b"cookie": COOKIE}, bearer(KEY), bearer(TOKEN), {}):
+        assert (await credentials.send(era_name, credential)).status == 401
+    credentials.endpoint.token_known = False
+    assert (await credentials.send(era_name, bearer(TOKEN))).status == 401
+    assert credentials.endpoint.manager._sessions == {}
+    assert credentials.handled == []
+
+
+@pytest.mark.asyncio
+@ERAS
+async def test_the_default_profile_takes_all_three_while_a_profile_is_enabled(
+    credentials: SimpleNamespace, era_name: str
+) -> None:
+    for credential in ({b"cookie": COOKIE}, bearer(KEY), bearer(TOKEN)):
+        assert (await credentials.send(era_name, credential, DEFAULT_HOST)).status == 200
+    assert credentials.cookies == [(COOKIE, "default")]
+    assert credentials.endpoint.lookups == [("api_key", KEY), ("oauth", TOKEN)]
+    assert credentials.handled == [era_name] * 3

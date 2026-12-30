@@ -516,8 +516,20 @@ class TestTheTwoRoutesAskIt:
         monkeypatch.setattr(
             mcp_auth, "_verify_api_key", AsyncMock(return_value=("owner-1", None, None))
         )
-        answer = await authenticate_mcp_request("Bearer kagura_test", host_profile="second")
+        answer = await authenticate_mcp_request("Bearer kagura_test")
         assert answer == ("owner-1", None, None)
+        assert calls == []
+
+    async def test_an_api_key_is_refused_unjudged_on_an_additional_profile(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        refusing, calls = _spy(REFUSE)
+        monkeypatch.setattr(audience_policy, "verdict", refusing)
+        lookup = AsyncMock(return_value=("owner-1", None, None))
+        monkeypatch.setattr(mcp_auth, "_verify_api_key", lookup)
+        with pytest.raises(InvalidTokenError):
+            await authenticate_mcp_request("Bearer kagura_test", host_profile="second")
+        lookup.assert_not_awaited()
         assert calls == []
 
     @pytest.mark.parametrize("resource", REST_STORED, ids=repr)
