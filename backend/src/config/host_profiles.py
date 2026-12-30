@@ -30,8 +30,8 @@ below is refused):
 - ``enabled``: a JSON boolean. Only ``false`` is accepted in this release.
 
 Two further keys are optional (#3384) and say what the workspace of the
-profile is created with (``services.profile_workspace``; nothing calls it in
-this release):
+profile is created with (``services.profile_workspace``, which runs once a web
+session was written for an account on the profile, #3400):
 
 - ``workspace_plan``: ``free`` (the default), ``basic``, ``pro`` or ``promax``.
   Written on the workspace when it is created; a later change of the entry
@@ -52,7 +52,8 @@ decision which host profiles an account may use
 - ``self_signup``: a JSON boolean, ``false`` when absent: whether a new
   account may be created on the profile.
 - ``self_start``: a JSON boolean, ``false`` when absent: whether an account
-  that cannot use the profile yet may start using it by itself.
+  that cannot use the profile yet may start using it by itself, with a
+  password sign-in and one confirmation (``services.profile_start``, #3401).
 - ``terms_version``: the version of the terms document of the profile, in the
   form of ``TERMS_VERSION``; empty (the default) means the profile has no
   terms document of its own.
