@@ -31,12 +31,15 @@ class Held:
         assert self.manager.add_account(self.sid, GATED, amr="pwd")
         _age(self.recorder, self.sid)
         self.recorder.commands.clear()
+        #: The request's database session; the recorder only notes it.
+        self.db: Any = object()
 
     async def switch(self, target: str, host: bytes = DEFAULT_HOST) -> Any:
         return await auth_routes.switch_active_account(
             auth_routes.AccountSwitchRequest(user_id=target),
             profile_request(host, cookies={SESSION_COOKIE_NAME: self.sid}),
             user=dict(GATED),
+            db=self.db,
         )
 
     @property
@@ -85,6 +88,8 @@ async def test_the_target_is_decided_before_the_switch(monkeypatch) -> None:
     assert log[:2] == [("get", key), ("access", "u-other", "default")]
     assert ("get", key) in log[2:]
     assert access.calls == [("u-other", "default")]
+    # On the request's own database session: no second connection.
+    assert access.sessions == [held.db]
     assert held.manager.get_session(held.sid)["user_id"] == "u-other"
 
 

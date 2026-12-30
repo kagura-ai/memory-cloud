@@ -30,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import mcp_server.transport as transport
 from api import main
+from api.routes import auth as auth_routes
 from auth import host_profile_access as access
 from auth.host_profile_access import add_account_host_profile
 from auth.session import SESSION_COOKIE_NAME
@@ -37,6 +38,7 @@ from mcp_server.auth import _verify_session_cookie
 from models.account_host_profile import AccountHostProfile
 from models.auth import User
 from tests.api._profile_gate import probe_app
+from tests.api._profile_requests import profile_request
 from tests.api.test_session_mfa_gate import AGED_TTL, RENEWAL_TTL
 from tests.auth._host_profiles import LISTED, SECOND, recording_store, use_profiles
 from tests.auth._mfa_policy import no_policy_db, set_policy
@@ -221,6 +223,37 @@ async def test_the_mcp_cookie_reader_decides_when_no_middleware_did(
         ("sadd", f"user_sessions:{user_id}"),
         ("expire", f"user_sessions:{user_id}"),
     ]
+
+
+async def test_an_account_switch_decides_on_the_requests_own_connection(
+    monkeypatch, async_engine, maker: Maker, new_user: NewUser
+) -> None:
+    """One read in a SAVEPOINT; the reader's own session is not opened."""
+    use_profiles(monkeypatch, LISTED)
+    account, other = await new_user(), await new_user()
+    manager, _redis = recording_store(monkeypatch, RENEWAL_TTL)
+    monkeypatch.setattr(auth_routes, "_session_manager", manager)
+    opened: list[str] = []
+    monkeypatch.setattr(access, "_access_db", lambda: opened.append("session"))
+    sid = manager.create_session(_identity(other), amr="pwd")
+    assert manager.add_account(sid, _identity(account), amr="pwd")
+
+    async with maker() as db:
+        with StatementRecorder(async_engine) as recorder:
+            answer = await auth_routes.switch_active_account(
+                auth_routes.AccountSwitchRequest(user_id=other),
+                profile_request(DEFAULT_HOST.encode(), cookies={SESSION_COOKIE_NAME: sid}),
+                user=_identity(account),
+                db=db,
+            )
+
+    assert answer == {"success": True, "active_user_id": other}
+    assert opened == []
+    assert _shape(recorder.statements) == [
+        ("SAVEPOINT", False),
+        ("SELECT", True),
+        ("RELEASE", False),
+    ], recorder.statements
 
 
 # ------------------------------------------------------ a row that ends, real rows

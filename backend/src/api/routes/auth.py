@@ -2890,6 +2890,7 @@ async def switch_active_account(
     body: AccountSwitchRequest,
     request: Request,
     user: SessionUser,
+    db: AsyncSession = Depends(get_db),
 ):
     """Make another already-signed-in account active (#1488 Phase 2).
 
@@ -2917,7 +2918,9 @@ async def switch_active_account(
         # decision cannot be asked about an arbitrary account.
         member = _session_manager.account_identity(session_id, body.user_id) is not None
         if member:
-            await require_profile_access(body.user_id, host_profile=host_profile)
+            # On the request's own connection, which the sign-in check of this
+            # route already holds: no wait for a second one.
+            await require_profile_access(body.user_id, host_profile=host_profile, db=db)
 
     if not member or not _session_manager.switch_account(
         session_id, body.user_id, expected_profile=host_profile
