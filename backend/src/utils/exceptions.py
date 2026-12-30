@@ -2305,9 +2305,10 @@ class ProfileStartTicketError(MemoryCloudException):
 
     One fixed message for every cause: no ticket, an unknown, used or expired
     one, a ticket of another host profile, an account that changed since it
-    signed in, or an account that cannot start the profile any more. Nothing
-    was written. No constructor argument: nothing about the request can reach
-    the body. An expected answer, logged at ``info``.
+    signed in, or an account that cannot start the profile any more. No row
+    of the start was written; when the account is no longer allowed the route
+    records one failed sign-in (``profile_not_allowed``). No constructor
+    argument: nothing about the request can reach the body. An expected answer, logged at ``info``.
     """
 
     log_level: ClassVar[Literal["error", "warning", "info"]] = "info"

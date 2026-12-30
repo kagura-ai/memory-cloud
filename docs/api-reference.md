@@ -186,12 +186,12 @@ provider's avatar host. Only `same_browser: true` can complete.
 
 ### Starting a host profile
 
-Only while `HOST_PROFILES` lists a host profile ([deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)), and `404` on the default host profile. The credential is the start ticket cookie a password sign-in set when it answered `profile_start_required`; send requests with cookies.
+Only while `HOST_PROFILES` lists a host profile ([deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)), and `404` on the default host profile (another method `405`, a confirmation body that is not valid JSON `422`, a trailing slash `307` to the path without it). The credential is the start ticket cookie a password sign-in set when it answered `profile_start_required`; send requests with cookies.
 
 | Method / path | Body | Answers |
 |---|---|---|
 | `POST /api/v1/auth/profile-start/preview` | none | `200 {"terms_version", "expires_at"}` (`terms_version` is `null` when there is nothing to accept); `400 AUTH-316` no ticket, or one that is unknown, used, expired or of another host profile; `403 AUTH-312` password sign-in is switched off (the ticket is kept); `503` the ticket store cannot be reached; `429` |
-| `POST /api/v1/auth/profile-start/confirm` | `{"accepted_terms"}` | `200 {"redirect_url"}` plus the session cookie; `409 AUTH-317` `accepted_terms` is not the current terms version of the profile (the ticket stays usable); `400 AUTH-316` no usable ticket, an account that changed since it signed in, or one that cannot start the profile any more (nothing is written; sign in again); `403 AUTH-312` password sign-in is switched off (the ticket is kept); `503 AUTH-304` the account's rows could not be read (the ticket is used); `503` the ticket store or the session store cannot be reached, or the profile was started but no session could be opened (sign in again); `429` |
+| `POST /api/v1/auth/profile-start/confirm` | `{"accepted_terms"}` | `200 {"redirect_url"}` plus the session cookie; `409 AUTH-317` `accepted_terms` is not the current terms version of the profile (the ticket stays usable); `400 AUTH-316` no usable ticket, an account that changed since it signed in, or one that cannot start the profile any more (no access row, acceptance or session is written; sign in again); `403 AUTH-312` password sign-in is switched off (the ticket is kept); `503 AUTH-304` the account's rows could not be read (the ticket is used); `503` the ticket store or the session store cannot be reached, or the profile was started but no session could be opened (sign in again); `429` |
 
 ## Memory APIs
 
