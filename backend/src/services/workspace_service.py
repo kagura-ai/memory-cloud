@@ -19,7 +19,7 @@ from services.billing_contract import ensure_no_billing_contract
 from services.memory_counts import count_live_memories
 from services.plan_seats import seat_order
 from services.quota_service import QuotaService
-from services.workspace_kind import is_standard
+from services.workspace_kind import is_standard, refuse_on_profile_workspace
 from services.workspace_locks import lock_workspace_for_update
 from utils.datetime import utcnow
 from utils.exceptions import FeatureNotAvailableError, NotFoundException, ValidationError
@@ -817,6 +817,8 @@ class WorkspaceService:
         Raises:
             ValidationError: If member already exists
             NotFoundException: If the workspace does not exist
+            WorkspaceKindRestrictedError: The workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, Issue #3396)
             FeatureNotAvailableError: If the plan has no ``team_invitations``
             QuotaExceededError: If every seat is taken (members + pending
                 invitations), the same rule as creating an invitation
@@ -829,6 +831,9 @@ class WorkspaceService:
         # can both read "one seat left" and both take it. Raises
         # NotFoundException for a missing / soft-deleted workspace.
         workspace = await lock_workspace_for_update(self.db, workspace_id)
+        # #3396: a workspace of a host profile takes no member. Refused under the
+        # row lock, before the duplicate read, the plan gate and the seat check.
+        refuse_on_profile_workspace(workspace, action="member_add")
 
         # Check if member already exists
         existing = await self.get_member(workspace_id, user_id, raise_if_not_found=False)
@@ -963,6 +968,8 @@ class WorkspaceService:
             ValidationError: If trying to create multiple owners
             NotFoundException: The workspace is missing or soft-deleted, or
                 the user is not a member of it.
+            WorkspaceKindRestrictedError: The workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, Issue #3396).
         """
         self.validate_role(new_role)
 
@@ -978,6 +985,8 @@ class WorkspaceService:
         # it may wait on the workspace row (the global lock order,
         # tests/integration/test_erasure_lock_order_db.py).
         locked_workspace = await lock_workspace_for_update(self.db, workspace_id)
+        # #3396: no role changes in a workspace of a host profile.
+        refuse_on_profile_workspace(locked_workspace, action="member_role_change")
 
         # populate_existing: the route loaded this row before the lock (its
         # owner check); a plain re-read returns that instance with the role it

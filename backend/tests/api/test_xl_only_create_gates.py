@@ -674,7 +674,9 @@ class TestInvitationGateIsRegistryDriven:
         fake_db = MagicMock()
         fake_db.commit = AsyncMock()
         ws_result = MagicMock()
-        ws_result.scalar_one.return_value = SimpleNamespace(plan_name=plan_name)
+        ws_result.scalar_one.return_value = SimpleNamespace(
+            plan_name=plan_name, host_profile_id=None
+        )
         fake_db.execute = AsyncMock(return_value=ws_result)
 
         async def _get_db():

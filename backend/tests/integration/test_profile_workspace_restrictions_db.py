@@ -4,6 +4,9 @@
   statements it runs, measured on a session of its own.
 - Workspace of a host profile: what stays allowed, each entry that needs no
   check of its own included.
+- Workspace of a host profile: each refused operation, for every caller that
+  reaches it, on the free plan and on the highest one. Nothing is written and
+  nothing is sent.
 
 Every row is committed through sessions of its own and deleted by id
 afterwards. A workspace of a host profile is always a row written directly.
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -29,12 +33,15 @@ from api.routes import invitations as invitation_routes
 from api.routes import observation_credentials as observation_routes
 from api.routes import share_keys as share_key_routes
 from auth.dependencies import (
+    get_current_user,
     get_user_from_api_key_or_session,
     require_admin,
     require_session_auth,
 )
+from auth.host_profile_access import add_account_host_profile
 from auth.share_keys import ShareKeyManager
 from auth.system_admin_mode import build_operator_principal
+from config.settings import get_settings
 from db.base import get_db
 from models.agent import Agent
 from models.auth import (
@@ -63,11 +70,15 @@ from services.resource_lookup import upsert_resource
 from services.resource_token_policy import authorize_resource_token_mint
 from services.workspace_ownership_service import OwnershipTransferResult, WorkspaceOwnershipService
 from services.workspace_service import WorkspaceService
+from tests.auth._host_profiles import SECOND, use_profiles
 from tests.integration._kind_checks import KIND_READ, kind_reads
 from tests.integration._slot_world import SlotWorld, StatementRecorder
 from utils.exceptions import (
     FeatureNotAvailableError,
+    HostProfileAccessRefusedError,
+    NotFoundException,
     ValidationError,
+    WorkspaceKindRestrictedError,
     WorkspaceTransferRequiredError,
 )
 
@@ -920,3 +931,283 @@ async def test_profile_workspace_goes_with_an_erased_owner(
             .where(Workspace.host_profile_id == "second", Workspace.owner_user_id == owner)
         )
     assert left == 0
+
+
+# ---------------------------------------------------------------------------
+# A workspace of a host profile: what is refused
+# ---------------------------------------------------------------------------
+
+
+def _refusal(action: str) -> dict[str, Any]:
+    return {
+        "error": "WS-KIND-001",
+        "message": "This operation is not available in a workspace of a host profile.",
+        "details": {"reason": "workspace_kind", "action": action},
+    }
+
+
+@dataclass
+class Target:
+    """A workspace of a host profile and what the refused calls name."""
+
+    rows: Rows
+    ws: UUID
+    context_id: UUID
+    owner: str
+    other: str  # the member, invitee or successor of the call
+    initiator: str  # the administrator who filed the pending transfer request
+    admin: str
+    operator: dict[str, Any]
+    token: str
+    request_id: UUID | None
+
+    def principals(self, caller: str) -> dict[Any, dict[str, Any]]:
+        """The dependencies ``caller`` answers."""
+        if caller == "administrator":
+            return {require_admin: _admin(self.admin)}
+        if caller == "service":
+            return {require_admin: self.operator}
+        if caller == "owner key":
+            return {get_user_from_api_key_or_session: _owner_key(self.owner, self.ws)}
+        user_id = self.owner if caller == "owner session" else self.other
+        session = _session(user_id, self.ws)
+        return dict.fromkeys(
+            (get_user_from_api_key_or_session, require_session_auth, get_current_user), session
+        )
+
+    async def snapshot(self) -> dict[str, Any]:
+        users = [self.owner, self.other, self.initiator, self.admin, self.operator["user_id"]]
+        return await _snapshot(self.rows.maker, self.ws, users)
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def target(rows: Rows) -> Callable[..., Awaitable[Target]]:
+    async def _make(plan: str, *, member: str | None = None, pending: bool = False) -> Target:
+        owner, other, initiator, admin = [
+            await rows.user(name) for name in ("own", "oth", "ini", "adm")
+        ]
+        ws = await rows.workspace(
+            owner,
+            plan=plan,
+            profile="second",
+            current=True,
+            members={other: member} if member else None,
+        )
+        return Target(
+            rows=rows,
+            ws=ws,
+            context_id=await rows.context(ws, owner),
+            owner=owner,
+            other=other,
+            initiator=initiator,
+            admin=admin,
+            operator=_operator(rows),
+            token=await rows.invitation(ws, owner),
+            request_id=await rows.transfer_request(ws, other, initiator) if pending else None,
+        )
+
+    return _make
+
+
+@pytest.fixture
+def sent(mail: AsyncMock, collection: AsyncMock, monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Everything a passing call would send or create outside the database."""
+    from api.routes import admin, workspaces
+
+    new_owner, displaced_owner = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(workspaces, "_notify_new_owner_best_effort", new_owner)
+    monkeypatch.setattr(admin, "_notify_force_transfer_best_effort", displaced_owner)
+    return [mail.send_workspace_invitation, collection, new_owner, displaced_owner]
+
+
+@dataclass(frozen=True)
+class RestCase:
+    action: str
+    caller: str
+    method: str
+    path: str  # formatted with the Target's fields
+    body: dict[str, Any] | None = None
+    member: str | None = None  # the other user's role in the workspace
+    pending: bool = False  # a pending forced transfer request exists
+    dual_control: bool = False
+
+    def __str__(self) -> str:
+        suffix = "-dual_control" if self.dual_control else ""
+        return f"{self.method} {self.path}-{self.caller}{suffix}"
+
+
+def _filled(value: Any, target: Target) -> Any:
+    return value.format(**vars(target)) if isinstance(value, str) else value
+
+
+def _for_each(callers: tuple[str, ...], *case: Any, **options: Any) -> list[RestCase]:
+    action, method, path, *body = case
+    return [RestCase(action, caller, method, path, *body, **options) for caller in callers]
+
+
+OWNER = ("owner session", "owner key")
+MEMBERS = "/api/v1/workspaces/{ws}/members"
+
+REST_CASES: list[RestCase] = [
+    *_for_each(OWNER, "member_add", "POST", MEMBERS, {"user_id": "{other}", "role": "member"}),
+    *_for_each(
+        OWNER,
+        "invitation_create",
+        "POST",
+        "/api/v1/workspaces/{ws}/invitations",
+        {"email": "invitee@example.org", "role": "admin"},
+    ),
+    *_for_each(
+        ("other session",),
+        "invitation_accept",
+        "POST",
+        "/api/v1/invitations/accept",
+        {"token": "{token}"},
+    ),
+    *_for_each(
+        OWNER,
+        "member_role_change",
+        "PUT",
+        MEMBERS + "/{other}",
+        {"role": "admin"},
+        member="member",
+    ),
+]
+
+
+@pytest.mark.parametrize("plan", ["free", "promax"])
+@pytest.mark.parametrize("case", REST_CASES, ids=str)
+async def test_profile_refusal_over_rest(
+    target: Callable[..., Awaitable[Target]],
+    sent: list[AsyncMock],
+    monkeypatch: pytest.MonkeyPatch,
+    case: RestCase,
+    plan: str,
+) -> None:
+    made = await target(plan, member=case.member, pending=case.pending)
+    monkeypatch.setattr(get_settings(), "require_dual_control_force_transfer", case.dual_control)
+    monkeypatch.setattr(
+        "api.routes.workspaces.get_current_user",
+        AsyncMock(return_value=_session(made.owner, made.ws)),
+    )
+    body = {name: _filled(value, made) for name, value in case.body.items()} if case.body else None
+    before = await made.snapshot()
+    async with _http(made.rows.maker, made.principals(case.caller)) as client:
+        response = await client.request(case.method, _filled(case.path, made), json=body)
+    assert response.status_code == 409, response.text
+    assert response.json() == _refusal(case.action)
+    assert await made.snapshot() == before
+    for call in sent:
+        call.assert_not_awaited()
+
+
+Call = Callable[[AsyncSession, Target], Awaitable[Any]]
+
+
+@dataclass(frozen=True)
+class DirectCase:
+    action: str
+    call: Call
+    member: str | None = None
+    by_id: bool = False  # the check reads the kind by id and is the only statement
+
+
+async def _direct_refusal(db: AsyncSession, made: Target, call: Call, action: str) -> list[str]:
+    """The statements of ``call``, which is refused and writes nothing."""
+    before = await made.snapshot()
+    with StatementRecorder(made.rows.engine) as recorder:
+        with pytest.raises(WorkspaceKindRestrictedError) as refused:
+            await call(db, made)
+    await db.rollback()
+    error = refused.value
+    assert (error.status_code, error.error_code) == (409, "WS-KIND-001")
+    assert error.message == WorkspaceKindRestrictedError.MESSAGE
+    assert error.details == {"reason": "workspace_kind", "action": action}
+    writes = ("INSERT", "UPDATE", "DELETE")
+    assert [s for s in recorder.statements if s.startswith(writes)] == []
+    assert await made.snapshot() == before
+    return recorder.statements
+
+
+DIRECT_CASES: dict[str, DirectCase] = {
+    "add_member": DirectCase(
+        "member_add",
+        lambda db, t: WorkspaceService(db).add_member(t.ws, t.other, "member", invited_by=t.owner),
+    ),
+    "create_invitation": DirectCase(
+        "invitation_create",
+        lambda db, t: InvitationService(db).create_invitation(
+            t.ws, invited_by=t.owner, role="admin", email="invitee@example.org"
+        ),
+    ),
+    "accept_invitation": DirectCase(
+        "invitation_accept",
+        lambda db, t: InvitationService(db).accept_invitation(
+            token=t.token, user_id=t.other, user_email=f"{t.other}@example.com"
+        ),
+    ),
+    "update_member_role": DirectCase(
+        "member_role_change",
+        lambda db, t: WorkspaceService(db).update_member_role(
+            t.ws, t.other, "admin", actor_user_id=t.owner
+        ),
+        member="member",
+    ),
+}
+
+
+@pytest.mark.parametrize("plan", ["free", "promax"])
+@pytest.mark.parametrize("name", DIRECT_CASES)
+async def test_profile_refusal_by_the_service(
+    target: Callable[..., Awaitable[Target]], sent: list[AsyncMock], name: str, plan: str
+) -> None:
+    case = DIRECT_CASES[name]
+    made = await target(plan, member=case.member)
+    async with made.rows.maker() as db:
+        statements = await _direct_refusal(db, made, case.call, case.action)
+    if case.by_id:
+        assert statements[-1] == KIND_READ
+    else:
+        assert " FROM workspaces WHERE " in statements[-1]
+        assert KIND_READ not in statements
+    for call in sent:
+        call.assert_not_awaited()
+
+
+async def test_the_answers_of_an_acceptance_come_in_order(
+    target: Callable[..., Awaitable[Target]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Profile access, then the token and its address, then the workspace's kind."""
+    use_profiles(monkeypatch, SECOND)
+    made = await target("promax")
+    addressed = await made.rows.invitation(made.ws, made.owner, email="someone@example.org")
+
+    async def _accept(user_id: str, token: str) -> tuple[Any, list[str]]:
+        async with made.rows.maker() as db:
+            with StatementRecorder(made.rows.engine) as recorder:
+                with pytest.raises(Exception) as refused:  # noqa: PT011 - the type is asserted
+                    await InvitationService(db).accept_invitation(
+                        token=token, user_id=user_id, user_email=f"{user_id}@example.com"
+                    )
+        return refused.value, recorder.statements
+
+    async with made.rows.maker() as db:
+        assert await add_account_host_profile(db, made.initiator, "second", via="signup")
+        await db.commit()
+    before = await made.snapshot()
+
+    # An account without access to the default profile: nothing about the token is read.
+    for token in (made.token, "unknown-" + "t" * 24):
+        error, statements = await _accept(made.initiator, token)
+        assert type(error) is HostProfileAccessRefusedError
+        assert not any("workspace_invitations" in s for s in statements)
+
+    error, _ = await _accept(made.other, "unknown-" + "t" * 24)
+    assert type(error) is NotFoundException
+    error, _ = await _accept(made.other, addressed)
+    assert type(error) is ValidationError
+    error, statements = await _accept(made.other, made.token)
+    assert type(error) is WorkspaceKindRestrictedError
+    assert "FROM workspace_invitations" in statements[-2]
+    assert " FROM workspaces " in statements[-1] and statements[-1].endswith("FOR UPDATE")
+    assert await made.snapshot() == before

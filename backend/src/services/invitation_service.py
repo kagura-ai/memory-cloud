@@ -23,6 +23,7 @@ from config.host_profiles import DEFAULT_PROFILE_ID
 from config.plan_tiers import has_feature
 from models.auth import User, Workspace, WorkspaceInvitation, WorkspaceMember
 from services.email_service import EmailService, get_email_service
+from services.workspace_kind import refuse_on_profile_workspace
 from services.workspace_locks import lock_workspace_for_update
 from services.workspace_slot_gate import ensure_slot_active
 from utils.datetime import to_utc_iso, utcnow
@@ -137,6 +138,8 @@ class InvitationService:
 
         Raises:
             NotFoundException: If workspace not found
+            WorkspaceKindRestrictedError: The workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, Issue #3396)
             ValidationError: If validation fails (invalid expiry, duplicate invitation, no contexts)
         """
         # Validate email is provided
@@ -152,6 +155,8 @@ class InvitationService:
         workspace = result.scalar_one_or_none()
         if not workspace:
             raise NotFoundException("Workspace", str(workspace_id))
+        # #3396: a workspace of a host profile takes no invitation.
+        refuse_on_profile_workspace(workspace, action="invitation_create")
 
         # Migration 042: Validate context selection for member/viewer
         if role in ("member", "viewer"):
@@ -428,6 +433,8 @@ class InvitationService:
             ValidationError: If validation fails (expired, email mismatch, already member, etc.)
             NotFoundException: If the invitation, the workspace or the accepter's
                 ``users`` row is not found
+            WorkspaceKindRestrictedError: The workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, Issue #3396)
             FeatureNotAvailableError: If the workspace's plan no longer has
                 ``team_invitations`` (403, #2621); nothing is written and the
                 invitation stays pending
@@ -475,6 +482,9 @@ class InvitationService:
         # #2564: the workspace row first, as in add_member, held to the commit.
         # Raises NotFoundException for a missing / soft-deleted workspace.
         workspace = await lock_workspace_for_update(self.db, invitation.workspace_id)
+        # #3396: an invitation into a workspace of a host profile admits no one.
+        # Before the slot gate and the plan gate.
+        refuse_on_profile_workspace(workspace, action="invitation_accept")
 
         # #2918: a slot-suspended workspace takes no new member (no seat, no
         # current workspace moved there). The accepter is not a member yet:

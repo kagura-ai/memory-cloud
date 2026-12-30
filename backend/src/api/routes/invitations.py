@@ -33,6 +33,7 @@ from models.schemas import (
     WorkspaceInvitationResponse,
 )
 from services.invitation_service import InvitationService, build_invitation_url
+from services.workspace_kind import refuse_on_profile_workspace
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import FeatureNotAvailableError, NotFoundException, ValidationError
 from utils.logger import get_logger
@@ -97,6 +98,9 @@ async def create_invitation(
         stmt = select(Workspace).where(Workspace.id == workspace_id)
         result = await db.execute(stmt)
         workspace = result.scalar_one()
+        # #3396: refused before the plan gate and the seat check, so a workspace
+        # of a host profile is never told to change its plan.
+        refuse_on_profile_workspace(workspace, action="invitation_create")
 
         # Feature-based (#1548): the tier registry decides; unknown tiers fail closed.
         # #1644: raised as ``FeatureNotAvailableError`` so the refusal answers
