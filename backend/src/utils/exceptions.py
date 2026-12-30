@@ -2298,6 +2298,42 @@ class HostProfileAccessUnavailableError(MemoryCloudException):
         )
 
 
+class ProfileStartTicketError(MemoryCloudException):
+    """The confirmation of a host profile start cannot be completed (400, #3401).
+
+    One fixed message for every cause: no ticket, an unknown, used or expired
+    one, a ticket of another host profile, an account that changed since it
+    signed in, or an account that cannot start the profile any more. Nothing
+    was written. No constructor argument: nothing about the request can reach
+    the body. An expected answer, logged at ``info``.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "info"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This confirmation is no longer valid. Sign in again.",
+            status_code=400,
+            error_code="AUTH-316",
+        )
+
+
+class ProfileStartTermsError(MemoryCloudException):
+    """The terms version sent with a host profile start is not the current one (409, #3401).
+
+    The ticket is kept: the page reloads the preview and confirms again.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "info"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The terms have changed since this page was loaded. Reload to see the current version.",
+            status_code=409,
+            error_code="AUTH-317",
+        )
+
+
 class ErasureTokenInvalidError(MemoryCloudException):
     """Confirmation token is missing, expired, or does not match (400)."""
 
