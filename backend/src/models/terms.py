@@ -48,8 +48,9 @@ class TermsAcceptance(Base):
             a beta invite link), ``password`` (password sign-in) or
             ``reaccept`` (the in-app prompt after the version changed).
         host_profile: The host profile whose terms document was accepted; NULL
-            is the default profile (every row before #3385, and every row this
-            release writes).
+            is the default profile. Set only on the first acceptance of an
+            account created on an additional profile that has a terms version
+            of its own (#3389, #3391).
         accepted_at: When the row was written (timezone-aware).
     """
 

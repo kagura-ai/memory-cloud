@@ -186,11 +186,13 @@ class TermsService:
     ) -> None:
         """Stage the first acceptance of a brand-new account; never commits (#1734).
 
-        For the email sign-up completion, which creates the ``users`` row and
-        must commit it together with the acceptance, the gate's writes and the
-        audit row, or not at all. No lock and no "already accepted" check: the
-        account is new and not yet visible to anyone else. The caller flushes
-        the new ``User`` first (the acceptance's foreign key) and commits.
+        For a path that creates the ``users`` row and must commit it together
+        with the acceptance, the gate's writes and the audit row, or not at
+        all: the email sign-up completion, and a provider sign-in that creates
+        the account on an additional host profile (#3389). No lock and no
+        "already accepted" check: the account is new and not yet visible to
+        anyone else. The caller flushes the new ``User`` first (the
+        acceptance's foreign key) and commits.
         ``host_profile`` as in :meth:`record` (#3385).
         """
         acceptance = TermsAcceptance(
