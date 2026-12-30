@@ -55,6 +55,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("mcp_server/transport.py", "_refuse_get_stream", "get_owned_session"): 1,
     # #3403: the session records the profile it was opened on.
     ("mcp_server/session.py", "MCPSessionManager.get_or_create_session", "MCPSession"): 1,
+    # #3402: a re-acceptance is recorded for the terms document of the request's profile.
+    ("api/routes/me_terms.py", "accept_terms", "record"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
