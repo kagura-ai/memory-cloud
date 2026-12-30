@@ -25,6 +25,7 @@ import api.main as api_main
 import config.settings as config_settings
 from api.routes import auth as auth_routes
 from auth.profile_route_scope import PROFILE_SESSION_ROUTES
+from auth import session as auth_session
 from auth.session import SESSION_COOKIE_NAME
 from tests.api._profile_requests import SECOND_HOST
 from tests.api.test_session_mfa_gate import (
@@ -55,6 +56,12 @@ def _class(key: tuple[str, str]) -> str:
     return "in scope" if key in PROFILE_SESSION_ROUTES else "outside"
 
 
+def _body(client: TestClient, method: str, path: str, route: Any, answer: Any) -> bytes | None:
+    """The whole answer without a cookie; None when it differs from one request to the next."""
+    again = _send(client, method, path, route, None)
+    return answer.content if again.content == answer.content else None
+
+
 def _send(client: TestClient, method: str, path: str, route: Any, sid: str | None) -> Any:
     client.cookies.clear()
     if sid is not None:
@@ -70,8 +77,9 @@ def _send(client: TestClient, method: str, path: str, route: Any, sid: str | Non
     )
 
 
-@pytest.mark.timeout(300)
-def test_every_route_answers_a_session_of_an_additional_profile(monkeypatch, stack):  # noqa: F811
+@pytest.fixture
+def walk(monkeypatch, stack) -> tuple[Any, ...]:  # noqa: F811
+    """The client, a session store that records its commands, and the access decisions."""
     client, _sessions = stack
     # The custom-domain guard would answer the host of this test itself.
     monkeypatch.setattr(config_settings.get_settings(), "mcp_public_domains_enabled", False)
@@ -83,13 +91,22 @@ def test_every_route_answers_a_session_of_an_additional_profile(monkeypatch, sta
     sessions, recorder = recording_store(monkeypatch, RENEWAL_TTL)
     monkeypatch.setattr(api_main, "_session_middleware_manager", sessions)
     monkeypatch.setattr(auth_routes, "_session_manager", sessions)
+    # What a running application registers at start-up, for the readers that
+    # ask for the store of the process.
+    monkeypatch.setattr(auth_session, "_active_session_manager", sessions)
+    return client, sessions, recorder, access
 
+
+@pytest.mark.timeout(300)
+def test_every_route_answers_a_session_of_an_additional_profile(walk):
+    client, sessions, recorder, access = walk
     wrong: list[str] = []
     counted: Counter[str] = Counter()
     for method, path, route in _routes():
         kind = _class((method, path))
         counted[kind] += 1
-        anonymous = _answer(_send(client, method, path, route, None))
+        without = _send(client, method, path, route, None)
+        anonymous = _answer(without)
         # One session per route: sign-out ends its own.
         sid = sessions.create_session(GATED, amr="pwd", host_profile="second")
         record = f"session:{sid}"
@@ -98,7 +115,8 @@ def test_every_route_answers_a_session_of_an_additional_profile(monkeypatch, sta
         recorder.commands.clear()
         access.calls.clear()
 
-        held = _answer(_send(client, method, path, route, sid))
+        response = _send(client, method, path, route, sid)
+        held = _answer(response)
 
         on_the_session = [
             command
@@ -118,6 +136,10 @@ def test_every_route_answers_a_session_of_an_additional_profile(monkeypatch, sta
                 mistakes.append("not the MCP endpoint's answer without a credential")
             if held != anonymous:
                 mistakes.append(f"answers {anonymous} without the cookie")
+            elif response.content != without.content and _body(
+                client, method, path, route, without
+            ):
+                mistakes.append("answers another body without the cookie")
             if on_the_session:
                 mistakes.append(f"sent {on_the_session}")
             if access.calls:
@@ -129,6 +151,32 @@ def test_every_route_answers_a_session_of_an_additional_profile(monkeypatch, sta
     assert wrong == [], "\n".join(wrong)
     assert counted["in scope"] == len(PROFILE_SESSION_ROUTES)
     assert counted["outside"] > 400
+
+
+#: What the route inventory leaves out.
+NOT_WALKED = [
+    *(
+        (method, path)
+        for method in ("HEAD", "OPTIONS")
+        for _, path in sorted(PROFILE_SESSION_ROUTES)
+    ),
+    ("GET", "/openapi.json"),
+    ("GET", "/docs/oauth2-redirect"),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), NOT_WALKED)
+def test_a_request_outside_the_inventory_reads_no_session(walk, method, path):
+    client, sessions, recorder, access = walk
+    sid = sessions.create_session(GATED, amr="pwd", host_profile="second")
+    recorder.commands.clear()
+    client.cookies.clear()
+    without = client.request(method, path, headers={"host": HOST})
+    client.cookies.set(SESSION_COOKIE_NAME, sid)
+    held = client.request(method, path, headers={"host": HOST})
+    assert (held.status_code, held.content) == (without.status_code, without.content)
+    assert recorder.commands == []
+    assert access.calls == []
 
 
 def test_the_sets_name_routes_of_the_application():
