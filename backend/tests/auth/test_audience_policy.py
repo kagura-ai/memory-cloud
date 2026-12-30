@@ -570,11 +570,16 @@ class TestTheTwoRoutesAskIt:
             key_prefix="kagura_mine",
             public_id="akey_" + "a" * 22,
         )
-        with patch.object(APIKeyManager, "verify_key", new=AsyncMock(return_value=verified)):
-            by_key = _read(
-                _SpyDb(None), host=_SECOND_HOST, headers={"Authorization": "Bearer kagura_test"}
-            )
-        assert by_key.status_code == 200
+        verify_key = AsyncMock(return_value=verified)
+        by_key = {"Authorization": "Bearer kagura_test"}
+        with patch.object(APIKeyManager, "verify_key", new=verify_key):
+            # Refused there without a lookup (#3402), not by the audience.
+            refused = _read(_SpyDb(None), host=_SECOND_HOST, headers=by_key)
+            assert refused.status_code == 401
+            verify_key.assert_not_awaited()
+            accepted = _read(_SpyDb(None), host="app.example.com", headers=by_key)
+            assert accepted.status_code == 200
+            verify_key.assert_awaited_once()
 
         # The current workspace of a session of the profile (#3400): not the subject.
         monkeypatch.setattr(

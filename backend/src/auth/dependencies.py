@@ -599,12 +599,24 @@ async def _record_rejected(
     await record_rejected_credential(request, kind=kind, credential=credential, surface="rest")
 
 
+def _api_keys_accepted(request: Request) -> bool:
+    """Whether an API key is a credential on the host profile of this request (#3402).
+
+    On the default profile only: a key stands for the workspaces of its
+    owner, not for the workspace of one host profile. Settings only, no I/O;
+    the request is not read while no profile is enabled.
+    """
+    return request_profile_id(request) == DEFAULT_PROFILE_ID
+
+
 async def verify_api_key_user(
     request: Request,
     api_key: str | None = Depends(get_api_key),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Verify API key and return user info. Raises 401 if missing/invalid.
+
+    401 for an API key on an additional host profile too (#3402).
 
     #2929: a connector key is accepted only on the routes
     ``auth.connector_key_scope`` lists (the REST list is empty): elsewhere 403
@@ -621,7 +633,9 @@ async def verify_api_key_user(
     from auth.api_keys import APIKeyManager
 
     manager = APIKeyManager(db)
-    result = await manager.verify_key(api_key)
+    # #3402: no lookup on an additional host profile; the key is answered
+    # as an unknown one.
+    result = await manager.verify_key(api_key) if _api_keys_accepted(request) else None
 
     if not result:
         logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16] if api_key else None)
@@ -691,6 +705,7 @@ async def require_session_auth(
     Raises:
         HTTPException:
             - 401 if not authenticated
+            - 401 for an API key on an additional host profile (#3402)
             - 403 if an API key or OAuth access token is provided (not accepted for Web UI)
 
     Example:
@@ -707,6 +722,13 @@ async def require_session_auth(
     # via the ``token_kind`` field instead of a new event name.
     if api_key:
         oauth_bearer = is_oauth_bearer_token(api_key)
+        if not oauth_bearer and not _api_keys_accepted(request):
+            # #3402: an API key is no credential on an additional host
+            # profile, on a session-only route either: the answer of an
+            # unknown key.
+            logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16])
+            await _record_rejected(request, "api_key", api_key)
+            raise HTTPException(status_code=401, detail="Invalid or expired API key")
         log_fields = {
             "path": request.url.path,
             "token_kind": "oauth" if oauth_bearer else "api_key",
@@ -761,7 +783,8 @@ async def get_user_from_api_key_or_session(
         - current_context_id: Current context UUID or None (Issue #82)
 
     Raises:
-        HTTPException: 401 if not authenticated
+        HTTPException: 401 if not authenticated, and 401 for an API key on an
+            additional host profile (#3402)
 
     Example:
         @app.post("/api/v1/memory/remember")
@@ -828,7 +851,9 @@ async def get_user_from_api_key_or_session(
         from auth.api_keys import APIKeyManager
 
         manager = APIKeyManager(db)
-        result = await manager.verify_key(api_key)
+        # #3402: no lookup on an additional host profile; the key is answered
+        # as an unknown one.
+        result = await manager.verify_key(api_key) if _api_keys_accepted(request) else None
 
         if result:
             # Issue #626: reject public-bound keys here too — same rationale
