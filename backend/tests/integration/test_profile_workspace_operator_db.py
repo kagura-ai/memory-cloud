@@ -15,8 +15,10 @@ from uuid import UUID
 
 import pytest
 import pytest_asyncio
+import structlog
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.main import memory_cloud_exception_handler
@@ -41,6 +43,14 @@ from api.routes.internal_billing import (
 from auth.system_admin_mode import build_operator_principal
 from config.settings import get_settings
 from db.base import get_db
+from models.auth import AuditLog, Context, PlanChange, Workspace
+from models.integration_entitlement import (
+    WorkspaceIntegrationEvent,
+    WorkspaceIntegrationLicense,
+    WorkspaceIntegrationState,
+)
+from models.resource import WorkspaceAddon
+from models.sync_installation import SyncAuthorization
 from models.workspace_billing_schemas import BILLING_V1_ADDON_KEYS
 from services import integration_entitlements
 from tests.auth._billing_handoff_helpers import ed25519_keypair, token_payload
@@ -51,10 +61,15 @@ from tests.integration._kind_checks import (
     kind_reads,
     kind_world,  # noqa: F401
 )
-from tests.integration._slot_world import SlotWorld, StatementRecorder
+from tests.integration._slot_world import SlotWorld, StatementRecorder, slot_mode
 from tests.integration.sync_installation_fixtures import approval_body, http
 from tests.integration.test_integration_entitlements_db import NOW, snapshot
-from utils.exceptions import AuthorizationError, MemoryCloudException
+from utils.exceptions import (
+    ActingAdminGoneError,
+    AuthorizationError,
+    MemoryCloudException,
+    WorkspaceKindRestrictedError,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -76,6 +91,66 @@ async def _acting_admin_account(acting_accounts) -> None:
     await acting_accounts(ADMIN_ID)
 
 
+# --- what a refusal leaves behind ------------------------------------------------------
+
+# Tables an operation of this file writes, by their workspace column.
+WRITTEN = (
+    PlanChange,
+    WorkspaceAddon,
+    WorkspaceIntegrationState,
+    WorkspaceIntegrationEvent,
+    WorkspaceIntegrationLicense,
+    SyncAuthorization,
+)
+NOTHING_WRITTEN = {model.__tablename__: 0 for model in WRITTEN}
+
+
+async def _stored(
+    maker: async_sessionmaker[AsyncSession], wid: UUID, *actors: str
+) -> dict[str, Any]:
+    """Every column of the workspace and its contexts, the row counts of
+    ``WRITTEN`` and the audit rows of ``actors``."""
+    async with maker() as db:
+        return {
+            "workspace": dict(
+                (await db.execute(select(Workspace.__table__).where(Workspace.id == wid)))
+                .mappings()
+                .one()
+            ),
+            "contexts": [
+                dict(row)
+                for row in (
+                    await db.execute(
+                        select(Context.__table__)
+                        .where(Context.workspace_id == wid)
+                        .order_by(Context.id)
+                    )
+                ).mappings()
+            ],
+            "written": {
+                model.__tablename__: await db.scalar(
+                    select(func.count()).select_from(model).where(model.workspace_id == wid)
+                )
+                for model in WRITTEN
+            },
+            "audit": await db.scalar(
+                select(func.count()).select_from(AuditLog).where(AuditLog.user_id.in_(actors))
+            ),
+        }
+
+
+async def _assert_unlocked(maker: async_sessionmaker[AsyncSession], wid: UUID) -> None:
+    """No transaction holds the workspace row: another session locks it at once."""
+    async with maker() as other:
+        stmt = select(Workspace.id).where(Workspace.id == wid).with_for_update(nowait=True)
+        assert await other.scalar(stmt) == wid
+
+
+def _assert_refused(exc: WorkspaceKindRestrictedError, action: str) -> None:
+    assert (exc.status_code, exc.error_code) == (409, "WS-KIND-001")
+    assert exc.details == {"reason": "workspace_kind", "action": action}
+
+
 # --- operator routes ------------------------------------------------------------------
 
 
@@ -86,6 +161,8 @@ class OperatorCase:
     call: Callable[[UUID, dict[str, Any], AsyncSession], Awaitable[Any]]
     answer: dict[str, Any]  # "{name}" stands for the workspace's name
     statements: dict[str, int]  # by caller
+    action: str
+    event: str  # logged after the change
 
 
 OPERATOR: dict[str, OperatorCase] = {
@@ -95,6 +172,8 @@ OPERATOR: dict[str, OperatorCase] = {
         ),
         answer={"message": "Plan changed from free to pro", "content_chunks_deactivated": []},
         statements={"session": 4, "service": 3},
+        action="plan_change",
+        event="admin_plan_changed",
     ),
     "eligibility": OperatorCase(
         call=lambda wid, caller, db: update_workspace_eligible_on_grant(
@@ -102,6 +181,8 @@ OPERATOR: dict[str, OperatorCase] = {
         ),
         answer={"message": "Permission set", "eligible_on_grant": True, "changed": True},
         statements={"session": 4, "service": 3},
+        action="integration_eligibility_change",
+        event="admin_eligible_on_grant_changed",
     ),
     "addon": OperatorCase(
         call=lambda wid, caller, db: update_workspace_quotas(
@@ -109,6 +190,8 @@ OPERATOR: dict[str, OperatorCase] = {
         ),
         answer={"message": "Quota addons updated for workspace {name}", "warnings": []},
         statements={"session": 9, "service": 8},
+        action="addon_grant",
+        event="workspace_addon_updated",
     ),
     "spend_cap": OperatorCase(
         call=lambda wid, caller, db: update_workspace_spend_cap(
@@ -116,6 +199,8 @@ OPERATOR: dict[str, OperatorCase] = {
         ),
         answer={"message": "Spend cap updated for workspace {name}"},
         statements={"session": 2, "service": 2},
+        action="spend_cap_change",
+        event="workspace_spend_cap_updated",
     ),
 }
 
@@ -135,11 +220,73 @@ async def test_an_operator_changes_a_standard_workspace(
     case = OPERATOR[operation]
     name = f"slots-{kind_world.standard.hex[:8]}"
     async with kind_world.maker() as db:
-        with StatementRecorder(async_engine) as recorder:
+        with (
+            StatementRecorder(async_engine) as recorder,
+            structlog.testing.capture_logs() as logs,
+        ):
             answer = await case.call(kind_world.standard, CALLERS[caller], db)
     expected = {k: v.format(name=name) if k == "message" else v for k, v in case.answer.items()}
     assert _literal(answer) == expected
     assert (len(recorder.statements), kind_reads(recorder)) == (case.statements[caller], [])
+    assert case.event in [entry["event"] for entry in logs]
+
+
+@pytest.mark.parametrize("caller", CALLERS)
+@pytest.mark.parametrize("operation", OPERATOR)
+async def test_no_operator_changes_a_workspace_of_a_host_profile(
+    kind_world: KindWorld,  # noqa: F811
+    async_engine,
+    operation: str,
+    caller: str,
+) -> None:
+    case, wid = OPERATOR[operation], kind_world.profile
+    before = await _stored(kind_world.maker, wid, CALLERS[caller]["user_id"])
+    async with kind_world.maker() as db:
+        with (
+            slot_mode("enforce"),
+            StatementRecorder(async_engine) as recorder,
+            structlog.testing.capture_logs() as logs,
+            pytest.raises(WorkspaceKindRestrictedError) as raised,
+        ):
+            await case.call(wid, CALLERS[caller], db)
+        _assert_refused(raised.value, case.action)
+        await _assert_unlocked(kind_world.maker, wid)
+        assert await db.scalar(select(Workspace.id).where(Workspace.id == wid)) == wid
+    assert kind_reads(recorder) == [] == recorder.touching_slot_tables()
+    assert case.event not in [entry["event"] for entry in logs]
+    after = await _stored(kind_world.maker, wid, CALLERS[caller]["user_id"])
+    assert after == before
+    assert after["written"] == NOTHING_WRITTEN
+
+
+@pytest.mark.parametrize(
+    ("operation", "refusal"),
+    [
+        ("plan", WorkspaceKindRestrictedError),
+        ("eligibility", WorkspaceKindRestrictedError),
+        ("addon", ActingAdminGoneError),
+        ("spend_cap", WorkspaceKindRestrictedError),
+    ],
+)
+async def test_an_administrator_whose_account_is_gone(
+    kind_world: KindWorld,  # noqa: F811
+    operation: str,
+    refusal: type[MemoryCloudException],
+) -> None:
+    """The add-on route holds the caller's row before it loads the workspace."""
+    gone = {**CALLERS["session"], "user_id": "kind-admin-gone"}
+    async with kind_world.maker() as db:
+        with pytest.raises(refusal):
+            await OPERATOR[operation].call(kind_world.profile, gone, db)
+
+
+async def test_the_kind_answers_before_the_plan_name_is_validated(
+    kind_world: KindWorld,  # noqa: F811
+) -> None:
+    unknown = AdminUpdatePlanRequest.model_construct(plan_name="no-such-plan", reason=None)
+    async with kind_world.maker() as db:
+        with pytest.raises(WorkspaceKindRestrictedError):
+            await update_workspace_plan(kind_world.profile, unknown, CALLERS["session"], db)
 
 
 # --- plan push ------------------------------------------------------------------------
