@@ -40,9 +40,10 @@ target below ``f99_3378_workspace_kind`` the same transaction then waits for
 ``workspaces`` while it holds ``users``, and a request that read ``workspaces``
 and next reads ``users`` closes a cycle. Run such a downgrade in a quiet window
 or with the API stopped: it can stop with "deadlock detected", has changed
-nothing then, and is run again. There is no commit point after the drops: if a
-lower revision then refused, the database would be stamped g00 without g00's
-objects.
+nothing of this revision then, and is run again (a downgrade that started above
+this revision has already committed the steps above it). There is no commit
+point after the drops: if a lower revision then refused, the database would be
+stamped g00 without g00's objects.
 
 Revision ID: g00_3385_host_profile_access
 Revises: f99_3378_workspace_kind
@@ -123,7 +124,7 @@ def downgrade() -> None:
         "email_signup_requests IN ACCESS EXCLUSIVE MODE"
     )
     # Again under the lock: no such row can appear between this probe and the
-    # drops. Nothing has been committed.
+    # drops. Nothing of this revision has been committed.
     if host_profile_access_rows_exist():
         raise RuntimeError(HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL)
     op.drop_table(_TABLE, if_exists=True)
