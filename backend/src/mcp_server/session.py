@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 from mcp.server import Server
 
+from config.host_profiles import DEFAULT_PROFILE_ID
 from utils.datetime import utcnow
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,9 @@ class MCPSession:
     # unverified, kept in memory only; the public endpoint's usage events
     # store a reduced family of it when the operator turns session details on.
     client_name: str | None = None
+    # The host profile of the request that opened the session (#3403). Kept
+    # in memory only: a request of another profile does not own the session.
+    host_profile: str = DEFAULT_PROFILE_ID
 
 
 class MCPSessionManager:
@@ -153,22 +157,30 @@ class MCPSessionManager:
             return session
 
     async def get_owned_session(
-        self, session_id: str, user_id: str, workspace_id: UUID | None
+        self,
+        session_id: str,
+        user_id: str,
+        workspace_id: UUID | None,
+        *,
+        host_profile: str = DEFAULT_PROFILE_ID,
     ) -> tuple[SessionLookup, MCPSession | None]:
         """Look up ``session_id`` for a caller, touching only the caller's own session.
 
         #1686: ownership is decided before activity is recorded. A session held
-        by another user or workspace keeps its ``last_active_at``, so a
-        rejected id still idles out (and can then be opened by its caller).
+        by another user or workspace, or opened on another host profile
+        (#3403), keeps its ``last_active_at``, so a rejected id still idles
+        out (and can then be opened by its caller).
 
         Args:
             session_id: Session ID from the request
             user_id: The authenticated caller
             workspace_id: The caller's workspace for this request
+            host_profile: The host profile of the request
 
         Returns:
             ``("owned", session)`` with ``last_active_at`` refreshed,
-            ``("foreign", None)`` for another user's or workspace's session,
+            ``("foreign", None)`` for another user's or workspace's session
+            or one of another host profile,
             ``("terminated", None)`` for an id ended by ``DELETE`` within the
             idle timeout, or ``("missing", None)`` when no session has that id.
         """
@@ -183,6 +195,13 @@ class MCPSessionManager:
                     f"stored_workspace={session.workspace_id}, requested_workspace={workspace_id}"
                 )
                 return "foreign", None
+            if session.host_profile != host_profile:
+                # #3403: a session belongs to the host profile it was opened on.
+                logger.warning(
+                    f"MCP session host profile mismatch: session={session_id}, "
+                    f"stored_profile={session.host_profile}, requested_profile={host_profile}"
+                )
+                return "foreign", None
             session.last_active_at = utcnow()
             return "owned", session
 
@@ -191,6 +210,8 @@ class MCPSessionManager:
         user_id: str,
         workspace_id: UUID | None = None,  # Workspace ID (Issue #146)
         session_id: str | None = None,
+        *,
+        host_profile: str = DEFAULT_PROFILE_ID,
     ) -> MCPSession:
         """Get existing session or create new one.
 
@@ -201,13 +222,16 @@ class MCPSessionManager:
             user_id: Authenticated user ID
             workspace_id: Workspace ID (None for personal)
             session_id: Optional session ID from client header
+            host_profile: The host profile of the request (#3403); a new
+                session records it
 
         Returns:
             MCPSession instance (new or existing)
 
         Raises:
-            PermissionError: The id belongs to another user or workspace, or
-                was ended by ``DELETE`` within the idle timeout (#1740).
+            PermissionError: The id belongs to another user, workspace or host
+                profile, or was ended by ``DELETE`` within the idle timeout
+                (#1740).
         """
         async with self._lock:
             # Generate session ID if not provided
@@ -237,6 +261,14 @@ class MCPSessionManager:
                     )
                     raise PermissionError("Session workspace mismatch")
 
+                # #3403: a session belongs to the host profile it was opened on.
+                if session.host_profile != host_profile:
+                    logger.warning(
+                        f"MCP session host profile mismatch: session={session_id}, "
+                        f"stored_profile={session.host_profile}, requested_profile={host_profile}"
+                    )
+                    raise PermissionError("Session host profile mismatch")
+
                 session.last_active_at = utcnow()
                 logger.info(
                     f"MCP session reused: {session_id} (user={user_id}, workspace={workspace_id})"
@@ -261,6 +293,7 @@ class MCPSessionManager:
                 user_id=user_id,
                 workspace_id=workspace_id,  # Issue #146
                 server=server,
+                host_profile=host_profile,
             )
 
             self._sessions[session_id] = session
