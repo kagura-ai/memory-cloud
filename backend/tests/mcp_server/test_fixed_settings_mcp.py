@@ -11,27 +11,38 @@ from __future__ import annotations
 
 from typing import Any
 from unittest.mock import ANY
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mcp_server.tools.context import (
     _STORE_TURNS_OFF_MESSAGE,
+    _UPDATABLE_CONTEXT_FIELDS,
     handle_create_context,
     handle_update_context,
 )
 from mcp_server.tools.resource import handle_setup_resource
+from models.auth import Context
+from services.fixed_settings import FIXED_CONTEXT_SETTINGS
 from tests.integration._fixed_settings import (
     EVERY_FEATURE,
     NO_FEATURE,
     ROOM_WITHOUT_SHARED,
     Pair,
     Run,
+    add_pick,
+    add_token,
+    assert_stopped_at_the_kind_read,
+    changes_of,
+    fixed_envelope,
     make_pair,
     plan_gate,
     run_tool,
     side_effects,
+    stored,
     unique,
 )
 from tests.integration._slot_world import SlotWorld
@@ -158,8 +169,8 @@ def updated(pair: Pair, kind: str, field: str, note: str = "", **changed: Any) -
         (NO_FEATURE, {"is_public": False}, {}, (8, 0)),
         (NO_FEATURE, {"resource_id": None}, {}, (8, 0)),
         (NO_FEATURE, {"store_turns": False}, {"note": _STORE_TURNS_OFF_MESSAGE}, (8, 0)),
-        (EVERY_FEATURE, {"is_public": True}, {}, (16, 0)),
-        (EVERY_FEATURE, {"resource_id": "slug"}, {}, (25, 0)),
+        (EVERY_FEATURE, {"is_public": True}, {}, (17, 1)),
+        (EVERY_FEATURE, {"resource_id": "slug"}, {}, (26, 1)),
     ],
 )
 async def test_update_context_in_a_standard_workspace(
@@ -185,7 +196,7 @@ async def test_update_context_in_a_standard_workspace(
         (
             {"is_public": True},
             plan_required("public_contexts", "free", "promax", ("S", "XL")),
-            (13, 0),
+            (14, 1),
         ),
     ],
 )
@@ -265,3 +276,135 @@ async def test_setup_resource_refusals_in_a_standard_workspace(
     )
     assert done.answer == PERMISSION_DENIED
     assert (done.events, done.cost) == ([], (3, 0))
+
+
+# ------------------------------------------ a profile workspace: update_context
+
+UPDATE_CELLS = [
+    pytest.param({name: value}, id=name) for name, value in changes_of(_UPDATABLE_CONTEXT_FIELDS)
+]
+
+
+def test_update_context_takes_every_fixed_setting_but_is_private() -> None:
+    names = {name for cell in UPDATE_CELLS for name in cell.values[0]}
+    assert names == set(FIXED_CONTEXT_SETTINGS) - {"is_private"}
+
+
+@pytest.mark.parametrize("plan", [NO_FEATURE, EVERY_FEATURE])
+@pytest.mark.parametrize("change", UPDATE_CELLS)
+async def test_update_context_to_another_value_is_refused(
+    slot_world: SlotWorld, async_engine, change: dict[str, Any], plan: str
+) -> None:
+    pair = await make_pair(slot_world, plan)
+    await add_pick(pair, "profile")
+    before = await stored(pair.maker, pair.workspaces["profile"])
+    with side_effects() as effects:
+        done = await update_context(async_engine, pair, "profile", change)
+    assert done.answer == fixed_envelope(*change)
+    assert_stopped_at_the_kind_read(done)
+    assert done.events == ["mcp_tool_refused"]
+    assert effects.ran() == []
+    assert await stored(pair.maker, pair.workspaces["profile"]) == before
+
+
+async def test_one_refused_value_refuses_the_whole_call(
+    slot_world: SlotWorld, async_engine
+) -> None:
+    """``store_turns`` is written before the other fields: it stays on too."""
+    pair = await make_pair(slot_world, EVERY_FEATURE, store_turns=True)
+    before = await stored(pair.maker, pair.workspaces["profile"])
+    assert before["contexts"][0]["store_turns"] is True
+    change = dict(changes_of(_UPDATABLE_CONTEXT_FIELDS))
+    with side_effects() as effects:
+        done = await update_context(
+            async_engine,
+            pair,
+            "profile",
+            {"display_name": "Not applied", "store_turns": False, **change},
+        )
+    assert done.answer == fixed_envelope(*change)
+    assert effects.ran() == []
+    assert await stored(pair.maker, pair.workspaces["profile"]) == before
+
+
+async def test_a_refused_resource_id_revokes_no_token(slot_world: SlotWorld, async_engine) -> None:
+    """A public context with a resource ID in a profile workspace: a state only
+    a direct write creates. Unpublishing it still works."""
+    slug = f"old-{uuid4().hex[:8]}"
+    pair = await make_pair(slot_world, EVERY_FEATURE)
+    async with pair.maker() as db:
+        await db.execute(
+            update(Context)
+            .where(Context.id == pair.contexts["profile"])
+            .values(is_public=True, resource_id=slug)
+        )
+        await db.commit()
+    await add_token(pair, "profile", slug)
+    before = await stored(pair.maker, pair.workspaces["profile"])
+    done = await update_context(async_engine, pair, "profile", unique({"resource_id": "new"}))
+    assert done.answer == fixed_envelope("resource_id")
+    assert await stored(pair.maker, pair.workspaces["profile"]) == before
+    assert [active for _, active in before["tokens"]] == [True]
+
+    done = await update_context(async_engine, pair, "profile", {"is_public": False})
+    assert done.answer["status"] == "success"
+    after = await stored(pair.maker, pair.workspaces["profile"])
+    assert [active for _, active in after["tokens"]] == [False]
+    (row,) = after["contexts"]
+    assert (row["is_public"], row["resource_id"]) == (False, None)
+
+
+@pytest.mark.parametrize("change", UPDATE_CELLS)
+async def test_update_context_answers_access_first(
+    slot_world: SlotWorld, async_engine, change: dict[str, Any]
+) -> None:
+    outsider, viewer = await slot_world.user("outsider"), await slot_world.user("viewer")
+    # Shared by a direct write: the viewer can read the context, not change it.
+    pair = await make_pair(slot_world, EVERY_FEATURE, members={viewer: "viewer"}, is_private=False)
+    for user_id, error in ((outsider, "context_not_found"), (viewer, "permission_denied")):
+        done = await update_context(async_engine, pair, "profile", change, user_id)
+        assert done.answer["error"] == error
+        assert done.kind_reads == []
+
+
+# Each non-fixed field with a value the owner may set over MCP.
+OTHER_FIELDS = {
+    "display_name": "New name",
+    "description": "New description",
+    "summary": "New summary",
+    "usage_guide": "New guide",
+    "is_locked": True,
+    "store_turns": False,
+}
+
+
+async def test_the_fixed_values_and_the_other_fields_pass(
+    slot_world: SlotWorld, async_engine
+) -> None:
+    fixed = {k: v for k, v in FIXED_CONTEXT_SETTINGS.items() if k in _UPDATABLE_CONTEXT_FIELDS}
+    assert set(OTHER_FIELDS) | set(fixed) == set(_UPDATABLE_CONTEXT_FIELDS)
+    pair = await make_pair(slot_world, NO_FEATURE)
+    calls = [{name: value} for name, value in {**fixed, **OTHER_FIELDS}.items()]
+    for args in [*calls, {**fixed, "display_name": "With the fixed values"}]:
+        done = await update_context(async_engine, pair, "profile", args)
+        assert done.answer["status"] == "success", (args, done.answer)
+        assert set(done.answer["updated_fields"]) == set(args)
+        assert done.kind_reads == []
+    (row,) = (await stored(pair.maker, pair.workspaces["profile"]))["contexts"]
+    assert {name: row[name] for name in fixed} == fixed
+    assert row["display_name"] == "With the fixed values"
+    assert row["is_locked"] is True
+
+
+@pytest.mark.parametrize(
+    ("args", "answer"),
+    [({"resource_id": ""}, INVALID_RESOURCE_ID), ({"is_public": None}, NULL_FLAG)],
+)
+async def test_an_argument_without_a_value_keeps_its_answer(
+    slot_world: SlotWorld, async_engine, args: dict[str, Any], answer: dict[str, Any]
+) -> None:
+    """The answer of a standard workspace, never the rule of the kind."""
+    pair = await make_pair(slot_world, NO_FEATURE)
+    done = await update_context(async_engine, pair, "profile", args)
+    assert done.answer == answer
+    assert done.kind_reads == []

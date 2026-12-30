@@ -1641,7 +1641,12 @@ async def _mcp_update_context_store_turns(exc: MemoryCloudException) -> dict:
 
     get_db, _ = _db_yielding()
     context = SimpleNamespace(
-        id=uuid4(), is_public=False, is_private=True, resource_id=None, created_by="u"
+        id=uuid4(),
+        workspace_id=uuid4(),
+        is_public=False,
+        is_private=True,
+        resource_id=None,
+        created_by="u",
     )
     perms = MagicMock(check_context_owner=AsyncMock(return_value=context))
     with (
