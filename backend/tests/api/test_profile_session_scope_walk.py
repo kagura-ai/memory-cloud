@@ -24,8 +24,8 @@ from fastapi.testclient import TestClient
 import api.main as api_main
 import config.settings as config_settings
 from api.routes import auth as auth_routes
-from auth.profile_route_scope import PROFILE_SESSION_ROUTES
 from auth import session as auth_session
+from auth.profile_route_scope import PROFILE_SESSION_ROUTES
 from auth.session import SESSION_COOKIE_NAME
 from tests.api._profile_requests import SECOND_HOST
 from tests.api.test_session_mfa_gate import (
