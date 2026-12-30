@@ -7,7 +7,7 @@ change that adds it (#3401).
 
 from __future__ import annotations
 
-FILES: frozenset[str] = frozenset()
+FILES: frozenset[str] = frozenset({"services/profile_start.py"})
 
 PINNED: dict[tuple[str, str], int] = {}
 
@@ -15,7 +15,10 @@ READERS: dict[tuple[str, str, str], tuple[int, str]] = {}
 
 RENEWING_READS: dict[tuple[str, str], int] = {}
 
-HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {}
+HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
+    ("services/profile_start.py", "issue_start_ticket", "StartTicket"): 1,
+    ("services/profile_start.py", "StartTicket._build", "cls"): 1,
+}
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {}
 
