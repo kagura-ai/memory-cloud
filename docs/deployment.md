@@ -3119,7 +3119,7 @@ and nothing more is read.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`; optional: `self_signup`, `self_start`, `terms_version`, `workspace_plan`, `initial_context_name` (described below the table). Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`; optional: `self_signup`, `self_start`, `terms_version`, `workspace_plan`, `initial_context_name`, `oauth_issuer` (described below the table). Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
 
 The keys:
 
@@ -3155,6 +3155,32 @@ start and a re-acceptance on the profile record
 No profile can be enabled in this release, so they have no effect yet. A
 release before v0.233.0 refuses them as unknown keys: remove them before
 starting such a release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
+
+**Optional key for OAuth (Issue #3405).** An entry accepts one more optional
+key, `oauth_issuer`: the origin that issues OAuth tokens for the profile. It
+follows the rules of `base_url`: an `https` origin (`https://host` or
+`https://host:port`) without user info, path, query or fragment, whose host is
+one of the entry's `hosts`, stored without the port 443. Absent or empty, the
+issuer is `base_url`. The MCP resource of the profile is that origin followed
+by `MCP_BASE_PATH`. No profile can be enabled in this release, so the key has
+no effect yet: it is validated at startup and nothing a request reaches reads
+it. A release before this one refuses it as an unknown key: remove it before
+starting an older release. See
+[Host profiles of an account](#host-profiles-of-an-account--issue-3385).
+
+**OAuth on an additional profile (Issue #3405).** The OAuth routes
+(`/api/v1/oauth/...`), the OAuth discovery documents
+(`/.well-known/oauth-protected-resource`,
+`/.well-known/oauth-protected-resource/mcp`,
+`/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`)
+and the identity provider (`/oidc/...`) belong to the default host profile. On
+the host of an additional profile each answers `404` with the body of an
+unknown path, before anything is read; a route that takes a JSON body answers
+`422` to a body that is not JSON first. The `401` challenge of the MCP endpoint
+names no `resource_metadata` there. The other documents under `/.well-known/`
+are served as on the default profile. No profile can be enabled in this
+release, so no deployment serves such a host: with `HOST_PROFILES` empty, and
+with entries listed, every request is answered as before.
 
 The setting holds no secret. Startup also fails when a listed host is equal to
 or under a name the deployment already uses: the host of `FRONTEND_URL`,
@@ -3590,10 +3616,11 @@ rejected key. Because an additional profile accepts no OAuth access token yet
 all in this release. A request that carries an `Origin` header is served there
 only for the origin of the profile's `base_url`; `CORS_ORIGINS`, `FRONTEND_URL`
 and `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply. The
-`WWW-Authenticate` challenge and the discovery documents are still those of
-the default profile. With `HOST_PROFILES` empty, and with an entry that is not
-enabled, the endpoint resolves every request to the default profile: the same
-answers, database statements and Redis commands as before (Issue #3403).
+`WWW-Authenticate` challenge names no `resource_metadata` there, and the OAuth
+discovery documents are not served on such a host (Issue #3405). With
+`HOST_PROFILES` empty, and with an entry that is not enabled, the endpoint
+resolves every request to the default profile: the same answers, database
+statements and Redis commands as before (Issue #3403).
 
 **Not in this release.** Enabling a profile; ending or re-opening a row of
 `account_host_profiles`, and any operator command for rows; provider settings
@@ -9095,6 +9122,16 @@ the new objects and keeps working on the migrated schema.
   profile" in
   [Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391),
   which has its locks and its rollback.
+- The revision after that, `g03_3405_oauth_host_profile` (Issue #3405), adds
+  `host_profile_id` (`VARCHAR(64)`, nullable) to `oauth_clients`,
+  `oauth_authorization_codes`, `oauth_device_codes` and `oauth_tokens`, and
+  `grant_id` (`UUID`, nullable) to the last three: no default, no rewrite, no
+  index, no constraint, a short `ACCESS EXCLUSIVE` lock on one table at a time,
+  bounded by the [migration lock timeout](#migration-lock-timeout--issue-2300).
+  `NULL` in `host_profile_id` is the default profile and every existing row
+  stays `NULL`; `NULL` in `grant_id` is an approval made before the column
+  existed. Nothing is backfilled. An interrupted upgrade is finished by running
+  it again.
 - Three optional keys of a `HOST_PROFILES` entry are accepted (`self_signup`,
   `self_start`, `terms_version`).
 - No profile can be enabled: sign-in, sign-up and the terms prompt answer as
@@ -9136,6 +9173,45 @@ the new objects and keeps working on the migrated schema.
   previous CHECK on `terms_acceptances.source` back. Run the command again; to
   keep the new release instead, stamp `g00_3385_host_profile_access` and
   upgrade.
+- **Rollback of `g03_3405_oauth_host_profile`.**
+
+  **Order.** Apply the revision before starting this release. This release
+  names the two new columns in every statement on `oauth_clients`,
+  `oauth_authorization_codes`, `oauth_device_codes` and `oauth_tokens`; the
+  previous release names neither, so the revision can be applied while the
+  previous release serves.
+
+  **While both releases serve.** An instance of the previous release writes
+  authorization codes, device approvals and tokens without a grant id, and a
+  token it refreshes does not carry the grant id of the row it replaces. A row
+  without a grant id is valid; it is treated as one approved before the column
+  existed, for good.
+
+  **Rolling back the code alone.** First remove the key `oauth_issuer` from
+  every `HOST_PROFILES` entry and the key `host_profile` from every
+  `OAUTH_DEPLOYMENT_CLIENTS` entry: the previous release refuses both at
+  start-up as unknown keys. The previous release then reads every client, code
+  and token as one of the default profile and ignores both columns. Rows this
+  release wrote stay valid: a grant id is ignored; a deployment-defined client
+  whose row carries a profile id is a client of the default profile again, as
+  its entry without the key says. No code or token row can carry a profile id
+  in this release, because no additional profile can be served.
+
+  **Downgrading the schema.** `alembic downgrade` to
+  `g01_3401_terms_source_start` or lower refuses, before changing anything,
+  while a row of the four tables has a `host_profile_id`. In this release only
+  the start-up sync writes one, for a deployment-defined client whose entry
+  names a listed profile. To clear it, remove the key `host_profile` from the
+  entry but keep the entry, start this release once (the sync resets the row),
+  then downgrade. An entry that was removed whole leaves its row as it is: the
+  client stays unknown on the default profile and the downgrade keeps refusing.
+  Put the entry back without the key `host_profile`, start this release once,
+  and remove the entry again afterwards if it is not wanted. The grant ids are
+  dropped with their column. The downgrade checks the four tables and then
+  locks them together until it ends; while it holds the lock, every request
+  that reads or writes an OAuth client, code or token waits. Run it in a quiet
+  window or with the API stopped, and run it again if it stops at a lock or
+  with "deadlock detected": it has changed nothing of this revision then.
 
 ## Workspace kind — Issue #3378
 
