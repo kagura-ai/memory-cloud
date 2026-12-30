@@ -1069,6 +1069,15 @@ async def update_context(
         # Save workspace_id for later use (before potential rollback)
         existing_workspace_id = existing_context.workspace_id if existing_context else None
 
+        # A fixed setting of a profile workspace keeps its value (#3395): the
+        # whole request is refused, before the first lock, write or side effect.
+        if existing_context:
+            from services.fixed_settings import assert_fixed_settings
+
+            await assert_fixed_settings(
+                db, existing_context.workspace_id, request.model_dump(exclude_none=True)
+            )
+
         # #3091: a context that stores conversation turns, or still holds
         # stored turns, stays private. The first row lock of this request
         # (the workspace row), before ContextService.update_context writes.

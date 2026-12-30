@@ -15,20 +15,30 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from structlog.testing import capture_logs
 
+from auth.resource_tokens import ResourceTokenManager
 from config.plan_tiers import PLAN_TIERS, has_feature
 from config.settings import get_settings
 from models.auth import AuditLog, Context
 from models.config import ContextSearchConfig
+from models.memory import Memory
 from models.operation_history import OperationHistory
 from models.public_mcp import PublicMcpEndpoint
 from models.resource import Resource, ResourceToken
 from models.sleep import SleepLaneDecision
 from services import lane_picks, resource_lookup, turn_store, workspace_slot_gate
 from services.fixed_settings import FIXED_CONTEXT_SETTINGS
-from tests.integration._kind_checks import kind_reads, violating_value
+from tests.integration._kind_checks import KIND_READ, kind_reads, violating_value
 from tests.integration._slot_world import SlotWorld, StatementRecorder
 from tests.structlog_state import preserved_structlog_config
+from utils.datetime import utcnow
+from utils.exceptions import FixedSettingError
 
+FIXED_MESSAGE = (
+    "This setting has a fixed value in a workspace of a host profile and cannot be changed."
+)
+KIND_HELP = (
+    "A workspace of a host profile does not allow this. Repeating the call gives the same answer."
+)
 KINDS = ("standard", "profile")
 NO_FEATURE = "free"
 
@@ -152,6 +162,10 @@ def columns(row: Context) -> dict[str, Any]:
     return {c.key: getattr(row, c.key) for c in Context.__table__.columns}
 
 
+def fixed_details(*settings: str) -> dict[str, Any]:
+    return {"reason": "fixed_setting", "setting": settings[0], "settings": list(settings)}
+
+
 @dataclass(frozen=True)
 class Run:
     """One call: what it returned or raised, its statements and its log events."""
@@ -169,6 +183,30 @@ class Run:
     @property
     def writes(self) -> list[str]:
         return [s for s in self.statements if s.startswith(("INSERT", "UPDATE", "DELETE"))]
+
+
+def assert_fixed_setting_error(answer: Any, *settings: str) -> None:
+    assert isinstance(answer, FixedSettingError), answer
+    assert (answer.status_code, answer.error_code) == (409, "WS-KIND-002")
+    assert (answer.message, answer.details) == (FIXED_MESSAGE, fixed_details(*settings))
+
+
+def fixed_envelope(*settings: str) -> dict[str, Any]:
+    """The whole reply of an MCP tool."""
+    return {
+        "status": "error",
+        "error": "conflict",
+        "message": FIXED_MESSAGE,
+        "help": KIND_HELP,
+        **fixed_details(*settings),
+    }
+
+
+def assert_stopped_at_the_kind_read(done: Run) -> None:
+    """Nothing was written, and the kind read was the last statement."""
+    assert done.writes == []
+    assert done.kind_reads == [KIND_READ]
+    assert done.statements[-1] == KIND_READ
 
 
 async def measure(engine: Any, call: Callable[[], Awaitable[Any]]) -> Run:
@@ -226,9 +264,57 @@ async def run_tool(
     return replace(measured, answer=reply)
 
 
+async def add_token(pair: Pair, kind: str, resource_id: str) -> None:
+    """The ``resources`` row of ``resource_id`` with one active token."""
+    async with pair.maker() as db:
+        resource_pk = await resource_lookup.upsert_resource(
+            db, pair.workspaces[kind], resource_id, name=resource_id, created_by=pair.owner
+        )
+        await ResourceTokenManager(db).create_token(
+            resource_id,
+            resource_pk=resource_pk,
+            workspace_id=pair.workspaces[kind],
+            created_by=pair.owner,
+        )
+        await db.commit()
+
+
+async def add_pick(pair: Pair, kind: str) -> None:
+    """One memory of the context that Sleep's lane picker picked."""
+    async with pair.maker() as db:
+        memory = Memory(
+            id=uuid4(),
+            user_id=pair.owner,
+            workspace_id=pair.workspaces[kind],
+            context_id=pair.contexts[kind],
+            summary="Picked",
+            content="Picked",
+            type="fact",
+            client="pytest",
+        )
+        db.add(memory)
+        await db.flush()
+        db.add(
+            SleepLaneDecision(
+                memory_id=memory.id,
+                workspace_id=pair.workspaces[kind],
+                context_id=pair.contexts[kind],
+                text_digest="0" * 32,
+                p=0.9,
+                reason="preference",
+                judged_at=utcnow(),
+                state="picked",
+                prior_type="note",
+                applied_at=utcnow(),
+            )
+        )
+        await db.commit()
+
+
 @contextmanager
 def side_effects() -> Iterator[SimpleNamespace]:
-    """The side effects of the context writers, watched; ``none()`` says none ran."""
+    """The side effects of the context writers, watched: ``ran()`` names those
+    that ran. The slot gate is apart (``slot``): reading a context passes it too."""
     collection = AsyncMock()
     with (
         patch.object(
@@ -252,9 +338,8 @@ def side_effects() -> Iterator[SimpleNamespace]:
             "withdraw": withdraw,
             "set_store_turns": set_turns,
             "upsert_resource": upsert,
-            "ensure_slot_active": slot,
             "collection": collection,
         }
         yield SimpleNamespace(
-            **watched, ran=lambda: [name for name, spy in watched.items() if spy.await_count]
+            slot=slot, ran=lambda: [name for name, spy in watched.items() if spy.await_count]
         )

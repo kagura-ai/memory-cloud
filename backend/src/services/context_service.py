@@ -938,6 +938,8 @@ class ContextService:
 
         Raises:
             NotFoundException: If context not found
+            FixedSettingError: A fixed setting of a profile workspace would get
+                another value
         """
         context = await self.get_context(user_id, context_id)
         history_fields = (
@@ -954,6 +956,26 @@ class ContextService:
         from services.sync_managed_guard import assert_context_mutable
 
         await assert_context_mutable(self.db, context.id)
+        # #3395: repeats the route's check for a direct caller; behind the
+        # route the session remembers the kind, so nothing is read again.
+        from services.fixed_settings import assert_fixed_settings
+
+        requested = {
+            "display_name": display_name,
+            "description": description,
+            "summary": summary,
+            "usage_guide": usage_guide,
+            "is_private": is_private,
+            "is_public": is_public,
+            "resource_id": resource_id,
+            "is_locked": is_locked,
+            "sleep_mode": sleep_mode,
+        }
+        await assert_fixed_settings(
+            self.db,
+            context.workspace_id,
+            {name: value for name, value in requested.items() if value is not None},
+        )
         before_history = {field: getattr(context, field) for field in history_fields}
 
         if display_name is not None:

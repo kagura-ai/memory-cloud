@@ -349,6 +349,7 @@ class TestContextSetPublic:
         db = MagicMock()
         # ``plan_name=None`` models a context whose workspace row is missing.
         db.get = AsyncMock(return_value=SimpleNamespace(plan_name=plan_name) if plan_name else None)
+        db.scalar = AsyncMock(return_value=None)
         perm = MagicMock()
         perm.check_context_owner = AsyncMock(return_value=existing)
         service = MagicMock()

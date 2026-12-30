@@ -282,6 +282,7 @@ async def _put_shared(plan_name: str) -> MagicMock:
     existing = _existing_context()
     db = MagicMock()
     db.get = AsyncMock(return_value=SimpleNamespace(plan_name=plan_name))
+    db.scalar = AsyncMock(return_value=None)
     perm = MagicMock()
     perm.check_context_owner = AsyncMock(return_value=existing)
     service = MagicMock()
