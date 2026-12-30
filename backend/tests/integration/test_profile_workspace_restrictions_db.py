@@ -72,13 +72,14 @@ from services.workspace_ownership_service import OwnershipTransferResult, Worksp
 from services.workspace_service import WorkspaceService
 from tests.auth._host_profiles import SECOND, use_profiles
 from tests.integration._kind_checks import KIND_READ, kind_reads
-from tests.integration._slot_world import SlotWorld, StatementRecorder
+from tests.integration._slot_world import SlotWorld, StatementRecorder, slot_mode
 from utils.exceptions import (
     FeatureNotAvailableError,
     HostProfileAccessRefusedError,
     NotFoundException,
     ValidationError,
     WorkspaceKindRestrictedError,
+    WorkspaceSlotTransferRefusedError,
     WorkspaceTransferRequiredError,
 )
 
@@ -1046,7 +1047,10 @@ def _for_each(callers: tuple[str, ...], *case: Any, **options: Any) -> list[Rest
 
 
 OWNER = ("owner session", "owner key")
+ADMINS = ("administrator", "service")
 MEMBERS = "/api/v1/workspaces/{ws}/members"
+FORCE_TRANSFER = "/api/v1/admin/workspaces/{ws}/force-transfer-ownership"
+FORCED = {"target_user_id": "{other}", "reason": "owner unavailable"}
 
 REST_CASES: list[RestCase] = [
     *_for_each(OWNER, "member_add", "POST", MEMBERS, {"user_id": "{other}", "role": "member"}),
@@ -1071,6 +1075,23 @@ REST_CASES: list[RestCase] = [
         MEMBERS + "/{other}",
         {"role": "admin"},
         member="member",
+    ),
+    *_for_each(
+        ("owner session",),
+        "ownership_transfer",
+        "POST",
+        "/api/v1/workspaces/{ws}/transfer-ownership",
+        {"target_user_id": "{other}"},
+        member="admin",
+    ),
+    *_for_each(ADMINS, "ownership_transfer", "POST", FORCE_TRANSFER, FORCED),
+    *_for_each(ADMINS, "ownership_transfer", "POST", FORCE_TRANSFER, FORCED, dual_control=True),
+    *_for_each(
+        ADMINS,
+        "ownership_transfer",
+        "POST",
+        "/api/v1/admin/force-transfer-requests/{request_id}/approve",
+        pending=True,
     ),
 ]
 
@@ -1211,3 +1232,73 @@ async def test_the_answers_of_an_acceptance_come_in_order(
     assert "FROM workspace_invitations" in statements[-2]
     assert " FROM workspaces " in statements[-1] and statements[-1].endswith("FOR UPDATE")
     assert await made.snapshot() == before
+
+
+async def test_a_refused_transfer_asks_nothing_about_the_recipients_slots(
+    target: Callable[..., Awaitable[Target]],
+) -> None:
+    """The recipient owns as many workspaces as their allowance: the kind answers first."""
+    made = await target("free", member="admin")
+    await made.rows.workspace(made.other)
+    standard = await made.rows.workspace(made.owner, members={made.other: "admin"})
+
+    async def _transfer(db: AsyncSession, workspace_id: UUID) -> Any:
+        return await WorkspaceOwnershipService(db).transfer_ownership(
+            workspace_id=workspace_id,
+            current_owner_id=made.owner,
+            target_user_id=made.other,
+            performed_by_email=f"{made.owner}@example.com",
+        )
+
+    before = await made.snapshot()
+    with slot_mode("enforce"):
+        async with made.rows.maker() as db:
+            with pytest.raises(WorkspaceSlotTransferRefusedError):
+                await _transfer(db, standard)
+        async with made.rows.maker() as db:
+            with StatementRecorder(made.rows.engine) as recorder:
+                with pytest.raises(WorkspaceKindRestrictedError) as refused:
+                    await _transfer(db, made.ws)
+    assert refused.value.details["action"] == "ownership_transfer"
+    assert recorder.advisory_locks() == []
+    assert recorder.touching_slot_tables() == []
+    assert await made.snapshot() == before
+
+
+@pytest.mark.parametrize("plan", ["free", "promax"])
+@pytest.mark.parametrize("caller", ["administrator", "service"])
+async def test_a_user_deletion_hands_no_workspace_on_when_one_is_refused(
+    rows: Rows, vectors: AsyncMock, caller: str, plan: str
+) -> None:
+    """Workspaces are handed on in id order: the standard one goes first and
+    comes back with the rollback."""
+    owner, other, admin = [await rows.user(name) for name in ("own", "oth", "adm")]
+    pair = [await rows.workspace(owner, plan=plan, members={other: "admin"}) for _ in range(2)]
+    standard, profile = sorted(pair)
+    async with rows.maker() as db:
+        await db.execute(
+            update(Workspace).where(Workspace.id == profile).values(host_profile_id="second")
+        )
+        await db.commit()
+    principal = _admin(admin) if caller == "administrator" else _operator(rows)
+    users = [owner, other, principal["user_id"]]
+    before = [await _snapshot(rows.maker, ws, users) for ws in (standard, profile)]
+    with patch(
+        "services.ownership_notifications.notify_new_owner_best_effort", new=AsyncMock()
+    ) as notified:
+        with StatementRecorder(rows.engine) as recorder:
+            async with _http(rows.maker, {require_admin: principal}) as client:
+                response = await client.request(
+                    "DELETE",
+                    f"/api/v1/admin/users/{owner}",
+                    json={"workspace_transfers": {str(standard): other, str(profile): other}},
+                )
+    assert response.status_code == 409, response.text
+    assert response.json() == _refusal("ownership_transfer")
+    # The standard workspace was handed on in this transaction before the refusal.
+    assert any(s.startswith("UPDATE workspaces SET owner_user_id") for s in recorder.statements)
+    assert [await _snapshot(rows.maker, ws, users) for ws in (standard, profile)] == before
+    async with rows.maker() as db:
+        assert await db.scalar(select(User.user_id).where(User.user_id == owner)) == owner
+    notified.assert_not_awaited()
+    vectors.assert_not_awaited()

@@ -63,6 +63,7 @@ from models.auth import (
     WorkspaceOwnershipForceTransferRequest,
 )
 from services.erasure_write_guard import account_ids, key_share_accounts, refuse_gone_actor
+from services.workspace_kind import refuse_on_profile_workspace
 from services.workspace_locks import lock_workspace_for_update
 from utils.datetime import utcnow
 from utils.exceptions import BadRequestError, ConflictError, NotFoundException
@@ -187,6 +188,10 @@ class WorkspaceOwnershipService:
         # An enclosing deletion can already hold exclusive User locks. Do not
         # wait for a workspace soft-delete that may be clearing user preferences.
         workspace = await lock_workspace_for_update(self.db, workspace_id, nowait=True)
+        # #3396: the owner of a workspace of a host profile never changes. Covers
+        # the owner's transfer, the forced transfer, the approval of a request and
+        # the transfer inside a user deletion.
+        refuse_on_profile_workspace(workspace, action="ownership_transfer")
         if workspace.owner_user_id != owner:
             raise ConflictError("Workspace ownership changed concurrently; reload and retry")
         return workspace
@@ -236,6 +241,8 @@ class WorkspaceOwnershipService:
 
         Raises:
             NotFoundException: workspace missing or soft-deleted (404).
+            WorkspaceKindRestrictedError: the workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, #3396).
             ConflictError: ownership changed concurrently (409).
             BadRequestError: target is not a member of this workspace (400).
             WorkspaceSlotTransferRefusedError: the recipient has no free
@@ -412,6 +419,8 @@ class WorkspaceOwnershipService:
 
         Raises:
             NotFoundException: workspace missing or soft-deleted (404).
+            WorkspaceKindRestrictedError: the workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, #3396).
             BadRequestError: the target user does not exist (400, WS-OWNER-002).
             ActingAdminGoneError: the acting admin's account is gone (401,
                 WS-OWNER-003, #3198).
@@ -630,6 +639,8 @@ class WorkspaceOwnershipService:
 
         Raises:
             NotFoundException: workspace missing or soft-deleted (404).
+            WorkspaceKindRestrictedError: the workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, #3396).
             BadRequestError: the target user does not exist (400, WS-OWNER-002).
             ActingAdminGoneError: the acting admin's account is gone (401,
                 WS-OWNER-003, #3176).
@@ -655,6 +666,8 @@ class WorkspaceOwnershipService:
         # Lock the workspace row (validates exists / not soft-deleted) and pin the
         # epoch snapshot under the same serialization as every owner-mutating path.
         workspace = await lock_workspace_for_update(self.db, workspace_id)
+        # #3396: no forced transfer request for a workspace of a host profile.
+        refuse_on_profile_workspace(workspace, action="ownership_transfer")
 
         # Supersede any existing pending request for this workspace, then flush so
         # the partial-unique (one pending per workspace) is satisfied before the
@@ -734,6 +747,8 @@ class WorkspaceOwnershipService:
 
         Raises:
             NotFoundException: no such request (404).
+            WorkspaceKindRestrictedError: the workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, #3396).
             ConflictError: request not pending (409) or ownership moved since
                 filing (409, stale — re-initiate).
             BadRequestError: approver is the initiator (400, WS-OWNER-DUAL-001)
