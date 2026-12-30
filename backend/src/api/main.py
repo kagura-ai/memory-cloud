@@ -1114,6 +1114,7 @@ from api.routes import (  # noqa: E402
     operation_history,
     passkeys,
     password,  # Issue #1678: self-service password endpoints
+    profile_start,  # #3401: start of a host profile; registered only while HOST_PROFILES lists an entry
     provider_link_confirm,  # Issue #2786: connect a provider after an email confirmation
     public_mcp_domains,  # #2809: verified custom domains of a public MCP endpoint
     public_mcp_endpoints,  # Issue #2675: publish a resource as a public MCP endpoint
@@ -1195,6 +1196,9 @@ app.include_router(email_signup.router, prefix="/api/v1")
 # Provider link confirmed by email (Issue #2786); 404 when
 # ENABLE_PROVIDER_LINK_CONFIRMATION=false
 app.include_router(provider_link_confirm.router, prefix="/api/v1")
+# Start of a host profile by its account (#3401). Registered only while
+# HOST_PROFILES lists an entry; 404 on the default host profile.
+profile_start.register_profile_start_routes(app, settings)
 
 # OAuth2 Server routes (Issue #33 - OAuth2 client management)
 app.include_router(oauth.router, prefix="/api/v1")
