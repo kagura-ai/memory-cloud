@@ -14,7 +14,9 @@ profile (``auth.host_profile_access``) and the one place that builds a grant;
 - ``decide_session_grant``: the late decision, right before the session record
   is written. The grant is the decision: there is no grant without ``allow``.
 - ``request_profile_access``: the decision on the active identity of a session,
-  per request.
+  per request. The session middleware asks it and hands the outcome on
+  (``hand_on_request_access``); the MCP endpoint's cookie sign-in, which runs
+  behind the middleware, takes it from there (``handed_on_access``).
 - ``profile_access``: the outcome itself, for a caller that answers in its own
   way.
 
@@ -30,10 +32,11 @@ are then read once per decision.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.requests import Request
 
 from auth.host_profile import configured_profiles
 from auth.host_profile_access import AccessOutcome, host_profile_access
@@ -52,6 +55,20 @@ class SessionGrant:
 
     user_id: str
     host_profile: str
+
+
+@dataclass(frozen=True)
+class RequestAccess:
+    """What the per-request decision said, and what it was asked for."""
+
+    session_id: str = field(repr=False)
+    account_id: str | None
+    host_profile: str
+    outcome: str
+
+
+#: The key in the request state (the ASGI scope's ``state``) it is kept under.
+_REQUEST_ACCESS: Final = "profile_access"
 
 
 def profile_access_in_force() -> bool:
@@ -151,3 +168,18 @@ async def request_profile_access(
     """
     account_id = session_account_id(identity)
     return await _outcome("" if account_id is None else account_id, host_profile, None)
+
+
+def hand_on_request_access(request: Request, access: RequestAccess) -> None:
+    """Keep the outcome of the per-request decision for the rest of the request."""
+    setattr(request.state, _REQUEST_ACCESS, access)
+
+
+def handed_on_access(scope: Mapping[str, Any]) -> RequestAccess | None:
+    """The outcome the session middleware kept on this request, or None.
+
+    None when nothing was decided: no profile is listed, the request carried
+    no live session, or no session middleware ran in front.
+    """
+    access = (scope.get("state") or {}).get(_REQUEST_ACCESS)
+    return access if isinstance(access, RequestAccess) else None

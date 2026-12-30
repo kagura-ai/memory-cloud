@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from auth.session import SESSION_COOKIE_NAME, SessionManager
+from auth.session_grant import RequestAccess
 from mcp_server.auth import (
     MissingCredentialsError,
     _verify_session_cookie,
@@ -171,6 +172,69 @@ async def test_a_held_session_is_logged_once(monkeypatch, store, caplog):
     assert line == "host_profile_session_held: outcome=refuse surface=mcp"
     for private in ("u-gated", GATED["email"], sid[:8]):
         assert private not in line
+
+
+# --- the outcome the session middleware kept on the request -------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_middlewares_allow_is_taken_and_the_session_read_once(monkeypatch, store):
+    recorder = _decide(monkeypatch, "refuse")
+    sid, cookie = _aged(store)
+    access = RequestAccess(sid, "u-gated", "default", "allow")
+    assert await _verify_session_cookie(cookie, profile_access=access) == "u-gated"
+    assert store[1].commands == _renewing_read(sid)
+    assert recorder.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["refuse", "start", "unavailable", "something new"])
+async def test_the_middlewares_other_outcomes_are_no_credential(
+    monkeypatch, store, caplog, outcome
+):
+    recorder = _decide(monkeypatch, "allow")
+    sid, cookie = _aged(store)
+    access = RequestAccess(sid, "u-gated", "default", outcome)
+    with caplog.at_level(logging.INFO, logger="mcp_server.auth"):
+        assert await _verify_session_cookie(cookie, profile_access=access) is None
+    assert store[1].commands == []
+    assert not _is_renewed(store[1], sid)
+    assert recorder.calls == []
+    # The middleware wrote the line.
+    assert "host_profile_session_held" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("session", "profile"), [("another-session", "default"), (None, "second")])
+async def test_an_outcome_for_something_else_is_not_taken(monkeypatch, store, session, profile):
+    """Another session or another host profile: decided here, before any renewal."""
+    recorder = _decide(monkeypatch, "refuse")
+    sid, cookie = _aged(store)
+    access = RequestAccess(session or sid, "u-gated", profile, "allow")
+    assert await _verify_session_cookie(cookie, profile_access=access) is None
+    assert store[1].commands == [("get", f"session:{sid}")]
+    assert not _is_renewed(store[1], sid)
+    assert recorder.calls == ONE_DECISION
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_became_active_in_between_is_decided(monkeypatch, store):
+    recorder = _decide(monkeypatch, "refuse")
+    sid, cookie = _aged(store)
+    access = RequestAccess(sid, "u-other", "default", "allow")
+    assert await _verify_session_cookie(cookie, profile_access=access) is None
+    assert recorder.calls == ONE_DECISION
+
+
+@pytest.mark.asyncio
+async def test_the_middlewares_allow_is_still_judged_by_the_sign_in_policy(monkeypatch, store):
+    _decide(monkeypatch, "allow")
+    sid, cookie = _aged(store)
+    access = RequestAccess(sid, "u-gated", "default", "allow")
+    _verdict(monkeypatch, "reauth")
+    assert await _verify_session_cookie(cookie, profile_access=access) is None
+    assert store[1].commands == [("get", f"session:{sid}")]
+    assert not _is_renewed(store[1], sid)
 
 
 def test_the_request_readers_state_their_access_treatment():

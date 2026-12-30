@@ -28,7 +28,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from auth.host_profile import request_profile_id
 from auth.session import SESSION_COOKIE_NAME, SessionManager
-from auth.session_grant import PROFILE_GATE_EXEMPT, profile_access_in_force, request_profile_access
+from auth.session_grant import (
+    PROFILE_GATE_EXEMPT,
+    RequestAccess,
+    hand_on_request_access,
+    profile_access_in_force,
+    request_profile_access,
+    session_account_id,
+)
 from auth.sign_in_policy import RequestCheck, check_request, unavailable_check, verdict_needed
 
 logger = logging.getLogger(__name__)
@@ -155,6 +162,14 @@ class SessionMiddleware(BaseHTTPMiddleware):
                     except Exception as exc:
                         logger.error("host_profile_gate_check_failed: %s", type(exc).__name__)
                         outcome = "unavailable"
+                    # The MCP endpoint reads the cookie itself and takes this
+                    # outcome instead of asking again.
+                    hand_on_request_access(
+                        request,
+                        RequestAccess(
+                            session_id, session_account_id(session_data), host_profile, outcome
+                        ),
+                    )
                     held, may_renew = _profile_hold(request.method, request.url.path, outcome)
                     renew = renew and may_renew
                     if held is not None:

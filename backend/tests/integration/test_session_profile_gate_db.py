@@ -3,7 +3,8 @@
 - A deployment that lists a host profile (none can be enabled), the real
   decision: a request with a session cookie is answered as on a deployment
   that lists none, for one more statement and one more Redis command, on the
-  REST API and on the MCP endpoint.
+  REST API and on the MCP endpoint (through the application, where the session
+  middleware decides and the endpoint's cookie sign-in takes its outcome).
 - An account whose row for the profile ended is not a user on the next request
   of its session. The session record, its lifetime, the other account of the
   session and the account's session of another profile are untouched.
@@ -17,6 +18,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -26,6 +28,8 @@ from fastapi import FastAPI
 from sqlalchemy import delete, func, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+import mcp_server.transport as transport
+from api import main
 from auth import host_profile_access as access
 from auth.host_profile_access import add_account_host_profile
 from auth.session import SESSION_COOKIE_NAME
@@ -155,7 +159,47 @@ async def test_a_listed_profile_adds_one_read_and_one_get_to_a_rest_request(
     ]
 
 
+@pytest.mark.parametrize("listed", [False, True])
 async def test_a_listed_profile_adds_one_read_and_one_get_to_an_mcp_request(
+    monkeypatch, async_engine, new_user: NewUser, listed: bool
+) -> None:
+    """``POST /mcp`` through the application: the session middleware runs in
+    front of the endpoint, and the endpoint signs the cookie in itself."""
+    use_profiles(monkeypatch, *([LISTED] if listed else []))
+    user_id = await new_user()
+    manager, redis = recording_store(monkeypatch, RENEWAL_TTL)
+    monkeypatch.setattr(main, "_session_middleware_manager", manager)
+    monkeypatch.setattr("api.middleware.request_logger.log_usage", AsyncMock())
+    monkeypatch.setattr(transport, "_get_user_workspace_id", AsyncMock(return_value=None))
+    admitted: list[str] = []
+
+    async def _after_the_sign_in(_scope, _receive, send, session, _headers) -> None:
+        # The endpoint admitted the caller; what it then says is not the subject.
+        admitted.append(session.user_id)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    monkeypatch.setattr(transport, "handle_streamable_http_post", _after_the_sign_in)
+    sid = manager.create_session(_identity(user_id), amr="pwd")
+    redis.commands.clear()
+
+    with StatementRecorder(async_engine) as recorder:
+        assert await _send(main.app, "POST", "/mcp", sid) == 200
+
+    assert admitted == [user_id]
+    renewing_read = [
+        ("get", f"session:{sid}"),
+        ("expire", f"session:{sid}"),
+        ("sadd", f"user_sessions:{user_id}"),
+        ("expire", f"user_sessions:{user_id}"),
+    ]
+    # Without a listed profile: the middleware's read and the endpoint's, no statement.
+    # A listed one adds one statement and one command, the first of each list.
+    assert _shape(recorder.statements) == [("SELECT", True)] * listed, recorder.statements
+    assert redis.commands == [("get", f"session:{sid}")] * listed + renewing_read * 2
+
+
+async def test_the_mcp_cookie_reader_decides_when_no_middleware_did(
     monkeypatch, async_engine, new_user: NewUser
 ) -> None:
     use_profiles(monkeypatch, LISTED)

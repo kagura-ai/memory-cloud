@@ -38,7 +38,8 @@ READERS: dict[tuple[str, str, str], tuple[int, str]] = {
 
 # (file, function) -> ``get_session`` references that renew the lifetime.
 RENEWING_READS: dict[tuple[str, str], int] = {
-    # No verdict is needed: every session is admitted.
+    # No verdict is needed: every session is admitted. The MCP reader also reads
+    # this way when the middleware in front of it already allowed the session.
     ("api/middleware/session.py", "SessionMiddleware.dispatch"): 1,
     ("mcp_server/auth.py", "_verify_session_cookie"): 1,
 }

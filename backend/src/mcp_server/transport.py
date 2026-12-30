@@ -18,6 +18,7 @@ from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
 from auth.host_profile import request_profile_id
+from auth.session_grant import handed_on_access
 from config.constants import APP_VERSION
 from config.settings import get_settings
 from mcp_server.auth import (
@@ -1918,6 +1919,8 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             cookie_header=cookie_header,  # Issue #155: Add session cookie support
             # #3374: a session cookie counts only on its own host profile.
             host_profile=request_profile_id(scope),
+            # #3390: decided by the session middleware in front of this endpoint.
+            profile_access=handed_on_access(scope),
         )
 
         # Issue #963: record the PURE API-key workspace scope (None unless this

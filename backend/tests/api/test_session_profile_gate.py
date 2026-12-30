@@ -435,7 +435,7 @@ def test_an_unreadable_decision_is_answered_inside_cors(monkeypatch, stack):  # 
 
 @pytest.mark.parametrize(
     ("method", "path", "decisions"),
-    [("GET", "/api/v1/agents", 1), ("POST", "/mcp", 2), ("GET", "/api/v1/auth/config", 0)],
+    [("GET", "/api/v1/agents", 1), ("POST", "/mcp", 1), ("GET", "/api/v1/auth/config", 0)],
 )
 def test_how_often_one_request_is_decided(
     monkeypatch,
@@ -445,8 +445,8 @@ def test_how_often_one_request_is_decided(
     path,
     decisions,
 ):
-    """Once on the REST API, never on a public path, and twice on the MCP endpoint:
-    the middleware runs in front of it and the endpoint reads the cookie itself.
+    """Once on the REST API and on the MCP endpoint, whose own cookie sign-in takes
+    the outcome of the middleware in front of it; never on a public path.
     ``docs/deployment.md`` tells the operator what a listed entry costs."""
     client, sessions = stack
     set_policy(monkeypatch, "off")

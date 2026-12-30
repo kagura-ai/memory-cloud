@@ -3257,8 +3257,8 @@ profile and every account is admitted. What the release costs depends on
     read once more before it is renewed (one more Redis `GET`); on the public
     paths, where no session is read (`/health`, `/api/v1/auth/config`, the
     sign-in routes and the like), there is no such read. A request to the MCP
-    endpoint with the session cookie does both twice: the session middleware
-    decides it, and then the endpoint's own cookie sign-in;
+    endpoint with the session cookie costs the same: the session middleware
+    decides it, and the endpoint's own cookie sign-in takes that outcome;
   - accepting an invitation reads once;
   - when that read fails, the sign-in or the request is refused: `503
     AUTH-304` on the REST API, `/login?error=oauth_failed` after Google or
@@ -3388,15 +3388,14 @@ today when the session store fails.
 
 **Every request with a web session.** The session middleware decides once per
 request for the active account of the session and the profile of the request;
-the MCP endpoint's cookie sign-in, which runs behind it, decides again.
+the MCP endpoint's cookie sign-in, which runs behind it, takes that outcome.
 
 - Refused: the request is handled as one without a session (each route's own
   `401`; a route with an optional user sees none; the MCP endpoint does not
   accept the cookie). The session is neither renewed nor deleted, the sign-in
   policy is not evaluated, no usage is counted for the request, no sign-in
   record is written, and one log line `host_profile_session_held` (level
-  `info`: the outcome, method and path) is written; on the MCP endpoint a
-  second one follows from its cookie sign-in (the outcome and `surface=mcp`).
+  `info`: the outcome, method and path) is written, on the MCP endpoint too.
 - The read failed: `503 AUTH-304` on a route that needs the session's user (a
   route with an optional user sees none; the MCP endpoint does not accept the
   cookie); nothing is renewed.
