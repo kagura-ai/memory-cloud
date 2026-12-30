@@ -1,0 +1,312 @@
+"""The OAuth surface of an additional host profile (#3405).
+
+The OAuth routes, the identity provider and the four OAuth discovery documents
+belong to the default host profile: on another one each answers like a path that
+does not exist, before a database session or a Redis command. The other
+documents under ``/.well-known/`` are served on every profile, and the ``401``
+challenge of the MCP endpoint names the metadata document on the default profile
+only. The settings parser enables no additional profile, so one is put in place
+with ``use_profiles``.
+"""
+
+from __future__ import annotations
+
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.exceptions import RequestValidationError
+from fastapi.testclient import TestClient
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from api.main import (
+    http_exception_handler,
+    memory_cloud_exception_handler,
+    request_validation_exception_handler,
+)
+from api.routes import oauth, oidc, well_known
+from auth.audience_policy import AUDIENCE_CLASSES, REFUSE, ROUTES, verdict
+from auth.profile_surfaces import require_default_profile
+from config.settings import get_settings
+from db.base import get_db
+from mcp_server.transport import _bearer_challenge
+from tests.api._profile_requests import DEFAULT_HOST, SECOND_HOST
+from tests.api._route_inventory import _iter_routes, route_dependency_calls
+from tests.auth._host_profiles import LISTED, SECOND, recording_store, use_profiles
+from tests.integration._oauth_profile_pins import AsyncRedisRecorder
+from utils.exceptions import MemoryCloudException
+
+SRC = Path(__file__).resolve().parents[2] / "src"
+ALIAS_HOST = b"www.second.example.org"
+MODULES = {"api.routes.oauth", "api.routes.oidc", "api.routes.well_known"}
+TOKEN = "0123456789abcdef"
+VALUES = {"{client_id}": "some-client", "{token}": TOKEN}
+
+#: Every route that belongs to the default host profile: method, path of the application.
+CLOSED: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/api/v1/oauth/clients"),
+        ("POST", "/api/v1/oauth/clients"),
+        ("POST", "/api/v1/oauth/register"),
+        ("GET", "/api/v1/oauth/clients/{client_id}"),
+        ("PUT", "/api/v1/oauth/clients/{client_id}"),
+        ("DELETE", "/api/v1/oauth/clients/{client_id}"),
+        ("POST", "/api/v1/oauth/clients/{client_id}/hide"),
+        ("POST", "/api/v1/oauth/clients/{client_id}/regenerate-secret"),
+        ("GET", "/api/v1/oauth/providers"),
+        ("GET", "/api/v1/oauth/authorize"),
+        ("POST", "/api/v1/oauth/authorize"),
+        ("POST", "/api/v1/oauth/token"),
+        ("POST", "/api/v1/oauth/token/"),
+        ("POST", "/api/v1/oauth/device/authorize"),
+        ("POST", "/api/v1/oauth/device/verify"),
+        ("POST", "/api/v1/oauth/device/audit-unauth"),
+        ("POST", "/api/v1/oauth/device/confirm"),
+        ("POST", "/api/v1/oauth/introspect"),
+        ("POST", "/api/v1/oauth/revoke"),
+        ("GET", "/oidc/.well-known/openid-configuration"),
+        ("GET", "/oidc/jwks"),
+        ("GET", "/oidc/authorize"),
+        ("POST", "/oidc/authorize"),
+        ("POST", "/oidc/token"),
+        ("GET", "/oidc/userinfo"),
+        ("POST", "/oidc/revoke"),
+        ("GET", "/.well-known/oauth-protected-resource/mcp"),
+        ("GET", "/.well-known/oauth-protected-resource"),
+        ("GET", "/.well-known/openid-configuration"),
+        ("GET", "/.well-known/oauth-authorization-server"),
+    }
+)
+#: The documents of the discovery router that are served on every host profile.
+OPEN_DOCUMENTS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("GET", "/.well-known/kmc-sync-configuration"),
+        ("GET", "/.well-known/google-connected-apps"),
+        ("GET", "/.well-known/muse-challenge/{token}"),
+    }
+)
+#: Closed routes with a body model: a body that is not JSON is malformed before the 404.
+WITH_BODY_MODEL: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/api/v1/oauth/clients"),
+        ("POST", "/api/v1/oauth/register"),
+        ("PUT", "/api/v1/oauth/clients/{client_id}"),
+        ("POST", "/api/v1/oauth/device/verify"),
+        ("POST", "/api/v1/oauth/device/audit-unauth"),
+        ("POST", "/api/v1/oauth/device/confirm"),
+    }
+)
+
+
+def _filled(path: str) -> str:
+    for name, value in VALUES.items():
+        path = path.replace(name, value)
+    return path
+
+
+def _unknown(path: str) -> str:
+    """A path of the same prefix that no route has."""
+    prefix = next(p for p in ("/api/v1/oauth", "/oidc", "/.well-known") if path.startswith(p))
+    return f"{prefix}/no-such-path"
+
+
+@pytest.fixture
+def surface(monkeypatch) -> SimpleNamespace:
+    """The three routers alone; every way to a database session is recorded and fails."""
+    app = FastAPI()
+    app.add_exception_handler(MemoryCloudException, memory_cloud_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(StarletteHTTPException, http_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(RequestValidationError, request_validation_exception_handler)  # type: ignore[arg-type]
+    app.include_router(oauth.router, prefix="/api/v1")
+    app.include_router(oidc.router, prefix="/oidc")
+    app.include_router(well_known.router, prefix="/.well-known")
+    opened: list[str] = []
+
+    async def no_database():
+        opened.append("async")
+        raise AssertionError("no database session expected")
+        yield
+
+    def no_sync_session() -> Any:
+        opened.append("sync")
+        raise AssertionError("no database session expected")
+
+    app.dependency_overrides[get_db] = no_database
+    monkeypatch.setattr(oauth, "get_sync_session", no_sync_session)
+    monkeypatch.setattr(oidc, "get_sync_session", no_sync_session)
+    _, store = recording_store(monkeypatch, 3600)
+    redis = AsyncRedisRecorder()
+    monkeypatch.setattr("db.redis.get_redis_client", lambda: redis)
+    use_profiles(monkeypatch, SECOND)
+
+    def send(host: bytes, method: str, path: str, **kwargs: Any) -> Any:
+        client = TestClient(app, base_url=f"http://{host.decode()}", raise_server_exceptions=False)
+        return client.request(method, path, follow_redirects=False, **kwargs)
+
+    def body(method: str) -> dict[str, Any]:
+        return {} if method == "GET" else {"json": {}}
+
+    def touched() -> list[Any]:
+        return [*opened, *store.commands, *redis.commands]
+
+    return SimpleNamespace(send=send, body=body, touched=touched)
+
+
+# --- the routes ------------------------------------------------------------------------
+
+
+def _placed() -> list[tuple[tuple[str, str], Any, tuple[Any, ...]]]:
+    """``((method, path), route, include-time dependencies)`` of the three modules."""
+    return [
+        ((method, path), route, extra)
+        for method, path, route, extra in _iter_routes()
+        if getattr(route.endpoint, "__module__", "") in MODULES
+    ]
+
+
+def test_every_route_of_the_three_modules_is_placed() -> None:
+    found = [pair for pair, _, _ in _placed()]
+    assert sorted(found) == sorted(CLOSED | OPEN_DOCUMENTS)
+    assert CLOSED.isdisjoint(OPEN_DOCUMENTS)
+    assert WITH_BODY_MODEL <= CLOSED
+
+
+def test_the_dependency_is_on_the_closed_routes_only() -> None:
+    guarded = {
+        pair
+        for pair, route, extra in _placed()
+        if require_default_profile in route_dependency_calls(route, extra)
+    }
+    assert guarded == CLOSED
+
+
+@pytest.mark.parametrize("host", [SECOND_HOST, ALIAS_HOST])
+@pytest.mark.parametrize(("method", "path"), sorted(CLOSED))
+def test_a_closed_route_is_an_unknown_path_on_another_profile(surface, method, path, host) -> None:
+    unknown = surface.send(host, method, _unknown(path), **surface.body(method))
+    answer = surface.send(host, method, _filled(path), **surface.body(method))
+
+    assert answer.status_code == unknown.status_code == 404
+    assert answer.content == unknown.content
+    assert answer.headers == unknown.headers
+    assert surface.touched() == []
+
+
+def test_the_required_query_is_not_asked_first(surface) -> None:
+    path = "/api/v1/oauth/authorize"
+    answer = surface.send(SECOND_HOST, "GET", path)
+    assert answer.status_code == 404
+    assert answer.content == surface.send(SECOND_HOST, "GET", _unknown(path)).content
+    # On the default profile the same request lacks a parameter.
+    assert surface.send(DEFAULT_HOST, "GET", path).status_code == 422
+
+
+@pytest.mark.parametrize(("method", "path"), sorted(CLOSED))
+def test_a_body_that_is_not_json_is_malformed_before_the_404(surface, method, path) -> None:
+    """The body is parsed before the profile is checked (``docs/deployment.md`` says so)."""
+    answer = surface.send(
+        SECOND_HOST,
+        method,
+        _filled(path),
+        content=b"{not json",
+        headers={"content-type": "application/json"},
+    )
+    assert answer.status_code == (422 if (method, path) in WITH_BODY_MODEL else 404)
+    assert surface.touched() == []
+
+
+@pytest.mark.parametrize("profiles", [(), (LISTED,)])
+@pytest.mark.parametrize(("method", "path"), sorted(CLOSED))
+def test_the_default_profile_reaches_every_route(
+    surface, monkeypatch, method, path, profiles
+) -> None:
+    use_profiles(monkeypatch, *profiles)
+    unknown = surface.send(DEFAULT_HOST, method, _unknown(path), **surface.body(method))
+    answer = surface.send(DEFAULT_HOST, method, _filled(path), **surface.body(method))
+    assert (answer.status_code, answer.content) != (unknown.status_code, unknown.content)
+
+
+def test_the_stand_ins_see_a_request_of_the_default_profile(surface) -> None:
+    """What the closed routes must leave untouched is where a served route goes."""
+    surface.send(
+        DEFAULT_HOST, "POST", "/api/v1/oauth/device/authorize", data={"client_id": "some-client"}
+    )
+    surface.send(DEFAULT_HOST, "POST", "/api/v1/oauth/device/audit-unauth", json={})
+    touched = surface.touched()
+    assert "sync" in touched
+    assert any(isinstance(item, tuple) for item in touched)
+
+
+@pytest.mark.parametrize(("method", "path"), sorted(OPEN_DOCUMENTS))
+def test_the_other_documents_are_served_on_every_profile(
+    surface, monkeypatch, method, path
+) -> None:
+    monkeypatch.setattr(get_settings(), "google_connected_apps_verification_tokens", TOKEN)
+    monkeypatch.setattr(get_settings(), "muse_challenge_tokens", TOKEN)
+    default = surface.send(DEFAULT_HOST, method, _filled(path))
+    additional = surface.send(SECOND_HOST, method, _filled(path))
+    assert default.status_code == additional.status_code == 200
+    assert default.content == additional.content
+
+
+# --- the challenge -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [
+        {},
+        {"error": "invalid_token", "error_description": "Invalid or expired Bearer token"},
+        {
+            "error": "insufficient_scope",
+            "error_description": "This tool needs the memory:write scope",
+            "scope": "memory:read memory:write",
+        },
+    ],
+)
+def test_the_challenge_names_the_metadata_on_the_default_profile_only(attributes) -> None:
+    default = _bearer_challenge(**attributes)
+    assert _bearer_challenge(host_profile="default", **attributes) == default
+    additional = _bearer_challenge(host_profile="second", **attributes)
+    assert b"resource_metadata" not in additional
+    base_url = get_settings().frontend_url.strip().rstrip("/")
+    metadata = f"{base_url}/.well-known/oauth-protected-resource"
+    assert default == additional + f', resource_metadata="{metadata}"'.encode()
+    if not attributes:
+        assert additional == b'Bearer realm="Kagura Memory Cloud"'
+
+
+def _challenge_calls() -> list[tuple[str, str, str | None]]:
+    """``(file, function, host_profile argument)`` of every call under ``src``."""
+    found: list[tuple[str, str, str | None]] = []
+
+    def visit(node: ast.AST, file: str, function: str) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            function = node.name
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+            if name == "_bearer_challenge":
+                given = {kw.arg: ast.unparse(kw.value) for kw in node.keywords}
+                found.append((file, function, given.get("host_profile")))
+        for child in ast.iter_child_nodes(node):
+            visit(child, file, function)
+
+    for path in sorted(SRC.rglob("*.py")):
+        visit(ast.parse(path.read_text(encoding="utf-8")), str(path.relative_to(SRC)), "")
+    return found
+
+
+def test_the_one_call_without_a_profile_is_the_scope_refusal() -> None:
+    file = "mcp_server/transport.py"
+    assert _challenge_calls() == [
+        (file, "_reject_insufficient_scope", None),
+        (file, "mcp_asgi_app", "host_profile"),
+        (file, "mcp_asgi_app", "host_profile"),
+    ]
+    # No token is accepted on an additional profile, so no call is judged by its scope there.
+    for route in ROUTES:
+        for audience in AUDIENCE_CLASSES:
+            assert verdict(route, "additional", audience) == REFUSE

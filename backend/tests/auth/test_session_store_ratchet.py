@@ -1110,6 +1110,6 @@ def test_the_readers_without_a_decision_are_the_pinned_set():
     assert stated_as_missing == []
 
 
-def test_the_shared_module_states_its_eight_rows():
+def test_the_shared_module_states_its_seven_rows():
     shared = next(module for module in MODULES if module.FILES is None)
-    assert len(shared.ACCESS_TREATMENT) == 8
+    assert len(shared.ACCESS_TREATMENT) == 7

@@ -4,11 +4,12 @@ Implements RFC 8414 OAuth 2.0 Authorization Server Metadata
 and OpenAI Apps SDK requirements.
 """
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import PlainTextResponse
 
 from auth.mcp_resource import mcp_resource_identifier
 from auth.mcp_scopes import ALL_ADVERTISED_SCOPES
+from auth.profile_surfaces import require_default_profile
 from config.settings import get_settings
 from models.sync_contract import SyncConfigurationV1
 from services.sync_contract import sync_configuration
@@ -24,7 +25,9 @@ async def sync_configuration_document(response: Response) -> SyncConfigurationV1
     return sync_configuration(get_settings())
 
 
-@router.get("/oauth-protected-resource/mcp")
+# #3405: the four OAuth discovery documents belong to the default host profile; on
+# another one each answers like a path that does not exist.
+@router.get("/oauth-protected-resource/mcp", dependencies=[Depends(require_default_profile)])
 async def oauth_protected_resource_mcp():
     """OAuth 2.0 Protected Resource Metadata for /mcp endpoint.
 
@@ -36,7 +39,7 @@ async def oauth_protected_resource_mcp():
     return RedirectResponse(url="/.well-known/oauth-protected-resource", status_code=301)
 
 
-@router.get("/oauth-protected-resource")
+@router.get("/oauth-protected-resource", dependencies=[Depends(require_default_profile)])
 async def oauth_protected_resource():
     """OAuth 2.0 Protected Resource Metadata.
 
@@ -75,7 +78,7 @@ async def oauth_protected_resource():
     }
 
 
-@router.get("/openid-configuration")
+@router.get("/openid-configuration", dependencies=[Depends(require_default_profile)])
 async def openid_configuration(request: Request):
     """OpenID Connect Discovery 1.0 Metadata.
 
@@ -151,7 +154,7 @@ async def openid_configuration(request: Request):
     }
 
 
-@router.get("/oauth-authorization-server")
+@router.get("/oauth-authorization-server", dependencies=[Depends(require_default_profile)])
 async def oauth_authorization_server(request: Request):
     """OAuth 2.0 Authorization Server Metadata.
 

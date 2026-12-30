@@ -95,6 +95,7 @@ from auth.oauth_registration_clients import (
 )
 from auth.oauth_scope import client_registered_scope, granted_scope, registration_scope
 from auth.oauth_token_storage import token_lookup_values, token_matches
+from auth.profile_surfaces import require_default_profile
 from auth.session import SESSION_COOKIE_NAME
 from auth.sign_in_policy import refuse_gated_request
 from auth.starlette_oauth2_request import StarletteOAuth2Payload, StarletteOAuth2Request
@@ -207,7 +208,13 @@ async def preload_form(request: Request) -> Request:
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/oauth", tags=["oauth2-server"])
+# #3405: the OAuth routes belong to the default host profile; on another one the whole
+# prefix answers like a path that does not exist.
+router = APIRouter(
+    prefix="/oauth",
+    tags=["oauth2-server"],
+    dependencies=[Depends(require_default_profile)],
+)
 
 # RFC 8628 §3.4 grant type of the device code at the token endpoint.
 _DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"

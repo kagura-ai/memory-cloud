@@ -1,0 +1,44 @@
+"""Pins of the session-store ratchet: the OAuth routes, the grant code and the Bearer check.
+
+See ``tests/auth/session_store_pins/__init__.py`` for the six tables of
+``TABLES`` and ``ACCESS_TREATMENT``. A file is listed in ``FILES`` by the
+change that adds it (#3405).
+"""
+
+from __future__ import annotations
+
+from tests.auth.session_store_pins.treatments import BEHIND_REQUEST_DECISION, LIVENESS
+
+FILES: frozenset[str] = frozenset(
+    {
+        "api/routes/oauth.py",
+        "auth/oauth2_server.py",
+        "auth/oauth2_bearer.py",
+        "auth/oauth_profile.py",
+    }
+)
+
+PINNED: dict[tuple[str, str], int] = {}
+
+READERS: dict[tuple[str, str, str], tuple[int, str]] = {
+    ("auth/oauth2_server.py", "browser_session_is_live", "session_holds_user"): (1, LIVENESS),
+}
+
+RENEWING_READS: dict[tuple[str, str], int] = {}
+
+HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
+    # --- the server and its grants (#3407)
+    # --- the client loader (#3406)
+    # --- the Bearer check (#3408)
+}
+
+PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {}
+
+ACCESS_WRITES: dict[tuple[str, str], int] = {}
+
+ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {
+    # Asked for the session of the request that approves a client.
+    ("auth/oauth2_server.py", "browser_session_is_live", "session_holds_user"): (
+        BEHIND_REQUEST_DECISION
+    ),
+}

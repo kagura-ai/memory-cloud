@@ -54,17 +54,22 @@ def _sanitize_challenge_attr_value(value: str) -> str:
 
 
 def _bearer_challenge(
-    *, error: str | None = None, error_description: str | None = None, scope: str | None = None
+    *,
+    error: str | None = None,
+    error_description: str | None = None,
+    scope: str | None = None,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> bytes:
     """Build a ``WWW-Authenticate: Bearer ...`` value (RFC 6750 §3, RFC 9728 §5.1).
 
     ``error`` is left out for a request that carried no credentials (RFC 6750
-    §3.1). ``resource_metadata`` is always present and anchored to
-    ``frontend_url`` so a reverse-proxied deployment produces the same absolute
-    URL the well-known endpoints publish. Every interpolated value is
-    sanitized — ``frontend_url`` is server-side config, but a typo or stale
-    value with a stray quote / CR / LF would corrupt the header just as
-    effectively as user-controlled token bytes. Defense in depth.
+    §3.1). ``resource_metadata`` is present on the default host profile and
+    anchored to ``frontend_url`` so a reverse-proxied deployment produces the
+    same absolute URL the well-known endpoints publish. On another profile it is
+    left out: the document it would name is not served there (#3405). Every
+    interpolated value is sanitized — ``frontend_url`` is server-side config, but
+    a typo or stale value with a stray quote / CR / LF would corrupt the header
+    just as effectively as user-controlled token bytes. Defense in depth.
     """
     base_url = get_settings().frontend_url.strip().rstrip("/")
     attrs = [("realm", "Kagura Memory Cloud")]
@@ -74,7 +79,8 @@ def _bearer_challenge(
         attrs.append(("error_description", error_description))
     if scope:
         attrs.append(("scope", scope))
-    attrs.append(("resource_metadata", f"{base_url}/.well-known/oauth-protected-resource"))
+    if host_profile == DEFAULT_PROFILE_ID:
+        attrs.append(("resource_metadata", f"{base_url}/.well-known/oauth-protected-resource"))
     challenge = ", ".join(f'{name}="{_sanitize_challenge_attr_value(v)}"' for name, v in attrs)
     return f"Bearer {challenge}".encode()
 
@@ -2159,10 +2165,12 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             error_description = getattr(auth_error, "error_description", str(auth_error))
 
         if isinstance(auth_error, MissingCredentialsError):
-            www_authenticate = _bearer_challenge()
+            www_authenticate = _bearer_challenge(host_profile=host_profile)
         else:
             www_authenticate = _bearer_challenge(
-                error=error_code, error_description=error_description
+                error=error_code,
+                error_description=error_description,
+                host_profile=host_profile,
             )
 
         await _send_json_error(

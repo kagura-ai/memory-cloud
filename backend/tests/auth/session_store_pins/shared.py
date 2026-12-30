@@ -27,7 +27,6 @@ READERS: dict[tuple[str, str, str], tuple[int, str]] = {
     ("api/routes/mfa_settings.py", "enable_mfa", "mark_second_factor"): (1, LIFT),
     ("api/routes/oidc.py", "authorize.perform", "session_holds_user"): (2, LIVENESS),
     ("api/routes/oidc.py", "authorize.perform", "signed_in_at"): (1, LIVENESS),
-    ("auth/oauth2_server.py", "browser_session_is_live", "session_holds_user"): (1, LIVENESS),
     ("auth/session.py", "SessionManager.proven_within", "proven_at"): (1, STORE),
     ("auth/session.py", "SessionManager.renew_session", "get_session"): (1, STORE),
     ("cli/reset_password.py", "_session_store_or_exit", CONSTRUCTION): (
@@ -51,6 +50,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("mcp_server/transport.py", "mcp_asgi_app", "_refuse_get_stream"): 1,
     ("mcp_server/transport.py", "mcp_asgi_app", "get_or_create_session"): 2,
     ("mcp_server/transport.py", "mcp_asgi_app", "get_owned_session"): 1,
+    # #3405: the 401 challenge names the metadata document on the default profile only.
+    ("mcp_server/transport.py", "mcp_asgi_app", "_bearer_challenge"): 2,
     ("mcp_server/transport.py", "_end_session", "get_owned_session"): 1,
     ("mcp_server/transport.py", "_refuse_get_stream", "get_owned_session"): 1,
     # #3403: the session records the profile it was opened on.
@@ -74,9 +75,6 @@ ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {
     # The identity is ``request.state.user`` of the same request.
     ("api/routes/oidc.py", "authorize.perform", "session_holds_user"): BEHIND_REQUEST_DECISION,
     ("api/routes/oidc.py", "authorize.perform", "signed_in_at"): BEHIND_REQUEST_DECISION,
-    ("auth/oauth2_server.py", "browser_session_is_live", "session_holds_user"): (
-        BEHIND_REQUEST_DECISION
-    ),
     # The store's own methods: each caller has a row of its own.
     ("auth/session.py", "SessionManager.proven_within", "proven_at"): BEHIND_REQUEST_DECISION,
     ("auth/session.py", "SessionManager.renew_session", "get_session"): BEHIND_REQUEST_DECISION,

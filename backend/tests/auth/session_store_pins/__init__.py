@@ -30,6 +30,7 @@ from typing import Any
 
 from tests.auth.session_store_pins import (
     email_signup,
+    oauth_grants,
     profile_start,
     request_paths,
     shared,
@@ -43,6 +44,7 @@ MODULES: tuple[ModuleType, ...] = (
     request_paths,
     email_signup,
     profile_start,
+    oauth_grants,
 )
 TABLES: tuple[str, ...] = (
     "PINNED",
