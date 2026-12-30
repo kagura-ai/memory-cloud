@@ -401,6 +401,7 @@ def test_the_helper_reads_the_variable_once_and_imports_only_os() -> None:
 _CALL_SITES = {
     ("auth/mcp_resource.py", "mcp_resource_identifier"): True,
     ("auth/mcp_resource.py", "surface_resource_identifier"): True,
+    ("auth/oauth_profile.py", "oauth_profile"): True,
     ("services/invitation_service.py", "build_invitation_url"): False,
     ("services/beta_invite_service.py", "build_beta_invite_url"): True,
     ("services/signup_gate_service.py", "_blocked_response"): False,
@@ -461,8 +462,8 @@ def test_the_call_sites_and_their_slash_handling_are_the_known_ones() -> None:
             assert key not in found, f"two calls in {key}"
             found[key] = strips
     assert found == _CALL_SITES
-    assert len(found) == 20
-    assert sum(found.values()) == 10
+    assert len(found) == 21
+    assert sum(found.values()) == 11
 
 
 def test_no_call_site_strips_the_value_again() -> None:

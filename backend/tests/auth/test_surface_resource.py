@@ -395,7 +395,15 @@ class TestOneBaseUrl:
                 imported.update(alias.name for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
                 imported.add(node.module or "")
-        assert imported == {"__future__", "os", "urllib.parse", "utils.public_base_url"}
+        assert imported == {
+            "__future__",
+            "os",
+            "urllib.parse",
+            "utils.public_base_url",
+            # #3405: the entries of ``HOST_PROFILES``, for the profile forms; not the base URL.
+            "auth.host_profile",
+            "config.host_profiles",
+        }
 
 
 class TestOneSourceOfTheSurfaceValue:

@@ -562,6 +562,75 @@ def test_the_access_keys_do_not_enable_a_profile() -> None:
     assert _refused(_entry(self_signup=True, enabled=True)) == _refused(_entry(enabled=True))
 
 
+# ---------------------------------------------------------------- OAuth keys (#3405)
+
+
+def test_the_oauth_keys_are_optional_keys() -> None:
+    assert host_profiles.OAUTH_KEYS == frozenset({"oauth_issuer"})
+    profiles = _parse(_entry(oauth_issuer=BASE_URL))
+    (profile,) = profiles
+    assert profile.oauth_issuer == BASE_URL
+    assert profile.enabled is False
+    assert HOST in not_enabled_hosts(profiles)
+
+
+@pytest.mark.parametrize("overrides", [{}, {"oauth_issuer": ""}])
+def test_oauth_issuer_absent_or_empty(overrides: dict[str, Any]) -> None:
+    (profile,) = _parse(_entry(**overrides))
+    assert profile.oauth_issuer == ""
+    assert profile == HostProfile(id="second", hosts=(HOST,), base_url=BASE_URL, enabled=False)
+
+
+@pytest.mark.parametrize(
+    ("given", "stored"),
+    [
+        ("https://second.example.org", "https://second.example.org"),
+        ("https://SECOND.example.org:443", "https://second.example.org"),
+        # Another host of the entry than ``base_url`` names.
+        ("https://www.second.example.org:8443", "https://www.second.example.org:8443"),
+        ("https://www.second.example.org", "https://www.second.example.org"),
+    ],
+)
+def test_oauth_issuer_normal_form(given: str, stored: str) -> None:
+    (profile,) = _parse(_entry(hosts=[HOST, f"www.{HOST}"], oauth_issuer=given))
+    assert profile.oauth_issuer == stored
+    assert profile.base_url == BASE_URL
+
+
+@pytest.mark.parametrize(
+    ("oauth_issuer", "problem"),
+    [
+        (7, "not a string"),
+        (None, "not a string"),
+        ([], "not a string"),
+        (True, "not a string"),
+        (False, "not a string"),
+        (0, "not a string"),
+        ("http://second.example.org", "not https://"),
+        ("https://second.example.org/", "a path, query or fragment"),
+        ("https://second.example.org/app", "a path, query or fragment"),
+        ("https://second.example.org?x=1", "a path, query or fragment"),
+        ("https://user@second.example.org", "user info"),
+        ("https://second.example.org:port", "a bad port"),
+        (" ", "whitespace, a backslash, a control or a non-ASCII character"),
+    ],
+)
+def test_oauth_issuer_refused(oauth_issuer: Any, problem: str) -> None:
+    message = _refused(_entry(oauth_issuer=oauth_issuer))
+    assert message == (
+        f"HOST_PROFILES: entry 1 has an invalid 'oauth_issuer' ({problem}; an https origin "
+        "without path is required)"
+    )
+
+
+def test_oauth_issuer_host_must_be_one_of_the_hosts() -> None:
+    message = _refused(_entry(oauth_issuer="https://elsewhere.example.net"))
+    assert message == (
+        "HOST_PROFILES: entry 1 has an invalid 'oauth_issuer' (its host is not one of the "
+        "entry's 'hosts')"
+    )
+
+
 # ---------------------------------------------------------------- startup
 
 
@@ -584,6 +653,8 @@ def test_malformed_value_stops_startup_without_repeating_it(clean_env) -> None:
         [_entry(enabled="marker-enabled")],
         [_entry(self_start="marker-switch")],
         [_entry(terms_version="marker version")],
+        [_entry(oauth_issuer="https://marker-host.example.net")],
+        [_entry(oauth_issuer="https://second.example.org/marker-path")],
         [_entry(), _entry(id="marker-id", hosts=[HOST])],
         [_entry(**{"marker-key": 1})],
         [_entry(workspace_plan="marker-plan")],
