@@ -408,8 +408,10 @@ MEASUREMENT_MEMORY_DOWNGRADE_REFUSAL = (
     "without the column the observations of a memory in the trash, or of a memory "
     "a reader may not read, would be returned to every reader of the context, so "
     f"this database cannot go below {MEASUREMENT_MEMORY_REVISION}: delete those "
-    f"observations, or detach them on purpose ({_DETACH_OBSERVATIONS}) first; "
-    "this downgrade stops before changing anything"
+    f"observations, or detach them on purpose ({_DETACH_OBSERVATIONS}) first, "
+    "with the API and the workers stopped; this downgrade stops before changing "
+    "anything or, for a row written while it ran, at "
+    f"{MEASUREMENT_MEMORY_REVISION} with the revisions above it downgraded"
 )
 
 

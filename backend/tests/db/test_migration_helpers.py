@@ -545,6 +545,45 @@ def test_the_measurement_memory_floor_says_what_to_decide() -> None:
     assert "delete those observations" in refusal
     assert "UPDATE measurements SET memory_id = NULL WHERE memory_id IS NOT NULL" in refusal
     assert "stops before changing anything" in refusal
+    assert "the API and the workers stopped" in refusal
+
+
+@pytest.mark.parametrize("found_under_the_lock", [False, True])
+def test_the_measurement_memory_revision_downgrades_in_one_transaction(
+    monkeypatch, found_under_the_lock
+) -> None:
+    """It commits what the revisions above did, then nothing of its own. The
+    second probe runs under the ALTER's lock, before anything is dropped."""
+    path = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{F97}.py"
+    spec = importlib.util.spec_from_file_location("_measurement_memory_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    steps = MagicMock()
+    steps.attached_observations_exist.return_value = found_under_the_lock
+    for name in ("op", "commit_point", "check_downgrade_floors", "attached_observations_exist"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    up_to_the_probe = [
+        call.commit_point(),
+        call.check_downgrade_floors(),
+        call.op.execute(
+            "ALTER TABLE measurements DROP CONSTRAINT IF EXISTS fk_measurements_memory"
+        ),
+        call.attached_observations_exist(),
+    ]
+    if found_under_the_lock:
+        with pytest.raises(RuntimeError, match="cannot go below f97_"):
+            module.downgrade()
+        assert steps.mock_calls == up_to_the_probe
+        return
+    module.downgrade()
+    assert steps.mock_calls == [
+        *up_to_the_probe,
+        call.op.drop_column("measurements", "memory_id", if_exists=True),
+        call.op.drop_table("memory_write_receipts", if_exists=True),
+    ]
 
 
 G00 = migration_helpers.HOST_PROFILE_ACCESS_REVISION
@@ -667,6 +706,11 @@ def test_env_py_keeps_the_starting_heads() -> None:
     assert "config.attributes[STARTING_HEADS_ATTRIBUTE] = context.get_context()" in text
 
 
+#: Revisions whose downgrade starts with ``commit_point()``: it commits only the
+#: finished downgrades of the revisions above, each of which checked before.
+COMMITS_THE_REVISIONS_ABOVE_FIRST = {F97}
+
+
 def test_every_downgrade_above_f72_checks_the_floors_first() -> None:
     """The module rule: the downgrade of every revision above f72 calls
     ``check_downgrade_floors()`` as its first statement, so a command that
@@ -697,12 +741,9 @@ def test_every_downgrade_above_f72_checks_the_floors_first() -> None:
             for stmt in downgrade.body
             if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
         ]
-        first = body[0] if body else None
-        if not (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Call)
-            and isinstance(first.value.func, ast.Name)
-            and first.value.func.id == "check_downgrade_floors"
-        ):
+        expected = ["check_downgrade_floors()"]
+        if rev.revision in COMMITS_THE_REVISIONS_ABOVE_FIRST:
+            expected.insert(0, "commit_point()")
+        if [ast.unparse(stmt) for stmt in body[: len(expected)]] != expected:
             missing.append(rev.revision)
     assert missing == []

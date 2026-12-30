@@ -8515,11 +8515,11 @@ neither the column nor the new table and keeps working on the migrated schema.
   so this is a rule for the operator. It holds for a rolling update too: stop
   the previous release's API and workers before combined writes are possible.
 
-  `alembic downgrade f96_3344_measurements_time_idx`, or a lower target,
-  refuses while an observation is attached to a memory, before any revision
-  changes anything. A target at `f97_3345_measurement_memory_link` or above is
-  not refused for this reason. To go below on purpose, stop the API and the
-  workers, so that no combined write arrives in between, and decide what the
+  Stop the API and the workers before `alembic downgrade` to
+  `f96_3344_measurements_time_idx` or a lower target, whether or not an
+  observation is attached yet. The command refuses while one is, before any
+  revision changes anything. A target at `f97_3345_measurement_memory_link` or
+  above is not refused for this reason. To go below on purpose, decide what the
   attached observations become:
 
   - delete them: `DELETE FROM measurements WHERE memory_id IS NOT NULL`; or
@@ -8533,6 +8533,15 @@ neither the column nor the new table and keeps working on the migrated schema.
   downgrade and start the older release. The downgrade drops the column and the
   receipts and keeps every standalone observation. A retry of an earlier
   combined write is a new write afterwards.
+
+  With the API still running, a combined write can commit after the command's
+  first check. The downgrade does not detach that observation: it refuses at
+  `f97_3345_measurement_memory_link`, with the revisions above it already
+  downgraded (`alembic current` shows it). Stop the API and the workers, then
+  either decide the attached rows and run the downgrade again, or run
+  `alembic upgrade head` before the current release serves again. What the
+  downgrade of the revisions above dropped, such as the recorded creation
+  sources of memories, does not come back.
 
 ## Creation source of memories — Issue #3346
 

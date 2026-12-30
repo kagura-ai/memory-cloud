@@ -8,16 +8,18 @@
   rows;
 - downgrade refuses, before changing anything, while an observation is attached
   (#3386), also when the target is a lower revision; otherwise it drops both
-  and keeps every observation. The round trip is repeatable. The foreign key
-  goes before its index.
+  and keeps every observation. The round trip is repeatable;
+- a write that commits while the downgrade runs is refused too, and leaves the
+  schema of f97 whole.
 """
 
 from __future__ import annotations
 
 import importlib.util
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
-from unittest.mock import MagicMock, call
 from uuid import uuid4
 
 import pytest
@@ -32,6 +34,7 @@ from tests.integration.test_alembic_migrations import (
     _reset_alembic_state,
     _sync_engine,
 )
+from tests.integration.test_f70_3055_commit_point_lock_db import _lock_timeout
 
 _MIGRATION_PATH = (
     Path(__file__).resolve().parents[2]
@@ -162,6 +165,50 @@ _RECEIPT = text(
     " request_hash, memory_id) VALUES (:ctx, :u, 'k', 'h', :mem)"
 )
 
+#: The backend that waits for a transaction of ``:holder``.
+_WAITS_FOR = text(
+    "SELECT pid FROM pg_stat_activity WHERE datname = current_database()"
+    " AND :holder = ANY (pg_blocking_pids(pid))"
+)
+
+
+def _downgrade_while_a_write_commits(
+    engine: Engine, ids: dict[str, object], target: str
+) -> BaseException | None:
+    """Downgrade with an attached observation in flight, committed once the
+    downgrade waits for it. Returns what the downgrade raised."""
+    errors: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            with _lock_timeout("30s"):
+                _downgrade(target)
+        except BaseException as exc:  # reported by the main thread
+            errors.append(exc)
+
+    worker = threading.Thread(target=_run, daemon=True)
+    with engine.connect() as write, engine.connect() as watch:
+        # Ends the write if the test stops early: no lock outlives it.
+        write.execute(text("SET idle_in_transaction_session_timeout = '40s'"))
+        write.commit()
+        holder = write.scalar(text("SELECT pg_backend_pid()"))
+        write.execute(_ATTACH, ids)
+        worker.start()
+        try:
+            waiter = None
+            deadline = time.monotonic() + 30
+            while waiter is None and worker.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.05)
+                waiter = watch.scalar(_WAITS_FOR, {"holder": holder})
+                watch.rollback()
+            assert waiter is not None, errors
+            write.commit()
+        finally:
+            write.rollback()
+            worker.join(60)
+    assert not worker.is_alive()
+    return errors[0] if errors else None
+
 
 @pytest.fixture
 def seeded() -> Iterator[tuple[Engine, dict[str, object]]]:
@@ -272,6 +319,39 @@ class TestF97DowngradeFloor:
             assert _shape(conn) == PRESENT
             assert _links(conn, ids) == [(1, None), (2, ids["mem"])]
 
+    def test_a_write_that_commits_during_the_downgrade_is_refused(
+        self, seeded: tuple[Engine, dict[str, object]]
+    ) -> None:
+        """The first check cannot see the row; the one under the lock does."""
+        engine, ids = seeded
+        error = _downgrade_while_a_write_commits(engine, ids, PRIOR_REV)
+        with engine.begin() as conn:
+            assert _version(conn) == F97_REV
+            assert _shape(conn) == PRESENT
+            assert _links(conn, ids) == [(1, None), (2, ids["mem"])]
+        assert isinstance(error, RuntimeError) and _REFUSAL in str(error)
+
+    def test_a_refusal_after_the_revisions_above_leaves_the_schema_of_f97(
+        self, seeded: tuple[Engine, dict[str, object]]
+    ) -> None:
+        """From the head, f98's concurrent index drop waits for the write, so the
+        revisions above are down when f97 refuses. An upgrade brings them back."""
+        engine, ids = seeded
+        _upgrade("head")
+        with engine.begin() as conn:
+            head = _version(conn)
+        error = _downgrade_while_a_write_commits(engine, ids, PRIOR_REV)
+        assert isinstance(error, RuntimeError) and _REFUSAL in str(error)
+        with engine.begin() as conn:
+            assert _version(conn) == F97_REV
+            assert set(_above(conn).values()) == {None}
+            assert _shape(conn) == PRESENT
+            assert _links(conn, ids) == [(1, None), (2, ids["mem"])]
+        _upgrade("head")
+        with engine.begin() as conn:
+            assert _version(conn) == head
+            assert _above(conn) == ABOVE_PRESENT
+
 
 class TestF97MeasurementMemoryLink:
     def test_revision_ids(self) -> None:
@@ -341,33 +421,6 @@ class TestF97MeasurementMemoryLink:
                     conn.execute(text("DELETE FROM workspaces WHERE id = :ws"), ids)
                     conn.execute(text("DELETE FROM memories WHERE id = :mem"), ids)
             engine.dispose()
-
-    def test_downgrade_commits_the_fk_drop_before_the_index_goes(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Otherwise a failed lock wait leaves the foreign key without its index."""
-        steps = MagicMock()
-        for name in ("op", "commit_point", "check_downgrade_floors"):
-            monkeypatch.setattr(_MODULE, name, getattr(steps, name))
-        _MODULE.downgrade()
-        order = [
-            steps.mock_calls.index(step)
-            for step in (
-                call.check_downgrade_floors(),
-                call.op.execute(
-                    "ALTER TABLE measurements DROP CONSTRAINT IF EXISTS fk_measurements_memory"
-                ),
-                call.commit_point(),
-                call.op.drop_index(
-                    "idx_measurements_memory_id",
-                    table_name="measurements",
-                    postgresql_concurrently=True,
-                    if_exists=True,
-                ),
-                call.op.drop_column("measurements", "memory_id", if_exists=True),
-            )
-        ]
-        assert order == sorted(order)
 
     def test_the_models_mirror_it(self) -> None:
         """The create_all schema carries the same names (the drift test compares them)."""
