@@ -165,7 +165,7 @@ class SessionMiddleware(BaseHTTPMiddleware):
                     # The MCP endpoint reads the cookie itself and takes this
                     # outcome instead of asking again.
                     hand_on_request_access(
-                        request,
+                        request.scope,
                         RequestAccess(
                             session_id, session_account_id(session_data), host_profile, outcome
                         ),

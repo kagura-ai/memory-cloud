@@ -31,12 +31,11 @@ are then read once per decision.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.requests import Request
 
 from auth.host_profile import configured_profiles
 from auth.host_profile_access import AccessOutcome, host_profile_access
@@ -170,9 +169,9 @@ async def request_profile_access(
     return await _outcome("" if account_id is None else account_id, host_profile, None)
 
 
-def hand_on_request_access(request: Request, access: RequestAccess) -> None:
+def hand_on_request_access(scope: MutableMapping[str, Any], access: RequestAccess) -> None:
     """Keep the outcome of the per-request decision for the rest of the request."""
-    setattr(request.state, _REQUEST_ACCESS, access)
+    scope.setdefault("state", {})[_REQUEST_ACCESS] = access
 
 
 def handed_on_access(scope: Mapping[str, Any]) -> RequestAccess | None:
