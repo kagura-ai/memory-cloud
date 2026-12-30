@@ -166,6 +166,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("auth/roles.py", "RoleManager._ensure_user_postgres", "_link_or_refuse_address_holder"): 1,
     ("auth/roles.py", "RoleManager._ensure_user_postgres", "stage_initial_acceptance"): 1,
     ("auth/roles.py", "RoleManager._link_or_refuse_address_holder", "require_profile_access"): 1,
+    # #3402: the identity route asks about the terms document of the profile.
+    ("api/routes/auth.py", "get_current_user_info", "acceptance_required"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {

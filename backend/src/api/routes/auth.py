@@ -63,6 +63,7 @@ from auth.flow_profile import (
 from auth.host_profile import profile_entry, request_profile_id
 from auth.oauth2 import OAuth2Manager
 from auth.password import hash_password, verify_password
+from auth.profile_account_id import answered_account_id
 from auth.provider_link import provider_link_established
 from auth.recovery_codes import RecoveryClaim, claim_login_code, is_recovery_code, settle_login_code
 from auth.roles import get_role_manager
@@ -126,7 +127,7 @@ from services.security_notification_service import (
     spawn_security_notification,
 )
 from services.signup_gate_service import check_signup_access
-from services.terms_service import TermsService, current_terms_version
+from services.terms_service import TermsService, current_terms_version, profile_terms_version
 from services.workspace_service import WorkspaceService
 from services.workspace_slots import owner_selection_required
 from utils.datetime import to_utc_iso, utcnow
@@ -2870,11 +2871,13 @@ async def list_signed_in_accounts(request: Request, user: SessionUser):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     accounts = _session_manager.list_accounts(session_id)
+    # #3402: the opaque ids on an additional host profile.
+    host_profile = request_profile_id(request)
     # Never ship anything but display fields — this is read by a menu.
     return {
         "accounts": [
             {
-                "user_id": a.get("user_id") or a.get("sub"),
+                "user_id": answered_account_id(host_profile, a.get("user_id") or a.get("sub")),
                 "email": a.get("email"),
                 "name": a.get("name"),
                 "picture": a.get("picture"),
@@ -3021,6 +3024,9 @@ async def get_current_user_info(
     from models.auth import User
 
     user_id = user.get("user_id")
+    # #3402: an additional host profile answers its own view of the account.
+    host_profile = request_profile_id(request)
+    on_default = host_profile == DEFAULT_PROFILE_ID
 
     # Fetch timezone from database
     result = await db.execute(select(User).where(User.user_id == user_id))
@@ -3029,7 +3035,8 @@ async def get_current_user_info(
     # Return wrapped in "user" object for frontend compatibility
     return {
         "user": {
-            "id": user_id,
+            # #3402: an opaque id on an additional host profile.
+            "id": answered_account_id(host_profile, user_id),
             "email": user.get("email"),
             "name": user.get("name"),
             "picture": user.get("picture"),
@@ -3058,8 +3065,11 @@ async def get_current_user_info(
             else 0,
             # Issue #1784: the other accounts counted as this owner, so the
             # web UI attributes their private contexts to the viewer.
+            # #3402: always empty on an additional host profile.
             "linked_user_ids": (
-                sorted((await linked_user_ids(db, user_id)) - {user_id}) if user_id else []
+                sorted((await linked_user_ids(db, user_id)) - {user_id})
+                if user_id and on_default
+                else []
             ),
             # Issue #953: surface the protected-initial-admin flag so the frontend
             # can hide the self-serve account-deletion control. The backend hard-
@@ -3069,37 +3079,48 @@ async def get_current_user_info(
             # Issue #1665: true only when TERMS_VERSION is set and this user's
             # latest accepted version differs; the web UI then blocks on an
             # "accept the updated terms" step (POST /me/terms-acceptance).
+            # #3402: about the terms of the profile on an additional host profile.
             "terms_acceptance_required": (
-                await TermsService(db).acceptance_required(user_id)
+                (
+                    await TermsService(db).acceptance_required(user_id)
+                    if on_default
+                    else await TermsService(db).acceptance_required(
+                        user_id, host_profile=host_profile
+                    )
+                )
                 if db_user and user_id
                 else False
             ),
             # The version to accept (null while TERMS_VERSION is empty), so the
             # re-acceptance step does not depend on a separate /system/info
             # fetch that may have failed.
-            "terms_version": current_terms_version(),
+            # #3402: the version of the profile on an additional host profile.
+            "terms_version": profile_terms_version(host_profile),
             # Issue #2918: true while a drop of this owner's workspace allowance
             # left workspaces suspended that they have not chosen; the web UI then
             # takes them to the workspace management page. Always false unless
             # WORKSPACE_SLOT_SUSPENSION=enforce (no statement runs then).
+            # #3402: always false on an additional host profile.
             "workspace_selection_required": (
-                await owner_selection_required(db, user_id) if user_id else False
+                await owner_selection_required(db, user_id) if user_id and on_default else False
             ),
             # Issue #3264: non-null when this account is to be asked once about
             # announcement emails (the feature is on, it never answered and has
             # not closed the prompt); the web UI sends this version back with
             # the answer (POST /me/announcement-emails/prompt). No statement
             # runs while ANNOUNCEMENT_EMAILS_ENABLED is off.
+            # #3402: always null on an additional host profile.
             "announcement_prompt_version": (
-                await announcement_prompt_version(db, db_user) if db_user else None
+                await announcement_prompt_version(db, db_user) if db_user and on_default else None
             ),
             # Issue #3324: non-null when this account is to be asked about
             # service notices in AI tools (offered, not asked about this wording
             # yet, and no answer or only a "yes" to an earlier wording); the
             # answer goes to POST /me/mcp-notices/prompt. No statement runs
             # while MCP_NOTICES_ENABLED is off or once the account was asked.
+            # #3402: always null on an additional host profile.
             "mcp_notice_prompt_version": (
-                await mcp_notice_prompt_version(db, db_user) if db_user else None
+                await mcp_notice_prompt_version(db, db_user) if db_user and on_default else None
             ),
             # Issue #3162: REQUIRE_MFA_FOR_PASSWORD. The web UI shows the
             # set-up page while ``mfa_enrolment_required``; all false while the
