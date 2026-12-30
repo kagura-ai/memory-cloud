@@ -33,6 +33,7 @@ def session_route_in_scope(host_profile: str, method: str, path: str) -> bool:
     Args:
         host_profile: The host profile id of the request.
         method: The request method.
-        path: The path the router matches (``request.scope["path"]``), compared exactly.
+        path: The request path (``request.scope["path"]``), compared exactly. A
+            root path of the server is part of it, so no route is in scope under one.
     """
     return host_profile == DEFAULT_PROFILE_ID or (method, path) in PROFILE_SESSION_ROUTES

@@ -143,8 +143,8 @@ class SessionMiddleware(BaseHTTPMiddleware):
             # credential on the routes of ``auth.profile_route_scope`` only.
             # Elsewhere the cookie is not read: nothing is fetched, decided,
             # renewed or handed on, and the request goes on without a user,
-            # as one without a session. The path the router matches, as for
-            # the hold below.
+            # as one without a session. The path of the scope, as for the hold
+            # below.
             if not session_route_in_scope(host_profile, request.method, request.scope["path"]):
                 logger.debug(
                     "Session cookie not read outside the route scope: %s %s",

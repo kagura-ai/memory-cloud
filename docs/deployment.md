@@ -3448,8 +3448,9 @@ takes that outcome (on an additional profile the endpoint reads no cookie).
 **Routes a session of an additional profile reaches.** On an additional
 profile a web session is a credential on four routes only:
 `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts`
-and `POST /api/v1/me/terms-acceptance`, each compared as the method and the
-path the router matches. On every other route of that host the session cookie
+and `POST /api/v1/me/terms-acceptance`, each compared exactly with the method and
+the path of the request as the server hands them over (a root path the server
+is started with is not taken off, so none of the four is reached under one). On every other route of that host the session cookie
 is not read: the request is handled as one without a session (each route's own
 `401`; a route with an optional user sees none), nothing is read from the
 session store, the session is not renewed and no access decision is asked. The
