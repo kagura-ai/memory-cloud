@@ -718,8 +718,8 @@ async def update_workspace_plan(
         if not workspace:
             raise HTTPException(status_code=404, detail=f"Workspace {workspace_id} not found")
 
-        # #3394: a workspace of a host profile keeps the plan its profile
-        # configures. Refused for every caller, before the caller's row is
+        # #3394: a workspace of a host profile keeps the plan it was
+        # created with. Refused for every caller, before the caller's row is
         # held and before the plan is validated.
         refuse_on_profile_workspace(workspace, action="plan_change")
 

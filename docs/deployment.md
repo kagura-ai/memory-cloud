@@ -8952,25 +8952,35 @@ added fields of the admin user detail.
 
 No migration and no setting. Nothing creates a workspace of a host profile yet,
 so on every deployment the answers for the existing workspaces stay as they
-are.
+are, with one exception: the MCP tools `update_context` and `create_context`
+answer `invalid_argument` when `is_public`, `is_locked` or `is_private` is not a
+boolean. Until now such a value failed with a server error or, as the number 0
+or 1, was taken as false or true. `update_context` refuses a `null` too;
+`create_context` reads `is_private: null` as left out (a private context).
 
-- **Plan and billing.** The plan of such a workspace is the one its host profile
-  configures. An administrator cannot change the plan, the add-ons, the spend
-  cap or the integration eligibility, and billing cannot write to it: each of
-  these answers 409 `WS-KIND-001`, and so do the billing handoff and the set-up
-  of a synchronization feed.
+- **Plan and billing.** The plan of such a workspace is the `workspace_plan` its
+  host profile named when the workspace was created (Issue #3384). Changing the
+  entry later does not rewrite it, and no route changes it. An administrator
+  cannot change the plan, the add-ons, the spend cap or the integration
+  eligibility, and billing cannot write to it: each of these answers 409
+  `WS-KIND-001`, and so do the billing handoff and the set-up of a
+  synchronization feed.
 - **Plan limits.** At a memory or context limit only the addition is refused;
   reading keeps working, and the over-capacity lock does not apply.
-- **People and sharing.** Members, invitations, role changes, ownership
-  transfer, deletion of the workspace, share keys, resource tokens, connectors
-  and agents are refused with 409 `WS-KIND-001`
-  ([API reference](api-reference.md)).
+- **People and sharing.** Adding a member, creating or accepting an invitation,
+  changing a member's role, transferring ownership, deleting the workspace,
+  creating a share key, a resource token or a connector, and registering an
+  agent are refused with 409 `WS-KIND-001` ([API reference](api-reference.md)).
+  Removing a member is not refused.
 - **Context settings.** Its contexts stay private, not public and without a
   resource ID: a request for another value answers 409 `WS-KIND-002`.
 - **Account erasure and user deletion.** The workspace is deleted with its
   owner's account and never handed on. While another member is in it, the
   erasure is refused with 409 `ERASURE-005`, and deleting the user with a
-  transfer of this workspace answers 409 `WS-KIND-001`.
+  transfer of this workspace answers 409 `WS-KIND-001`. Remove the other member
+  first: a transfer, a role change and deleting the workspace with the user
+  while a member is in it are all refused. After that the erasure completes, and
+  a user deletion takes the workspace when it is named in `delete_workspaces`.
 
 ## Migration lock timeout — Issue #2300
 
