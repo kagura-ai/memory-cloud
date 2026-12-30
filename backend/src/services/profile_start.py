@@ -18,6 +18,7 @@ No profile can be enabled in this release, so no deployment issues a ticket.
 
 from __future__ import annotations
 
+import hmac
 import json
 import re
 import secrets
@@ -27,15 +28,28 @@ from datetime import datetime, timedelta
 from typing import Any, Final, Literal, get_args
 
 from fastapi import Response
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.host_profile import profile_entry
+from auth.host_profile_access import add_account_host_profile
 from auth.roles import account_stamp
 from auth.session import browser_cookie_attrs
+from auth.session_grant import profile_access
 from config.host_profiles import DEFAULT_PROFILE_ID
 from db.redis import get_redis_client
 from models.auth import User
+from services.terms_service import TermsService
 from utils.datetime import utcnow
+from utils.exceptions import (
+    HostProfileAccessRefusedError,
+    HostProfileAccessUnavailableError,
+    ProfileStartTicketError,
+)
 from utils.hashing import sha256_hex
+from utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 PROFILE_START_COOKIE: Final = "kagura_profile_start"
 #: The cookie's ``Path``: the browser sends it to the two routes only.
@@ -119,6 +133,17 @@ class StartTicket:
         )
 
 
+@dataclass(frozen=True)
+class StartedAccount:
+    """The account of a confirmed start, as the session is written from it."""
+
+    id: int
+    user_id: str
+    email: str
+    name: str | None
+    role: str
+
+
 def _record_key(value: str) -> str:
     return _RECORD_KEY.format(digest=sha256_hex(value))
 
@@ -177,6 +202,88 @@ async def take_start_ticket(value: str | None) -> StartTicket | None:
     if value is None or _VALUE_RE.fullmatch(value) is None:
         return None
     return _live(await get_redis_client().getdel(_record_key(value)))
+
+
+async def _refuse(
+    db: AsyncSession, reason: str, *, account_id: int | None = None
+) -> ProfileStartTicketError:
+    """Roll back and log a refused confirmation; the caller raises what is returned."""
+    await db.rollback()
+    logger.info("profile_start_refused", reason=reason, account_id=account_id)
+    return ProfileStartTicketError()
+
+
+async def confirm_profile_start(
+    db: AsyncSession,
+    ticket: StartTicket,
+    *,
+    host_profile: str,
+    accepted_terms: str | None,
+    ip_address: str | None,
+    user_agent: str | None,
+) -> StartedAccount:
+    """Write the access rows of a start, and the acceptance of the profile's terms, in one transaction.
+
+    ``host_profile`` is the profile of the request (the caller compared it
+    with the ticket's); ``accepted_terms`` is the profile's current terms
+    version, or None when it has none. Never writes on a refusal.
+
+    Raises:
+        ProfileStartTicketError: the account is gone or changed since the
+            ticket was issued, or it has started the profile meanwhile.
+        HostProfileAccessRefusedError: the account may not start the profile
+            any more. The caller records it.
+        HostProfileAccessUnavailableError: the access rows could not be read.
+    """
+    user = (
+        await db.execute(
+            select(User)
+            .where(User.user_id == ticket.user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if user is None:
+        raise await _refuse(db, "account_gone")
+    # Read now: a rollback expires the row.
+    account_id = user.id
+    if not hmac.compare_digest(account_stamp(user), ticket.account_stamp):
+        raise await _refuse(db, "account_changed", account_id=account_id)
+    # Again under the row lock: of two starts of one account, the second waits
+    # here and then finds the profile started.
+    outcome = await profile_access(user.user_id, host_profile=host_profile, db=db)
+    if outcome == "unavailable":
+        await db.rollback()
+        raise HostProfileAccessUnavailableError()
+    if outcome == "refuse":
+        await _refuse(db, "not_allowed", account_id=account_id)
+        raise HostProfileAccessRefusedError()
+    if outcome != "start":
+        raise await _refuse(db, "already_started", account_id=account_id)
+    if not await add_account_host_profile(db, user.user_id, host_profile, via="start"):
+        raise await _refuse(db, "row_exists", account_id=account_id)
+    if accepted_terms is not None:
+        TermsService(db).stage_initial_acceptance(
+            user_id=user.user_id,
+            user_email=user.email,
+            version=accepted_terms,
+            source="start",
+            ip_address=ip_address,
+            user_agent=user_agent,
+            host_profile=host_profile,
+        )
+    # A value: the caller's session is rolled back later, which expires the row.
+    started = StartedAccount(
+        id=account_id, user_id=user.user_id, email=user.email, name=user.name, role=user.role
+    )
+    await db.commit()
+    logger.info(
+        "profile_start_confirmed",
+        account_id=started.id,
+        profile=host_profile,
+        terms=accepted_terms is not None,
+    )
+    return started
 
 
 def set_start_cookie(response: Response, value: str) -> None:
