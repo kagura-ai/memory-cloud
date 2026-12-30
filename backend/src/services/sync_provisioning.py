@@ -19,6 +19,7 @@ from models.sync_installation_schemas import SyncInstallationView
 from repositories.config_repository import new_search_config_row
 from services.capacity_lock import ensure_not_capacity_locked
 from services.content_chunk_policy import new_context_content_chunks
+from services.fixed_settings import assert_fixed_settings
 from services.quota_service import QuotaService
 from utils.exceptions import ConflictError, FeatureNotAvailableError
 from utils.logger import get_logger
@@ -57,14 +58,18 @@ async def create_sync_target(
     db: AsyncSession, workspace: Workspace, approval: SyncAuthorization
 ) -> tuple[Resource, Context, PublicMcpEndpoint]:
     """Create new identities under the caller's Workspace lock, without a commit."""
+    rid, cid, eid = uuid4(), uuid4(), uuid4()
+    slug = "sync-" + rid.hex
+    # A profile workspace takes no public context (#3395): before the plan gate.
+    await assert_fixed_settings(
+        db, workspace, {"is_public": True, "resource_id": slug, "is_private": False}
+    )
     if not has_feature(workspace.plan_name, "resources"):
         raise FeatureNotAvailableError.for_feature(workspace.plan_name, "resources")
     await ensure_not_capacity_locked(db, workspace)
     await QuotaService(db).check_context_creation_allowed(workspace.id, raise_on_denied=True)
     if not public_endpoints_enabled():
         raise ConflictError("Public MCP endpoints are not enabled on this deployment")
-    rid, cid, eid = uuid4(), uuid4(), uuid4()
-    slug = "sync-" + rid.hex
     resource = Resource(
         id=rid,
         workspace_id=workspace.id,

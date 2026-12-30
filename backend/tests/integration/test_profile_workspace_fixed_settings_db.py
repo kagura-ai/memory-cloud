@@ -739,6 +739,20 @@ async def test_a_member_who_may_not_create_gets_the_role_answer(
     assert done.answer.message == "Only workspace owners and admins can create contexts."
 
 
+# ---------------------------------- a profile workspace: the target of a feed
+
+
+@pytest.mark.parametrize("plan", [NO_FEATURE, EVERY_FEATURE])
+async def test_a_feed_target_is_refused(slot_world: SlotWorld, async_engine, plan: str) -> None:
+    """Behind the refusal of the feed's set-up: the caller holds its locks here."""
+    pair = await make_pair(slot_world, plan)
+    before = await stored(pair.maker, pair.workspaces["profile"])
+    done = await run_feed_target(async_engine, pair, "profile")
+    assert_fixed_setting_error(done.answer, *FIXED_CONTEXT_SETTINGS)
+    assert (done.statements, done.events) == ([], [])
+    assert await stored(pair.maker, pair.workspaces["profile"]) == before
+
+
 # ----------------------------------------- publication: no check of its own
 
 
