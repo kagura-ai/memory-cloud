@@ -5,7 +5,7 @@ Exception hierarchy with error codes and HTTP status codes for API responses.
 Based on: kagura-ai/src/kagura/exceptions.py
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, ClassVar, Literal
 
@@ -1766,6 +1766,66 @@ def capacity_locked_message(over_memories: int, over_bytes: int) -> str:
         "Search and saving are paused until it is cleaned up; "
         "listing, deleting and export still work."
     )
+
+
+# Workspace kind (#3394): ``WS-KIND-*`` codes. What a workspace of a host
+# profile does not allow, whoever asks (``services.workspace_kind``,
+# ``services.fixed_settings``).
+
+
+class WorkspaceKindError(MemoryCloudException):
+    """A rule of the workspace's kind refuses the request (409). Never raised itself.
+
+    Not a ``ConflictError``: handlers convert that one to an answer of their own.
+    """
+
+    log_level = "warning"
+
+
+class WorkspaceKindRestrictedError(WorkspaceKindError):
+    """The operation is not available in a workspace of a host profile (409 ``WS-KIND-001``).
+
+    Whoever calls: the answer depends on the workspace only. ``details.action``
+    names the operation (``services.workspace_kind.RESTRICTED_ACTIONS``).
+    """
+
+    MESSAGE: ClassVar[str] = "This operation is not available in a workspace of a host profile."
+
+    def __init__(self, action: str) -> None:
+        super().__init__(
+            self.MESSAGE,
+            status_code=409,
+            error_code="WS-KIND-001",
+            reason="workspace_kind",
+            action=action,
+        )
+
+
+class FixedSettingError(WorkspaceKindError):
+    """The request would change a setting that is fixed in a workspace of a host
+    profile (409 ``WS-KIND-002``).
+
+    ``details.settings``: every refused name, in the order of
+    ``services.fixed_settings.FIXED_CONTEXT_SETTINGS``; ``details.setting``: the
+    first of them.
+    """
+
+    MESSAGE: ClassVar[str] = (
+        "This setting has a fixed value in a workspace of a host profile and cannot be changed."
+    )
+
+    def __init__(self, settings: Sequence[str]) -> None:
+        names = list(settings)
+        if not names:
+            raise ValueError("settings must name at least one fixed setting")
+        super().__init__(
+            self.MESSAGE,
+            status_code=409,
+            error_code="WS-KIND-002",
+            reason="fixed_setting",
+            setting=names[0],
+            settings=names,
+        )
 
 
 # Database Errors (5xx)
