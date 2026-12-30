@@ -564,6 +564,10 @@ class TestTheTwoRoutesAskIt:
             )
         assert by_key.status_code == 200
 
+        # The current workspace of a session of the profile (#3400): not the subject.
+        monkeypatch.setattr(
+            "services.profile_workspace.owned_profile_workspace_id", AsyncMock(return_value=None)
+        )
         user = {"user_id": "user-9", "email": "u9@example.com", "role": "user"}
         client = TestClient(_app(_SpyDb(None), session_user=user), raise_server_exceptions=False)
         assert client.get("/_t/read", headers={"Host": _SECOND_HOST}).status_code == 200

@@ -3942,6 +3942,33 @@ def _release_sweep_lock(redis: Any, lock_key: str, lock_token: str, user_id: str
         logger.warning("password_login_sweep_lock_expired", user_id=user_id)
 
 
+async def _prepare_profile_workspace(user_id: str, *, host_profile: str) -> None:
+    """Prepare the workspace of an additional host profile once its session stands (#3400).
+
+    Nothing on the default profile. Runs on a database session of its own
+    (the allocation commits and rolls back the session it is given) and never
+    raises: a result other than ``ready`` and any failure are logged, the
+    sign-in stands, and the next sign-in tries again.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return
+    try:
+        from services.profile_workspace import ProfileWorkspaceStatus, ensure_profile_workspace
+
+        async with asynccontextmanager(get_db)() as db:
+            result = await ensure_profile_workspace(db, user_id, host_profile)
+    except Exception as exc:
+        # No ``user_id`` and no message: either can name the account.
+        logger.error("profile_workspace_prepare_failed", error_class=type(exc).__name__)
+        return
+    log = logger.info if result.status is ProfileWorkspaceStatus.READY else logger.warning
+    log(
+        "profile_workspace_prepared",
+        status=result.status.value,
+        workspace_id=str(result.workspace_id) if result.workspace_id else None,
+    )
+
+
 async def _complete_password_sign_in(
     user_id: str, email: str, session_id: str, *, host_profile: str
 ) -> bool:

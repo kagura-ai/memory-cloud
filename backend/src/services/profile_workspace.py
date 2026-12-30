@@ -131,6 +131,27 @@ async def _profile_workspaces(
     return (live[0] if live else None), bool(rows)
 
 
+async def owned_profile_workspace_id(
+    db: AsyncSession, user_id: str, *, host_profile: str
+) -> UUID | None:
+    """The live workspace of this account and host profile, while the account is its owner member.
+
+    One read, no lock. None when there is none: not prepared yet, deleted, or
+    the owner membership is gone. Reads the rows only, never the setting.
+    """
+    return await db.scalar(
+        select(Workspace.id)
+        .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+        .where(
+            Workspace.owner_user_id == user_id,
+            Workspace.host_profile_id == host_profile,
+            Workspace.deleted_at.is_(None),
+            WorkspaceMember.user_id == user_id,
+            WorkspaceMember.role == WorkspaceRole.OWNER,
+        )
+    )
+
+
 async def _create_workspace_row(db: AsyncSession, user_id: str, profile: HostProfile) -> UUID:
     """Insert the workspace and its owner membership; the caller holds the owner lock.
 

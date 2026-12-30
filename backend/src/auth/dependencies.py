@@ -29,6 +29,7 @@ from auth.system_admin_mode import (
     system_admin_mode,
     verify_service_credential,
 )
+from config.host_profiles import DEFAULT_PROFILE_ID
 from db.base import get_db
 from models.auth import User
 from services.workspace_slot_gate import SlotPolicy
@@ -109,6 +110,17 @@ async def _get_user_workspace_id(
     result = await db.execute(select(User.current_workspace_id).where(User.user_id == user_id))
     workspace_id = result.scalar_one_or_none()
     return workspace_id
+
+
+async def _session_workspace_id(request: Request, user_id: str, db: AsyncSession) -> UUID | None:
+    """The current workspace of a web session: per account on the default profile,
+    the profile workspace on an additional one (#3400)."""
+    host_profile = request_profile_id(request)
+    if host_profile == DEFAULT_PROFILE_ID:
+        return await _get_user_workspace_id(user_id, db)
+    from services.profile_workspace import owned_profile_workspace_id
+
+    return await owned_profile_workspace_id(db, user_id, host_profile=host_profile)
 
 
 # ============================================================================
@@ -718,7 +730,7 @@ async def require_session_auth(
 
     # Add current workspace ID for session users
     if user.get("user_id"):
-        current_workspace_id = await _get_user_workspace_id(user["user_id"], db)
+        current_workspace_id = await _session_workspace_id(request, user["user_id"], db)
         user["current_workspace_id"] = current_workspace_id
 
     return user
@@ -864,7 +876,7 @@ async def get_user_from_api_key_or_session(
     # Issue #146: Add current workspace ID for session users
     # Issue #246: current_context_id removed (always None, must be explicit from Frontend)
     if user.get("user_id"):
-        current_workspace_id = await _get_user_workspace_id(user["user_id"], db)
+        current_workspace_id = await _session_workspace_id(request, user["user_id"], db)
         user["current_workspace_id"] = current_workspace_id
 
     return user
