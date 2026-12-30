@@ -17,7 +17,7 @@ from uuid import UUID
 from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
-from auth.host_profile import request_profile_id
+from auth.host_profile import profile_entry, request_profile_id
 from auth.session_grant import handed_on_access
 from config.constants import APP_VERSION
 from config.host_profiles import DEFAULT_PROFILE_ID
@@ -133,13 +133,19 @@ def _normalize_origin(value: str) -> str | None:
     return f"{scheme}://{host}:{port}"
 
 
-def _allowed_origins() -> set[str]:
+def _allowed_origins(host_profile: str = DEFAULT_PROFILE_ID) -> set[str]:
     """The browser origins ``/mcp`` serves (#1740).
 
-    ``CORS_ORIGINS`` (the web UI and whatever the deployment already trusts
-    cross-origin), the ``FRONTEND_URL`` origin and ``MCP_ALLOWED_ORIGINS``. A
-    ``*`` entry is not an origin and allows nothing here.
+    On the default profile: ``CORS_ORIGINS`` (the web UI and whatever the
+    deployment already trusts cross-origin), the ``FRONTEND_URL`` origin and
+    ``MCP_ALLOWED_ORIGINS``. A ``*`` entry is not an origin and allows nothing
+    here. On an additional profile (#3403): the origin of the profile's
+    ``base_url`` and nothing else; none of the three settings applies there.
     """
+    if host_profile != DEFAULT_PROFILE_ID:
+        entry = profile_entry(host_profile)
+        origin = _normalize_origin(entry.base_url) if entry is not None else None
+        return {origin} if origin else set()
     settings = get_settings()
     candidates = [
         *settings.cors_origins_list,
@@ -150,7 +156,11 @@ def _allowed_origins() -> set[str]:
 
 
 async def _reject_disallowed_origin(
-    headers: dict[bytes, bytes], send: Send, *, log_origin: bool = True
+    headers: dict[bytes, bytes],
+    send: Send,
+    *,
+    log_origin: bool = True,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> bool:
     """Answer 403 when the request carries an ``Origin`` that is not allow-listed.
 
@@ -167,6 +177,8 @@ async def _reject_disallowed_origin(
         log_origin: When False the refusal is logged as a fixed line without
             the ``Origin`` value (the custom-domain alias entry, #2809, writes
             no request text to the log).
+        host_profile: The host profile of the request; it decides the
+            allow-list.
 
     Returns:
         True when the refusal was sent and the request must go no further.
@@ -176,7 +188,7 @@ async def _reject_disallowed_origin(
         return False
     origin = raw.decode("latin-1")
     normalized = _normalize_origin(origin)
-    if normalized is not None and normalized in _allowed_origins():
+    if normalized is not None and normalized in _allowed_origins(host_profile=host_profile):
         return False
     if log_origin:
         logger.warning(f"MCP request refused: Origin {origin[:100]!r} is not allowed")
@@ -1919,7 +1931,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     # #1740: Origin before anything else — authentication included, so a
     # refused cross-origin request learns nothing about the credentials it
     # rode on.
-    if await _reject_disallowed_origin(headers, send):
+    if await _reject_disallowed_origin(headers, send, host_profile=host_profile):
         return
 
     # Authenticate request (Issue #155: Support both Authorization header and session cookie)

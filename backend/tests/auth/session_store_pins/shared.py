@@ -43,8 +43,10 @@ RENEWING_READS: dict[tuple[str, str], int] = {
 
 HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("mcp_server/transport.py", "mcp_asgi_app", "authenticate_mcp_request"): 1,
-    # #3403: the MCP endpoint hands the request's profile to every lookup and
-    # creation of an MCP session.
+    # #3403: the MCP endpoint hands the request's profile to its Origin
+    # check and to every lookup and creation of an MCP session.
+    ("mcp_server/transport.py", "mcp_asgi_app", "_reject_disallowed_origin"): 1,
+    ("mcp_server/transport.py", "_reject_disallowed_origin", "_allowed_origins"): 1,
     ("mcp_server/transport.py", "mcp_asgi_app", "_end_session"): 1,
     ("mcp_server/transport.py", "mcp_asgi_app", "_refuse_get_stream"): 1,
     ("mcp_server/transport.py", "mcp_asgi_app", "get_or_create_session"): 2,

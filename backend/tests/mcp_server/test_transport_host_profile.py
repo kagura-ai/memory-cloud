@@ -2,8 +2,8 @@
 
 A session of the endpoint belongs to the host profile of the request that
 opened it, and a request of another profile is answered like one of another
-account. ``mcp_asgi_app`` is called directly; the ``Host`` header selects the
-profile.
+account. An additional profile serves its own ``Origin`` only.
+``mcp_asgi_app`` is called directly; the ``Host`` header selects the profile.
 """
 
 from __future__ import annotations
@@ -20,13 +20,22 @@ import mcp_server.transport as transport
 from tests.auth._host_profiles import SECOND, THIRD, use_profiles
 from tests.mcp_server.test_mcp_host_profile_pins import (
     ACCOUNT,
+    COOKIE,
     DEFAULT_HOST,
+    DEFAULT_ORIGINS,
     INITIALIZE,
+    JSON_TYPE,
+    KEY,
     LONG_AGO,
     MINTED,
+    ORIGIN_REFUSED,
+    TOKEN,
+    Answer,
     Endpoint,
     admit,
+    bearer,
     make_endpoint,
+    replace_stores,
 )
 
 SRC = Path(__file__).resolve().parents[2] / "src"
@@ -198,7 +207,14 @@ async def test_every_session_call_passes_the_requests_profile(
 
 #: The functions of the endpoint that take the host profile of a request.
 PROFILED = frozenset(
-    {"_end_session", "_refuse_get_stream", "get_or_create_session", "get_owned_session"}
+    {
+        "_allowed_origins",
+        "_end_session",
+        "_refuse_get_stream",
+        "_reject_disallowed_origin",
+        "get_or_create_session",
+        "get_owned_session",
+    }
 )
 
 
@@ -206,7 +222,7 @@ def test_the_session_calls_of_the_transport_name_the_profile() -> None:
     """Every call of these functions passes the profile, with one exception.
 
     The public MCP endpoint passes none: its sessions are of a principal of
-    their own and belong to the default profile.
+    their own and belong to the default profile, as does its Origin check.
     """
     without: Counter[tuple[str, str]] = Counter()
     callers: set[str] = set()
@@ -224,6 +240,84 @@ def test_the_session_calls_of_the_transport_name_the_profile() -> None:
     assert callers == {"mcp_server/transport.py", "mcp_server/public/transport.py"}
     assert dict(without) == {
         ("mcp_server/public/transport.py", "_end_session"): 1,
+        ("mcp_server/public/transport.py", "_reject_disallowed_origin"): 1,
         ("mcp_server/public/transport.py", "get_or_create_session"): 2,
         ("mcp_server/public/transport.py", "get_owned_session"): 1,
     }
+
+
+# --------------------------------------------------------------------- Origin
+
+
+@pytest.mark.usefixtures("endpoint")
+def test_the_origin_set_of_each_profile() -> None:
+    assert transport._allowed_origins() == set(DEFAULT_ORIGINS)
+    assert transport._allowed_origins(host_profile="default") == set(DEFAULT_ORIGINS)
+    assert transport._allowed_origins(host_profile="second") == {"https://second.example.org"}
+    assert transport._allowed_origins(host_profile="third") == {"https://third.example.net"}
+    # An id without an entry: nothing, never the default profile's set.
+    assert transport._allowed_origins(host_profile="unknown") == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://memory.example.com",
+        "http://localhost:3000",
+        "https://tools.example.com",
+        "https://third.example.net",
+        "https://www.second.example.org",
+        "http://second.example.org",
+        "null",
+    ],
+)
+async def test_an_additional_profile_refuses_every_other_origin(
+    admitted: Endpoint, origin: str
+) -> None:
+    answer = await admitted.call(INITIALIZE, {b"origin": origin.encode()}, host=SECOND_HOST)
+    assert answer == Answer(403, [JSON_TYPE], ORIGIN_REFUSED)
+    assert admitted.authenticated == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "origin", ["https://second.example.org", "https://SECOND.example.org:443", None]
+)
+async def test_an_additional_profile_serves_its_own_origin_and_no_origin(
+    admitted: Endpoint, origin: str | None
+) -> None:
+    headers = {} if origin is None else {b"origin": origin.encode()}
+    assert (await admitted.call(INITIALIZE, headers, host=SECOND_HOST)).status == 200
+    assert admitted.authenticated == 1
+
+
+@pytest.mark.asyncio
+async def test_the_default_profile_refuses_the_origin_of_an_additional_profile(
+    admitted: Endpoint,
+) -> None:
+    refused = await admitted.call(INITIALIZE, {b"origin": b"https://second.example.org"})
+    assert refused == Answer(403, [JSON_TYPE], ORIGIN_REFUSED)
+    assert admitted.authenticated == 0
+    for origin in DEFAULT_ORIGINS:
+        assert (await admitted.call(INITIALIZE, {b"origin": origin.encode()})).status == 200
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", [DEFAULT_HOST, SECOND_HOST], ids=_id)
+async def test_the_origin_is_judged_before_the_credentials_on_every_profile(
+    endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch, host: bytes
+) -> None:
+    replace_stores(monkeypatch, endpoint)
+    reads: list[bytes] = []
+
+    async def verify(cookie: bytes, **_kwargs: Any) -> str:
+        reads.append(cookie)
+        return ACCOUNT
+
+    monkeypatch.setattr("mcp_server.auth._verify_session_cookie", verify)
+    for credential in (bearer(KEY), {b"cookie": COOKIE}, bearer(TOKEN)):
+        headers = credential | {b"origin": b"https://other.example"}
+        assert (await endpoint.call(INITIALIZE, headers, host=host)).status == 403
+    assert endpoint.lookups == []
+    assert reads == []
