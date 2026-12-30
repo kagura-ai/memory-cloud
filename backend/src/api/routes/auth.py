@@ -2911,14 +2911,17 @@ async def switch_active_account(
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     host_profile = request_profile_id(request)
+    member = True
     if profile_access_in_force():
         # Membership first: the answer for a non-member is unchanged and the
         # decision cannot be asked about an arbitrary account.
-        if _session_manager.account_identity(session_id, body.user_id) is None:
-            raise HTTPException(status_code=404, detail="Account not found in this session")
-        await require_profile_access(body.user_id, host_profile=host_profile)
+        member = _session_manager.account_identity(session_id, body.user_id) is not None
+        if member:
+            await require_profile_access(body.user_id, host_profile=host_profile)
 
-    if not _session_manager.switch_account(session_id, body.user_id, expected_profile=host_profile):
+    if not member or not _session_manager.switch_account(
+        session_id, body.user_id, expected_profile=host_profile
+    ):
         raise HTTPException(status_code=404, detail="Account not found in this session")
 
     logger.info(f"Switched active account on session {session_id[:8]}...")
