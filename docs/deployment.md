@@ -3146,8 +3146,8 @@ and on every request with a web session; the third is the version a sign-up, a
 start and a re-acceptance on the profile record
 ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391)).
 No profile can be enabled in this release, so they have no effect yet. A
-release before this one refuses them as unknown keys: remove them before
-starting an older release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
+release before v0.233.0 refuses them as unknown keys: remove them before
+starting such a release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
 
 The setting holds no secret. Startup also fails when a listed host is equal to
 or under a name the deployment already uses: the host of `FRONTEND_URL`,
@@ -3176,8 +3176,9 @@ no profile can be enabled in this release, so they have no effect yet.
 | `workspace_plan` | `free` | `free`, `basic`, `pro` or `promax`: the plan written on the workspace when it is created. Changing the entry later does not rewrite existing workspaces. |
 | `initial_context_name` | `default` | 1 to 100 characters of `a-z 0-9 _ -`: the name of the one private context prepared with the workspace. It is created only in a workspace that never held a context. Changing the entry later adds and renames nothing in a workspace that already has one: a caller gets the live context of the configured name if there is one, else the oldest live context, else none (the owner deleted every context). |
 
-A wrong value fails startup like the other keys. A release older than this one
-refuses an entry that carries either key, so remove them before rolling back.
+A wrong value fails startup like the other keys. A release older than v0.233.0
+refuses an entry that carries either key, so remove them before rolling back
+that far.
 
 **What a listed host gets.** While the setting lists a host, a gate runs
 before every other step of the API (outside the custom-domain Host guard, the
