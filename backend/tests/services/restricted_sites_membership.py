@@ -4,8 +4,14 @@ deletion and sharing entries (#3396). Read by
 
 SITES: dict[tuple[str, str], tuple[str, ...]] = {
     ("api/routes/invitations.py", "create_invitation"): ("invitation_create",),
+    ("api/routes/share_keys.py", "create_share_key"): ("share_key_create",),
+    ("services/agent_registry_service.py", "create_agent"): ("agent_register",),
+    ("services/connector_provisioning.py", "provision_connector"): ("connector_create",),
     ("services/invitation_service.py", "accept_invitation"): ("invitation_accept",),
     ("services/invitation_service.py", "create_invitation"): ("invitation_create",),
+    ("services/resource_token_policy.py", "authorize_resource_token_mint"): (
+        "resource_token_create",
+    ),
     ("services/workspace_ownership_service.py", "_lock_transfer_workspace"): (
         "ownership_transfer",
     ),

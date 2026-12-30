@@ -36,6 +36,7 @@ from services.agent_state_service import AgentStateService
 from services.capacity_lock import CapacityPolicy, ensure_context_not_capacity_locked
 from services.memory_service import MemoryService
 from services.permission_service import PermissionService
+from services.workspace_kind import assert_standard_workspace
 from utils.auth_helpers import get_user_id
 from utils.datetime import utcnow
 from utils.exceptions import (
@@ -189,9 +190,12 @@ async def create_share_key(
 
     # Ownership gate — must be able to OWNER-access the bound context.
     perm = PermissionService(db)
-    await perm.check_context_access(
+    context, _role = await perm.check_context_access(
         user_id, data.context_id, required_role=ContextRole.OWNER, capacity=CapacityPolicy.ALLOWED
     )
+    # #3396: no share key for a context in a workspace of a host profile. Read
+    # by id, before the turn guard takes the workspace row lock.
+    await assert_standard_workspace(db, context.workspace_id, action="share_key_create")
     # #3091: no share key for a context that stores conversation turns or
     # still holds stored turns. The key row is inserted and committed under
     # the workspace row lock this guard takes, so a concurrent turn-on either

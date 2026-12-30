@@ -12,6 +12,7 @@ from auth.resource_tokens import (
 )
 from models.resource import ResourceToken, WorkspaceConnector
 from services.resource_lookup import resolve_resource_pk
+from services.workspace_kind import assert_standard_workspace
 from utils.exceptions import FeatureNotAvailableError, QuotaExceededError
 
 
@@ -85,6 +86,10 @@ async def authorize_resource_token_mint(
         quota_gate_details,
     )
     from models.auth import Context, Workspace
+
+    # #3396: no resource token in a workspace of a host profile. First
+    # statement of this gate: it reads and locks nothing before it.
+    await assert_standard_workspace(db, workspace_id, action="resource_token_create")
 
     # SECURITY: Verify the resource belongs to current workspace
     # Issue #268: Workspace boundary violation prevention. #1863: judged by

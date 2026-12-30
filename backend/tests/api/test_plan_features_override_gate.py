@@ -65,6 +65,7 @@ async def _create(plan_name: str):
     db = MagicMock()
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
+    db.scalar = AsyncMock(return_value=None)
     # 1) workspace row lock, 2) context exists in workspace → id, 3) plan_name,
     # 4) mint lock (#1927), 5) active count
     db.execute = AsyncMock(
@@ -202,7 +203,13 @@ async def test_setup_connector_gate_refuses_a_feature_on_no_tier_without_raising
 
     db = MagicMock()
     db.execute = AsyncMock(
-        side_effect=[_result(one=SimpleNamespace(plan_name="promax", effective_max_connectors=50))]
+        side_effect=[
+            _result(
+                one=SimpleNamespace(
+                    plan_name="promax", effective_max_connectors=50, host_profile_id=None
+                )
+            )
+        ]
     )
     db.add = MagicMock()
     db.rollback = AsyncMock()

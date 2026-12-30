@@ -33,6 +33,7 @@ from models.agent import (
     AGENT_ENFORCEMENT_SHADOW,
     Agent,
 )
+from services.workspace_kind import assert_standard_workspace
 from utils.datetime import utcnow
 from utils.exceptions import ConflictError, QuotaExceededError, ValidationError
 from utils.logger import get_logger
@@ -281,6 +282,8 @@ class AgentRegistryService:
 
         Raises:
             ValidationError: On malformed fields.
+            WorkspaceKindRestrictedError: The workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, Issue #3396).
             ConflictError: If the name is already registered in the workspace.
             QuotaExceededError: If the workspace hit the registry cap.
         """
@@ -291,6 +294,10 @@ class AgentRegistryService:
         clean_framework = _validate_optional_text(framework, "framework", _META_MAX_LEN)
         clean_environment = _validate_optional_text(environment, "environment", _META_MAX_LEN)
         clean_version = _validate_optional_text(version, "version", _META_MAX_LEN)
+
+        # #3396: no agent in a workspace of a host profile. After the field
+        # validation, before the first read of the registry.
+        await assert_standard_workspace(self.db, workspace_id, action="agent_register")
 
         if await self.get_agent_by_name(workspace_id, clean_name):
             raise ConflictError(

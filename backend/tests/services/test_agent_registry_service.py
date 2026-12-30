@@ -57,6 +57,7 @@ def _service_with_mocks(**method_overrides) -> AgentRegistryService:
     db.flush = AsyncMock()
     db.execute = AsyncMock()
     db.delete = AsyncMock()
+    db.scalar = AsyncMock(return_value=None)
     service = AgentRegistryService(db)
     for name, value in method_overrides.items():
         setattr(service, name, value)

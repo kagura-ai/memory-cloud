@@ -39,6 +39,7 @@ from services.connector_channel_routes import (
 )
 from services.memory_source import carry_api_key_source
 from services.resource_lookup import resolve_resource_pk, upsert_resource
+from services.workspace_kind import refuse_on_profile_workspace
 from utils.datetime import utcnow
 from utils.exceptions import (
     ConflictError,
@@ -247,6 +248,10 @@ class ConnectorProvisioningService:
         stored Fernet-encrypted so the worker config endpoint can hand it back.
         Callers that pass neither keep the legacy behaviour (no context, no
         KMC key) for backward compatibility.
+
+        Raises:
+            WorkspaceKindRestrictedError: The workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, Issue #3396).
         """
         self._validate_inputs(connector_type, resource_id, quota_events_per_hour)
 
@@ -273,6 +278,8 @@ class ConnectorProvisioningService:
             ).model_dump(mode="json")
 
         workspace = await self._get_workspace(workspace_id)
+        # #3396: no connector in a workspace of a host profile. Before the plan gate.
+        refuse_on_profile_workspace(workspace, action="connector_create")
         self._enforce_connector_feature(workspace)
 
         # Non-default identities must already be active. ``default`` stays

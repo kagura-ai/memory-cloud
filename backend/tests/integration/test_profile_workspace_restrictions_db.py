@@ -108,19 +108,25 @@ EXPECTED_STATEMENTS: dict[str, int] = {
     "ownership_force": 11,
     "ownership_initiate": 5,
     "ownership_approve": 14,
-    "share_key_create": 10,
-    "resource_token_mint": 6,
-    "resource_token_mint_unknown": 1,
-    "resource_token_mint_free": 4,
+    "share_key_create": 11,
+    "resource_token_mint": 7,
+    "resource_token_mint_unknown": 2,
+    "resource_token_mint_free": 5,
     "connector_create": 35,
     "connector_create_free": 1,
-    "agent_register": 3,
+    "agent_register": 4,
     "erasure_precheck": 2,
     "erasure_precheck_blocked": 2,
     "erasure_handover": 8,
 }
 # How many of them are the read of the workspace kind.
-EXPECTED_KIND_READS: dict[str, int] = dict.fromkeys(EXPECTED_STATEMENTS, 0)
+EXPECTED_KIND_READS: dict[str, int] = dict.fromkeys(EXPECTED_STATEMENTS, 0) | {
+    "share_key_create": 1,
+    "resource_token_mint": 1,
+    "resource_token_mint_unknown": 1,
+    "resource_token_mint_free": 1,
+    "agent_register": 1,
+}
 
 
 class Rows:
@@ -1102,6 +1108,32 @@ REST_CASES: list[RestCase] = [
         pending=True,
     ),
     *_for_each(("owner session",), "workspace_delete", "DELETE", "/api/v1/workspaces/{ws}"),
+    *_for_each(
+        ("owner session",),
+        "share_key_create",
+        "POST",
+        "/api/v1/config/share-keys",
+        {"name": "k", "context_id": "{context_id}"},
+    ),
+    *_for_each(
+        OWNER,
+        "resource_token_create",
+        "POST",
+        "/api/v1/resource-tokens",
+        {"resource_id": "products"},
+    ),
+    *_for_each(
+        OWNER,
+        "connector_create",
+        "POST",
+        "/api/v1/workspace-connectors",
+        {
+            "connector_type": "slack",
+            "resource_id": "slack_team",
+            "auto_create_context_name": "slack-team",
+        },
+    ),
+    *_for_each(OWNER, "agent_register", "POST", "/api/v1/agents", {"name": "ci-bot"}),
 ]
 
 
@@ -1139,7 +1171,8 @@ class DirectCase:
     action: str
     call: Call
     member: str | None = None
-    by_id: bool = False  # the check reads the kind by id and is the only statement
+    by_id: bool = False  # the check reads the kind by id and is the last statement
+    only_the_read: bool = False  # and the first one
 
 
 async def _direct_refusal(db: AsyncSession, made: Target, call: Call, action: str) -> list[str]:
@@ -1187,6 +1220,40 @@ DIRECT_CASES: dict[str, DirectCase] = {
         "workspace_delete",
         lambda db, t: WorkspaceService(db).delete_workspace(t.ws, deleted_by=t.owner),
     ),
+    "create_share_key": DirectCase(
+        "share_key_create",
+        lambda db, t: share_key_routes.create_share_key(
+            data=share_key_routes.ShareKeyCreate(name="k", context_id=t.context_id, ttl_days=None),
+            user=_session(t.owner, t.ws),
+            manager=ShareKeyManager(db),
+            db=db,
+        ),
+        by_id=True,
+    ),
+    "authorize_resource_token_mint": DirectCase(
+        "resource_token_create",
+        lambda db, t: authorize_resource_token_mint(db, t.ws, "products"),
+        by_id=True,
+        only_the_read=True,
+    ),
+    "provision_connector": DirectCase(
+        "connector_create",
+        lambda db, t: ConnectorProvisioningService(db).provision_connector(
+            workspace_id=t.ws,
+            user_id=t.owner,
+            connector_type="slack",
+            resource_id="slack_team",
+            auto_create_context_name="slack-team",
+        ),
+    ),
+    "create_agent": DirectCase(
+        "agent_register",
+        lambda db, t: AgentRegistryService(db).create_agent(
+            workspace_id=t.ws, name="ci-bot", owner_user_id=t.owner
+        ),
+        by_id=True,
+        only_the_read=True,
+    ),
 }
 
 
@@ -1201,6 +1268,9 @@ async def test_profile_refusal_by_the_service(
         statements = await _direct_refusal(db, made, case.call, case.action)
     if case.by_id:
         assert statements[-1] == KIND_READ
+        assert not case.only_the_read or statements == [KIND_READ]
+        # No lock was taken: a share key stops before the turn guard.
+        assert not any("FOR UPDATE" in statement for statement in statements)
     else:
         assert " FROM workspaces WHERE " in statements[-1]
         assert KIND_READ not in statements
