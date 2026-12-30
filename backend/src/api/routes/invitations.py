@@ -328,6 +328,10 @@ async def accept_invitation(
         HTTPException 404: Invitation not found
         FeatureNotAvailableError: Refused with 403 when the workspace's plan no
             longer has team invitations (#2621)
+        HostProfileAccessRefusedError: 403 ``AUTH-315``, the account may not use
+            the default host profile (#3390); answered by the global handler
+        HostProfileAccessUnavailableError: 503 ``AUTH-304``, that could not be
+            read; answered by the global handler
     """
     user_id = current_user.get("user_id")
     user_email = current_user.get("email")

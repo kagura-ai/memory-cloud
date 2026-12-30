@@ -1980,7 +1980,7 @@ wheels = [
 
 [[package]]
 name = "kagura-memory-cloud"
-version = "0.233.0"
+version = "0.234.0"
 source = { editable = "." }
 dependencies = [
     { name = "aioboto3" },

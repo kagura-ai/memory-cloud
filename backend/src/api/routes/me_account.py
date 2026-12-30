@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import auth.profile_surfaces as profile_surfaces
 from api.routes import auth as auth_module
 from api.routes.me_oauth import (
     INTENT_KEY,
@@ -46,6 +47,8 @@ from api.routes.me_oauth import (
 )
 from api.routes.passkeys import Proof, _owner, _prove
 from auth.dependencies import SessionUser
+from auth.flow_profile import OAUTH_STATE_PROFILE_KEY, remember_flow_profile
+from auth.host_profile import request_profile_id
 from auth.session import SESSION_COOKIE_NAME
 from auth.sign_in_policy import SessionVerdict, session_verdict, verdict_needed
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
@@ -61,7 +64,11 @@ from services.security_notification_service import (
     schedule_security_notification,
 )
 from utils.datetime import to_utc_iso
-from utils.exceptions import IdentityLinkSignInRequiredError, NotFoundException
+from utils.exceptions import (
+    IdentityLinkSignInRequiredError,
+    NotFoundException,
+    SurfaceSwitchedOffError,
+)
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -375,7 +382,13 @@ async def link_provider(
         HTTPException(500): auth managers not initialised, OAuth2 manager
             missing, or a required env var (GOOGLE_REDIRECT_URI /
             GITHUB_CLIENT_ID) is missing.
+        SurfaceSwitchedOffError(404): the request's host profile offers no
+            provider sign-in (#3389).
     """
+    host_profile = request_profile_id(request)
+    if not profile_surfaces.provider_sign_in_offered(host_profile):
+        raise SurfaceSwitchedOffError()
+
     if not auth_module._session_manager:
         raise HTTPException(status_code=500, detail="Auth managers not initialized")
 
@@ -395,6 +408,13 @@ async def link_provider(
     authorization_url = _build_authorization_url(provider, state)
 
     redis = auth_module._session_manager._redis
+    # #3389: the profile first, so the state never lives without it.
+    remember_flow_profile(
+        redis,
+        OAUTH_STATE_PROFILE_KEY.format(state=state),
+        STATE_TTL,
+        host_profile=host_profile,
+    )
     redis.setex(f"oauth2_state:{state}", STATE_TTL, "pending")
     redis.setex(INTENT_KEY.format(state=state), STATE_TTL, "link")
     # Pin the originating user so the callback binds the returned identity

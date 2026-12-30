@@ -11,7 +11,11 @@ build:
   call passes ``amr=`` (both take it as a required keyword);
 - ``update_session`` has no caller (it skips ``amr`` anyway, but nothing
   should be writing identities outside a sign-in);
-- the pinned set of creators is exact, so a new one is reviewed here.
+- the pinned set of creators is exact, so a new one is reviewed here;
+- a creator is only ever called in place. Handed on as a value (to a thread, a
+  ``partial``, a local), under another name or looked up by its literal name,
+  it would escape every check above and the grant's below. (A name computed at
+  run time is out of reach of a walk over the source.)
 
 **Readers.** With ``REQUIRE_MFA_FOR_PASSWORD`` on, the session middleware
 takes the sign-in policy's verdict on the active identity and withholds the
@@ -58,14 +62,38 @@ pinned below. Three groups do not compare:
   middleware compared the same session in the same request.
 
 **Session grant (#3379).** Every ``create_session`` and ``add_account`` call
-passes ``grant=``, and the grant comes from ``decide_session_grant``: called in
-place, or through a local named ``session_grant``. Any other binding of that
+passes ``grant=``, and the grant comes from ``decide_session_grant``: awaited in
+place (it is a coroutine function since #3388), with one positional argument
+and the keywords ``host_profile`` or ``host_profile, db``, or through a local
+named ``session_grant`` that holds the awaited call. Any other binding of that
 name (an unpacked, loop or ``with`` target, an import, a parameter, ...) fails
 the walk. ``decide_session_grant`` is defined in ``auth/session_grant.py`` alone
 and called under the name imported from there; only that module constructs a
 ``SessionGrant``. The helpers ``_create_password_session`` and
 ``_open_password_session`` take none: the first decides itself, for the
 account and profile it is given.
+
+**Access decision (#3388).** Whether an account may use a host profile is
+asked through ``auth/session_grant.py`` alone: no other module under ``src``
+names ``host_profile_access`` or ``decide_host_profile_access``, imports the
+access module as a whole, or imports anything from it but the writer and the
+outcome type. The writer of access rows, ``add_account_host_profile``, is
+called only at the pinned sites (``ACCESS_WRITES``).
+
+**Access treatment (#3388).** ``READERS`` says how a reader treats an
+identity that is not full. ``ACCESS_TREATMENT``, with the same keys, says how
+the reader is treated for host profile access: behind the per-request
+decision, the decision's own read, exempt, inside a sign-in that decides
+for its account, or not decided there yet (two labels, for the literal set of
+rows in ``test_the_readers_without_a_decision_are_the_pinned_set``); see
+``session_store_pins/treatments.py``. A new reader fails the walk until both
+are stated.
+
+**Pin tables.** The tables this walk compares with live in
+``tests/auth/session_store_pins/``, one module per owner of the source files
+(``shared`` holds every file no other module lists). The split is checked at
+the end of this file: the file lists are disjoint, every row sits in the
+module that lists its file, and no key appears twice.
 
 ``mcp_server/session.py`` defines an unrelated ``MCPSessionManager.get_session``
 (the MCP transport's own sessions). Should the walk ever match a reference
@@ -81,6 +109,26 @@ from pathlib import Path
 
 import pytest
 
+from tests.auth.session_store_pins import (
+    ACCESS_TREATMENT,
+    ACCESS_WRITES,
+    HOST_PROFILE_CALLS,
+    MODULES,
+    PINNED,
+    PROFILE_COMPARISONS,
+    READERS,
+    RENEWING_READS,
+    TABLES,
+)
+from tests.auth.session_store_pins.treatments import (
+    ACCESS_VOCABULARY,
+    CONSTRUCTION,
+    DEFERRED,
+    NAMED_NOT_DECIDED,
+    NOT_YET,
+    START_REQUEST_DECISION,
+)
+
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
 _CREATORS = {
@@ -88,23 +136,6 @@ _CREATORS = {
     "add_account",
     "_create_password_session",
     "_open_password_session",
-}
-
-# (file, callee) -> number of calls. Each one passes ``amr`` (checked below).
-PINNED: dict[tuple[str, str], int] = {
-    # Google and GitHub callbacks: a new session, or an account added to one.
-    ("api/routes/auth.py", "create_session"): 3,
-    ("api/routes/auth.py", "add_account"): 2,
-    # /auth/login without a second step, and /auth/mfa/verify.
-    ("api/routes/auth.py", "_open_password_session"): 2,
-    # _open_password_session itself.
-    ("api/routes/auth.py", "_create_password_session"): 1,
-    # Passkey sign-in and the passkey second step.
-    ("api/routes/passkeys.py", "_create_password_session"): 2,
-    # Email sign-up completion.
-    ("api/routes/email_signup.py", "_create_password_session"): 1,
-    # Link confirmation.
-    ("api/routes/provider_link_confirm.py", "create_session"): 1,
 }
 
 
@@ -133,6 +164,67 @@ def _calls() -> list[tuple[str, str, int, ast.Call]]:
 def test_the_creators_are_the_pinned_set():
     counted = Counter((rel, name) for rel, name, _, _ in _calls() if name in _CREATORS)
     assert dict(counted) == PINNED
+
+
+# The two module-level helpers; the other creators are methods. (``add_account``
+# is also the name of a query parameter, so a bare name says nothing there.)
+_CREATOR_HELPERS = {"_create_password_session", "_open_password_session"}
+
+
+def _creators_not_called_in_place(tree: ast.AST, rel: str) -> list[str]:
+    """References to a creator that are not the callee of a call."""
+    callees = {node.func for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    found = []
+    for node in ast.walk(tree):
+        name: str | None = None
+        if isinstance(node, ast.Attribute) and node not in callees:
+            name = node.attr if node.attr in _CREATORS else None
+        elif isinstance(node, ast.Name) and node not in callees:
+            name = node.id if node.id in _CREATOR_HELPERS else None
+        elif isinstance(node, ast.alias) and node.asname not in (None, node.name):
+            name = node.name if node.name in _CREATOR_HELPERS else None
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # ``getattr(store, "create_session")``
+            name = node.value if node.value in _CREATORS else None
+        if name is not None:
+            found.append(f"{rel}:{getattr(node, 'lineno', 0)} {name}")
+    return found
+
+
+def test_a_creator_is_only_called_in_place():
+    assert [i for rel, tree in _trees() for i in _creators_not_called_in_place(tree, rel)] == []
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        ("await asyncio.to_thread(m.create_session, data, amr='passkey')", "create_session"),
+        ("write = m.create_session\nwrite(data)", "create_session"),
+        ("functools.partial(m.add_account, sid, data)()", "add_account"),
+        ("getattr(m, 'create_session')(data)", "create_session"),
+        ("await shield(_create_password_session)", "_create_password_session"),
+        ("run(auth._open_password_session)", "_open_password_session"),
+        ("from api.routes.auth import _open_password_session as o", "_open_password_session"),
+    ],
+)
+def test_the_walk_sees_a_creator_that_is_not_called_in_place(source: str, name: str):
+    tree = ast.parse(source)
+    assert _creators_not_called_in_place(tree, "sample.py") == [f"sample.py:1 {name}"]
+    # The walks over the calls see nothing there.
+    assert _ungranted(tree, "sample.py") == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "m.create_session(data, amr='pwd', grant=g)",
+        "sid = await auth._create_password_session(request, user)",
+        "from api.routes.auth import _open_password_session",
+        "def start(add_account=False):\n    return google(select_account=add_account)",
+    ],
+)
+def test_the_walk_accepts_a_creator_called_in_place(source: str):
+    assert _creators_not_called_in_place(ast.parse(source), "sample.py") == []
 
 
 def test_every_creator_passes_amr():
@@ -195,58 +287,6 @@ _READERS = {
     "remove_account",
     "mark_second_factor",
 }
-_CONSTRUCTION = "SessionManager()"
-
-# Treatments of an identity that is not full.
-_MIDDLEWARE = "middleware verdict on the active identity"
-_NAMED = "verdict of a named identity of the container"
-_PINNED = "verdict of the pinned identity, under the users lock"
-_ACTIVE_REFUSAL = "refusal unless the active identity is full (add-account)"
-_LIVENESS = "liveness only; the authority is request.state.user of the same request"
-_SIGN_IN = "liveness only; the authority is the sign-in of the same request"
-_EVERY_STATE = "allowed in every state (logout)"
-_ALLOW_LISTED = "allow-listed container operation; the switched-to account is judged next"
-_LIFT = "the lift after a first factor, by the locked row's account id"
-_MCP = "MCP reader: takes the verdict itself"
-_STORE = "the store's own method"
-_RENEWAL = "renewal, after the verdict admitted the request"
-_CONSTRUCTED = "construction"
-
-# (file, function, reader) -> (references, treatment)
-READERS: dict[tuple[str, str, str], tuple[int, str]] = {
-    ("api/main.py", "lifespan", _CONSTRUCTION): (1, f"{_CONSTRUCTED}: the middleware's store"),
-    ("api/middleware/session.py", "SessionMiddleware.dispatch", "get_session"): (2, _MIDDLEWARE),
-    ("api/middleware/session.py", "SessionMiddleware.dispatch", "renew_session"): (1, _RENEWAL),
-    ("api/routes/auth.py", "_complete_password_sign_in", "session_holds_user"): (2, _SIGN_IN),
-    ("api/routes/auth.py", "_maybe_link_redirect", "session_holds_user"): (2, _PINNED),
-    ("api/routes/auth.py", "_maybe_link_redirect", "account_identity"): (1, _PINNED),
-    ("api/routes/auth.py", "_take_add_account_intent", "get_session"): (1, _ACTIVE_REFUSAL),
-    ("api/routes/auth.py", "list_signed_in_accounts", "list_accounts"): (1, _ALLOW_LISTED),
-    ("api/routes/auth.py", "switch_active_account", "switch_account"): (1, _ALLOW_LISTED),
-    ("api/routes/auth.py", "logout", "get_session"): (2, _EVERY_STATE),
-    ("api/routes/auth.py", "logout", "remove_account"): (1, _EVERY_STATE),
-    ("api/routes/me_account.py", "link_identity", "session_holds_user"): (1, _NAMED),
-    ("api/routes/me_account.py", "link_identity", "proven_within"): (1, _NAMED),
-    ("api/routes/me_account.py", "link_identity", "account_identity"): (1, _NAMED),
-    ("api/routes/me_account.py", "list_identity_links", "list_accounts"): (1, _NAMED),
-    ("api/routes/me_account.py", "list_identity_links", "proven_within"): (2, _NAMED),
-    ("api/routes/me_account.py", "list_identity_links", "account_identity"): (1, _NAMED),
-    ("api/routes/mfa_settings.py", "enable_mfa", "mark_second_factor"): (1, _LIFT),
-    ("api/routes/passkeys.py", "register_verify", "mark_second_factor"): (1, _LIFT),
-    ("api/routes/passkeys.py", "_prove", "proven_within"): (1, _LIVENESS),
-    ("api/routes/oidc.py", "authorize.perform", "session_holds_user"): (2, _LIVENESS),
-    ("api/routes/oidc.py", "authorize.perform", "signed_in_at"): (1, _LIVENESS),
-    ("auth/oauth2_server.py", "browser_session_is_live", "session_holds_user"): (1, _LIVENESS),
-    ("auth/session.py", "SessionManager.proven_within", "proven_at"): (1, _STORE),
-    ("auth/session.py", "SessionManager.renew_session", "get_session"): (1, _STORE),
-    ("cli/reset_password.py", "_session_store_or_exit", _CONSTRUCTION): (
-        1,
-        f"{_CONSTRUCTED}: the recovery CLI",
-    ),
-    ("mcp_server/auth.py", "_verify_session_cookie", _CONSTRUCTION): (1, f"{_CONSTRUCTED}: {_MCP}"),
-    ("mcp_server/auth.py", "_verify_session_cookie", "get_session"): (2, _MCP),
-    ("mcp_server/auth.py", "_verify_session_cookie", "renew_session"): (1, _RENEWAL),
-}
 
 
 def _reader_references(tree: ast.AST, rel: str) -> Counter[tuple[str, str, str]]:
@@ -264,7 +304,7 @@ def _reader_references(tree: ast.AST, rel: str) -> Counter[tuple[str, str, str]]
             ):
                 found[(rel, ".".join(scope), child.attr)] += 1
             if isinstance(child, ast.Call) and _callee(child) == "SessionManager":
-                found[(rel, ".".join(scope), _CONSTRUCTION)] += 1
+                found[(rel, ".".join(scope), CONSTRUCTION)] += 1
             visit(child, scope)
 
     visit(tree, [])
@@ -307,20 +347,11 @@ def test_the_walk_sees_a_reader_passed_as_a_value():
     found = _reader_references(ast.parse(sample), "sample.py")
     assert found == {
         ("sample.py", "handler", "proven_within"): 1,
-        ("sample.py", "build", _CONSTRUCTION): 1,
+        ("sample.py", "build", CONSTRUCTION): 1,
     }
 
 
 # --- renewing reads (#3366) --------------------------------------------------------
-
-# (file, function) -> ``get_session`` references that renew the lifetime.
-RENEWING_READS: dict[tuple[str, str], int] = {
-    # No verdict is needed: every session is admitted.
-    ("api/middleware/session.py", "SessionMiddleware.dispatch"): 1,
-    ("mcp_server/auth.py", "_verify_session_cookie"): 1,
-    # The renewal itself.
-    ("auth/session.py", "SessionManager.renew_session"): 1,
-}
 
 
 def _update_access(node: ast.Call) -> ast.expr | None:
@@ -420,42 +451,6 @@ _PROFILE_KEYWORD = {
     "_create_password_session": "host_profile",
     "_open_password_session": "host_profile",
     "add_account": "expected_profile",
-}
-
-# (file, function, callee) -> calls that pass ``host_profile=``.
-HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
-    ("api/routes/auth.py", "google_callback", "create_session"): 1,
-    ("api/routes/auth.py", "github_callback", "create_session"): 1,
-    ("api/routes/auth.py", "_create_password_session", "create_session"): 1,
-    ("api/routes/auth.py", "_open_password_session", "_create_password_session"): 1,
-    ("api/routes/auth.py", "password_login", "_open_password_session"): 1,
-    ("api/routes/auth.py", "mfa_verify", "_open_password_session"): 1,
-    ("api/routes/passkeys.py", "authenticate_verify", "_create_password_session"): 1,
-    ("api/routes/passkeys.py", "second_step_verify", "_create_password_session"): 1,
-    ("api/routes/email_signup.py", "complete_email_signup", "_create_password_session"): 1,
-    ("api/routes/provider_link_confirm.py", "complete_provider_link", "create_session"): 1,
-    ("mcp_server/auth.py", "authenticate_mcp_request", "_verify_session_cookie"): 1,
-    ("mcp_server/transport.py", "mcp_asgi_app", "authenticate_mcp_request"): 1,
-    # #3379: the REST bearer check judges the token's audience for the profile.
-    ("auth/dependencies.py", "get_user_from_api_key_or_session", "verify_oauth_bearer_token"): 1,
-    # #3379: the grant is decided for the request's profile.
-    ("api/routes/auth.py", "google_callback", "decide_session_grant"): 1,
-    ("api/routes/auth.py", "github_callback", "decide_session_grant"): 1,
-    ("api/routes/auth.py", "_create_password_session", "decide_session_grant"): 1,
-    ("api/routes/provider_link_confirm.py", "complete_provider_link", "decide_session_grant"): 1,
-}
-
-# (file, function, callee) -> calls that pass ``expected_profile=``.
-PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
-    ("api/middleware/session.py", "SessionMiddleware.dispatch", "get_session"): 2,
-    ("api/middleware/session.py", "SessionMiddleware.dispatch", "renew_session"): 1,
-    ("mcp_server/auth.py", "_verify_session_cookie", "get_session"): 2,
-    ("mcp_server/auth.py", "_verify_session_cookie", "renew_session"): 1,
-    ("auth/session.py", "SessionManager.renew_session", "get_session"): 1,
-    ("api/routes/auth.py", "_take_add_account_intent", "get_session"): 1,
-    ("api/routes/auth.py", "google_callback", "add_account"): 1,
-    ("api/routes/auth.py", "github_callback", "add_account"): 1,
-    ("api/routes/auth.py", "switch_active_account", "switch_account"): 1,
 }
 
 
@@ -593,15 +588,33 @@ def _bindings(tree: ast.AST, name: str) -> list[ast.AST]:
     return found
 
 
+# The keywords of the decision, in the order the call sites write them.
+_DECISION_KEYWORDS = (["host_profile"], ["host_profile", "db"])
+
+
 def _is_decision(value: ast.expr | None) -> bool:
-    """``decide_session_grant(<account id>, host_profile=...)``."""
+    """``await decide_session_grant(<account id>, host_profile=...[, db=...])``.
+
+    Awaited in place: the decision is a coroutine function (#3388), and a
+    call that is not awaited would hand a coroutine on as the grant.
+    """
+    if not isinstance(value, ast.Await):
+        return False
+    call = value.value
     return (
-        isinstance(value, ast.Call)
-        and _callee(value) == "decide_session_grant"
-        and len(value.args) == 1
-        and not isinstance(value.args[0], ast.Starred)
-        and [kw.arg for kw in value.keywords] == ["host_profile"]
+        isinstance(call, ast.Call)
+        and _callee(call) == "decide_session_grant"
+        and len(call.args) == 1
+        and not isinstance(call.args[0], ast.Starred)
+        and [kw.arg for kw in call.keywords] in _DECISION_KEYWORDS
     )
+
+
+def _decision_calls(tree: ast.AST) -> set[ast.AST]:
+    """The calls of the decision that are awaited in place, in the accepted form."""
+    return {
+        node.value for node in ast.walk(tree) if isinstance(node, ast.Await) and _is_decision(node)
+    }
 
 
 def _ungranted(tree: ast.AST, rel: str) -> list[str]:
@@ -629,10 +642,11 @@ def _decided_locals(tree: ast.AST) -> set[ast.AST]:
 def _foreign_grants(tree: ast.AST, rel: str) -> list[str]:
     """Grants that do not come from the decision, and calls of it in another form."""
     found = []
+    accepted = _decision_calls(tree)
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        if _callee(node) == "decide_session_grant" and not _is_decision(node):
+        if _callee(node) == "decide_session_grant" and node not in accepted:
             found.append(f"{rel}:{node.lineno} decide_session_grant")
         if _callee(node) in _GRANTED_WRITERS:
             found.extend(
@@ -726,14 +740,21 @@ def test_the_walk_sees_a_grant_from_elsewhere():
         "create_session(data, grant=SessionGrant('u', 'default'))\n"
         "store.add_account(sid, data, grant=other)\n"
         "session_grant = make()\n"
-        "session_grant = decide_session_grant('u', 'default')\n"
-        "session_grant = decide_session_grant('u', host_profile=host_profile)\n"
+        "session_grant = await decide_session_grant('u', 'default')\n"
+        "session_grant = await decide_session_grant('u', host_profile=host_profile)\n"
         "store.create_session(data, grant=session_grant)\n"
-        "store.create_session(data, grant=decide_session_grant('u', host_profile=host_profile))\n"
+        "store.create_session(data, grant=await decide_session_grant('u', host_profile=p, db=db))\n"
         "def write(session_grant): ...\n"
+        # Not awaited: a coroutine, not a grant.
+        "session_grant = decide_session_grant('u', host_profile=host_profile)\n"
+        "store.create_session(data, grant=decide_session_grant('u', host_profile=host_profile))\n"
     )
     assert _ungranted(sample, "sample.py") == ["sample.py:1 create_session"]
     assert sorted(set(_foreign_grants(sample, "sample.py"))) == [
+        "sample.py:10 decide_session_grant",
+        "sample.py:10 session_grant",
+        "sample.py:11 decide_session_grant",
+        "sample.py:11 grant=",
         "sample.py:2 grant=",
         "sample.py:3 grant=",
         "sample.py:4 session_grant",
@@ -745,12 +766,32 @@ def test_the_walk_sees_a_grant_from_elsewhere():
 
 
 @pytest.mark.parametrize(
+    "call",
+    [
+        # Another keyword list than the two accepted ones.
+        "await decide_session_grant('u', db=db, host_profile=p)",
+        "await decide_session_grant('u', host_profile=p, db=db, strict=True)",
+        "await decide_session_grant('u', db=db)",
+        "await decide_session_grant('u', **options)",
+        "await decide_session_grant(*account, host_profile=p)",
+        "await decide_session_grant(host_profile=p)",
+        # Awaited, but not in place.
+        "await shield(decide_session_grant('u', host_profile=p))",
+        "await asyncio.wait_for(decide_session_grant('u', host_profile=p), 1)",
+    ],
+)
+def test_the_walk_refuses_a_decision_in_another_form(call: str):
+    found = _foreign_grants(ast.parse(f"store.create_session(data, grant={call})"), "sample.py")
+    assert sorted(set(found)) == ["sample.py:1 decide_session_grant", "sample.py:1 grant="]
+
+
+@pytest.mark.parametrize(
     "source",
     [
         "session_grant, x = forge(), 1",
         "[x, *session_grant] = forge()",
         # A decision does not make an unpacked target a plain local.
-        "session_grant, x = decide_session_grant('u', host_profile=p)",
+        "session_grant, x = await decide_session_grant('u', host_profile=p)",
         "session_grant: object",
         "session_grant += forge()",
         "(session_grant := forge())",
@@ -785,11 +826,13 @@ def test_the_walk_sees_every_binding_of_the_grant_name(source: str):
 @pytest.mark.parametrize(
     "source",
     [
-        "session_grant = decide_session_grant('u', host_profile=p)",
-        "session_grant: object = decide_session_grant('u', host_profile=p)",
-        "(session_grant := decide_session_grant('u', host_profile=p))",
+        "session_grant = await decide_session_grant('u', host_profile=p)",
+        "session_grant = await decide_session_grant('u', host_profile=p, db=db)",
+        "session_grant: object = await decide_session_grant('u', host_profile=p)",
+        "(session_grant := await decide_session_grant('u', host_profile=p))",
         "store.create_session(data, grant=session_grant)",
-        "store.add_account(sid, data, grant=decide_session_grant('u', host_profile=p))",
+        "store.add_account(sid, data, grant=await decide_session_grant('u', host_profile=p))",
+        "store.add_account(sid, data, grant=await decide_session_grant('u', host_profile=p, db=db))",
         # Binds ``auth``, not the grant's name.
         "import auth.session_grant",
         "from auth.session_grant import decide_session_grant",
@@ -799,7 +842,7 @@ def test_the_walk_accepts_the_forms_the_writers_use(source: str):
     assert _foreign_grants(ast.parse(source), "sample.py") == []
 
 
-_DECISION_CALL = "session_grant = decide_session_grant('u', host_profile=p)\n"
+_DECISION_CALL = "session_grant = await decide_session_grant('u', host_profile=p)\n"
 
 
 @pytest.mark.parametrize(
@@ -839,8 +882,240 @@ def test_the_walk_tells_the_decision_from_a_namesake(
 def test_the_walk_sees_a_decision_taken_from_an_object():
     sample = (
         "from auth.session_grant import decide_session_grant\n"
-        "store.create_session(data, grant=forge.decide_session_grant('u', host_profile=p))\n"
+        "store.create_session(data, grant=await forge.decide_session_grant('u', host_profile=p))\n"
     )
     assert _unsourced_decisions(ast.parse(sample), "sample.py") == [
         "sample.py:2 decide_session_grant"
     ]
+
+
+# --- the access decision (#3388) --------------------------------------------------
+
+_ACCESS_MODULE = "auth/host_profile_access.py"
+# The reader and the pure table: asked through ``auth/session_grant.py`` only.
+_ACCESS_DECISIONS = {"host_profile_access", "decide_host_profile_access"}
+_ACCESS_WRITER = "add_account_host_profile"
+# What any other module may import from the access module, by name.
+_ACCESS_EXPORTS = {_ACCESS_WRITER, "AccessOutcome"}
+
+
+def _access_decision_names(tree: ast.AST) -> list[int]:
+    """Lines that name the reader or the table, or reach into the access module."""
+    lines: list[int] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in _ACCESS_DECISIONS:
+            lines.append(node.lineno)
+        elif isinstance(node, ast.Attribute) and node.attr in _ACCESS_DECISIONS:
+            lines.append(node.lineno)
+        elif isinstance(node, ast.Constant) and node.value in _ACCESS_DECISIONS:
+            lines.append(node.lineno)
+        elif isinstance(node, ast.Import):
+            # ``import auth.host_profile_access`` gives every name of the module.
+            lines.extend(
+                node.lineno for alias in node.names if alias.name.endswith("host_profile_access")
+            )
+        elif isinstance(node, ast.ImportFrom):
+            from_access = (node.module or "").endswith("host_profile_access")
+            lines.extend(
+                node.lineno
+                for alias in node.names
+                if alias.name in _ACCESS_DECISIONS
+                or (from_access and alias.name not in _ACCESS_EXPORTS)
+            )
+    return lines
+
+
+def _access_writes(tree: ast.AST, rel: str) -> Counter[tuple[str, str]]:
+    """The calls of the writer, per enclosing function."""
+    found: Counter[tuple[str, str]] = Counter()
+
+    def visit(node: ast.AST, scope: list[str]) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                visit(child, [*scope, child.name])
+                continue
+            if isinstance(child, ast.Call) and _callee(child) == _ACCESS_WRITER:
+                found[(rel, ".".join(scope))] += 1
+            visit(child, scope)
+
+    visit(tree, [])
+    return found
+
+
+def test_the_access_decision_is_asked_through_the_grant_module_only():
+    naming = {
+        rel: lines
+        for rel, tree in _trees()
+        if rel not in {_ACCESS_MODULE, _GRANT_MODULE} and (lines := _access_decision_names(tree))
+    }
+    assert naming == {}
+
+
+def test_the_grant_module_asks_the_reader_by_its_module_name():
+    """One name to replace in a test: ``auth.session_grant.host_profile_access``."""
+    tree = ast.parse((SRC_ROOT / _GRANT_MODULE).read_text(encoding="utf-8"))
+    imported = [
+        alias.asname or alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "auth.host_profile_access"
+        for alias in node.names
+    ]
+    assert sorted(imported) == ["AccessOutcome", "host_profile_access"]
+    calls = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and _callee(node) == "host_profile_access"
+    ]
+    # Called by its bare name, looked up in the module at each call.
+    assert len(calls) == 1 and isinstance(calls[0].func, ast.Name)
+    # Never bound again, never captured as a default or handed on as a value.
+    assert _bindings(tree, "host_profile_access") == [
+        alias
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if alias.name == "host_profile_access"
+    ]
+    loads = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id == "host_profile_access"
+    ]
+    assert loads == [calls[0].func]
+    assert "decide_host_profile_access" not in {
+        node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
+    }
+
+
+def test_the_writes_of_an_access_row_are_the_pinned_set():
+    found: Counter[tuple[str, str]] = Counter()
+    for rel, tree in _trees():
+        found.update(_access_writes(tree, rel))
+    assert dict(found) == ACCESS_WRITES
+    # The writer is named nowhere else either (handed on as a value, imported
+    # under another name): the references are the calls plus one import each.
+    referencing = {
+        rel
+        for rel, tree in _trees()
+        if rel != _ACCESS_MODULE
+        and any(
+            (isinstance(node, ast.Name) and node.id == _ACCESS_WRITER)
+            or (isinstance(node, ast.Attribute) and node.attr == _ACCESS_WRITER)
+            or (isinstance(node, ast.alias) and _ACCESS_WRITER in (node.name, node.asname))
+            for node in ast.walk(tree)
+        )
+    }
+    assert referencing == {rel for rel, _function in ACCESS_WRITES}
+
+
+def test_the_walk_sees_the_access_names():
+    sample = ast.parse(
+        "from auth.host_profile_access import add_account_host_profile, AccessOutcome\n"
+        "from auth.host_profile_access import host_profile_access\n"
+        "from auth.host_profile_access import _account_rows\n"
+        "from auth import host_profile_access as access\n"
+        "import auth.host_profile_access\n"
+        "outcome = await access.host_profile_access(user_id, 'default')\n"
+        "decide = getattr(access, 'decide_host_profile_access')\n"
+        "async def create(db):\n"
+        "    await add_account_host_profile(db, 'u', 'second', via='signup')\n"
+    )
+    assert sorted(set(_access_decision_names(sample))) == [2, 3, 4, 5, 6, 7]
+    assert _access_writes(sample, "sample.py") == {("sample.py", "create"): 1}
+
+
+# --- the pin modules ---------------------------------------------------------------
+
+
+def _pin_modules() -> list:
+    return [module for module in MODULES if module.FILES is not None]
+
+
+def test_the_pin_modules_list_disjoint_files():
+    listed = [name for module in _pin_modules() for name in sorted(module.FILES)]
+    assert len(listed) == len(set(listed))
+    assert [module.__name__.rpartition(".")[2] for module in MODULES if module.FILES is None] == [
+        "shared"
+    ]
+    for name in listed:
+        assert (SRC_ROOT / name).is_file(), name
+
+
+def test_every_pin_sits_in_the_module_that_lists_its_file():
+    owned = {name for module in _pin_modules() for name in module.FILES}
+    misplaced = []
+    for module in MODULES:
+        for table in TABLES:
+            for key in getattr(module, table):
+                at_home = (
+                    key[0] in module.FILES if module.FILES is not None else key[0] not in owned
+                )
+                if not at_home:
+                    misplaced.append((module.__name__, table, key))
+    assert misplaced == []
+
+
+def test_no_pin_appears_twice():
+    merged = {
+        "PINNED": PINNED,
+        "READERS": READERS,
+        "RENEWING_READS": RENEWING_READS,
+        "HOST_PROFILE_CALLS": HOST_PROFILE_CALLS,
+        "PROFILE_COMPARISONS": PROFILE_COMPARISONS,
+        "ACCESS_WRITES": ACCESS_WRITES,
+    }
+    assert sorted(merged) == sorted(TABLES)
+    for table, rows in merged.items():
+        assert sum(len(getattr(module, table)) for module in MODULES) == len(rows), table
+
+
+# --- how each reader is treated for host profile access (#3388) -------------------
+
+
+def test_every_reader_states_its_access_treatment():
+    """Module by module: a reader row without an access treatment fails here."""
+    for module in MODULES:
+        assert set(module.ACCESS_TREATMENT) == set(module.READERS), module.__name__
+    assert set(ACCESS_TREATMENT) == set(READERS)
+
+
+def test_an_access_treatment_is_one_of_the_vocabulary():
+    assert len(ACCESS_VOCABULARY) == 7
+    other = {
+        key: value for key, value in ACCESS_TREATMENT.items() if value not in ACCESS_VOCABULARY
+    }
+    assert other == {}
+
+
+def test_no_reader_is_left_without_an_access_treatment():
+    """``NOT_YET`` keeps a new row visible while a change is written; none may stay."""
+    unstated = [
+        (module.__name__.rpartition(".")[2], *key)
+        for module in MODULES
+        for key, value in module.ACCESS_TREATMENT.items()
+        if value == NOT_YET
+    ]
+    assert unstated == []
+
+
+def test_the_readers_without_a_decision_are_the_pinned_set():
+    """To settle before a profile can be enabled; no other reader may join them."""
+    callback = ("api/routes/auth.py", "_maybe_link_redirect")
+    link = ("api/routes/me_account.py", "link_identity")
+    listing = ("api/routes/me_account.py", "list_identity_links")
+    deferred = {key: value for key, value in ACCESS_TREATMENT.items() if value in DEFERRED}
+    assert deferred == {
+        (*callback, "session_holds_user"): START_REQUEST_DECISION,
+        (*callback, "account_identity"): START_REQUEST_DECISION,
+        (*link, "session_holds_user"): NAMED_NOT_DECIDED,
+        (*link, "proven_within"): NAMED_NOT_DECIDED,
+        (*link, "account_identity"): NAMED_NOT_DECIDED,
+        (*listing, "list_accounts"): NAMED_NOT_DECIDED,
+        (*listing, "proven_within"): NAMED_NOT_DECIDED,
+        (*listing, "account_identity"): NAMED_NOT_DECIDED,
+    }
+
+
+def test_the_shared_module_states_its_eight_rows():
+    shared = next(module for module in MODULES if module.FILES is None)
+    assert len(shared.ACCESS_TREATMENT) == 8

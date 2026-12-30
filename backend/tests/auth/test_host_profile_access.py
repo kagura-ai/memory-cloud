@@ -377,14 +377,12 @@ def _names(path: Path) -> set[str]:
     return found
 
 
-def test_nothing_calls_the_decision_or_the_writer_yet() -> None:
-    """The change that wires the decision removes this test."""
-    guarded = {
-        "decide_host_profile_access",
-        "host_profile_access",
-        "add_account_host_profile",
-        "AccountHostProfile",
-    }
+def test_only_the_access_module_names_the_table() -> None:
+    """One reader, one writer: no other module reads or writes the rows.
+
+    Who asks the decision and who calls the writer is pinned by
+    ``test_session_store_ratchet.py``.
+    """
     allowed = {
         MODULE,
         SRC / "models" / "account_host_profile.py",
@@ -393,13 +391,12 @@ def test_nothing_calls_the_decision_or_the_writer_yet() -> None:
     naming = {
         str(path.relative_to(SRC))
         for path in SRC.rglob("*.py")
-        if path not in allowed and guarded & _names(path)
+        if path not in allowed and "AccountHostProfile" in _names(path)
     }
     assert naming == set()
 
 
 def test_the_module_does_not_name_the_session_grant() -> None:
-    """Granting a session and this decision are not connected in this release."""
+    """The grant module asks this one, never the other way round."""
     assert "SessionGrant" not in MODULE.read_text(encoding="utf-8")
-    grant = SRC / "auth" / "session_grant.py"
-    assert "host_profile_access" not in _names(grant)
+    assert "session_grant" not in _names(MODULE)

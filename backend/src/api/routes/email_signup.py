@@ -9,14 +9,20 @@ Public: the emailed link is the credential. ``ENABLE_EMAIL_SIGNUP=false``
   (``process_signup_request``), so neither the answer nor its timing tells
   whether an address has an account or may sign up. 429 per client address;
   the per-address limit is silent. When the limiter cannot count (Redis
-  down) nothing is scheduled and the answer is still 202. There is no
+  down) nothing is scheduled and the answer is still 202. On a host profile
+  that does not offer sign-up: 403 ``AUTH-315`` before any limit, by the
+  host's settings alone (#3391). There is no
   return path in the body: the browser that started the sign-up keeps it.
 - ``POST /auth/signup/email/preview`` — the address and expiry of a live
-  link; consumes nothing (mail scanners may open the page).
+  link; consumes nothing (mail scanners may open the page). A link is live
+  only on the host profile it was requested on: on another one it is an
+  unknown link (#3391).
 - ``POST /auth/signup/email/complete`` — choose the password (and accept the
   terms) and create the account; answers ``{"redirect_url": ...}`` with a
-  session cookie. 400 unknown / expired / used link, 403 the sign-up
-  controls refuse it now, 409 the address has an account by now, 422 the
+  session cookie. 400 unknown / expired / used link or a link of another
+  host profile (it stays usable there), 403 the sign-up controls refuse it
+  now, 403 ``AUTH-315`` the host profile does not offer sign-up (the link
+  stays usable), 409 the address has an account by now, 422 the
   password policy or the terms, 503 when the account was created but the
   session could not be opened (sign in with the password).
 """
@@ -33,8 +39,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
 from auth.host_profile import request_profile_id
+from auth.session_grant import require_profile_access
 from auth.sign_in_policy import email_signup_enabled, session_verdict
 from auth.turnstile import TurnstileTokenField, require_turnstile
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import increment_counter
@@ -52,6 +60,7 @@ from services.email_signup_service import (
 from services.known_device_service import note_browser_sign_in
 from services.workspace_service import ensure_first_workspace
 from utils.exceptions import (
+    HostProfileAccessRefusedError,
     PasswordLinkInvalidError,
     RateLimitError,
     RedisError,
@@ -210,7 +219,16 @@ async def request_email_signup(
     action ``email_signup``: 403 ``AUTH-314`` otherwise, after the per-client
     limit and before the per-address one, so the refusal depends on the token
     alone and never on the address.
+
+    On a host profile that does not offer sign-up (#3391): 403 ``AUTH-315``
+    before anything is counted, whatever the address. It writes no sign-in
+    record: the request carries no credential and names no account.
     """
+    # #3391: whether a new account may be created on the host profile of this
+    # request. The settings alone decide it (no read), before anything is
+    # counted: the answer depends on the host, never on the address.
+    host_profile = request_profile_id(request)
+    await require_profile_access(None, host_profile=host_profile)
     ip = auth_module._login_client_ip(request)
     per_ip = await _count(f"email_signup_ip:{ip}")
     if per_ip is None:
@@ -229,13 +247,25 @@ async def request_email_signup(
     invite_hash: str | None = None
     if body.invite and get_settings().enable_beta_invites and _INVITE_RE.fullmatch(body.invite):
         invite_hash = sha256_hex(body.invite)
-    background_tasks.add_task(
-        process_signup_request,
-        email=body.email,
-        beta_invite_token_hash=invite_hash,
-        locale=body.locale,
-        timezone=body.timezone,
-    )
+    if host_profile == DEFAULT_PROFILE_ID:
+        background_tasks.add_task(
+            process_signup_request,
+            email=body.email,
+            beta_invite_token_hash=invite_hash,
+            locale=body.locale,
+            timezone=body.timezone,
+        )
+    else:
+        # An additional profile: the pending request records it, and the
+        # mail's links are built on the profile's base URL.
+        background_tasks.add_task(
+            process_signup_request,
+            email=body.email,
+            beta_invite_token_hash=invite_hash,
+            locale=body.locale,
+            timezone=body.timezone,
+            host_profile=host_profile,
+        )
     return EmailSignupAcceptedResponse()
 
 
@@ -252,9 +282,14 @@ async def preview_email_signup(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> EmailSignupPreviewResponse:
-    """The address and expiry of a live sign-up link. 400 when it is not live."""
+    """The address and expiry of a live sign-up link. 400 when it is not live.
+
+    A link requested on another host profile is not live here (#3391).
+    """
     await _link_attempt(request)
-    email, expires_at = await EmailSignupService(db).preview(body.token)
+    email, expires_at = await EmailSignupService(db).preview(
+        body.token, host_profile=request_profile_id(request)
+    )
     return EmailSignupPreviewResponse(email=email, expires_at=expires_at)
 
 
@@ -264,9 +299,15 @@ async def complete_email_signup(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> Response:
-    """Create the account from a sign-up link and sign this browser in."""
+    """Create the account from a sign-up link and sign this browser in.
+
+    400 for a link of another host profile, and 403 ``AUTH-315`` when the host
+    profile of the request does not offer sign-up (#3391); the link stays
+    usable in both cases.
+    """
     await _link_attempt(request)
     ip = auth_module._login_client_ip(request)
+    host_profile = request_profile_id(request)
     try:
         created = await EmailSignupService(db).complete(
             raw_token=body.token,
@@ -280,8 +321,10 @@ async def complete_email_signup(
             ),
             ip_address=ip,
             user_agent=request.headers.get("user-agent"),
+            host_profile=host_profile,
         )
     except (
+        HostProfileAccessRefusedError,
         PasswordLinkInvalidError,
         SignupNotAllowedError,
         SignupAccountExistsError,
@@ -293,8 +336,10 @@ async def complete_email_signup(
         )
         raise
     # The account is committed. A personal workspace unless invitations wait
-    # (the OAuth callbacks' rule); never fails the sign-up.
-    await ensure_first_workspace(db, created.user_id, created.email)
+    # (the OAuth callbacks' rule); never fails the sign-up. Only for an account
+    # of the default profile (#3391).
+    if host_profile == DEFAULT_PROFILE_ID:
+        await ensure_first_workspace(db, created.user_id, created.email)
     try:
         session_id = await auth_module._create_password_session(
             user_id=created.user_id,
@@ -302,12 +347,20 @@ async def complete_email_signup(
             name=created.name,
             role=created.role.value,
             amr="pwd",
-            host_profile=request_profile_id(request),
+            host_profile=host_profile,
         )
     except Exception as exc:
         logger.error(
             "email_signup_session_failed", user_id=created.user_id, error_type=type(exc).__name__
         )
+        if isinstance(exc, HostProfileAccessRefusedError):
+            # #3391: the late decision refused after the account was created.
+            await sign_in_records.record_failure(
+                request,
+                method="email_signup",
+                reason="profile_not_allowed",
+                user_id=created.user_id,
+            )
         raise SignupSessionUnavailableError() from None
     response = Response(
         content=EmailSignupCompleteResponse(
@@ -343,7 +396,13 @@ async def _held_at_enrolment(db: AsyncSession, user_id: str, role: str) -> bool:
 
 
 def _signup_failure_reason(exc: Exception) -> sign_in_records.FailureReason:
-    """The ``sign_in_failed`` reason of a refused sign-up completion (#3164)."""
+    """The ``sign_in_failed`` reason of a refused sign-up completion (#3164).
+
+    ``profile_not_allowed``: the host profile of the request does not offer
+    sign-up (#3391).
+    """
+    if isinstance(exc, HostProfileAccessRefusedError):
+        return "profile_not_allowed"
     if isinstance(exc, PasswordLinkInvalidError):
         return "invalid_link"
     if isinstance(exc, SignupNotAllowedError):

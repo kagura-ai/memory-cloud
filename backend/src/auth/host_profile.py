@@ -35,6 +35,18 @@ def configured_profiles() -> tuple[HostProfile, ...]:
     return _profiles()
 
 
+def profile_entry(host_profile: str) -> HostProfile | None:
+    """The enabled configured entry of an additional profile (no I/O).
+
+    None for ``default`` (it has no entry), for an id no entry has and for a
+    listed entry that is not enabled.
+    """
+    for profile in _profiles():
+        if profile.id == host_profile:
+            return profile if profile.enabled else None
+    return None
+
+
 @lru_cache(maxsize=8)
 def _enabled_hosts(profiles: tuple[HostProfile, ...]) -> Mapping[str, str]:
     """Host name (normal form) -> profile id, for the enabled profiles."""

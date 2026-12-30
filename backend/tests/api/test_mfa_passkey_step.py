@@ -141,7 +141,11 @@ async def test_success_opens_a_pwd_mfa_session(db_session, step, monkeypatch):
     create = pk.auth._create_password_session
     assert create.await_count == 1
     assert create.await_args.args[0] == owner.user_id
-    assert create.await_args.kwargs == {"amr": "pwd+mfa", "host_profile": "default"}
+    assert create.await_args.kwargs == {
+        "amr": "pwd+mfa",
+        "host_profile": "default",
+        "db": db_session,
+    }
     assert step_keys(step.redis, token) == set()
     pk.auth._complete_password_sign_in.assert_awaited_once()
     pk.auth._clear_login_failures.assert_called_with(f"user:{owner.user_id}")

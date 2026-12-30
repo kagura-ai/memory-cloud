@@ -36,6 +36,7 @@ from auth.provider_link import provider_link_established
 from auth.roles import RoleManager
 from models.auth import AuditLog, User, UserOAuthProvider
 from services import provider_link_confirmation_service as svc
+from tests.auth._host_profiles import SECOND, use_access, use_profiles
 from tests.integration.test_email_signup_db import (  # noqa: F401
     _email_account,
     _fresh_get_db,
@@ -48,6 +49,7 @@ from tests.integration.test_email_signup_db import (  # noqa: F401
 from utils.datetime import utcnow
 from utils.exceptions import (
     ConflictError,
+    HostProfileAccessRefusedError,
     PasswordLinkInvalidError,
     ProviderLinkConfirmable,
     ProviderLinkWrongBrowserError,
@@ -577,3 +579,52 @@ class TestLogs:
         assert NONCE not in logged and OTHER_NONCE not in logged
         assert "link/confirm" not in logged
         assert email not in logged
+
+
+class TestAccessUnderTheLock:
+    """#3389: the host profile decision taken under the account's row lock."""
+
+    async def test_a_refusal_under_the_lock_links_nothing_and_keeps_the_link(
+        self,
+        gate_off,
+        maker,  # noqa: F811
+        db_session,
+        redis,
+        monkeypatch,
+    ) -> None:
+        email, user_id = await _email_account(maker, domain="example.test")
+        token = await _offer(maker, redis, email, _sub())
+        use_profiles(monkeypatch, SECOND)
+        access = use_access(monkeypatch, {(user_id, "default"): ["allow", "refuse"]})
+        record_key = f"link_confirm:{sha256_hex(token)}"
+        stored = await redis.get(record_key)
+        pointers = [key async for key in redis.scan_iter("link_confirm_identity:*")]
+        actions = await _actions(db_session, user_id)
+        signed_in = select(User.last_login_at).where(User.user_id == user_id)
+        last_login_at = await db_session.scalar(signed_in)
+
+        with (
+            patch("services.security_notification_service.spawn_security_notification") as notify,
+            pytest.raises(HostProfileAccessRefusedError),
+        ):
+            async with maker() as s:
+                await svc.ProviderLinkConfirmationService(s, redis=redis).complete(
+                    raw_token=token, browser_nonce=NONCE, ip_address=None, user_agent=None
+                )
+
+        assert access.calls == [(user_id, "default")] * 2
+        assert await _github_links(db_session, user_id) == 0
+        assert await _actions(db_session, user_id) == actions
+        assert await db_session.scalar(signed_in) == last_login_at
+        notify.assert_not_called()
+        assert stored is not None and await redis.get(record_key) == stored
+        assert await redis.ttl(record_key) > 0
+        assert len(pointers) == 1
+        assert [key async for key in redis.scan_iter("link_confirm_identity:*")] == pointers
+        assert await redis.get(pointers[0]) == sha256_hex(token)
+
+        # The mailed link still works once the account may use the profile.
+        use_access(monkeypatch, default="allow")
+        confirmed, _ = await _complete(maker, redis, token)
+        assert confirmed.user_id == user_id
+        assert await _github_links(db_session, user_id) == 1

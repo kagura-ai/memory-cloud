@@ -44,6 +44,8 @@ from utils.exceptions import AuthenticationError, InvalidTokenError
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from auth.session_grant import RequestAccess
+
 logger = logging.getLogger(__name__)
 
 
@@ -210,6 +212,7 @@ async def authenticate_mcp_request(
     cookie_header: bytes | None = None,
     *,
     host_profile: str = DEFAULT_PROFILE_ID,
+    profile_access: "RequestAccess | None" = None,
 ) -> tuple[str, "UUID | None", "UUID | None"]:
     """Authenticate MCP request using Bearer token or session cookie.
 
@@ -240,6 +243,8 @@ async def authenticate_mcp_request(
             another profile is no credential and is not renewed (#3374). An
             OAuth access token is judged by the audience table for the profile
             (#3379). API keys are not affected.
+        profile_access: The host profile access outcome the session middleware
+            kept on this request, if any (#3390).
 
     Returns:
         (user_id, context_id, workspace_id) tuple
@@ -285,7 +290,9 @@ async def authenticate_mcp_request(
     # Try session cookie first (Issue #155: Claude Web UI support)
     # Issue #245: context_id is no longer returned from auth (now required in tool args)
     if not authorization_header and cookie_header:
-        user_id = await _verify_session_cookie(cookie_header, host_profile=host_profile)
+        user_id = await _verify_session_cookie(
+            cookie_header, host_profile=host_profile, profile_access=profile_access
+        )
         if user_id:
             # #2025: auth success fires once per MCP request — DEBUG, not INFO,
             # so it does not dominate the log volume. Failures stay at WARNING.
@@ -590,7 +597,10 @@ def _mcp_session_ref(cookie_header: bytes | str) -> str | None:
 
 
 async def _verify_session_cookie(
-    cookie_header: bytes, *, host_profile: str = DEFAULT_PROFILE_ID
+    cookie_header: bytes,
+    *,
+    host_profile: str = DEFAULT_PROFILE_ID,
+    profile_access: "RequestAccess | None" = None,
 ) -> str | None:
     """Verify session cookie and extract user_id.
 
@@ -600,10 +610,15 @@ async def _verify_session_cookie(
     Args:
         cookie_header: Cookie header value (e.g., b"kagura_session=...; other=...")
         host_profile: The host profile of the request (#3374). A session of
-            another profile is no credential and is not renewed.
+            another profile is no credential and is not renewed, and neither
+            is one whose account may not use this profile (#3390).
+        profile_access: The outcome the session middleware kept on this
+            request. It is taken instead of a second decision when it is for
+            this session and profile.
 
     Returns:
-        user_id if session is valid, None otherwise
+        user_id if the session is valid and nothing holds it (the host profile
+        access decision, then the sign-in policy), None otherwise
 
     Raises:
         None - returns None on any error for graceful fallback
@@ -620,13 +635,26 @@ async def _verify_session_cookie(
             logger.debug("No kagura_session cookie found")
             return None
 
+        from auth.session_grant import profile_access_in_force, request_profile_access
         from auth.sign_in_policy import session_verdict, verdict_needed
 
         # Get session data from Redis (SessionManager uses singleton, no cleanup needed).
-        # While the sign-in policy is on, the lifetime is renewed only after
-        # the verdict (#3366).
+        # While the sign-in policy is on or the host profile access is still
+        # to be decided here, the lifetime is renewed only after both (#3366,
+        # #3390).
+        profile_gated = profile_access_in_force()
+        decided = (
+            profile_access
+            if profile_access is not None
+            and (profile_access.session_id, profile_access.host_profile)
+            == (session_id, host_profile)
+            else None
+        )
+        if profile_gated and decided is not None and decided.outcome != "allow":
+            # The middleware held this session, and logged it.
+            return None
         session_manager = SessionManager(redis_url=get_redis_url())
-        gated = verdict_needed()
+        gated = verdict_needed() or (profile_gated and decided is None)
         if gated:
             session_data = session_manager.get_session(
                 session_id, update_access=False, expected_profile=host_profile
@@ -644,6 +672,20 @@ async def _verify_session_cookie(
         if not user_id or not isinstance(user_id, str):
             logger.warning(f"Session missing valid user_id: {session_id[:8]}...")
             return None
+
+        # #3390: a session whose account may not use this host profile (or
+        # whose decision could not be read) is no MCP credential either. Not
+        # asked while no profile is listed, nor when the middleware's outcome
+        # is for this account. Another account became the active one in
+        # between: asked. The read above renewed the session then, also when
+        # this account is refused: the one exception to "renewed only after
+        # the decision". It gives nothing: the middleware renewed the session
+        # for this request, and that change wrote it with its full lifetime.
+        if profile_gated and (decided is None or decided.account_id != user_id):
+            outcome = await request_profile_access(session_data, host_profile=host_profile)
+            if outcome != "allow":
+                logger.info("host_profile_session_held: outcome=%s surface=mcp", outcome)
+                return None
 
         # #3162: a session the sign-in policy holds (set up a second step,
         # sign in again, or the check failed) is no MCP credential. With

@@ -494,6 +494,7 @@
     "oauthOtherBrowser": "This sign-in can only finish in the browser where it was started. Start it again in this browser — from your invite link or the device authorization page if you started there. If this keeps happening, allow cookies for this site.",
     "providerUnlinked": "This sign-in method was removed from its account. Sign in with another method of that account.",
     "termsRequired": "No account was created: please agree to the Terms of Service and Privacy Policy below, then sign in again.",
+    "profileNotAllowed": "This sign-in is not available here.",
     "loginId": "Login ID or email",
     "password": "Password",
     "signIn": "Sign In",
@@ -1312,6 +1313,7 @@
         "cancelled": "cancelled",
         "denied": "the device was denied",
         "invalid_user_code": "unknown or expired device code",
+        "profile_not_allowed": "sign-in is not available on that site",
         "other": "not accepted"
       }
     },

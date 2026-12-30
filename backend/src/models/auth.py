@@ -437,7 +437,7 @@ class EmailSignupRequest(Base):
         locale: UI language of the sign-up page, validated; NULL = default.
         timezone: Browser time zone, validated; NULL = default.
         host_profile: The host profile the sign-up was requested on; NULL is
-            the default profile. Nothing writes a value in this release (#3385).
+            the default profile (#3385).
         created_at: Naive UTC request time.
         expires_at: Naive UTC expiry (``EMAIL_SIGNUP_LINK_TTL_MINUTES``).
     """

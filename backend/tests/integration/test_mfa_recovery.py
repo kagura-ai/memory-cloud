@@ -136,7 +136,7 @@ async def test_mfa_route_rolls_back_only_its_own_claim(
         async with factory() as db:
             yield db
 
-    async def complete(user_id, _email, _session_id):
+    async def complete(user_id, _email, _session_id, **_kw):
         if failure == "unavailable":
             raise TimeoutError("session sweep timed out")
         # Another DB session rotates the set after the password re-check but

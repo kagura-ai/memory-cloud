@@ -18,14 +18,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 from pydantic import BaseModel, Field
 from sqlalchemy import func
 
 from auth.provider_link import provider_link_established
 from auth.system_admin_mode import session_admin_enabled
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import (
@@ -572,6 +574,18 @@ async def stage_email_account(
     return role
 
 
+@dataclass(frozen=True)
+class SignInTarget:
+    """Whom a provider sign-in would reach, read without a lock (#3389).
+
+    ``user_id`` is set for ``account`` only (see
+    :meth:`RoleManager.provider_sign_in_target`).
+    """
+
+    kind: Literal["account", "holder", "new"]
+    user_id: str | None = None
+
+
 class RoleManager:
     """Manage user roles and permissions (async).
 
@@ -633,6 +647,8 @@ class RoleManager:
         timezone: str | None = None,
         announcement_consent: SignupAnnouncementConsent | None = None,
         admission: AdmissionRecord | None = None,
+        host_profile: str = DEFAULT_PROFILE_ID,
+        accepted_terms: str | None = None,
     ) -> Role:
         """Ensure user exists; on existing users, sync email/name from IdP.
 
@@ -681,6 +697,13 @@ class RoleManager:
                 creates the account; nothing rewrites an existing row (a
                 login, the race retry, a link to an email sign-up account).
                 ``first_user`` is decided again under the first-account lock.
+            host_profile: The host profile of the sign-in (#3389). An account
+                this call creates on an additional one gets its access row in
+                the commit that creates it; an automatic link is made only for
+                an account that may use it.
+            accepted_terms: The terms version the sign-in carried. Read only
+                for a new account on an additional profile with a version of
+                its own, which it must equal.
 
         Returns:
             The user's assigned role.
@@ -694,6 +717,13 @@ class RoleManager:
                 no ``user_oauth_providers`` row but a ``users`` row carries
                 its sub as ``user_id`` — the account removed this sign-in
                 method. No role is returned and nothing is written.
+            HostProfileAccessRefusedError: When this identity would be linked
+                automatically to an account that may not use ``host_profile``.
+                Nothing is written.
+            HostProfileAccessUnavailableError: When that could not be read;
+                likewise.
+            ValueError: A new account on an additional host profile without
+                the acceptance its terms version needs. Nothing is written.
 
         Example:
             >>> role = await role_manager.ensure_user(
@@ -717,6 +747,8 @@ class RoleManager:
                 timezone=timezone,
                 announcement_consent=announcement_consent,
                 admission=admission,
+                host_profile=host_profile,
+                accepted_terms=accepted_terms,
             )
 
         # In-memory backend (testing only) — keyed by email for backward
@@ -730,6 +762,53 @@ class RoleManager:
         role = Role.ADMIN if len(self._roles) == 0 and session_admin_enabled() else Role.USER
         self._roles[email] = role
         return role
+
+    async def provider_sign_in_target(
+        self, *, auth_provider: str, user_id: str, email: str
+    ) -> SignInTarget:
+        """The account a provider sign-in would reach, before anything is written.
+
+        The lookups of ``_ensure_user_postgres``, read-only: the owner of the
+        identity's link row (``account``); nobody holds the subject or the
+        address (``new``); otherwise ``holder``: whether that account is
+        linked, offered a confirmation or refused is decided where it happens
+        (``_link_or_refuse_address_holder``). Keep the two in step.
+        """
+        if not self.use_postgres:
+            return SignInTarget("holder")
+
+        from sqlalchemy import or_, select
+
+        from db.base import get_db
+        from models.auth import User, UserOAuthProvider
+
+        async for db in get_db():
+            if auth_provider in ("google", "github"):
+                # A link row whose account is gone is not an owner.
+                owner_id = await db.scalar(
+                    select(User.user_id)
+                    .join(UserOAuthProvider, UserOAuthProvider.user_id == User.user_id)
+                    .where(
+                        UserOAuthProvider.provider == auth_provider,
+                        UserOAuthProvider.oauth_sub == user_id,
+                    )
+                )
+                if owner_id is not None:
+                    return SignInTarget("account", owner_id)
+            holder_id = await db.scalar(
+                select(User.user_id)
+                .where(
+                    or_(
+                        User.user_id == user_id,
+                        func.lower(User.email) == _normalize_address(email),
+                    )
+                )
+                .limit(1)
+            )
+            return SignInTarget("new" if holder_id is None else "holder")
+
+        # Defensive: get_db() yields exactly once, as below.
+        return SignInTarget("holder")  # pragma: no cover
 
     async def _ensure_user_postgres(
         self,
@@ -746,6 +825,8 @@ class RoleManager:
         email_authoritative: bool = False,
         announcement_consent: SignupAnnouncementConsent | None = None,
         admission: AdmissionRecord | None = None,
+        host_profile: str = DEFAULT_PROFILE_ID,
+        accepted_terms: str | None = None,
     ) -> Role:
         """PostgreSQL-backed ``ensure_user``. See ``ensure_user`` docstring."""
         from sqlalchemy import select
@@ -836,6 +917,7 @@ class RoleManager:
                 email_authoritative=email_authoritative,
                 ip_address=ip_address,
                 user_agent=user_agent,
+                host_profile=host_profile,
             )
             if linked_role is not None:
                 return linked_role
@@ -906,6 +988,32 @@ class RoleManager:
                             wording_version=announcement_consent.wording_version,
                         )
                     )
+                if host_profile != DEFAULT_PROFILE_ID:
+                    # #3389: the account's access row, and its acceptance of
+                    # the profile's terms, in the commit that creates it. The
+                    # race arms below add neither: the account they sign in
+                    # to exists already.
+                    from auth.host_profile import profile_entry
+                    from auth.host_profile_access import add_account_host_profile
+
+                    entry = profile_entry(host_profile)
+                    version = entry.terms_version if entry is not None else ""
+                    if entry is None or (version and accepted_terms != version):
+                        raise ValueError("The account cannot be created on this host profile")
+                    await db.flush()
+                    await add_account_host_profile(db, user_id, host_profile, via="signup")
+                    if version:
+                        from services.terms_service import TermsService
+
+                        TermsService(db).stage_initial_acceptance(
+                            user_id=user_id,
+                            user_email=email,
+                            version=version,
+                            source="join" if via == "beta_invite" else "login",
+                            ip_address=ip_address,
+                            user_agent=user_agent,
+                            host_profile=host_profile,
+                        )
                 await db.commit()
                 return role
             except IntegrityError as exc:
@@ -989,6 +1097,7 @@ class RoleManager:
         email_authoritative: bool,
         ip_address: str | None,
         user_agent: str | None,
+        host_profile: str = DEFAULT_PROFILE_ID,
     ) -> Role | None:
         """Decide what a new identity does with an address that has an account (#1734).
 
@@ -1026,6 +1135,11 @@ class RoleManager:
         exclusions above apply to the confirmation as they do to the
         automatic link. ``ENABLE_PROVIDER_LINK_CONFIRMATION=false`` keeps the
         plain refusal.
+
+        #3389: an automatic link is made only for an account that may use
+        ``host_profile``; otherwise the typed error of
+        ``auth.session_grant.require_profile_access`` leaves this function
+        with nothing written.
         """
         from sqlalchemy import or_, select
         from sqlalchemy.exc import IntegrityError
@@ -1109,6 +1223,11 @@ class RoleManager:
             raise ProviderLinkConfirmable(
                 account_user_id=candidate.user_id, account_stamp=account_stamp(candidate)
             )
+
+        # #3389: decided here, under the row lock and before the first write.
+        from auth.session_grant import require_profile_access
+
+        await require_profile_access(candidate.user_id, host_profile=host_profile, db=db)
 
         owner_id = candidate.user_id
         stage_address_link(

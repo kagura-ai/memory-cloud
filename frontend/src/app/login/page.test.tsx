@@ -18,6 +18,7 @@ import {
 } from "@testing-library/react";
 
 import { AuthProvider } from "@/contexts/AuthContext";
+import { ApiError } from "@/lib/api/base";
 import en from "@/messages/en.json";
 import ja from "@/messages/ja.json";
 import { rememberReferralCode } from "@/lib/auth/referralCode";
@@ -399,6 +400,53 @@ async function clickOAuthButton(provider: "google" | "github"): Promise<void> {
   fireEvent.click(button);
 }
 
+describe("LoginPage sign-in refused for its host profile (#3391)", () => {
+  const refusal = () =>
+    new ApiError({ error: "AUTH-315", message: "server text", status: 403 });
+
+  it("shows the fixed text when the password sign-in answers AUTH-315", async () => {
+    mockLoginWithPassword.mockRejectedValue(refusal());
+    renderLogin();
+    const loginId = await screen.findByLabelText("loginId");
+    fireEvent.change(loginId, { target: { value: "admin@example.com" } });
+    fireEvent.change(await screen.findByLabelText("password"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(screen.getByRole("checkbox", { name: /agreeToTerms/i }));
+    fireEvent.click(screen.getByRole("button", { name: "signIn" }));
+
+    expect(await screen.findByText("profileNotAllowed")).toBeTruthy();
+    expect(screen.queryByText("invalidCredentials")).toBeNull();
+    expect(screen.queryByText(/server text/)).toBeNull();
+  });
+
+  it("goes back to the password form when the code step answers AUTH-315", async () => {
+    mockVerifyMfa.mockRejectedValue(refusal());
+    const code = await reachMfaForm();
+    fireEvent.change(code, { target: { value: "123456" } });
+    fireEvent.keyDown(code, { key: "Enter" });
+
+    expect(await screen.findByText("profileNotAllowed")).toBeTruthy();
+    expect(screen.queryByLabelText("totpCode")).toBeNull();
+    expect(screen.getByLabelText("password")).toHaveValue("");
+    expect(screen.queryByText("invalidCredentials")).toBeNull();
+    expect(screen.queryByText(/server text/)).toBeNull();
+  });
+
+  it("has the fixed text in both catalogues", () => {
+    expect(en.login.profileNotAllowed).toBe(
+      "This sign-in is not available here.",
+    );
+    expect(ja.login.profileNotAllowed.length).toBeGreaterThan(0);
+    for (const text of [
+      en.login.profileNotAllowed,
+      ja.login.profileNotAllowed,
+    ]) {
+      expect(text).not.toMatch(/@|http|\{/);
+    }
+  });
+});
+
 describe("LoginPage OAuth failure banners (#1381)", () => {
   // The backend redirects non-cancel callback failures here with a
   // well-known error token — the page must map it to an i18n'd banner,
@@ -440,6 +488,16 @@ describe("LoginPage OAuth failure banners (#1381)", () => {
 
     expect(await screen.findByText("providerUnlinked")).toBeTruthy();
     expect(screen.queryByText("provider_unlinked")).toBeNull();
+  });
+
+  it("shows the fixed text for ?error=profile_not_allowed", async () => {
+    // #3391: the account of the sign-in may not use this host.
+    mockSearchParams.set("error", "profile_not_allowed");
+    mockSearchParams.set("provider", "google");
+    renderLogin();
+
+    expect(await screen.findByText("profileNotAllowed")).toBeTruthy();
+    expect(screen.queryByText("profile_not_allowed")).toBeNull();
   });
 
   it("keeps the cancelled notice separate from the failure banner", async () => {
@@ -729,6 +787,11 @@ describe("LoginPage forwards a live session (#1594)", () => {
   it.each([
     ["error=email_in_use", { error: "email_in_use" }, "emailInUse"],
     ["error=oauth_failed", { error: "oauth_failed" }, "oauthFailed"],
+    [
+      "error=profile_not_allowed",
+      { error: "profile_not_allowed" },
+      "profileNotAllowed",
+    ],
     ["an unknown error value", { error: "something_new" }, "something_new"],
     ["cancelled=1", { cancelled: "1" }, "signinCancelled"],
   ])(

@@ -9,11 +9,15 @@ unknown string and a value that is not a string. The last three read as
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
+import structlog
+from fastapi import FastAPI, Request
+from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -34,6 +38,11 @@ from auth.workspace_roles import WorkspaceRole
 from models.auth import User, WebAuthnCredential, Workspace, WorkspaceMember
 from tests.auth._mfa_policy import no_policy_db, patch_state, set_password_login, set_policy
 from utils.datetime import utcnow
+from utils.exceptions import (
+    HostProfileAccessUnavailableError,
+    MemoryCloudException,
+    SignInAgainRequiredError,
+)
 
 
 def _state(**kw) -> AccountState:
@@ -643,10 +652,6 @@ async def test_row_0c_runs_in_a_savepoint_on_a_passed_session(monkeypatch, db_se
     [(True, "second step"), (False, "Password sign-in is turned off")],
 )
 def test_the_reauth_refusal_says_why(monkeypatch, switch, message_part):
-    from types import SimpleNamespace
-
-    from utils.exceptions import SignInAgainRequiredError
-
     set_password_login(monkeypatch, switch)
     request = SimpleNamespace(
         state=SimpleNamespace(mfa_gate="reauth"),
@@ -657,3 +662,72 @@ def test_the_reauth_refusal_says_why(monkeypatch, switch, message_part):
         sign_in_policy.refuse_gated_request(request)  # type: ignore[arg-type]
     assert message_part in caught.value.message
     assert caught.value.error_code == "AUTH-313"
+
+
+# ------------------------------------- a session held for its host profile (#3390)
+
+
+def _held(**request_state: Any) -> Any:
+    return SimpleNamespace(
+        state=SimpleNamespace(**request_state),
+        url=SimpleNamespace(path="/api/v1/x"),
+        method="GET",
+    )
+
+
+def test_a_profile_gate_unavailable_is_503_auth_304():
+    with pytest.raises(HostProfileAccessUnavailableError) as caught:
+        sign_in_policy.refuse_gated_request(_held(profile_gate="unavailable"))
+    assert (caught.value.status_code, caught.value.error_code) == (503, "AUTH-304")
+    assert caught.value.message == sign_in_policy.policy_unavailable_error().message
+
+
+def test_a_profile_gate_refused_returns():
+    with structlog.testing.capture_logs() as logs:
+        sign_in_policy.refuse_gated_request(_held(profile_gate="refused"))
+    assert logs == []
+
+
+def test_the_profile_gate_is_read_before_the_policy_gate():
+    with pytest.raises(HostProfileAccessUnavailableError):
+        sign_in_policy.refuse_gated_request(_held(profile_gate="unavailable", mfa_gate="enrol"))
+    sign_in_policy.refuse_gated_request(_held(profile_gate="refused", mfa_gate="enrol"))
+
+
+@pytest.mark.parametrize("value", [None, "allow", "start", True, MagicMock()])
+def test_any_other_profile_gate_value_changes_nothing(monkeypatch, value):
+    set_password_login(monkeypatch, True)
+    sign_in_policy.refuse_gated_request(_held(profile_gate=value))
+    with pytest.raises(SignInAgainRequiredError) as caught:
+        sign_in_policy.refuse_gated_request(_held(profile_gate=value, mfa_gate="reauth"))
+    assert (caught.value.status_code, caught.value.error_code) == (401, "AUTH-313")
+
+
+def test_a_mock_request_state_is_not_held():
+    request = _held()
+    request.state = MagicMock()
+    sign_in_policy.refuse_gated_request(request)
+    request.state.mfa_gate = "unavailable"
+    with pytest.raises(MemoryCloudException) as caught:
+        sign_in_policy.refuse_gated_request(request)
+    assert not isinstance(caught.value, HostProfileAccessUnavailableError)
+    assert caught.value.error_code == "AUTH-304"
+
+
+def test_the_unavailable_refusal_is_logged_by_the_handler_only():
+    from api.main import memory_cloud_exception_handler
+
+    probe = FastAPI()
+    probe.add_exception_handler(MemoryCloudException, memory_cloud_exception_handler)  # type: ignore[arg-type]
+
+    @probe.get("/probe")
+    async def _probe(request: Request) -> dict:
+        request.state.profile_gate = "unavailable"
+        sign_in_policy.refuse_gated_request(request)
+        return {}
+
+    client = TestClient(probe, raise_server_exceptions=False)
+    with structlog.testing.capture_logs() as logs:
+        response = client.get("/probe")
+    assert (response.status_code, response.json()["error"]) == (503, "AUTH-304")
+    assert [(e["event"], e["log_level"]) for e in logs] == [("exception_occurred", "error")]

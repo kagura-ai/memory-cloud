@@ -149,6 +149,11 @@ def _session_user_or_401(request: Request, user: dict | None) -> dict:
     A session the sign-in policy holds (#3162) has no user here; the refusal
     then says why (``refuse_gated_request``): 403 ``AUTH-311`` (set up a
     second step), 401 ``AUTH-313`` (sign in again) or 503 ``AUTH-304``.
+
+    A session held for its host profile (#3390) has no user here either: a
+    refused one is answered like a request without a session, a decision that
+    could not be read is 503 ``AUTH-304``. The middleware decided; nothing is
+    asked again here.
     """
     # Issue #1281 item 3: symmetric agent-scope reset (mirrors the MCP transport
     # and get_user_from_api_key_or_session). Session auth never carries an agent
@@ -180,6 +185,9 @@ def _session_user_or_401(request: Request, user: dict | None) -> dict:
 
 async def get_current_user_optional(request: Request) -> dict | None:
     """Get current user or None if not authenticated.
+
+    None also for a session that is held, by the sign-in policy (#3162) or for
+    its host profile (#3390).
 
     Args:
         request: FastAPI request

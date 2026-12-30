@@ -13,7 +13,8 @@ dependency, before body validation).
   ``AUTH-310`` in another browser (the link stays usable in the right one),
   400 ``AUTH-301`` unknown / expired / used link or an account that cannot
   take the link any more, 503 when the link was made but the session could
-  not be opened (sign in again).
+  not be opened (sign in again). 403 ``AUTH-315`` when the account may not
+  use the request's host profile (the link stays usable).
 - ``POST /auth/link-confirm/cancel`` — "This wasn't me": discards the link
   and stops further offers for the account. Always 204.
 """
@@ -43,6 +44,7 @@ from services.provider_link_confirmation_service import (
     account_stamp_unchanged,
 )
 from utils.exceptions import (
+    HostProfileAccessRefusedError,
     RateLimitError,
     RedisError,
     SignupSessionUnavailableError,
@@ -149,12 +151,21 @@ async def complete_provider_link(
     await _attempt(request)
     ip = auth_module._login_client_ip(request)
     nonce = _browser_nonce(request)
-    confirmed = await ProviderLinkConfirmationService(db).complete(
-        raw_token=body.token,
-        browser_nonce=nonce,
-        ip_address=ip,
-        user_agent=request.headers.get("user-agent"),
-    )
+    try:
+        confirmed = await ProviderLinkConfirmationService(db).complete(
+            raw_token=body.token,
+            browser_nonce=nonce,
+            ip_address=ip,
+            user_agent=request.headers.get("user-agent"),
+            host_profile=request_profile_id(request),
+        )
+    except HostProfileAccessRefusedError:
+        # #3389: the link was not made and is kept; the route does not know
+        # the account.
+        await sign_in_records.record_failure(
+            request, method="provider_link_confirm", reason="profile_not_allowed"
+        )
+        raise
     # The link is committed and the owner is being told. Open the session the
     # way a password sign-in does (#1809): write it, re-read the account (a
     # password reset or other security change that committed after the link
@@ -181,7 +192,9 @@ async def complete_provider_link(
             proven_at=None,
             amr="oauth",
             host_profile=request_profile_id(request),
-            grant=decide_session_grant(confirmed.user_id, host_profile=request_profile_id(request)),
+            grant=await decide_session_grant(
+                confirmed.user_id, host_profile=request_profile_id(request)
+            ),
         )
         try:
             unchanged = await account_stamp_unchanged(
@@ -195,10 +208,22 @@ async def complete_provider_link(
             logger.warning("provider_link_confirm_session_superseded", user_id=confirmed.user_id)
             raise unavailable
         completed = await auth_module._complete_password_sign_in(
-            confirmed.user_id, confirmed.email, session_id
+            confirmed.user_id,
+            confirmed.email,
+            session_id,
+            host_profile=request_profile_id(request),
         )
     except SignupSessionUnavailableError:
         raise
+    except HostProfileAccessRefusedError:
+        # #3389: the link is committed and stays; only the session is refused.
+        await sign_in_records.record_failure(
+            request,
+            method="provider_link_confirm",
+            reason="profile_not_allowed",
+            user_id=confirmed.user_id,
+        )
+        raise unavailable from None
     except Exception as exc:
         # The re-read (database), SweepLeaseLostError / TimeoutError from the
         # sweep lock, or Redis. The new session cannot be kept.

@@ -605,12 +605,12 @@ class TestEmailSignupRequest:
 
 class TestAuthConfig:
     async def test_off_publishes_no_site_key(self, off) -> None:
-        config = await auth_routes.get_auth_config()
+        config = await auth_routes.get_auth_config(object())
 
         assert config.turnstile_site_key is None
 
     async def test_on_publishes_the_site_key_and_never_the_secret(self, on) -> None:
-        config = await auth_routes.get_auth_config()
+        config = await auth_routes.get_auth_config(object())
 
         assert config.turnstile_site_key == SITE_KEY
         assert SECRET_KEY not in config.model_dump_json()

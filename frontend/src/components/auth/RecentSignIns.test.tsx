@@ -18,6 +18,8 @@ const stableT = (k: string, v?: Record<string, unknown>) =>
   v ? `${k}:${JSON.stringify(v)}` : k;
 vi.mock("next-intl", () => ({ useTranslations: () => stableT }));
 
+import en from "@/messages/en.json";
+import ja from "@/messages/ja.json";
 import { RecentSignIns } from "./RecentSignIns";
 
 const SUCCESS = {
@@ -81,6 +83,39 @@ describe("RecentSignIns", () => {
     expect(
       screen.getByText(`from:${JSON.stringify({ ip: "unknown", agent: "Firefox" })}`),
     ).toBeInTheDocument();
+  });
+
+  it("maps an unknown reason to other", async () => {
+    mockGet.mockResolvedValue({
+      entries: [{ ...FAILED, reason: "something_new" }],
+      next_before_id: null,
+    });
+    render(<RecentSignIns />);
+    expect(
+      await screen.findByText(`failed:${JSON.stringify({ count: 3, reason: "reasons.other" })}`),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/something_new/)).toBeNull();
+  });
+
+  it("names a sign-in refused for its host profile", async () => {
+    mockGet.mockResolvedValue({
+      entries: [{ ...FAILED, reason: "profile_not_allowed" }],
+      next_before_id: null,
+    });
+    render(<RecentSignIns />);
+    expect(
+      await screen.findByText(
+        `failed:${JSON.stringify({ count: 3, reason: "reasons.profile_not_allowed" })}`,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/reasons\.other/)).toBeNull();
+  });
+
+  it("has the label in both catalogues", () => {
+    const labels = [en, ja].map((m) => m.profile.recentSignIns.reasons.profile_not_allowed);
+    expect(labels[0]).toBe("sign-in is not available on that site");
+    expect(labels[1].length).toBeGreaterThan(0);
+    for (const label of labels) expect(label).not.toMatch(/@|http|\{/);
   });
 
   it("shows the empty state", async () => {

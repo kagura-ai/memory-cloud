@@ -5,8 +5,8 @@ uses, one host profile. An account without any row may use the default profile
 only. The default profile is spelled ``default`` in this table; the
 ``host_profile`` columns of other tables store NULL for it.
 
-Rows are written only by ``auth.host_profile_access.add_account_host_profile``.
-Nothing in this release writes or reads one.
+Rows are written only by ``auth.host_profile_access.add_account_host_profile``;
+the application reads them only through the reader of that module.
 """
 
 from __future__ import annotations

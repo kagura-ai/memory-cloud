@@ -20,7 +20,7 @@ from fastapi.testclient import TestClient
 from api.main import app
 from api.routes import provider_link_confirm as routes
 from auth.roles import Role
-from auth.session_grant import decide_session_grant
+from auth.session_grant import SessionGrant
 from config.settings import get_settings
 from services.provider_link_confirmation_service import (
     ConfirmedProviderLink,
@@ -193,11 +193,13 @@ class TestComplete:
             "proven_at": None,
             "amr": "oauth",
             "host_profile": "default",
-            "grant": decide_session_grant("email:abc", host_profile="default"),
+            "grant": SessionGrant("email:abc", "default"),
         }
         assert "amr" not in data[0]
         assert data[0]["user_id"] == "email:abc" and data[0]["role"] == "user"
-        confirmed.sweep.assert_awaited_once_with("email:abc", "a@example.test", "sess-1")
+        confirmed.sweep.assert_awaited_once_with(
+            "email:abc", "a@example.test", "sess-1", host_profile="default"
+        )
         # #1809 pattern: the account is re-read after the session is written.
         db = confirmed.recheck.await_args.args[0]
         assert confirmed.recheck.await_args.args[1:] == ("email:abc", "stamp-1")

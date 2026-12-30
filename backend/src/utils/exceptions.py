@@ -2203,6 +2203,41 @@ class SignInAgainRequiredError(MemoryCloudException):
         super().__init__(message, status_code=401, error_code="AUTH-313")
 
 
+class HostProfileAccessRefusedError(MemoryCloudException):
+    """The account may not use the host the request came in on (403, #3388).
+
+    Only while ``HOST_PROFILES`` lists a profile. One fixed message for every
+    cause: it names no account, no host and no profile, and it does not say
+    whether an account exists. No constructor argument on purpose: nothing
+    about the request can reach the body. An expected answer, logged at
+    ``info``.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "info"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This sign-in is not available here.", status_code=403, error_code="AUTH-315"
+        )
+
+
+class HostProfileAccessUnavailableError(MemoryCloudException):
+    """Whether the account may use the host could not be read (503, #3388).
+
+    The code and the message of the sign-in policy's failed read
+    (``auth.sign_in_policy.policy_unavailable_error``): nothing was done, the
+    client retries. The failed read is logged where it happens
+    (``host_profile_access_read_failed``). No constructor argument.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Sign-in check is temporarily unavailable. Please try again.",
+            status_code=503,
+            error_code="AUTH-304",
+        )
+
+
 class ErasureTokenInvalidError(MemoryCloudException):
     """Confirmation token is missing, expired, or does not match (400)."""
 

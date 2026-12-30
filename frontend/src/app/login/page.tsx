@@ -97,6 +97,9 @@ import {
 // anyway. A slow or broken /auth/me must never lock anyone out of /login.
 const SESSION_CHECK_TIMEOUT_MS = 3_000;
 
+// #3391: the API's code for "this account may not use this host profile".
+const PROFILE_REFUSED_ERROR_CODE = "AUTH-315";
+
 function LoginContent() {
   const t = useTranslations("login");
   const tTurnstile = useTranslations("turnstile");
@@ -315,6 +318,10 @@ function LoginContent() {
       // #1665: a sign-up reached the callback without the current terms
       // version (a stale page, or a direct link) — no account was created.
       setError(t("termsRequired"));
+    } else if (errorParam === "profile_not_allowed") {
+      // #3391: the account of this sign-in may not use this host. A fixed
+      // text: it names no account and does not say whether one exists.
+      setError(t("profileNotAllowed"));
     } else if (errorParam) {
       setError(decodeURIComponent(errorParam));
     }
@@ -393,8 +400,14 @@ function LoginContent() {
       setLoadingAction(null);
       const refused =
         err instanceof ApiError && err.error === TURNSTILE_ERROR_CODE;
+      // #3391: the password was right, so "invalid credentials" would send
+      // the person to retry or reset it.
+      const notAllowed =
+        err instanceof ApiError && err.error === PROFILE_REFUSED_ERROR_CODE;
       setError(
-        refused ? tTurnstile("verificationFailed") : t("invalidCredentials"),
+        refused
+          ? tTurnstile("verificationFailed")
+          : t(notAllowed ? "profileNotAllowed" : "invalidCredentials"),
       );
       // Refused without a widget on the form: the config read failed (the
       // fallback above has no site key). Read it again so the widget appears
@@ -444,7 +457,13 @@ function LoginContent() {
       // refused, or the step expired): every later code would be refused too.
       // A 5xx may come after the step was taken (the session write failed),
       // as on the passkey path. A 429 consumed nothing, so the step stays.
-      if (status === 401) {
+      // #3391: an account that may not use this host is refused for every
+      // later code too. The step may be used up or left to expire: a new
+      // sign-in starts at the password form either way.
+      if (err instanceof ApiError && err.error === PROFILE_REFUSED_ERROR_CODE) {
+        backToPasswordForm();
+        setError(t("profileNotAllowed"));
+      } else if (status === 401) {
         backToPasswordForm();
         setError(t("mfaCodeRejected"));
       } else if (status !== undefined && status >= 500) {

@@ -1,8 +1,10 @@
 """Which host profiles an account may use (#3385).
 
 One decision table, one reader and one writer of ``account_host_profiles``.
-Nothing calls them in this release and no profile can be enabled, so a
-deployment behaves as before.
+The reader is asked through ``auth/session_grant.py`` only, and the writer is
+called at the sites ``tests/auth/test_session_store_ratchet.py`` pins (#3388).
+No profile can be enabled in this release; with none listed the reader answers
+from the settings alone.
 
 The table, first match decides ("additional" is any profile but ``default``):
 

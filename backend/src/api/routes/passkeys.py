@@ -43,7 +43,9 @@ from api.routes import auth
 from auth.dependencies import SessionUser
 from auth.host_profile import request_profile_id
 from auth.password import verify_password
+from auth.profile_surfaces import require_default_profile
 from auth.session import SESSION_COOKIE_NAME, browser_cookie_attrs, session_amr
+from auth.session_grant import require_profile_access
 from auth.sign_in_policy import (
     configured_sign_in_providers,
     enforcement_mode,
@@ -67,6 +69,8 @@ from utils.exceptions import (
     BadRequestError,
     ConfigurationError,
     ConflictError,
+    HostProfileAccessRefusedError,
+    HostProfileAccessUnavailableError,
     NotFoundException,
     RateLimitError,
     SignInAgainRequiredError,
@@ -77,7 +81,13 @@ from utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/auth/passkeys", tags=["authentication"])
+# #3389: passkeys belong to the default host profile; on another one the whole
+# prefix answers like a path that does not exist.
+router = APIRouter(
+    prefix="/auth/passkeys",
+    tags=["authentication"],
+    dependencies=[Depends(require_default_profile)],
+)
 _TTL = 300
 _LIMIT = 10
 _BROWSER_COOKIE = "passkey_ceremony"
@@ -563,18 +573,34 @@ async def authenticate_verify(
         raise
     # Write the session while the credential and user are still locked. Removing
     # a credential cannot race an in-flight assertion into creating a later session.
-    sid = await auth._create_password_session(
-        account.user_id,
-        account.email,
-        account.name,
-        account.role,
-        account.picture,
-        amr="passkey",
-        host_profile=request_profile_id(request),
-    )
+    account_id = account.user_id  # a rollback expires the loaded row
+    try:
+        sid = await auth._create_password_session(
+            account.user_id,
+            account.email,
+            account.name,
+            account.role,
+            account.picture,
+            amr="passkey",
+            host_profile=request_profile_id(request),
+            db=db,
+        )
+    except HostProfileAccessRefusedError:
+        # #3389: roll back first. The staged counter must not advance, and the
+        # row locks must be gone before the record (it references the account).
+        await db.rollback()
+        await sign_in_records.record_failure(
+            request, method="passkey", reason="profile_not_allowed", user_id=account_id
+        )
+        raise
+    except HostProfileAccessUnavailableError:
+        await db.rollback()
+        raise
     try:
         await db.commit()
-        if not await auth._complete_password_sign_in(account.user_id, account.email, sid):
+        if not await auth._complete_password_sign_in(
+            account.user_id, account.email, sid, host_profile=request_profile_id(request)
+        ):
             raise AuthenticationError("Sign in again", status_code=503, error_code="AUTH-307")
         await asyncio.to_thread(auth._clear_login_failures, auth._account_rate_key(account.user_id))
         await _clear_sign_in_attempts(account.user_id)
@@ -655,6 +681,11 @@ async def second_step_options(
     # Before anything is keyed by the token: an unencodable one (#1718) or
     # one that was never issued gets no counter.
     user_id = await asyncio.to_thread(auth._pending_user_id, body.mfa_session_token)
+    await asyncio.to_thread(
+        auth._require_pending_profile,
+        body.mfa_session_token,
+        host_profile=request_profile_id(request),
+    )
     key = _MFA_OPTIONS_KEY.format(digest=_step_key("options", body.mfa_session_token))
     if await increment_counter(key, ttl=_TTL) > _MFA_OPTIONS_PER_TOKEN:
         raise RateLimitError("Too many passkey requests for this sign-in", retry_after=_TTL)
@@ -684,12 +715,25 @@ async def second_step_verify(
 
     ``PASSWORD_LOGIN_ENABLED=false``: 403 ``AUTH-312`` first, so a pending
     step issued before the restart cannot finish.
+
+    The account's access to the request's host profile is decided before the
+    attempt is reserved and again when the session is written (#3389).
     """
     require_password_login()
     if not auth._session_manager:
         raise AuthenticationError("Invalid or expired MFA session")
     token = body.mfa_session_token
     user_id = await asyncio.to_thread(auth._pending_user_id, token)
+    host_profile = request_profile_id(request)
+    await asyncio.to_thread(auth._require_pending_profile, token, host_profile=host_profile)
+    # #3389: decided again before the attempt is reserved; a refusal consumes nothing.
+    try:
+        await require_profile_access(user_id, host_profile=host_profile)
+    except HostProfileAccessRefusedError:
+        await sign_in_records.record_failure(
+            request, method="password_passkey", reason="profile_not_allowed", user_id=user_id
+        )
+        raise
     # One attempt from the shared budget before anything is checked; spent,
     # this is 429 and the pending step stays as it is.
     attempt = await asyncio.to_thread(auth._reserve_login_attempt, auth._account_rate_key(user_id))
@@ -724,20 +768,34 @@ async def second_step_verify(
     await asyncio.to_thread(auth._session_manager._redis.delete, f"mfa_pending:{token}")
     # Write the session while the credential and user are still locked, as the
     # passkey sign-in does: a passkey removal or a password write waits for it.
-    sid = await auth._create_password_session(
-        account.user_id,
-        account.email,
-        account.name,
-        account.role,
-        account.picture,
-        amr="pwd+mfa",
-        host_profile=request_profile_id(request),
-    )
+    try:
+        sid = await auth._create_password_session(
+            account.user_id,
+            account.email,
+            account.name,
+            account.role,
+            account.picture,
+            amr="pwd+mfa",
+            host_profile=host_profile,
+            db=db,
+        )
+    except HostProfileAccessRefusedError:
+        # #3389: as in the passkey sign-in, the locks go before the record.
+        await db.rollback()
+        await sign_in_records.record_failure(
+            request, method="password_passkey", reason="profile_not_allowed", user_id=user_id
+        )
+        raise
+    except HostProfileAccessUnavailableError:
+        await db.rollback()
+        raise
     try:
         # Commit first: the completion stamps ``last_login_at`` in another
         # database session, which would wait on this one's row lock.
         await db.commit()
-        if not await auth._complete_password_sign_in(account.user_id, account.email, sid):
+        if not await auth._complete_password_sign_in(
+            account.user_id, account.email, sid, host_profile=host_profile
+        ):
             raise AuthenticationError("Sign in again", status_code=503, error_code="AUTH-307")
         await asyncio.to_thread(auth._clear_login_failures, auth._account_rate_key(account.user_id))
         await _clear_sign_in_attempts(account.user_id)

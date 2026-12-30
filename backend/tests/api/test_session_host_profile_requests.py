@@ -27,7 +27,14 @@ from tests.api.test_session_mfa_gate import (
     _renewing_read,
     _replica,
 )
-from tests.auth._host_profiles import SECOND, THIRD, http_scope, recording_store, use_profiles
+from tests.auth._host_profiles import (
+    SECOND,
+    THIRD,
+    http_scope,
+    recording_store,
+    use_access,
+    use_profiles,
+)
 from tests.auth._mfa_policy import patch_state, set_policy, state
 
 APP = "app.example.com"
@@ -36,6 +43,7 @@ APP = "app.example.com"
 @pytest.fixture
 def store(monkeypatch) -> tuple[SessionManager, RecordingRedis]:
     set_policy(monkeypatch, "off")
+    use_access(monkeypatch, default="allow")
     return recording_store(monkeypatch, RENEWAL_TTL)
 
 
@@ -104,7 +112,7 @@ def test_a_session_of_the_same_profile_is_admitted_and_renewed(monkeypatch, stor
     use_profiles(monkeypatch, SECOND)
     sid = _aged(store, profile)
     assert _probe(store, sid, host)["user"]["user_id"] == "u-gated"
-    assert recorder.commands == _renewing_read(sid)
+    assert recorder.commands == [("get", f"session:{sid}"), *_renewing_read(sid)]
     assert _is_renewed(recorder, sid)
 
 
@@ -169,6 +177,9 @@ def test_the_add_account_intent_is_unusable_from_another_profile(monkeypatch, st
 
 @pytest.mark.asyncio
 async def test_switching_is_refused_from_another_profile(monkeypatch, store):
+    from tests.auth._host_profiles import use_access
+
+    use_access(monkeypatch, default="allow")
     manager, recorder = store
     monkeypatch.setattr(auth_routes, "_session_manager", manager)
     use_profiles(monkeypatch, SECOND)
