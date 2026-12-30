@@ -1369,6 +1369,17 @@ The endpoints below accept a session admin or owner, or a **workspace-owner API 
 
 **Workspaces of a host profile (Issue #3396).** A workspace of a host profile (`kind` = `profile`) belongs to its owner alone. Adding a member, creating or accepting an invitation, changing a member's role, transferring ownership (by the owner, by an administrator, by approving a force-transfer request, or while deleting a user), deleting the workspace, creating a share key, a resource token or a connector, and registering an agent all answer `409` `WS-KIND-001` with `details.reason` = `workspace_kind` and `details.action` naming the operation: `member_add`, `invitation_create`, `invitation_accept`, `member_role_change`, `ownership_transfer`, `workspace_delete`, `share_key_create`, `resource_token_create`, `connector_create` or `agent_register`. The answer is the same for a session, an API key, a system administrator and service authentication, and it comes before the plan and seat checks. The MCP tool `register_agent` answers `conflict` with the same `reason` and `action`. Renaming the workspace, switching to it and issuing an API key work as in a standard workspace. An account erasure deletes the workspace with its owner's account; if another member is in it, the erasure stops with `409` `ERASURE-005` until that member is removed. No workspace of this kind exists unless a deployment creates one, and nothing does yet.
 
+**Billing and feed set-up of such a workspace (Issue #3394).** The routes below answer `409` `WS-KIND-001` too, with `details.reason` = `workspace_kind`; nothing is written.
+
+| Route | `details.action` | Notes |
+|-------|------------------|-------|
+| `POST /api/v1/billing/handoff` | `billing_handoff` | For the owner. The refusal does not count against the rate limit. A caller who is not the owner gets `403` as before. |
+| `PUT /internal/workspaces/{workspace_id}/plan` | `plan_change` | A paid plan pushed to a soft-deleted workspace stays `404`. |
+| `PUT /internal/workspaces/{workspace_id}/integration-entitlements`, `PUT /internal/workspaces/{workspace_id}/billing-snapshot` | `billing_entitlement_change` | Every snapshot, one without a plan included. No receipt is stored, so a repeated delivery gets the same answer. |
+| `POST /api/v1/workspaces/{workspace_id}/sync-billing-handoffs`, `POST /api/v1/workspaces/{workspace_id}/sync-authorizations` | not returned | For the owner. The body is `{"error": "WS-KIND-001"}`, the error form of the synchronization controls. A caller who is not the owner gets `404` as before. |
+
+The operator routes are under [Workspace plans](#workspace-plans).
+
 ### POST /api/v1/workspaces/{workspace_id}/members
 
 Add an existing user as a member. An API key cannot assign `owner` (`422`).
@@ -3270,6 +3281,8 @@ A value outside these rules (a `limit` of 0 or 501, a negative `offset`, an unkn
 `public_context_count` (Issue #3152) is the number of the workspace's live (not soft-deleted) contexts with `is_public` set, those that Kagura Public syncs included. The list counts it for the whole page in one grouped query.
 
 `entitlement_source` (Issue #2829) says who owns the workspace's plan: `admin_grant` (the default, and what `PUT /api/v1/admin/plans/workspaces/{workspace_id}/plan` sets) or `external_billing` (what a billing push sets). Only an `external_billing` workspace counts as under a running contract or can be capacity-locked.
+
+In a workspace of a host profile (Issue #3394) the four operator changes `PUT /api/v1/admin/plans/workspaces/{workspace_id}/plan`, `/eligible-on-grant`, `/quotas` and `/spend-cap` answer `409` `WS-KIND-001`, whoever calls; `details.action` is `plan_change`, `integration_eligibility_change`, `addon_grant` or `spend_cap_change`. Nothing is written.
 
 `eligible_on_grant` (Issue #3114) decides whether a Max plan an administrator granted counts for `eligible_for=kagura-public` on `GET /api/v1/me/workspaces` and `GET /api/v1/me/workspaces/{workspace_id}/access`. That rule is: the caller is the workspace's canonical owner, holds the `owner` role, the workspace is of the standard kind (a workspace of a host profile is never eligible, Issue #3383) and on the Max plan (`promax`) now, and the plan's `entitlement_source` is `external_billing` or `eligible_on_grant` is `true`. A workspace that does not meet it is not listed and its access check answers `404`, as for a workspace the caller cannot reach. New workspaces start at `false`; the value is set whatever the current plan, kept when the plan or its source changes, and not consulted while the plan comes from billing. The upgrade to v0.196.0 sets it for every workspace on a granted Max plan at that time. Contract of the routes: [OIDC workspace access](ops/oidc-workspace-access.md#kagura-public-eligibility).
 
