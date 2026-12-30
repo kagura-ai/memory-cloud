@@ -452,7 +452,7 @@ The v0.49.0 control plane builds on existing workspace RBAC: agents are registry
 
 | Tool | Description | Required Role |
 |------|------------|---------------|
-| `register_agent` | Register a workspace-scoped agent | Owner/Admin |
+| `register_agent` | Register a workspace-scoped agent; in a workspace of a host profile it answers `conflict` with `reason` `workspace_kind` | Owner/Admin |
 | `list_agents` | List registered agents and lifecycle/enforcement status | Owner/Admin |
 | `get_agent` | Get one registered agent | Owner/Admin |
 | `update_agent` | Update metadata, `status`, or `enforcement_mode` | Owner/Admin |
