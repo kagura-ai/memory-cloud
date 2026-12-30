@@ -43,6 +43,14 @@ RENEWING_READS: dict[tuple[str, str], int] = {
 
 HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("mcp_server/transport.py", "mcp_asgi_app", "authenticate_mcp_request"): 1,
+    # #3403: the MCP endpoint hands the request's profile to every lookup and
+    # creation of an MCP session.
+    ("mcp_server/transport.py", "mcp_asgi_app", "_end_session"): 1,
+    ("mcp_server/transport.py", "mcp_asgi_app", "_refuse_get_stream"): 1,
+    ("mcp_server/transport.py", "mcp_asgi_app", "get_or_create_session"): 2,
+    ("mcp_server/transport.py", "mcp_asgi_app", "get_owned_session"): 1,
+    ("mcp_server/transport.py", "_end_session", "get_owned_session"): 1,
+    ("mcp_server/transport.py", "_refuse_get_stream", "get_owned_session"): 1,
     # #3403: the session records the profile it was opened on.
     ("mcp_server/session.py", "MCPSessionManager.get_or_create_session", "MCPSession"): 1,
 }

@@ -1,0 +1,229 @@
+"""The MCP endpoint on the host of an additional host profile (#3403).
+
+A session of the endpoint belongs to the host profile of the request that
+opened it, and a request of another profile is answered like one of another
+account. ``mcp_asgi_app`` is called directly; the ``Host`` header selects the
+profile.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import mcp_server.transport as transport
+from tests.auth._host_profiles import SECOND, THIRD, use_profiles
+from tests.mcp_server.test_mcp_host_profile_pins import (
+    ACCOUNT,
+    DEFAULT_HOST,
+    INITIALIZE,
+    LONG_AGO,
+    MINTED,
+    Endpoint,
+    admit,
+    make_endpoint,
+)
+
+SRC = Path(__file__).resolve().parents[2] / "src"
+SECOND_HOST = b"second.example.org"
+THIRD_HOST = b"third.example.net"
+
+
+def _id(value: Any) -> str:
+    return value.decode() if isinstance(value, bytes) else str(value)
+
+
+@pytest.fixture
+def endpoint(monkeypatch: pytest.MonkeyPatch) -> Endpoint:
+    """Two additional profiles are enabled; a request names its host itself."""
+    use_profiles(monkeypatch, SECOND, THIRD)
+    return make_endpoint(monkeypatch, DEFAULT_HOST)
+
+
+@pytest.fixture
+def admitted(endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch) -> Endpoint:
+    """Admits one account on every host: no credential is accepted on an
+    additional profile, so this is how a request reaches the session code there."""
+    admit(monkeypatch, endpoint)
+    return endpoint
+
+
+# ------------------------------------------------------------------- sessions
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "profile"), [(DEFAULT_HOST, "default"), (SECOND_HOST, "second")], ids=_id
+)
+async def test_a_session_records_the_profile_of_its_host(
+    admitted: Endpoint, host: bytes, profile: str
+) -> None:
+    session_id = await admitted.open(host)
+    assert admitted.manager._sessions[session_id].host_profile == profile
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("opened", "asked"),
+    [(DEFAULT_HOST, SECOND_HOST), (SECOND_HOST, DEFAULT_HOST), (SECOND_HOST, THIRD_HOST)],
+    ids=_id,
+)
+async def test_a_post_from_another_profile_is_answered_as_a_session_not_owned(
+    admitted: Endpoint, monkeypatch: pytest.MonkeyPatch, opened: bytes, asked: bytes
+) -> None:
+    session_id = await admitted.open(opened)
+    session = admitted.manager._sessions[session_id]
+    session.last_active_at = LONG_AGO
+    handled: list[Any] = []
+
+    async def handler(*args: Any) -> None:
+        handled.append(args)
+
+    monkeypatch.setattr(transport, "handle_streamable_http_post", handler)
+    answer = await admitted.named(session_id, host=asked)
+    # What another account gets for the same id on the session's own profile.
+    admitted.account = "user-2"
+    not_owned = await admitted.named(session_id, host=opened)
+    assert answer.status == 404
+    assert answer == not_owned
+    assert session.last_active_at == LONG_AGO
+    assert handled == []
+
+
+@pytest.mark.asyncio
+async def test_a_delete_from_another_profile_ends_nothing(admitted: Endpoint) -> None:
+    session_id = await admitted.open()
+    assert (await admitted.named(session_id, "DELETE", host=SECOND_HOST)).status == 404
+    assert (await admitted.named(session_id)).status == 200
+
+
+@pytest.mark.asyncio
+async def test_a_get_from_another_profile_is_404(admitted: Endpoint) -> None:
+    session_id = await admitted.open()
+    assert (await admitted.named(session_id, "GET", host=SECOND_HOST)).status == 404
+    assert (await admitted.named(session_id, "GET")).status == 405
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_minted_id_is_adopted_under_the_requests_profile(
+    admitted: Endpoint,
+) -> None:
+    assert (await admitted.named(MINTED, host=SECOND_HOST)).status == 200
+    assert admitted.manager._sessions[MINTED].host_profile == "second"
+    assert (await admitted.named(MINTED)).status == 404
+
+
+@pytest.mark.asyncio
+async def test_an_id_adopted_meanwhile_by_another_profile_is_404(
+    admitted: Endpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = admitted.manager
+    held = await manager.get_or_create_session(ACCOUNT, None, MINTED)
+    held.last_active_at = LONG_AGO
+
+    async def missing(*_args: Any, **_kwargs: Any) -> tuple[str, None]:
+        return "missing", None
+
+    # The lookup ran before the other request adopted the id.
+    monkeypatch.setattr(manager, "get_owned_session", missing)
+    assert (await admitted.named(MINTED, host=SECOND_HOST)).status == 404
+    assert manager._sessions == {MINTED: held}
+    assert held.last_active_at == LONG_AGO
+
+
+class _RecordingManager:
+    """Records the profile each call of the transport passes."""
+
+    def __init__(self, lookup: str) -> None:
+        self.lookup = lookup
+        self.calls: list[tuple[str, str | None]] = []
+        self.session = SimpleNamespace(session_id=MINTED, user_id=ACCOUNT, workspace_id=None)
+
+    async def get_owned_session(self, *_args: Any, **kwargs: Any) -> tuple[str, Any]:
+        self.calls.append(("get_owned_session", kwargs.get("host_profile")))
+        return self.lookup, self.session if self.lookup == "owned" else None
+
+    async def get_or_create_session(self, **kwargs: Any) -> Any:
+        self.calls.append(("get_or_create_session", kwargs.get("host_profile")))
+        return self.session
+
+    async def terminate_session(self, _session_id: str) -> None:
+        pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "profile"), [(DEFAULT_HOST, "default"), (SECOND_HOST, "second")], ids=_id
+)
+@pytest.mark.parametrize(
+    ("method", "named", "lookup", "status", "expected"),
+    [
+        ("POST", False, "missing", 200, ["get_or_create_session"]),
+        ("POST", True, "owned", 200, ["get_owned_session"]),
+        ("POST", True, "missing", 200, ["get_owned_session", "get_or_create_session"]),
+        ("DELETE", True, "owned", 204, ["get_owned_session"]),
+        ("GET", True, "owned", 405, ["get_owned_session"]),
+    ],
+    ids=["open", "use", "adopt", "delete", "get"],
+)
+async def test_every_session_call_passes_the_requests_profile(
+    admitted: Endpoint,
+    monkeypatch: pytest.MonkeyPatch,
+    host: bytes,
+    profile: str,
+    method: str,
+    named: bool,
+    lookup: str,
+    status: int,
+    expected: list[str],
+) -> None:
+    async def handler(_scope: Any, _receive: Any, send: Any, *_rest: Any) -> None:
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+    monkeypatch.setattr(transport, "handle_streamable_http_post", handler)
+    manager = admitted.manager = _RecordingManager(lookup)
+    if named:
+        answer = await admitted.named(MINTED, method, host=host)
+    else:
+        answer = await admitted.call(INITIALIZE, host=host)
+    assert answer.status == status
+    assert manager.calls == [(name, profile) for name in expected]
+
+
+#: The functions of the endpoint that take the host profile of a request.
+PROFILED = frozenset(
+    {"_end_session", "_refuse_get_stream", "get_or_create_session", "get_owned_session"}
+)
+
+
+def test_the_session_calls_of_the_transport_name_the_profile() -> None:
+    """Every call of these functions passes the profile, with one exception.
+
+    The public MCP endpoint passes none: its sessions are of a principal of
+    their own and belong to the default profile.
+    """
+    without: Counter[tuple[str, str]] = Counter()
+    callers: set[str] = set()
+    for path in sorted(SRC.rglob("*.py")):
+        file = path.relative_to(SRC).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+            if name not in PROFILED:
+                continue
+            callers.add(file)
+            if not any(keyword.arg == "host_profile" for keyword in node.keywords):
+                without[(file, name)] += 1
+    assert callers == {"mcp_server/transport.py", "mcp_server/public/transport.py"}
+    assert dict(without) == {
+        ("mcp_server/public/transport.py", "_end_session"): 1,
+        ("mcp_server/public/transport.py", "get_or_create_session"): 2,
+        ("mcp_server/public/transport.py", "get_owned_session"): 1,
+    }

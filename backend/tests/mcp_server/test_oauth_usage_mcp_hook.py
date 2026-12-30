@@ -285,14 +285,14 @@ class _Sessions:
     def __init__(self) -> None:
         self._sessions: dict[str, SimpleNamespace] = {}
 
-    async def get_or_create_session(self, user_id, workspace_id=None, session_id=None):
+    async def get_or_create_session(self, user_id, workspace_id=None, session_id=None, **_kwargs):
         session_id = session_id or "mcp-0123456789abcdef"
         self._sessions[session_id] = SimpleNamespace(
             session_id=session_id, user_id=user_id, workspace_id=workspace_id
         )
         return self._sessions[session_id]
 
-    async def get_owned_session(self, session_id, user_id, workspace_id):
+    async def get_owned_session(self, session_id, user_id, workspace_id, **_kwargs):
         session = self._sessions.get(session_id)
         return ("missing", None) if session is None else ("owned", session)
 

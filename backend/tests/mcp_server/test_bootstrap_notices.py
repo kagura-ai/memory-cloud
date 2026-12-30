@@ -790,7 +790,7 @@ class _Sessions:
     async def get_or_create_session(self, **_kwargs):
         return SimpleNamespace(session_id="sess-1", user_id=USER, workspace_id=None)
 
-    async def get_owned_session(self, _session_id, _user_id, _workspace_id):
+    async def get_owned_session(self, _session_id, _user_id, _workspace_id, **_kwargs):
         return "owned", SimpleNamespace(session_id="sess-1", user_id=USER, workspace_id=None)
 
 

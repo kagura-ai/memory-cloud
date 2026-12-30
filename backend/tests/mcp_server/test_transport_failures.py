@@ -84,14 +84,14 @@ class _Sessions:
         self.fail_with: BaseException | None = None
         self.lookup_fails_with: BaseException | None = None
 
-    async def get_or_create_session(self, user_id, workspace_id=None, session_id=None):
+    async def get_or_create_session(self, user_id, workspace_id=None, session_id=None, **_kwargs):
         if self.fail_with is not None:
             raise self.fail_with
         return SimpleNamespace(
             session_id=session_id or "sess-minted", user_id=user_id, workspace_id=workspace_id
         )
 
-    async def get_owned_session(self, session_id, user_id, workspace_id):
+    async def get_owned_session(self, session_id, user_id, workspace_id, **_kwargs):
         if self.lookup_fails_with is not None:
             raise self.lookup_fails_with
         return "missing", None
