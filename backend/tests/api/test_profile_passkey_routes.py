@@ -81,6 +81,26 @@ def test_every_passkey_route_is_a_404_on_another_profile(anonymous, method, path
 
 
 @pytest.mark.parametrize(("method", "path"), ROUTES)
+def test_a_body_that_is_not_json_is_malformed_before_the_404(anonymous, method, path) -> None:
+    """The body is parsed before the profile is checked (``docs/deployment.md``
+    says so). A route without a body model does not read it: 404."""
+    answer = anonymous.client(SECOND_HOST).request(
+        method,
+        path.replace("{key_id}", KEY_ID),
+        content=b"{not json",
+        headers={"content-type": "application/json"},
+    )
+
+    without_body = {
+        "/auth/passkeys",
+        "/auth/passkeys/proof/options",
+        "/auth/passkeys/authenticate/options",
+    }
+    assert answer.status_code == (404 if path in without_body else 422), path
+    assert anonymous.opened == []
+
+
+@pytest.mark.parametrize(("method", "path"), ROUTES)
 def test_the_default_profile_reaches_the_routes(anonymous, monkeypatch, method, path) -> None:
     monkeypatch.setattr(pk, "increment_counter", AsyncMock(return_value=1))
     monkeypatch.setattr(
