@@ -1573,6 +1573,7 @@ async def _setup_resource_preflight_payload(plan_name: str, cap: object) -> dict
     from mcp_server.tools.resource import _setup_resource_preflight
 
     db = _execute_returning(_workspace_result(None), _workspace_result(plan_name))
+    db.scalar = AsyncMock(return_value=None)
     with (
         patch(
             "mcp_server.tools.resource._check_owner_admin_role",

@@ -9,8 +9,9 @@ runs on a stand-in. REST and the services are in
 
 from __future__ import annotations
 
+import json
 from typing import Any
-from unittest.mock import ANY
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -24,11 +25,12 @@ from mcp_server.tools.context import (
     handle_create_context,
     handle_update_context,
 )
-from mcp_server.tools.resource import handle_setup_resource
+from mcp_server.tools.resource import handle_setup_connector, handle_setup_resource
 from models.auth import Context
 from services.fixed_settings import FIXED_CONTEXT_SETTINGS
 from tests.integration._fixed_settings import (
     EVERY_FEATURE,
+    KIND_HELP,
     KINDS,
     NO_FEATURE,
     ROOM_WITHOUT_SHARED,
@@ -47,6 +49,12 @@ from tests.integration._fixed_settings import (
     unique,
 )
 from tests.integration._slot_world import SlotWorld
+from utils.exceptions import (
+    ConflictError,
+    FixedSettingError,
+    MemoryCloudException,
+    WorkspaceKindRestrictedError,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -259,7 +267,7 @@ async def test_setup_resource_in_a_standard_workspace(slot_world: SlotWorld, asy
         "token_id": ANY,
         "warning": "Save this token — it will not be shown again.",
     }
-    assert (done.events, done.cost) == (["resource_token_created"], (27, 0))
+    assert (done.events, done.cost) == (["resource_token_created"], (28, 1))
 
 
 async def test_setup_resource_refusals_in_a_standard_workspace(
@@ -268,7 +276,7 @@ async def test_setup_resource_refusals_in_a_standard_workspace(
     pair = await make_pair(slot_world, NO_FEATURE)
     done = await setup_resource(async_engine, pair, "standard", unique({"resource_id": "slug"}))
     assert done.answer == plan_required("resources", "free", "promax", ("S", "XL"))
-    assert (done.events, done.cost) == ([], (5, 0))
+    assert (done.events, done.cost) == ([], (6, 1))
 
     member = await slot_world.user("member")
     pair = await make_pair(slot_world, EVERY_FEATURE, members={member: "member"})
@@ -458,3 +466,108 @@ async def test_create_context_answers_the_role_first(slot_world: SlotWorld, asyn
         "required_role": "owner or admin",
     }
     assert done.kind_reads == []
+
+
+# --------------------------------------------- a profile workspace: setup_resource
+
+
+@pytest.mark.parametrize("plan", [NO_FEATURE, EVERY_FEATURE])
+async def test_setup_resource_is_refused(slot_world: SlotWorld, async_engine, plan: str) -> None:
+    pair = await make_pair(slot_world, plan)
+    before = await stored(pair.maker, pair.workspaces["profile"])
+    with side_effects() as effects:
+        done = await setup_resource(async_engine, pair, "profile", unique({"resource_id": "new"}))
+    assert done.answer == fixed_envelope(*FIXED_CONTEXT_SETTINGS)
+    assert_stopped_at_the_kind_read(done)
+    assert done.events == ["mcp_tool_refused"]
+    assert effects.ran() == []
+    assert await stored(pair.maker, pair.workspaces["profile"]) == before
+
+
+async def test_setup_resource_answers_the_kind_before_the_name_and_the_resource_id(
+    slot_world: SlotWorld, async_engine
+) -> None:
+    taken = f"taken-{uuid4().hex[:8]}"
+    pair = await make_pair(slot_world, EVERY_FEATURE)
+    async with pair.maker() as db:
+        await db.execute(
+            update(Context)
+            .where(Context.id == pair.contexts["standard"])
+            .values(is_public=True, resource_id=taken)
+        )
+        await db.commit()
+    for args in (
+        {"name": "Not A Valid Name", "resource_id": f"free-{uuid4().hex[:8]}"},
+        {"resource_id": taken},
+    ):
+        done = await setup_resource(async_engine, pair, "profile", args)
+        assert done.answer == fixed_envelope(*FIXED_CONTEXT_SETTINGS)
+
+
+async def test_setup_resource_answers_the_role_first(slot_world: SlotWorld, async_engine) -> None:
+    member = await slot_world.user("member")
+    pair = await make_pair(slot_world, EVERY_FEATURE, members={member: "member"})
+    done = await setup_resource(
+        async_engine, pair, "profile", unique({"resource_id": "new"}), member
+    )
+    assert done.answer == PERMISSION_DENIED
+    assert (done.events, done.cost) == ([], (3, 0))
+
+
+# ------------------------------------------ setup_connector, without a database
+
+
+@pytest.mark.parametrize(
+    ("raised", "answer"),
+    [
+        (
+            WorkspaceKindRestrictedError("connector_create"),
+            {
+                "status": "error",
+                "error": "conflict",
+                "message": "This operation is not available in a workspace of a host profile.",
+                "help": KIND_HELP,
+                "reason": "workspace_kind",
+                "action": "connector_create",
+            },
+        ),
+        (FixedSettingError(["is_public"]), fixed_envelope("is_public")),
+        (
+            ConflictError("Something else", detail="kept"),
+            {
+                "status": "error",
+                "error": "RES-002",
+                "message": "Something else",
+                "detail": "kept",
+            },
+        ),
+    ],
+)
+async def test_setup_connector_answers_a_rule_of_the_kind_as_a_conflict(
+    raised: MemoryCloudException, answer: dict[str, Any]
+) -> None:
+    """The connector service's refusal keeps no REST code; another 409 does."""
+    db = AsyncMock()
+
+    async def get_db():
+        yield db
+
+    service = MagicMock(provision_connector=AsyncMock(side_effect=raised))
+    with (
+        patch("db.base.get_db", new=get_db),
+        patch(
+            "mcp_server.tools.resource._check_owner_admin_role", new=AsyncMock(return_value=None)
+        ),
+        patch("mcp_server.tools.resource._log_tool_usage", new=AsyncMock()) as usage,
+        patch("services.worker_app_identity.WorkerAppIdentityService") as identity,
+        patch("services.connector_provisioning.ConnectorProvisioningService", return_value=service),
+    ):
+        identity.return_value.get_identity = AsyncMock(return_value=None)
+        result = await handle_setup_connector(
+            {"connector_type": "slack", "resource_id": "slack_general"}, "user-1", uuid4()
+        )
+    assert json.loads(result[0].text) == answer
+    db.rollback.assert_awaited_once()
+    assert usage.await_args is not None
+    assert usage.await_args.args[2] == "setup_connector"
+    assert usage.await_args.args[4] == 409
