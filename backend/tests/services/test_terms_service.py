@@ -10,6 +10,7 @@ ordering against real rows lives in
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -20,11 +21,14 @@ from sqlalchemy.dialects import postgresql
 from config.settings import Settings, get_settings
 from models.auth import AuditLog
 from models.terms import TERMS_ACCEPTANCE_SOURCES, TermsAcceptance
+from services import terms_service
 from services.terms_service import (
     TERMS_ACCEPTED_ACTION,
     TermsService,
     current_terms_version,
+    profile_terms_version,
 )
+from tests.auth._host_profiles import LISTED, SECOND, THIRD, use_profiles
 
 VERSION = "2026-09"
 
@@ -189,6 +193,75 @@ class TestDocumentOfAProfile:
         db.scalar.assert_not_awaited()
         db.execute.assert_not_awaited()
         db.add.assert_not_called()
+
+
+class TestVersionOfAProfile:
+    """#3400: each host profile has its own terms version."""
+
+    @pytest.fixture(autouse=True)
+    def _profiles(self, monkeypatch) -> None:
+        listed = replace(LISTED, terms_version="2026-05")
+        use_profiles(monkeypatch, replace(SECOND, terms_version="2026-09"), THIRD, listed)
+
+    @pytest.mark.parametrize("deployment", ["2026-01", ""])
+    @pytest.mark.parametrize(
+        ("profile", "version"),
+        [("second", "2026-09"), ("third", None), ("listed", None), ("unknown", None)],
+    )
+    def test_the_terms_version_of_a_profile(
+        self, monkeypatch, deployment, profile, version
+    ) -> None:
+        monkeypatch.setattr(get_settings(), "terms_version", deployment)
+        assert profile_terms_version(profile) == version
+
+    @pytest.mark.parametrize("profile", [None, "default"])
+    @pytest.mark.parametrize(("deployment", "version"), [("2026-01", "2026-01"), ("", None)])
+    def test_the_default_profile_has_the_version_of_the_deployment(
+        self, monkeypatch, profile, deployment, version
+    ) -> None:
+        monkeypatch.setattr(get_settings(), "terms_version", deployment)
+        assert profile_terms_version(profile) == version
+
+    def test_the_deployment_version_is_read_through_its_function(self, monkeypatch) -> None:
+        monkeypatch.setattr(terms_service, "current_terms_version", lambda: "replaced")
+        assert profile_terms_version(None) == "replaced"
+
+    @pytest.mark.asyncio
+    async def test_acceptance_required_without_a_profile_is_unchanged(self, monkeypatch) -> None:
+        db = _db(None)
+        monkeypatch.setattr(get_settings(), "terms_version", "")
+        assert await TermsService(db).acceptance_required("u1") is False
+        db.execute.assert_not_awaited()
+
+        monkeypatch.setattr(get_settings(), "terms_version", "2026-01")
+        assert await TermsService(db).acceptance_required("u1") is True
+        db.execute.assert_awaited_once()
+        asked = _sql(db.execute.await_args.args[0])
+        await TermsService(db).latest_version("u1")
+        assert asked == _sql(db.execute.await_args.args[0])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("latest", "required"), [("2026-09", False), ("2026-01", True), (None, True)]
+    )
+    async def test_acceptance_required_for_a_profile(self, monkeypatch, latest, required) -> None:
+        """Only an acceptance of the profile's own document counts for it."""
+        monkeypatch.setattr(get_settings(), "terms_version", "2026-01")
+        db = _db(latest)
+        assert await TermsService(db).acceptance_required("u1", host_profile="second") is required
+        db.execute.assert_awaited_once()
+        assert "terms_acceptances.host_profile IS NOT DISTINCT FROM 'second'" in _sql(
+            db.execute.await_args.args[0]
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("profile", ["third", "listed", "unknown"])
+    async def test_a_profile_without_a_version_requires_nothing(
+        self, terms_on, profile: str
+    ) -> None:
+        db = _db(None)
+        assert await TermsService(db).acceptance_required("u1", profile) is False
+        db.execute.assert_not_awaited()
 
 
 class TestRecord:

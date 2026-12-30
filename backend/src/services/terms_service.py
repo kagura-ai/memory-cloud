@@ -19,7 +19,8 @@ With a version set:
 An acceptance belongs to one terms document (#3385): the deployment's own
 (``host_profile`` NULL) or that of a host profile. A call that passes no
 profile reads and writes the deployment's own;
-:meth:`TermsService.acceptance_required` asks about that one.
+:meth:`TermsService.acceptance_required` asks about the document of the profile
+it is given, and about that one without a profile.
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth.host_profile import stored_profile
+from auth.host_profile import profile_entry, stored_profile
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from models.auth import AuditLog, User
 from models.terms import TermsAcceptance, TermsAcceptanceSource
@@ -45,6 +47,19 @@ TERMS_ACCEPTED_ACTION = "terms.accepted"
 def current_terms_version() -> str | None:
     """The configured terms version, or ``None`` when the feature is off."""
     return get_settings().terms_version or None
+
+
+def profile_terms_version(host_profile: str | None) -> str | None:
+    """The terms version of a host profile's own document, or None when it has none.
+
+    The deployment's ``TERMS_VERSION`` for None or the default profile; for an
+    additional profile the ``terms_version`` of its enabled entry (empty: None).
+    No I/O.
+    """
+    if host_profile is None or host_profile == DEFAULT_PROFILE_ID:
+        return current_terms_version()
+    entry = profile_entry(host_profile)
+    return (entry.terms_version or None) if entry is not None else None
 
 
 @dataclass(frozen=True)
@@ -106,12 +121,12 @@ class TermsService:
         if locked is None:
             raise NotFoundException("User", user_id)
 
-    async def acceptance_required(self, user_id: str) -> bool:
-        """True when a version is configured and the user has not accepted it."""
-        current = current_terms_version()
+    async def acceptance_required(self, user_id: str, host_profile: str | None = None) -> bool:
+        """True when the profile's document has a version and the user has not accepted it."""
+        current = profile_terms_version(host_profile)
         if current is None:
             return False
-        return await self.latest_version(user_id) != current
+        return await self.latest_version(user_id, host_profile) != current
 
     async def record(
         self,
