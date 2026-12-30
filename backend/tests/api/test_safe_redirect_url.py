@@ -131,3 +131,191 @@ class TestEmptyInputs:
 
     def test_empty_string_returns_default(self):
         assert _safe_redirect_url("") == DEFAULT
+
+
+class TestPathsStartWithOneSlash:
+    """A target without an origin is a path: one ``/`` first, not two."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "/",
+            "/?tab=a",
+            "/#section",
+            "/device?user_code=ABCD-EFGH",
+            "/invite/abc_DEF-123",
+            "/account/erasure/confirm?token=a%2Bb",
+            "/oidc/authorize?client_id=c&redirect_uri=https%3A%2F%2Fapp.example%2Fcb",
+            "/search?next=https://other.example/x",
+            "/a//b",
+            "/a:b",
+            "/[id]",
+            "/@name",
+            "/%2F%2Fother.example",
+        ],
+    )
+    def test_a_single_slash_path_is_kept(self, value):
+        assert _safe_redirect_url(value) == value
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "//",
+            "//other.example",
+            "///",
+            "///other.example/x",
+            "////other.example",
+            "/////other.example/x?y=1",
+            "///localhost:3000/x",
+            "//localhost:3000/x",
+            "//[",
+        ],
+    )
+    def test_more_than_one_leading_slash_falls_back(self, value):
+        assert _safe_redirect_url(value) == DEFAULT
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "dashboard",
+            "workspace/dashboard",
+            "./profile",
+            "../profile",
+            "?tab=a",
+            "#section",
+            "other.example",
+            "%2F%2Fother.example",
+        ],
+    )
+    def test_a_value_without_a_leading_slash_or_a_scheme_falls_back(self, value):
+        assert _safe_redirect_url(value) == DEFAULT
+
+
+class TestAbsoluteTargetsNameAListedOrigin:
+    """A target with a scheme is ``http(s)://`` and a listed host and port."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "http://localhost:3000",
+            "http://localhost:3000/",
+            "http://localhost:3000?tab=a",
+            "http://localhost:3000/device?user_code=ABCD-EFGH",
+            "http://localhost:8080/api/v1/oauth/authorize?client_id=c&state=s",
+            "HTTP://localhost:3000/foo",
+        ],
+    )
+    def test_a_listed_origin_is_kept(self, value):
+        assert _safe_redirect_url(value) == value
+
+    def test_the_configured_origins_are_listed(self, monkeypatch):
+        monkeypatch.setenv("FRONTEND_URL", "https://app.example")
+        monkeypatch.setenv("API_URL", "https://api.example")
+        for value in ("https://app.example/device?c=1", "https://api.example/api/v1/oauth"):
+            assert _safe_redirect_url(value) == value
+
+    @pytest.mark.parametrize(
+        ("frontend", "api", "value", "kept"),
+        [
+            ("https://app.example", "https://api.example", "https://app.example/x", True),
+            ("https://app.example", "https://api.example", "HTTPS://api.example/x", True),
+            ("https://app.example", "https://api.example", "http://app.example/x", False),
+            ("https://app.example", "https://api.example", "http://api.example/x", False),
+            ("https://app.example", "https://api.example", "HTTP://app.example", False),
+            ("https://app.example:8443", "https://api.example", "http://app.example:8443/x", False),
+            # The local development origins are listed on every deployment.
+            ("https://app.example", "https://api.example", "http://localhost:3000/x", True),
+            # A site served over https whose configured URL says http.
+            ("http://app.example", "http://api.example", "https://app.example/x", True),
+            ("http://app.example", "http://api.example", "http://app.example/x", True),
+            # One host for both, configured with both schemes.
+            ("https://app.example", "http://app.example", "http://app.example/x", True),
+        ],
+    )
+    def test_the_scheme_belongs_to_the_origin(self, monkeypatch, frontend, api, value, kept):
+        monkeypatch.setenv("FRONTEND_URL", frontend)
+        monkeypatch.setenv("API_URL", api)
+        expected = value if kept else f"{frontend}/workspace/dashboard"
+        assert _safe_redirect_url(value) == expected
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "http:other.example",
+            "https:other.example",
+            "HTTP:other.example",
+            "http:/other.example/a",
+            "https:/other.example",
+            "http:///other.example",
+            "https:///other.example",
+            "https:////other.example/a",
+            "http:localhost:3000/foo",
+            "http:/localhost:3000/foo",
+            "http:///localhost:3000/foo",
+            "http:",
+            "http:/",
+            "http://",
+            "http:foo",
+            "http:?tab=a",
+        ],
+    )
+    def test_a_scheme_without_a_host_falls_back(self, value):
+        assert _safe_redirect_url(value) == DEFAULT
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "http://other.example@localhost:3000/foo",
+            "http://localhost:3000@other.example/foo",
+            "http://localhost:3000.other.example/foo",
+            "http://localhost:30000/foo",
+            "http://localhost/foo",
+            "http://%6cocalhost:3000/foo",
+        ],
+    )
+    def test_the_host_and_port_match_as_a_whole(self, value):
+        assert _safe_redirect_url(value) == DEFAULT
+
+    def test_an_empty_configured_origin_lists_nothing(self, monkeypatch):
+        monkeypatch.setenv("API_URL", "")
+        assert _safe_redirect_url("https:///other.example") == DEFAULT
+        assert _safe_redirect_url("http://") == DEFAULT
+
+
+class TestLeadingControlCharacters:
+    """A target starts with ``/`` or with its scheme, nothing before it."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "\x01//other.example",
+            "\x01/profile",
+            "\x01http://other.example",
+            "\x01http://localhost:3000/foo",
+            "\x08///other.example",
+            "\x1b//other.example",
+            "\x7f//other.example",
+            "\ufeff//other.example",
+            "\u200b//other.example",
+        ],
+    )
+    def test_a_character_before_the_target_falls_back(self, value):
+        assert _safe_redirect_url(value) == DEFAULT
+
+
+class TestUnreadableValues:
+    """A value ``urlparse`` cannot read answers the fallback."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "http://[",
+            "http://]",
+            "https://[::1",
+            "http://[other.example]/a",
+            "http://localhost:3000[/a",
+            "http://a\u2100b.example/x",
+        ],
+    )
+    def test_the_fallback_is_answered(self, value):
+        assert _safe_redirect_url(value) == DEFAULT

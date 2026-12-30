@@ -4069,14 +4069,15 @@ def _safe_redirect_url(return_to: str | None) -> str:
 
     Layered defense (Issue #776):
 
-    1. Allow only ``http``/``https`` schemes (or no scheme at all for
-       relative paths). Rejects ``javascript:``, ``data:``, ``vbscript:``,
-       ``file:``, etc.
+    1. Allow a path that starts with a single ``/``, or an absolute
+       ``http``/``https`` URL. Rejects ``javascript:``, ``data:``,
+       ``vbscript:``, ``file:``, etc.
     2. Reject any forbidden character (``\\``, CR, LF, TAB, NUL) and any
        leading whitespace — these enable backslash-trick navigation and
        header-injection style smuggling.
     3. Allow only same-origin absolute URLs (matched against
-       ``FRONTEND_URL``/``API_URL`` host or the dev localhost ports).
+       ``FRONTEND_URL``/``API_URL`` or the dev localhost ports). ``https`` is
+       also accepted for an origin configured with ``http``.
 
     Any input that fails the checks above resolves to the configured
     frontend dashboard so the user lands somewhere sane instead of being
@@ -4098,22 +4099,34 @@ def _safe_redirect_url(return_to: str | None) -> str:
     if return_to != return_to.strip():
         return default
 
-    parsed = urlparse(return_to)
+    # A path starts with a single ``/``.
+    if return_to.startswith("/"):
+        return default if return_to.startswith("//") else return_to
 
-    # Scheme allow-list. urlparse lowercases ``scheme`` so case-variant
-    # attacks (``JAVASCRIPT:``) land in the same branch.
-    if parsed.scheme and parsed.scheme not in _ALLOWED_REDIRECT_SCHEMES:
+    # Everything else is an absolute URL, scheme allow-list first.
+    scheme, separator, _ = return_to.partition("://")
+    if not separator or scheme.lower() not in _ALLOWED_REDIRECT_SCHEMES:
         return default
 
-    # Relative path (no netloc) and scheme-clean → safe.
-    if not parsed.netloc:
-        return return_to
+    try:
+        target = urlparse(return_to)
+    except ValueError:
+        return default
 
     # Same-origin absolute URLs only.
-    frontend_host = urlparse(frontend_url).netloc
-    api_host = urlparse(os.getenv("API_URL", "http://localhost:8080")).netloc
-    if parsed.netloc in (frontend_host, api_host, "localhost:8080", "localhost:3000"):
-        return return_to
+    for origin in (
+        frontend_url,
+        os.getenv("API_URL", "http://localhost:8080"),
+        "http://localhost:8080",
+        "http://localhost:3000",
+    ):
+        listed = urlparse(origin)
+        if (
+            target.netloc
+            and target.netloc == listed.netloc
+            and target.scheme in (listed.scheme, "https")
+        ):
+            return return_to
     return default
 
 
