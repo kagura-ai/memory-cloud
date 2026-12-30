@@ -3528,7 +3528,9 @@ never fails the sign-in: it is logged as `profile_workspace_prepared` (with
 `status`: `busy`, `incomplete` or `ended`, and `workspace_id`) or as
 `profile_workspace_prepare_failed` (with `error_class`), beside the line the
 allocation itself writes for a busy lock or an unfinished step, and the
-account's next sign-in on that profile tries again. A workspace of a profile
+account's next sign-in on that profile tries again. A sign-in that is refused
+at its very end, because its recovery code was replaced or has expired
+meanwhile, leaves the prepared workspace for the next one. A workspace of a profile
 that was deleted is not created again. For a session of an additional profile
 `current_workspace_id` is that workspace as soon as its row and the owner
 membership exist, also while its initial context is still missing
@@ -3538,7 +3540,9 @@ workspace of the default side, and a sign-in or sign-up there does not write
 that column. After a sign-in or sign-up completed there, `redirect_url` is
 built from the entry's `base_url`: a `return_to` is kept when it is a path
 with one leading `/` or a URL on the origin of `base_url`, and is `base_url`
-followed by `/` otherwise. With `HOST_PROFILES` empty, and with entries that
+followed by `/` otherwise. The session cookie belongs to the host name that
+answered the sign-in, so an entry with several `hosts` serves its sign-in page
+on the host of `base_url`. With `HOST_PROFILES` empty, and with entries that
 are not enabled, none of this runs: no statement, Redis command or answer
 differs.
 
