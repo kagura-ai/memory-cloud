@@ -102,6 +102,30 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/passkeys.py", "second_step_options", "to_thread"): 1,
     ("api/routes/passkeys.py", "second_step_verify", "to_thread"): 1,
     ("api/routes/passkeys.py", "second_step_verify", "require_profile_access"): 1,
+    # Link confirmation: the pending record carries the profile; decided before
+    # the record is taken and again under the row lock.
+    (
+        "services/provider_link_confirmation_service.py",
+        "process_link_offer",
+        "PendingProviderLink",
+    ): 1,
+    ("services/provider_link_confirmation_service.py", "PendingProviderLink._build", "cls"): 1,
+    (
+        "services/provider_link_confirmation_service.py",
+        "ProviderLinkConfirmationService.complete",
+        "require_profile_access",
+    ): 1,
+    (
+        "services/provider_link_confirmation_service.py",
+        "ProviderLinkConfirmationService.complete",
+        "_link",
+    ): 1,
+    (
+        "services/provider_link_confirmation_service.py",
+        "ProviderLinkConfirmationService._link",
+        "require_profile_access",
+    ): 1,
+    ("api/routes/provider_link_confirm.py", "complete_provider_link", "complete"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {

@@ -25,6 +25,10 @@ before and starts :func:`process_link_offer` after the response:
    account's row lock, every condition is checked again (eligibility, account
    stamp, address, no provider of that kind, the identity linked nowhere and
    not the id of an account of its own) before the link row is written.
+   The link finishes only on the host profile the sign-in started on, and
+   only for an account that may use it: decided before the record is taken
+   and again under the row lock, where a refusal puts the record back
+   (#3389).
 4. **Cancel** ("This wasn't me", ``POST /auth/link-confirm/cancel``):
    discards the record and sets ``users.provider_auto_link_blocked_at``: no
    further offers and no automatic Google link for the account. Connecting a
@@ -53,14 +57,22 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import auth.oauth_browser as oauth_browser
+from auth.host_profile import record_profile_id, stored_profile
 from auth.roles import Role, email_account_link_refusal, stage_address_link
 from auth.roles import account_stamp as compute_account_stamp
+from auth.session_grant import require_profile_access
 from auth.sign_in_policy import provider_link_refusal
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from models.auth import AuditLog, User, UserOAuthProvider
 from services.email_service import EMAIL_SEND_TIMEOUT_SECONDS, EmailService, get_email_service
 from utils.datetime import utcnow
-from utils.exceptions import PasswordLinkInvalidError, ProviderLinkWrongBrowserError
+from utils.exceptions import (
+    HostProfileAccessRefusedError,
+    HostProfileAccessUnavailableError,
+    PasswordLinkInvalidError,
+    ProviderLinkWrongBrowserError,
+)
 from utils.hashing import hmac_sha256_hex, sha256_hex
 from utils.logger import get_logger
 
@@ -108,7 +120,9 @@ class PendingProviderLink:
     """A pending link, stored as JSON under the token's digest for 15 minutes.
 
     No plaintext address: ``email_hmac`` is the keyed digest of the account's
-    normalized address when the link was offered.
+    normalized address when the link was offered. ``host_profile`` is the host
+    profile the sign-in started on: None, and no key in the JSON, for the
+    default one.
     """
 
     account_user_id: str
@@ -124,9 +138,17 @@ class PendingProviderLink:
     return_to: str | None
     created_at: str
     expires_at: str
+    host_profile: str | None = None
+
+    def __post_init__(self) -> None:
+        # None for the default profile, named or not: its record is unchanged.
+        object.__setattr__(self, "host_profile", stored_profile(self.host_profile))
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self))
+        values = asdict(self)
+        if values["host_profile"] is None:
+            del values["host_profile"]
+        return json.dumps(values)
 
     @classmethod
     def from_json(cls, raw: object) -> PendingProviderLink | None:
@@ -162,6 +184,13 @@ class PendingProviderLink:
             datetime.fromisoformat(values["expires_at"])
         except ValueError:
             return None
+        profile = values.get("host_profile")
+        if profile is not None and (not isinstance(profile, str) or not profile):
+            return None
+        return cls._build(values, profile)
+
+    @classmethod
+    def _build(cls, values: dict[str, Any], host_profile: str | None) -> PendingProviderLink:
         return cls(
             account_user_id=values["account_user_id"],
             email_hmac=values["email_hmac"],
@@ -176,6 +205,7 @@ class PendingProviderLink:
             return_to=values.get("return_to"),
             created_at=values["created_at"],
             expires_at=values["expires_at"],
+            host_profile=host_profile,
         )
 
 
@@ -411,6 +441,7 @@ async def process_link_offer(
     return_to: str | None,
     ip_address: str | None,
     user_agent: str | None,
+    host_profile: str = DEFAULT_PROFILE_ID,
     session_factory: Callable[[], AsyncSession] | None = None,
     email_service: EmailService | None = None,
     redis: Any | None = None,
@@ -427,6 +458,8 @@ async def process_link_offer(
         return_to: The flow's validated return path, or None.
         ip_address: Client address of the callback.
         user_agent: Client user agent of the callback.
+        host_profile: The host profile the sign-in started on; the link can
+            be completed on that one only.
         session_factory: Override for tests; defaults to the app's factory.
         email_service: Override for tests; defaults to the configured one.
         redis: Override for tests; defaults to the async client.
@@ -507,6 +540,7 @@ async def process_link_offer(
                 return_to=return_to,
                 created_at=now.isoformat(),
                 expires_at=(now + LINK_CONFIRM_TTL).isoformat(),
+                host_profile=host_profile,
             )
             ttl = int(LINK_CONFIRM_TTL.total_seconds())
             pointer = _pointer_key(account_user_id, provider, identity)
@@ -630,14 +664,22 @@ class ProviderLinkConfirmationService:
         browser_nonce: str | None,
         ip_address: str | None,
         user_agent: str | None,
+        host_profile: str = DEFAULT_PROFILE_ID,
     ) -> ConfirmedProviderLink:
         """Connect the pending identity to the account.
+
+        ``host_profile`` is the host profile of the request (#3389).
 
         Raises:
             ProviderLinkWrongBrowserError: This browser did not start the
                 sign-in; the pending link is kept (403).
             PasswordLinkInvalidError: Unknown, expired or used link, or the
-                account cannot take the link any more; the link is spent (400).
+                account cannot take the link any more; the link is spent
+                (400). Also a link of another host profile, which is kept.
+            HostProfileAccessRefusedError: The account may not use the host
+                profile; nothing was connected and the link is kept (403).
+            HostProfileAccessUnavailableError: That could not be read;
+                likewise (503).
         """
         record = await self._read(raw_token)
         if not oauth_browser.matches(browser_nonce, record.browser_hash):
@@ -647,6 +689,16 @@ class ProviderLinkConfirmationService:
                 identity_hmac=record.identity_hmac,
             )
             raise ProviderLinkWrongBrowserError()
+        if record_profile_id(record.host_profile) != host_profile:
+            # Another host profile started this: an unknown link here, kept there.
+            logger.info(
+                "provider_link_confirmation_other_profile",
+                provider=record.provider,
+                identity_hmac=record.identity_hmac,
+            )
+            raise PasswordLinkInvalidError()
+        # Before the record is spent: a refusal leaves it.
+        await require_profile_access(record.account_user_id, host_profile=host_profile, db=self.db)
         taken = PendingProviderLink.from_json(await self.redis.getdel(_record_key(raw_token)))
         if taken is None or taken != record:
             raise PasswordLinkInvalidError()
@@ -654,8 +706,17 @@ class ProviderLinkConfirmationService:
             _pointer_key(record.account_user_id, record.provider, record.identity_hmac)
         )
         try:
-            confirmed = await self._link(record, ip_address=ip_address, user_agent=user_agent)
+            confirmed = await self._link(
+                record, ip_address=ip_address, user_agent=user_agent, host_profile=host_profile
+            )
         except PasswordLinkInvalidError:
+            raise
+        except (HostProfileAccessRefusedError, HostProfileAccessUnavailableError):
+            # #3389: decided under the row lock, nothing was written. The link
+            # is not spent on it: the record and its pointer go back.
+            await self.db.rollback()
+            await self._put_back(raw_token, record)
+            await self._put_back_pointer(raw_token, record)
             raise
         except BaseException:
             await self.db.rollback()
@@ -694,6 +755,7 @@ class ProviderLinkConfirmationService:
         *,
         ip_address: str | None,
         user_agent: str | None,
+        host_profile: str,
     ) -> ConfirmedProviderLink:
         db = self.db
         user = (
@@ -747,6 +809,9 @@ class ProviderLinkConfirmationService:
         if own_account is not None:
             raise await self._refuse(record, "identity_has_an_account")
 
+        # #3389: again under the row lock and before the first write. A
+        # decision taken before the lock is not one to write on.
+        await require_profile_access(user.user_id, host_profile=host_profile, db=db)
         stage_address_link(
             db,
             owner_id=user.user_id,
@@ -855,6 +920,24 @@ class ProviderLinkConfirmationService:
             if remaining > 0:
                 await self.redis.set(
                     _record_key(raw_token), record.to_json(), ex=remaining, nx=True
+                )
+        except Exception as exc:  # noqa: BLE001 - the caller re-raises the real error
+            logger.warning(
+                "provider_link_confirmation_restore_failed",
+                provider=record.provider,
+                error_type=type(exc).__name__,
+            )
+
+    async def _put_back_pointer(self, raw_token: str, record: PendingProviderLink) -> None:
+        """Restore the pointer ``complete`` deleted with the record. Never raises."""
+        try:
+            remaining = int((datetime.fromisoformat(record.expires_at) - utcnow()).total_seconds())
+            if remaining > 0:
+                await self.redis.set(
+                    _pointer_key(record.account_user_id, record.provider, record.identity_hmac),
+                    sha256_hex(raw_token),
+                    ex=remaining,
+                    nx=True,
                 )
         except Exception as exc:  # noqa: BLE001 - the caller re-raises the real error
             logger.warning(
