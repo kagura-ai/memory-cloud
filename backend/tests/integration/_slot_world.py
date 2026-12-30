@@ -102,7 +102,10 @@ class SlotWorld:
         source: str = "admin_grant",
         current: bool = False,
         members: dict[str, str] | None = None,
+        profile: str | None = None,
     ) -> UUID:
+        """A live workspace of ``owner``. ``profile``: a workspace of that host
+        profile (#3383), written straight to the row; no code path creates one."""
         self._tick += 1
         wid = uuid4()
         async with self.maker() as s:
@@ -113,6 +116,7 @@ class SlotWorld:
                     owner_user_id=owner,
                     plan_name=plan,
                     entitlement_source=source,
+                    host_profile_id=profile,
                     created_at=T0 + timedelta(days=self._tick),
                 )
             )

@@ -976,10 +976,11 @@ class DailyLimitResetRefusedError(MemoryCloudException):
     """A daily creation limit reset cannot be used now (409 ``RESET-001``, #3260).
 
     ``details.reason``: ``not_offered`` (no resets for this workspace: the
-    deployment does not offer them, or not on its plan), ``window_ended`` (the
-    days after the workspace owner's account was created during which they
-    can be used are over), ``none_left`` (the owner has used all of them,
-    across every workspace they own or have owned), ``not_at_limit`` (today's count
+    deployment does not offer them, not on its plan, or not in a workspace of a
+    host profile), ``window_ended`` (the days after the workspace owner's
+    account was created during which they can be used are over), ``none_left``
+    (the owner has used all of them, across every workspace they own or have
+    owned), ``not_at_limit`` (today's count
     has not reached today's allowance, so a reset would add nothing yet) or
     ``over_limit`` (today's count is more than one amount above today's
     allowance, so a reset would add nothing usable today) or

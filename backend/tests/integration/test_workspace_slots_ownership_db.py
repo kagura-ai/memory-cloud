@@ -450,6 +450,29 @@ class TestCli:
         assert f"  {over}: active 3, allowance 1, owned 3" in lines
         assert not [line for line in lines if line.startswith(f"  {within}:")]
 
+    async def test_status_counts_standard_workspaces_only(
+        self, slot_world: SlotWorld, capsys
+    ) -> None:
+        """#3383: a workspace of a host profile (written straight to the row;
+        no code path creates one) is not counted, printed, or a reason to list
+        its owner."""
+        over = await slot_world.user("cli-kind")
+        for _ in range(3):
+            await slot_world.workspace(over)
+        profile = await slot_world.workspace(over, plan="promax", profile="second")
+        within = await slot_world.user("cli-kind-within")
+        await slot_world.workspace(within)
+        await slot_world.workspace(within, profile="second")
+        with slot_mode("shadow"):
+            assert await cli_main(cli_parse(["status", "--over-allowance"])) == 0
+            listed = capsys.readouterr().out.splitlines()
+            assert await cli_main(cli_parse(["status", "--owner", over])) == 0
+            shown = capsys.readouterr().out
+        assert f"  {over}: active 3, allowance 1, owned 3" in listed
+        assert not [line for line in listed if line.startswith(f"  {within}:")]
+        assert f"owner {over}: cap 1 " in shown and ", owned 3, " in shown
+        assert str(profile) not in shown
+
     async def test_reconcile_reports_a_failed_owner_in_shadow(
         self, slot_world: SlotWorld, capsys, monkeypatch
     ) -> None:

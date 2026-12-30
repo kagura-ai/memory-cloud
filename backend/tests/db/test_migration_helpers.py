@@ -260,8 +260,9 @@ class _Env:
 
 
 class _Ctx:
-    def __init__(self, env: _Env | None, current: tuple[str, ...]) -> None:
+    def __init__(self, env: _Env | None, current: tuple[str, ...], *, as_sql: bool = False) -> None:
         self.environment_context = env
+        self.as_sql = as_sql
         self._current = current
 
     def get_current_heads(self) -> tuple[str, ...]:
@@ -412,8 +413,8 @@ F99_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{F99
         (F98, [(1,), None], None, 2),
         # f99's own downgrade dropped the column already: the rows are not read.
         (F98, [None], None, 1),
-        # Below f89 too: the column, the rows, then f89's probe.
-        (F88, [(1,), None, None], None, 3),
+        # Below f89 too: the column, the rows, f97's two, then f89's probe.
+        (F88, [(1,), None, (1,), None, None], None, 5),
         # At f99: its downgrade does not run; nothing is read.
         (F99, [], None, 0),
     ],
@@ -487,6 +488,212 @@ def test_the_revision_downgrades_in_one_transaction(monkeypatch, found_under_the
     ]
 
 
+F96 = "f96_3344_measurements_time_idx"
+F97 = migration_helpers.MEASUREMENT_MEMORY_REVISION
+
+
+@pytest.mark.parametrize(
+    ("start", "destination", "rows", "refusal", "probes"),
+    [
+        # Below f97: is the column there, and does a row have a value.
+        (F97, F96, [(1,), (1,)], "cannot go below f97_", 2),
+        (F97, F96, [(1,), None], None, 2),
+        # f97's own downgrade dropped the column already: the rows are not read.
+        (F97, F96, [None], None, 1),
+        # Below f89 too: f97's two probes, then f89's.
+        (F97, F88, [(1,), (1,)], "cannot go below f97_", 2),
+        (F97, F88, [(1,), None, (1,)], "cannot go below f89_", 3),
+        # From f98 it refuses while f98's downgrade has changed nothing.
+        (F98, F96, [(1,), (1,)], "cannot go below f97_", 2),
+        # At f97: its downgrade does not run; nothing is read.
+        (F98, F97, [], None, 0),
+    ],
+)
+def test_the_measurement_memory_floor(
+    monkeypatch, start, destination, rows, refusal, probes
+) -> None:
+    """#3386: an observation attached to a memory stops a downgrade below f97
+    before any revision above it changes anything."""
+
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (start,)), (start,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    expected = [
+        migration_helpers._MEASUREMENT_MEMORY_COLUMN_EXISTS,
+        migration_helpers._ATTACHED_OBSERVATION_EXISTS,
+        migration_helpers._SLEEP_REVISION_EXISTS,
+    ]
+    assert [statement for statement, _ in bind.calls] == expected[:probes]
+
+
+def test_the_measurement_memory_floor_says_what_to_decide() -> None:
+    source = (Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{F97}.py").read_text(
+        encoding="utf-8"
+    )
+    assert f'revision: str = "{F97}"' in source
+    assert "memory_id IS NOT NULL" in migration_helpers._ATTACHED_OBSERVATION_EXISTS
+    refusal = migration_helpers.MEASUREMENT_MEMORY_DOWNGRADE_REFUSAL
+    assert f"cannot go below {F97}" in refusal
+    assert "delete those observations" in refusal
+    assert "UPDATE measurements SET memory_id = NULL WHERE memory_id IS NOT NULL" in refusal
+    assert "stops before changing anything" in refusal
+    assert "the API and the workers stopped" in refusal
+
+
+@pytest.mark.parametrize("found_under_the_lock", [False, True])
+def test_the_measurement_memory_revision_downgrades_in_one_transaction(
+    monkeypatch, found_under_the_lock
+) -> None:
+    """It commits what the revisions above did, then nothing of its own. The
+    second probe runs under the ALTER's lock, before anything is dropped."""
+    path = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{F97}.py"
+    spec = importlib.util.spec_from_file_location("_measurement_memory_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    steps = MagicMock()
+    steps.attached_observations_exist.return_value = found_under_the_lock
+    for name in ("op", "commit_point", "check_downgrade_floors", "attached_observations_exist"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    up_to_the_probe = [
+        call.commit_point(),
+        call.check_downgrade_floors(),
+        call.op.execute(
+            "ALTER TABLE measurements DROP CONSTRAINT IF EXISTS fk_measurements_memory"
+        ),
+        call.attached_observations_exist(),
+    ]
+    if found_under_the_lock:
+        with pytest.raises(RuntimeError, match="cannot go below f97_"):
+            module.downgrade()
+        assert steps.mock_calls == up_to_the_probe
+        return
+    module.downgrade()
+    assert steps.mock_calls == [
+        *up_to_the_probe,
+        call.op.drop_column("measurements", "memory_id", if_exists=True),
+        call.op.drop_table("memory_write_receipts", if_exists=True),
+    ]
+
+
+G00 = migration_helpers.HOST_PROFILE_ACCESS_REVISION
+G00_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{G00}.py"
+
+
+@pytest.mark.parametrize(
+    ("destination", "rows", "refusal", "probes"),
+    [
+        # Below g00: is the table there, and does a row need what g00 added.
+        (F99, [(1,), (1,)], "cannot go below g00_", 2),
+        (F99, [(1,), None], None, 2),
+        # g00's own downgrade dropped the table already: the rows are not read.
+        (F99, [None], None, 1),
+        # Below f99 too: g00's two probes, then f99's two.
+        (F98, [(1,), None, (1,), None], None, 4),
+        # Below f97 too: g00's, f99's, then f97's.
+        (F96, [(1,), None, (1,), None, (1,), (1,)], "cannot go below f97_", 6),
+        # At g00: its downgrade does not run; nothing is read.
+        (G00, [], None, 0),
+    ],
+)
+def test_the_host_profile_access_floor(monkeypatch, destination, rows, refusal, probes) -> None:
+    """#3385: a row that needs g00's table or column stops a downgrade below
+    g00 before any revision above it changes anything."""
+
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (G00,)), (G00,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    assert len(bind.calls) == probes
+    if probes:
+        assert bind.calls[0][0] == migration_helpers._ACCOUNT_HOST_PROFILES_EXISTS
+    if probes > 1:
+        assert bind.calls[1][0] == migration_helpers._HOST_PROFILE_ACCESS_ROW_EXISTS
+
+
+def test_the_host_profile_access_floor_is_what_the_revision_refuses_with() -> None:
+    source = G00_PATH.read_text(encoding="utf-8")
+    assert "raise RuntimeError(HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL)" in source
+    assert "if host_profile_access_rows_exist():" in source
+    assert f'revision: str = "{G00}"' in source
+    assert len(G00) <= 32
+    assert G00 in migration_helpers.HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL
+    probe = migration_helpers._HOST_PROFILE_ACCESS_ROW_EXISTS
+    assert "account_host_profiles" in probe
+    assert "host_profile IS NOT NULL" in probe
+
+
+@pytest.mark.parametrize("found_under_the_lock", [False, True])
+def test_the_access_revision_downgrades_in_one_transaction(
+    monkeypatch, found_under_the_lock
+) -> None:
+    """The second probe runs under the table locks, before anything is dropped."""
+    spec = importlib.util.spec_from_file_location("_host_profile_access_migration", G00_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    steps = MagicMock()
+    steps.host_profile_access_rows_exist.return_value = found_under_the_lock
+    for name in ("op", "check_downgrade_floors", "host_profile_access_rows_exist"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    up_to_the_probe = [
+        call.check_downgrade_floors(),
+        call.op.execute(
+            "LOCK TABLE users, account_host_profiles, terms_acceptances, "
+            "email_signup_requests IN ACCESS EXCLUSIVE MODE"
+        ),
+        call.host_profile_access_rows_exist(),
+    ]
+    if found_under_the_lock:
+        with pytest.raises(RuntimeError, match="cannot go below g00_"):
+            module.downgrade()
+        assert steps.mock_calls == up_to_the_probe
+        return
+    module.downgrade()
+    # No ``op.get_context()``: no autocommit block, so nothing commits early.
+    assert steps.mock_calls == [
+        *up_to_the_probe,
+        call.op.drop_table("account_host_profiles", if_exists=True),
+        call.op.drop_column("email_signup_requests", "host_profile", if_exists=True),
+        call.op.drop_column("terms_acceptances", "host_profile", if_exists=True),
+    ]
+
+
+@pytest.mark.parametrize("revision", migration_helpers.DOWNGRADE_FLOOR_REVISIONS)
+def test_a_downgrade_below_a_floor_does_not_run_offline(monkeypatch, revision) -> None:
+    """There is no database to ask, and the script would skip the refusal."""
+    env = _Env("-1", (revision,))
+    _fake_op(monkeypatch, _Ctx(env, (revision,), as_sql=True))
+    with pytest.raises(RuntimeError, match=rf"downgrade of {revision} .* offline \(--sql\)"):
+        migration_helpers.check_downgrade_floors()
+
+
+def test_a_downgrade_that_crosses_no_floor_runs_offline(monkeypatch) -> None:
+    _fake_op(monkeypatch, _Ctx(_Env(F97, (F98,)), (F98,), as_sql=True))
+    migration_helpers.check_downgrade_floors()
+
+
 def test_the_f70_floor_matches_f70_itself() -> None:
     """The early f70 check asks what f70's downgrade asks and says what it says."""
     source = (
@@ -512,6 +719,11 @@ def test_the_f70_floor_matches_f70_itself() -> None:
 def test_env_py_keeps_the_starting_heads() -> None:
     text = ENV_PY.read_text(encoding="utf-8")
     assert "config.attributes[STARTING_HEADS_ATTRIBUTE] = context.get_context()" in text
+
+
+#: Revisions whose downgrade starts with ``commit_point()``: it commits only the
+#: finished downgrades of the revisions above, each of which checked before.
+COMMITS_THE_REVISIONS_ABOVE_FIRST = {F97}
 
 
 def test_every_downgrade_above_f72_checks_the_floors_first() -> None:
@@ -544,12 +756,9 @@ def test_every_downgrade_above_f72_checks_the_floors_first() -> None:
             for stmt in downgrade.body
             if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant))
         ]
-        first = body[0] if body else None
-        if not (
-            isinstance(first, ast.Expr)
-            and isinstance(first.value, ast.Call)
-            and isinstance(first.value.func, ast.Name)
-            and first.value.func.id == "check_downgrade_floors"
-        ):
+        expected = ["check_downgrade_floors()"]
+        if rev.revision in COMMITS_THE_REVISIONS_ABOVE_FIRST:
+            expected.insert(0, "commit_point()")
+        if [ast.unparse(stmt) for stmt in body[: len(expected)]] != expected:
             missing.append(rev.revision)
     assert missing == []

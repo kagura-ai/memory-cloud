@@ -301,6 +301,7 @@ class TestRememberQuotaExceededEnvelope:
             id=uuid4(),
             owner_user_id="owner-1",
             plan_name="free",
+            host_profile_id=None,
             effective_memories_per_day=50,
             daily_limit_reset_extra=0,
             daily_limit_reset_last_used_at=None,

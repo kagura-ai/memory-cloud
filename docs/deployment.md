@@ -3105,7 +3105,7 @@ middleware is added.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`. Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`; optional: `self_signup`, `self_start`, `terms_version`, `workspace_plan`, `initial_context_name` (described below the table). Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
 
 The keys:
 
@@ -3122,6 +3122,18 @@ The keys:
   `hosts`. Nothing reads it in this release.
 - `enabled`: `false`. `true` fails startup.
 
+**Optional keys for account access (Issue #3385).** Besides the four required
+keys an entry accepts three optional ones for account access: `self_signup`
+(`true` or `false`, default `false`: whether a new account may be created on
+the profile),
+`self_start` (`true` or `false`, default `false`: whether an account that
+cannot use the profile yet may start using it by itself) and `terms_version`
+(the version of the profile's terms document, in the form of `TERMS_VERSION`;
+empty by default). No profile can be enabled in this release and nothing calls
+the decision that reads them, so they have no effect yet. A release before
+this one refuses them as unknown keys: remove them before starting an older
+release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
+
 The setting holds no secret. Startup also fails when a listed host is equal to
 or under a name the deployment already uses: the host of `FRONTEND_URL`,
 `API_URL`, `OIDC_ISSUER` or `KMC_MCP_URL`, an entry of
@@ -3136,6 +3148,19 @@ Example (placeholders only):
 ```bash
 HOST_PROFILES='[{"id":"second","hosts":["second.example.org","www.second.example.org"],"base_url":"https://second.example.org","enabled":false}]'
 ```
+
+**Optional keys for the workspace of a profile (Issue #3384).** Two more
+optional keys say what the workspace of that profile is created with; no
+profile can be enabled in this release and nothing calls the allocation, so
+they have no effect yet.
+
+| Key | Default | Value |
+|-----|---------|-------|
+| `workspace_plan` | `free` | `free`, `basic`, `pro` or `promax`: the plan written on the workspace when it is created. Changing the entry later does not rewrite existing workspaces. |
+| `initial_context_name` | `default` | 1 to 100 characters of `a-z 0-9 _ -`: the name of the one private context prepared with the workspace. It is created only in a workspace that never held a context. Changing the entry later adds and renames nothing in a workspace that already has one: a caller gets the live context of the configured name if there is one, else the oldest live context, else none (the owner deleted every context). |
+
+A wrong value fails startup like the other keys. A release older than this one
+refuses an entry that carries either key, so remove them before rolling back.
 
 **What a listed host gets.** While the setting lists a host, a gate runs
 before every other step of the API (outside the custom-domain Host guard, the
@@ -8481,17 +8506,45 @@ neither the column nor the new table and keeps working on the migrated schema.
   transaction of its own. An interrupted upgrade is finished by running it
   again.
 - A receipt is as long-lived as its memory; there is no sweep and no setting.
-- **Rollback.** Observations stay visible to the previous release whatever the
-  state of their memory: one of a memory in the trash reappears in
-  `recall_series`. `alembic downgrade f96_3344_measurements_time_idx` drops the
-  column and the receipts: every observation stays, as a standalone one, and
-  a retry of an earlier combined write is a new write. While the previous
-  release runs on the migrated schema (a rolling update, or a rollback of the
-  code alone), its Sleep dedup can merge a memory that has observations, the
-  later purge of that memory deletes them, and its reads return the attached
-  observations of memories the caller cannot read: stop the previous release's
-  workers before combined writes are possible, or downgrade first when rolling
-  back.
+- **Rollback.** A release older than v0.225.0 must not serve a database that
+  holds observations attached to a memory (`measurements.memory_id` is set). It
+  does not know the link: its reads return the attached observations of
+  memories in the trash and of memories the caller cannot read, and its Sleep
+  dedup can merge a memory that has observations, which the later purge of that
+  memory then deletes. The database cannot refuse a rollback of the code alone,
+  so this is a rule for the operator. It holds for a rolling update too: stop
+  the previous release's API and workers before combined writes are possible.
+
+  Stop the API and the workers before `alembic downgrade` to
+  `f96_3344_measurements_time_idx` or a lower target, whether or not an
+  observation is attached yet. The command refuses while one is, before any
+  revision changes anything. A target at `f97_3345_measurement_memory_link` or
+  above is not refused for this reason. To go below on purpose, decide what the
+  attached observations become:
+
+  - delete them: `DELETE FROM measurements WHERE memory_id IS NOT NULL`; or
+  - detach them:
+    `UPDATE measurements SET memory_id = NULL WHERE memory_id IS NOT NULL`. A
+    detached observation is a standalone one: every reader of the context can
+    read it, also when its memory is in the trash or private to its owner. A
+    later upgrade does not restore the link.
+
+  To keep some and drop others, delete first and detach the rest. Then run the
+  downgrade and start the older release. The downgrade drops the column and the
+  receipts and keeps every standalone observation. A retry of an earlier
+  combined write is a new write afterwards.
+
+  With the API still running, a combined write can commit after the command's
+  first check. The downgrade does not detach that observation: it refuses at
+  `f97_3345_measurement_memory_link`, with the revisions above it already
+  downgraded (`alembic current` shows it). Stop the API and the workers, then
+  either decide the attached rows and run the downgrade again, or run
+  `alembic upgrade head` before the current release serves again. What the
+  downgrade of the revisions above dropped, such as the recorded creation
+  sources of memories, does not come back.
+
+  The downgrade reads the database, so it does not run offline
+  (`alembic downgrade --sql`).
 
 ## Creation source of memories — Issue #3346
 
@@ -8516,6 +8569,61 @@ schema; what it writes in between has an unknown source.
 - **Rollback.** `alembic downgrade f97_3345_measurement_memory_link` drops the
   column and the table. Every recorded source is lost, and a later upgrade starts
   from unknown.
+
+## Host profiles of an account — Issue #3385
+
+Migration `g00_3385_host_profile_access` (after `f99_3378_workspace_kind`)
+must run before the new code starts: its reads of `terms_acceptances` and
+`email_signup_requests` name a new column. The previous release names none of
+the new objects and keeps working on the migrated schema.
+
+- It creates `account_host_profiles`: one row per account and host profile
+  ([Additional public host names](#additional-public-host-names-issue-3355))
+  with a state (`active`, `ended`), how it started (`signup`, `start`,
+  `implicit`, `operator`) and two timestamps. Rows go with the account
+  (`ON DELETE CASCADE`). The table stays empty: nothing in this release
+  writes a row. An account without a row may use the default profile only.
+- It adds `terms_acceptances.host_profile` and
+  `email_signup_requests.host_profile`, nullable and without a default: no
+  rewrite, a brief `ACCESS EXCLUSIVE` lock on each table, bounded by the
+  [migration lock timeout](#migration-lock-timeout--issue-2300). `NULL` is the
+  default profile; every existing row stays `NULL` and nothing is backfilled.
+  No index or CHECK of the two tables changes.
+- Creating the table takes a brief `SHARE ROW EXCLUSIVE` lock on `users` for
+  the foreign key. An interrupted upgrade is finished by running it again.
+- Three optional keys of a `HOST_PROFILES` entry are accepted (`self_signup`,
+  `self_start`, `terms_version`).
+- Nothing calls the new decision and no profile can be enabled: sign-in,
+  sign-up and the terms prompt behave as before.
+- **Removing a profile from the setting.** A row of `account_host_profiles`
+  outlives its entry. While another profile stays listed, an account that only
+  has rows of removed profiles may use no host: its own profile is no longer an
+  enabled entry, and the default profile is refused because the account has
+  rows and none is for `default`. With no profile listed at all the rows are
+  not read and every account may use the default profile. Nothing writes a row
+  in this release, so neither case can occur yet.
+- **Rollback.** The previous release runs on the migrated schema, provided
+  `HOST_PROFILES` uses none of the five optional keys this release adds:
+  `self_signup`, `self_start`, `terms_version`, `workspace_plan` and
+  `initial_context_name`. It refuses each of them as an unknown key at startup,
+  so remove them first. `alembic downgrade f99_3378_workspace_kind` drops the
+  table and the two columns in one transaction. It refuses, before changing
+  anything, while `account_host_profiles` has a row or a `terms_acceptances`
+  row has a `host_profile`: without them such an account would read as one
+  that may use the default profile, and such an acceptance as one of the
+  default terms document. A downgrade to a lower revision refuses the same
+  way before any revision above it changes anything. A value in
+  `email_signup_requests.host_profile` is dropped with the column (those
+  requests expire within the sign-up link lifetime).
+
+  The downgrade takes `ACCESS EXCLUSIVE` on `users` first, then on
+  `account_host_profiles`, `terms_acceptances` and `email_signup_requests`, and
+  holds them until the command ends: requests that read an account wait that
+  long. With a target below `f99_3378_workspace_kind` the same transaction
+  then waits for `workspaces` while it holds `users`, and a request that read
+  `workspaces` and next reads `users` closes a lock cycle. Run such a downgrade
+  in a quiet window or with the API stopped: it can stop with
+  `deadlock detected`, has changed nothing then, and is run again.
 
 ## Workspace kind — Issue #3378
 
@@ -8553,6 +8661,39 @@ The previous release does not name it and keeps working on the migrated schema.
   workspace (soft-deleted ones included) has a `host_profile_id`: without the
   column that workspace would read as a standard one. A downgrade to a lower
   revision refuses the same way before any revision above it changes anything.
+
+## Workspaces of a host profile and the owned-workspace allowance — Issue #3383
+
+A workspace that belongs to a host profile (`kind` is `profile`, see the
+"Workspace kind" section above) is outside everything that is about the
+standard workspaces of an account. No migration and no setting. Nothing creates
+such a workspace yet, so on every deployment the only visible change is the two
+added fields of the admin user detail.
+
+- **Owned count and cap.** The creation gate, `workspaces` on
+  `/usage/current`, the admin user list and detail, and the slot-bonus change
+  count standard workspaces only, and the plan of a workspace of a host profile
+  grants no slots. `ENFORCE_WORKSPACE_CAP` on or off makes no difference to that.
+- **Slot suspension.** Such a workspace takes no slot: it is never suspended,
+  is not listed on `/api/v1/me/workspace-slots` and cannot be selected there.
+  `python -m src.cli.workspace_slots status` reports the same numbers. A
+  suspension row found on one counts for nothing and is pruned by the next
+  reconcile.
+- **Referral bonus.** It is credited to the oldest live standard workspace the
+  user owns. A user who owns only a workspace of a host profile keeps the grant
+  pending until they own a standard one.
+- **Daily limit resets.** Not offered there: the usage readout shows none and
+  the use route answers 409 `RESET-001` with `details.reason` `not_offered`.
+- **`eligible_for`.** A workspace of a host profile is never listed and its
+  access check answers 404 when the filter is given.
+- **Admin user detail.** `workspace_summary.owned_workspaces` lists every live
+  workspace the user owns, each with `kind` (`standard` or `profile`);
+  `workspace_summary.profile_workspaces` counts the `profile` ones.
+  `owned_count`, `cap` and `is_at_cap` are about standard workspaces:
+  `owned_count` equals the list's length minus `profile_workspaces`.
+- **Not changed.** Under `REQUIRE_MFA_FOR_PASSWORD=admins`, owning a live
+  workspace of either kind keeps an account in scope. Access checks, account
+  erasure and user deletion treat both kinds alike.
 
 ## Migration lock timeout — Issue #2300
 

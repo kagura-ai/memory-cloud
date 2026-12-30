@@ -435,6 +435,23 @@ async def test_the_admins_probes(db_session):
 
 
 @pytest.mark.asyncio
+async def test_owning_a_workspace_of_a_host_profile_counts_for_admins(db_session):
+    """#3383 leaves the scope as it is: a live workspace of either kind counts.
+    The column is written directly; no code path makes such a workspace."""
+    user = await _account(db_session, password_hash="h")
+    workspace = await _workspace(db_session, user.user_id)
+    workspace.host_profile_id = "second"
+    await db_session.flush()
+    await _member(db_session, workspace, user.user_id, WorkspaceRole.OWNER)
+    await db_session.commit()
+
+    state = await load_account_state(db_session, user.user_id, "admins")
+    assert state is not None
+    assert (state.manages_workspace, state.owns_workspace) == (True, True)
+    assert applies("admins", state) is True
+
+
+@pytest.mark.asyncio
 async def test_a_failed_read_on_the_callers_session_leaves_it_usable(db_session, monkeypatch):
     """The read runs in a SAVEPOINT: the caller keeps its transaction and its lock."""
     set_policy(monkeypatch, "all")

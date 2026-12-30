@@ -32,6 +32,11 @@ Soft-delete:
     ``owned_live_workspace`` is that condition; every read of the
     allowance builds on it.
 
+Kind:
+    Workspaces of a host profile (``services.workspace_kind``) are excluded
+    from the count AND from the tier lookup by the same condition (#3383):
+    they take no slot and their plan grants none.
+
 Missing user (defensive):
     If the User row is not found, returns a summary with ``owned_count=0``
     and ``cap=BASE_CAP`` (lowest tier, no bonus). The caller has already
@@ -49,6 +54,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from config.plan_tiers import PLAN_ORDER, PlanTier, get_plan_tier, plan_rank
 from models.auth import User, Workspace
+from services.workspace_kind import is_standard
 
 # Every user gets one workspace for free, independent of plan tier or
 # slot purchases. Held here so the cap formula is not duplicated at
@@ -142,16 +148,19 @@ def resolve_workspace_cap(
 
 
 def owned_live_workspace(owner: Any, ws: Any = Workspace) -> ColumnElement[bool]:
-    """SQL: ``ws`` is a live workspace that ``owner`` owns (#3378).
+    """SQL: ``ws`` is a live standard workspace that ``owner`` owns (#3378).
 
     The one definition of the set the owned-workspace allowance counts. The
     creation gate and ``/usage/current`` (through
-    ``get_user_workspace_cap_summary``), the administrator's user list and user
-    detail, and the slot planner's per-row read build their statements on it,
-    so they cannot drift apart. ``owner`` is a user id or a column expression
-    (``User.user_id`` in a join); ``ws`` is ``Workspace`` or an alias of it.
+    ``get_user_workspace_cap_summary``), the administrator's user list, the
+    slot planner's per-row read, the slot account routes and the placement of
+    a referral reward build their statements on it, so they cannot drift
+    apart. #3383: a workspace of a host profile (``services.workspace_kind``)
+    is outside the set: it takes no slot and its plan grants none. ``owner``
+    is a user id or a column expression (``User.user_id`` in a join); ``ws``
+    is ``Workspace`` or an alias of it.
     """
-    return and_(ws.owner_user_id == owner, ws.deleted_at.is_(None))
+    return and_(ws.owner_user_id == owner, ws.deleted_at.is_(None), is_standard(ws))
 
 
 async def get_user_workspace_cap_summary(db: AsyncSession, user_id: str) -> WorkspaceCapSummary:

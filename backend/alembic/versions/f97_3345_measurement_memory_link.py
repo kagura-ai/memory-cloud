@@ -30,10 +30,20 @@ in every read of the lane. The previous release never names either.
 Re-runnable (``IF NOT EXISTS`` / ``DROP CONSTRAINT IF EXISTS``; an INVALID
 leftover of the index is dropped and built again).
 
-Downgrade drops the column and the receipts table; the foreign key goes, and is
-committed, before its index, so it never exists without one. Lost: which observations
-belong to a memory (they stay, as standalone ones, also those of a memory in the
-trash) and the idempotency keys of earlier combined writes.
+Downgrade refuses while an observation has a ``memory_id``: without the column
+those of a memory in the trash would read as standalone ones. Delete or detach
+them first. It is a registered floor (``check_downgrade_floors``), so a command
+from a higher revision refuses before anything changes. Otherwise it drops the
+foreign key, the column with its index, and the receipts table in one
+transaction. Lost: the idempotency keys of earlier combined writes. Standalone
+observations stay.
+
+It asks again under the ``ACCESS EXCLUSIVE`` locks on ``measurements`` and
+``memories`` that the foreign key's drop takes, so a combined write that commits
+while the command runs is not detached. The revisions above may be down by then:
+it commits them before it asks, so a refusal here leaves the schema and the
+version stamp of this revision, and ``alembic upgrade head`` goes back up. The
+downgrade reads the database, so it does not run offline either.
 
 Revision ID: f97_3345_measurement_memory_link
 Revises: f96_3344_measurements_time_idx
@@ -44,6 +54,8 @@ from sqlalchemy.dialects import postgresql
 
 from alembic import op
 from db.migration_helpers import (
+    MEASUREMENT_MEMORY_DOWNGRADE_REFUSAL,
+    attached_observations_exist,
     check_downgrade_floors,
     commit_point,
     index_is_invalid,
@@ -113,13 +125,17 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    # Before the drop's commit: a refusal further down stops here.
+    # Keeps the finished downgrades of the revisions above, with their stamps.
+    # f98 has committed half of its own: a refusal below would roll back the
+    # rest and leave the stamp of f98 without f98's column.
+    commit_point()
+    # This revision's own floor: refuses here while an observation is attached.
     check_downgrade_floors()
-    # The foreign key first: a lock wait that fails here leaves it with its index.
     op.execute(f"ALTER TABLE {_TABLE} DROP CONSTRAINT IF EXISTS {_FK}")
-    commit_point()
-    with op.get_context().autocommit_block():
-        op.drop_index(_INDEX, table_name=_TABLE, postgresql_concurrently=True, if_exists=True)
+    # Again under the ALTER's ACCESS EXCLUSIVE lock: no such row can appear
+    # between this probe and the drop. This revision has committed nothing.
+    if attached_observations_exist():
+        raise RuntimeError(MEASUREMENT_MEMORY_DOWNGRADE_REFUSAL)
+    # The index goes with the column.
     op.drop_column(_TABLE, "memory_id", if_exists=True)
-    commit_point()
     op.drop_table(_RECEIPTS, if_exists=True)

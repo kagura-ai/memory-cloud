@@ -302,14 +302,13 @@ async def _referral_grants_pending(db: AsyncSession, now: datetime) -> tuple[int
     from models.auth import Workspace
     from models.referral import ReferralGrant
     from services.referral_service import _GRANT_SIDES, _uncredited
+    from utils.plan_resolver import owned_live_workspace
 
     sides = [
         select(ReferralGrant.granted_at.label("granted_at")).where(
             ReferralGrant.revoked_at.is_(None),
             _uncredited(workspace_col),
-            select(Workspace.id)
-            .where(Workspace.owner_user_id == user_col, Workspace.deleted_at.is_(None))
-            .exists(),
+            select(Workspace.id).where(owned_live_workspace(user_col)).exists(),
         )
         for user_col, workspace_col in _GRANT_SIDES
     ]

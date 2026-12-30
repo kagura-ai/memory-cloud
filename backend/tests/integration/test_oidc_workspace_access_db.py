@@ -408,6 +408,25 @@ async def test_public_eligibility_matrix_of_plan_source_and_permission(
     assert_private(await request(store, path=f"/api/v1/me/workspaces/{store.wid}/access"), 200)
 
 
+async def test_public_eligibility_leaves_out_a_workspace_of_a_host_profile(store):
+    """#3383: never eligible, in the listing and in the access check; without
+    the filter both are unchanged. The column is written directly: no code path
+    makes such a workspace."""
+    listing = "/api/v1/me/workspaces"
+    access = f"{listing}/{store.wid}/access"
+
+    async def listed(path: str) -> bool:
+        rows = (await request(store, path=path)).json()["workspaces"]
+        return str(store.wid) in [item["workspace_id"] for item in rows]
+
+    assert await listed(f"{listing}?{PUBLIC}")
+    await change(store, Workspace, store.wid, host_profile_id="second")
+    assert not await listed(f"{listing}?{PUBLIC}")
+    assert_private(await request(store, path=f"{access}?{PUBLIC}"), 404)
+    assert await listed(listing)
+    assert_private(await request(store, path=access), 200)
+
+
 async def test_cleared_permission_answers_like_a_workspace_off_max(store):
     """#3114: no new response shape; the answer is byte-equal to leaving Max."""
     access = f"/api/v1/me/workspaces/{store.wid}/access?" + PUBLIC

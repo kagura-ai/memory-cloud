@@ -1,10 +1,11 @@
-"""One condition for "live workspace owned by this user" (#3378).
+"""One condition for "live standard workspace owned by this user" (#3378, #3383).
 
 ``utils.plan_resolver.owned_live_workspace`` is the set the owned-workspace
-allowance counts. The creation gate, ``/usage/current``, the administrator's
-user list and detail and the slot planner build their statements on it. The
-SQL of the two joins is pinned, and so is every other comparison on
-``Workspace.owner_user_id`` under ``backend/src``. No database.
+allowance counts: owner, live, and not a workspace of a host profile. The
+creation gate, ``/usage/current``, the administrator's user list, the slot planner and account routes and the placement of a referral reward
+build their statements on it. The SQL of the two joins and the callers are
+pinned. Every other comparison on ``Workspace.owner_user_id`` is classified in
+``tests/services/test_workspace_kind_structure.py``. No database.
 """
 
 from __future__ import annotations
@@ -28,58 +29,12 @@ SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
 _JOIN = (
     "LEFT OUTER JOIN workspaces ON workspaces.owner_user_id = users.user_id "
-    "AND workspaces.deleted_at IS NULL"
+    "AND workspaces.deleted_at IS NULL AND workspaces.host_profile_id IS NULL"
 )
-
-# file -> comparisons on ``Workspace.owner_user_id``. Counted, not reviewed:
-# a new read of a user's workspaces either uses ``owned_live_workspace`` (when
-# it counts or lists what the user owns for the allowance) or is added here
-# with the reason it is something else.
-PINNED: dict[str, int] = {
-    "api/routes/admin_plans.py": 1,
-    "api/routes/me_workspace_slots.py": 1,
-    "api/routes/me_workspaces.py": 1,
-    "auth/api_keys.py": 1,
-    "auth/sign_in_policy.py": 2,
-    "cli/create_admin.py": 1,
-    "cli/delete_admin.py": 2,
-    "cli/sign_in_status.py": 1,
-    "services/account_erasure_service.py": 5,
-    "services/billing_contract.py": 1,
-    "services/connector_contexts.py": 1,
-    "services/connector_key_ownership.py": 1,
-    "services/daily_limit_reset.py": 1,
-    "services/memory_health_service.py": 1,
-    "services/operations/backlogs.py": 1,
-    "services/referral_notifications.py": 1,
-    "services/referral_service.py": 3,
-    "services/user_deletion_service.py": 7,
-    "services/workspace_slots.py": 2,
-    "tasks/missing_points.py": 1,
-}
 
 
 def _sql(clause: Any) -> str:
     return " ".join(str(clause.compile(dialect=postgresql.dialect())).split())
-
-
-def _is_owner_operand(node: ast.AST) -> bool:
-    return (
-        isinstance(node, ast.Attribute)
-        and node.attr == "owner_user_id"
-        and isinstance(node.value, ast.Name)
-        and node.value.id == "Workspace"
-    )
-
-
-def _owner_comparisons(tree: ast.AST) -> list[int]:
-    """Lines of the comparisons with ``Workspace.owner_user_id`` as an operand."""
-    return [
-        node.lineno
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Compare)
-        and any(_is_owner_operand(operand) for operand in (node.left, *node.comparators))
-    ]
 
 
 def _trees() -> list[tuple[str, ast.Module]]:
@@ -107,14 +62,15 @@ def _condition_calls(tree: ast.Module) -> list[str]:
     return found
 
 
-def test_the_condition_is_owner_and_live() -> None:
-    sql = _sql(plan_resolver.owned_live_workspace(User.user_id))
-    assert sql == "workspaces.owner_user_id = users.user_id AND workspaces.deleted_at IS NULL"
-    assert "host_profile_id" not in sql
+def test_the_condition_is_owner_live_and_standard() -> None:
+    assert _sql(plan_resolver.owned_live_workspace(User.user_id)) == (
+        "workspaces.owner_user_id = users.user_id AND workspaces.deleted_at IS NULL "
+        "AND workspaces.host_profile_id IS NULL"
+    )
 
     alias = aliased(Workspace, name="w")
     assert _sql(plan_resolver.owned_live_workspace(User.user_id, alias)) == (
-        "w.owner_user_id = users.user_id AND w.deleted_at IS NULL"
+        "w.owner_user_id = users.user_id AND w.deleted_at IS NULL AND w.host_profile_id IS NULL"
     )
 
 
@@ -145,17 +101,10 @@ def test_the_allowance_reads_call_the_shared_condition() -> None:
     assert dict(calls) == {
         ("utils/plan_resolver.py", "get_user_workspace_cap_summary"): 1,
         ("api/routes/admin.py", "_fetch_workspace_caps"): 1,
-        ("api/routes/admin.py", "get_user_detail"): 1,
         ("services/workspace_slots.py", "_read_owner"): 1,
+        ("api/routes/me_workspace_slots.py", "list_exportable_contexts"): 1,
+        ("services/referral_service.py", "_resolve_owned_workspace_id"): 1,
+        ("services/referral_service.py", "_owns_live_workspace"): 1,
+        ("services/referral_service.py", "users_with_pending_grants"): 1,
+        ("services/operations/backlogs.py", "_referral_grants_pending"): 1,
     }
-
-
-def test_owner_comparisons_stay_in_the_pinned_places() -> None:
-    sites = {file: lines for file, tree in _trees() if (lines := _owner_comparisons(tree))}
-    assert {file: len(lines) for file, lines in sites.items()} == PINNED, sites
-
-
-def test_the_scan_sees_a_new_comparison() -> None:
-    counted = "Workspace.owner_user_id == x\nx != Workspace.owner_user_id\n"
-    ignored = "ws.owner_user_id == x\nrow.owner_user_id == x\n"
-    assert _owner_comparisons(ast.parse(counted + ignored)) == [1, 2]

@@ -215,7 +215,7 @@ async def restore_deleted_context(
     if new_name is not None:
         if (
             len(new_name) > 100
-            or not CONTEXT_NAME_PATTERN.match(new_name)
+            or not CONTEXT_NAME_PATTERN.fullmatch(new_name)
             or new_name == DEFAULT_CONTEXT_NAME
         ):
             raise ValidationError(

@@ -8,7 +8,9 @@ contract, lowers a plan's owned-workspace grant or lowers the slot bonus (and
 does not raise the allowance) suspends the excess owned workspaces over the
 allowance, their data kept; nothing else suspends, and whenever slots return
 they resume. Only owned workspaces count; membership in somebody else's
-workspace takes no slot.
+workspace takes no slot. A workspace of a host profile
+(``services.workspace_kind``) takes none either: it is neither counted, planned
+nor suspended (#3383).
 
 Pieces:
 
@@ -66,6 +68,7 @@ from models.workspace_slots import (
     WorkspaceSlotSuspension,
 )
 from services.integration_entitlements import inspect_workspace_services
+from services.workspace_kind import is_standard
 from services.workspace_locks import (
     NOWAIT_LOCK_BACKOFF_SECONDS,
     NOWAIT_LOCK_TRIES,
@@ -603,9 +606,11 @@ def suspension_in_force() -> ColumnElement[bool]:
 
     A suspension row counts only while the owner it was stamped with still
     owns the live workspace and the workspace is not under a billing contract,
-    so a contracted workspace is never refused whatever the rows say. Builds an
-    expression and runs nothing: use it in a statement only when the mode is
-    ``enforce`` (``workspace_slots_enforced``).
+    so a contracted workspace is never refused whatever the rows say. A
+    workspace of a host profile takes no slot and is never suspended (#3383):
+    a row left on one counts for nothing and the owner's next reconcile prunes
+    it. Builds an expression and runs nothing: use it in a statement only when
+    the mode is ``enforce`` (``workspace_slots_enforced``).
     """
     return and_(
         exists().where(
@@ -613,6 +618,7 @@ def suspension_in_force() -> ColumnElement[bool]:
             WorkspaceSlotSuspension.owner_user_id == Workspace.owner_user_id,
         ),
         Workspace.deleted_at.is_(None),
+        is_standard(Workspace),
         not_(
             and_(
                 Workspace.entitlement_source == ENTITLEMENT_SOURCE_EXTERNAL_BILLING,

@@ -14,7 +14,8 @@ host.
       "base_url": "https://second.example.org",
       "enabled": false}]
 
-Keys (all required, any other key is refused):
+Required keys (a key that is neither one of these nor one of the optional ones
+below is refused):
 
 - ``id``: 1 to 64 characters of ``[a-z0-9._-]``, starting with a letter or
   digit, unique among the entries. ``default`` is reserved: it names the host
@@ -28,10 +29,33 @@ Keys (all required, any other key is refused):
   Stored with the host in its normal form and without the port 443.
 - ``enabled``: a JSON boolean. Only ``false`` is accepted in this release.
 
+Two further keys are optional (#3384) and say what the workspace of the
+profile is created with (``services.profile_workspace``; nothing calls it in
+this release):
+
+- ``workspace_plan``: ``free`` (the default), ``basic``, ``pro`` or ``promax``.
+  Written on the workspace when it is created; a later change of the entry
+  does not rewrite existing workspaces.
+- ``initial_context_name``: 1 to 100 characters of ``[a-z0-9_-]`` (the
+  context-name rule); ``default`` when absent. Used once, in a workspace that
+  never held a context; a later change of the entry adds or renames nothing.
+
 The setting holds no secret. A malformed value refuses startup; the error
 names the entry by position and the key by name and never contains a value.
 The checks that need other settings (no listed host may be a name the
 deployment already uses) are in ``config.settings``.
+
+Three further keys are optional (#3385). They belong to the decision which
+host profiles an account may use (``auth.host_profile_access``), which nothing
+calls in this release:
+
+- ``self_signup``: a JSON boolean, ``false`` when absent: whether a new
+  account may be created on the profile.
+- ``self_start``: a JSON boolean, ``false`` when absent: whether an account
+  that cannot use the profile yet may start using it by itself.
+- ``terms_version``: the version of the terms document of the profile, in the
+  form of ``TERMS_VERSION``; empty (the default) means none. Nothing reads it
+  in this release.
 """
 
 from __future__ import annotations
@@ -61,6 +85,59 @@ _KEYS = frozenset({"id", "hosts", "base_url", "enabled"})
 _DEFAULT_HTTPS_PORT = 443
 
 
+# --- Workspace allocation keys (#3384) ---------------------------------------
+# Optional keys of an entry. They say what the workspace of the profile is
+# created with (``services.profile_workspace``) and are read by nothing else.
+
+#: The optional keys of this block.
+WORKSPACE_KEYS = frozenset({"workspace_plan", "initial_context_name"})
+
+#: The plan names (``config.plan_tiers.PlanName``, the ``valid_plan_name``
+#: CHECK). Literals: this module imports no application code. Pinned by
+#: ``tests/config/test_host_profiles_settings.py``.
+WORKSPACE_PLANS = ("free", "basic", "pro", "promax")
+DEFAULT_WORKSPACE_PLAN = "free"
+DEFAULT_INITIAL_CONTEXT_NAME = "default"
+# The context-name rule (``ContextService.validate_context_name``), pinned by
+# the same test file.
+_CONTEXT_NAME_RE = re.compile(r"[a-z0-9_-]{1,100}")
+
+
+@dataclass(frozen=True)
+class WorkspaceAllocation:
+    """What the workspace of a host profile is created with.
+
+    Attributes:
+        plan: The plan written on the workspace when it is created. Existing
+            workspaces are not rewritten when the entry changes.
+        initial_context_name: The name of the one context prepared with it.
+    """
+
+    plan: str = DEFAULT_WORKSPACE_PLAN
+    initial_context_name: str = DEFAULT_INITIAL_CONTEXT_NAME
+
+
+def _workspace_allocation(entry: dict[str, Any], position: int) -> WorkspaceAllocation:
+    plan = entry.get("workspace_plan", DEFAULT_WORKSPACE_PLAN)
+    if "workspace_plan" in entry and (not isinstance(plan, str) or plan not in WORKSPACE_PLANS):
+        raise entry_error(
+            position,
+            f"has an invalid 'workspace_plan' (one of {', '.join(WORKSPACE_PLANS)} required)",
+        )
+    name = entry.get("initial_context_name", DEFAULT_INITIAL_CONTEXT_NAME)
+    if "initial_context_name" in entry and (
+        not isinstance(name, str) or not _CONTEXT_NAME_RE.fullmatch(name)
+    ):
+        raise entry_error(
+            position,
+            "has an invalid 'initial_context_name' (1 to 100 characters of a-z, 0-9, '_' or '-')",
+        )
+    return WorkspaceAllocation(plan=plan, initial_context_name=name)
+
+
+# --- end of the workspace allocation keys --------------------------------------
+
+
 @dataclass(frozen=True)
 class HostProfile:
     """One validated ``HOST_PROFILES`` entry."""
@@ -69,6 +146,12 @@ class HostProfile:
     hosts: tuple[str, ...]
     base_url: str
     enabled: bool
+    # #3384: optional keys, see WorkspaceAllocation.
+    workspace: WorkspaceAllocation = WorkspaceAllocation()
+    # #3385: optional keys, see the account access block.
+    self_signup: bool = False
+    self_start: bool = False
+    terms_version: str = ""
 
 
 def entry_error(position: int, message: str) -> ValueError:
@@ -175,13 +258,59 @@ def _enabled(value: Any, position: int) -> bool:
     return value
 
 
+# --- Account access keys (#3385) ----------------------------------------------
+# Optional keys of an entry. The first two are read by the access decision
+# (``auth.host_profile_access``); nothing reads the third in this release.
+
+#: The optional keys of this block.
+ACCESS_KEYS = frozenset({"self_signup", "self_start", "terms_version"})
+
+# The pattern of ``TERMS_VERSION`` (``config.settings.TERMS_VERSION_RE``). A
+# literal: this module imports no application code. Pinned by
+# ``tests/config/test_host_profiles_settings.py``.
+_TERMS_VERSION_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def _switch(entry: dict[str, Any], key: str, position: int) -> bool:
+    value = entry.get(key, False)
+    if not isinstance(value, bool):
+        raise entry_error(position, f"has an invalid '{key}' (true or false required)")
+    return value
+
+
+def _terms_version(entry: dict[str, Any], position: int) -> str:
+    value = entry.get("terms_version", "")
+    if value == "":
+        return ""
+    if not isinstance(value, str) or not _TERMS_VERSION_RE.fullmatch(value):
+        raise entry_error(
+            position,
+            "has an invalid 'terms_version' (empty, or 1 to 64 characters of "
+            "A-Z, a-z, 0-9, '.', '_' or '-')",
+        )
+    return value
+
+
+def _access_values(entry: dict[str, Any], position: int) -> dict[str, Any]:
+    return {
+        "self_signup": _switch(entry, "self_signup", position),
+        "self_start": _switch(entry, "self_start", position),
+        "terms_version": _terms_version(entry, position),
+    }
+
+
+# --- end of the account access keys ---------------------------------------------
+
+
 def _parse_entry(entry: Any, position: int) -> HostProfile:
     if not isinstance(entry, dict):
         raise entry_error(position, "is not a JSON object")
     keys = set(entry)
+    keys -= WORKSPACE_KEYS  # optional (#3384), validated below
     missing = sorted(_KEYS - keys)
     if missing:
         raise entry_error(position, f"is missing required key(s): {', '.join(missing)}")
+    keys -= ACCESS_KEYS  # optional (#3385), validated below
     unknown = keys - _KEYS
     if unknown:
         named = sorted(k for k in unknown if _KEY_NAME_RE.fullmatch(k))
@@ -193,6 +322,8 @@ def _parse_entry(entry: Any, position: int) -> HostProfile:
         hosts=hosts,
         base_url=_base_url(entry["base_url"], hosts, position),
         enabled=_enabled(entry["enabled"], position),
+        workspace=_workspace_allocation(entry, position),
+        **_access_values(entry, position),
     )
 
 

@@ -4,6 +4,33 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.233.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.233.0) — 2026-12-30
+
+Groundwork for workspaces that belong to a host profile: they stay outside the owned-workspace allowance, one function prepares such a workspace, and a table records which host profiles an account may use. No profile can be enabled and nothing calls the new function or the new decision, so a deployment behaves as before. One migration, to run before the new code starts.
+
+### Added
+- **`kind` per owned workspace and `profile_workspaces` on the admin user detail** ([#3383](https://github.com/kagura-ai/memory-cloud/issues/3383)): `workspace_summary.owned_workspaces` of `GET /api/v1/admin/users/{user_id}` lists every live workspace the user owns with its `kind`; `owned_count`, `cap` and `is_at_cap` are about standard workspaces.
+- **Table `account_host_profiles` and a decision over it** ([#3385](https://github.com/kagura-ai/memory-cloud/issues/3385)): one row per account and host profile (`active` or `ended`, and how it started). `auth.host_profile_access` answers `allow`, `start`, `refuse` or `unavailable` for an account and a profile, with one reader and one writer of the table. An account without a row may use the default profile only. Nothing calls the decision in this release and the table stays empty.
+- **`host_profile` on terms acceptances and email sign-up requests** ([#3385](https://github.com/kagura-ai/memory-cloud/issues/3385)): nullable, `NULL` is the default profile. `TermsService` reads and records acceptances per profile; the existing callers pass none and get what they got before.
+- **Five optional keys of a `HOST_PROFILES` entry** ([#3384](https://github.com/kagura-ai/memory-cloud/issues/3384), [#3385](https://github.com/kagura-ai/memory-cloud/issues/3385)): `workspace_plan` (default `free`), `initial_context_name` (default `default`), `self_signup`, `self_start` (default `false`) and `terms_version` (default empty). A wrong value fails startup with a message that names the entry and the key, never a value. `enabled: true` is still refused.
+- **`ensure_profile_workspace`** ([#3384](https://github.com/kagura-ai/memory-cloud/issues/3384)): prepares, for one account and one host profile, one workspace of that profile with its owner membership and, in a workspace that never held a context, one initial context. It can be called again after any failure, does not change the account's current workspace, applies no referral reward and does not pass the owned-workspace gate. Nothing calls it in this release.
+
+### Changed
+- **A workspace of a host profile is outside the owned-workspace allowance** ([#3383](https://github.com/kagura-ai/memory-cloud/issues/3383)): the creation gate, `workspaces` on `/usage/current`, the admin user list and the slot-bonus change count standard workspaces only, and such a workspace's plan grants no slots. It takes no slot, is never suspended and is not listed on `/api/v1/me/workspace-slots`. Referral bonuses go to a standard workspace; daily limit resets are not offered there (409 `RESET-001`, `not_offered`); `eligible_for` never lists one. Every workspace is standard today, so no answer changes.
+- **`alembic downgrade` below `f97_3345_measurement_memory_link` refuses while an observation is attached to a memory** ([#3386](https://github.com/kagura-ai/memory-cloud/issues/3386)): without the link, the observations of a memory in the trash, or of a memory a reader may not read, would be returned to every reader of the context. The command stops before it changes anything; the check is repeated under the lock, and a refusal there leaves the database at f97. Delete those observations or detach them on purpose first. A release older than v0.225.0 must not serve a database that holds attached observations: the database cannot refuse a rollback of the code alone. See "Observations stored with a memory" in `docs/deployment.md`.
+- **A downgrade across a revision that can refuse does not run offline** ([#3386](https://github.com/kagura-ai/memory-cloud/issues/3386)): `alembic downgrade --sql` over such a range stops with a message that names the revision, where it used to stop with an `AttributeError`.
+
+### Fixed
+- **A context name that ends with a newline is refused by the name check** ([#3384](https://github.com/kagura-ai/memory-cloud/issues/3384)): creating a context, or restoring one under a new name, with such a name passed validation and then failed at the INSERT with a server error.
+
+### Internal
+- **One condition for "standard workspaces this account owns"** ([#3383](https://github.com/kagura-ai/memory-cloud/issues/3383)): `utils.plan_resolver.owned_live_workspace` now includes the kind; structure tests pin every site that compares the owner column and refuse a hand-written kind test outside `services.workspace_kind`.
+
+### Notes
+- **Migration `g00_3385_host_profile_access` must run before the new code starts.** It creates `account_host_profiles` and adds the two nullable `host_profile` columns (no rewrite, brief locks bounded by the migration lock timeout). The previous release runs on the migrated schema.
+- **Rollback.** An older release refuses the five new `HOST_PROFILES` keys as unknown, so remove them before starting one. The downgrade of the revision takes `ACCESS EXCLUSIVE` on `users` and three more tables until it ends; with a target older than the revision of v0.232.0 run it in a quiet window. See "Host profiles of an account" in `docs/deployment.md`.
+- No new environment variable.
+
 ## [v0.232.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.232.0) — 2026-12-30
 
 REST clients can read a measurement series and order the memory list by event date; a workspace has a kind; connected apps say where their name came from. One migration, to run before the new code starts.

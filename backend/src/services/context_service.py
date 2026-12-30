@@ -62,6 +62,8 @@ logger = get_logger(__name__)
 
 DEFAULT_CONTEXT_NAME = "default"
 DEFAULT_CONTEXT_DESCRIPTION = "Default context (auto-created)"
+# Use ``fullmatch``: ``match`` with ``$`` would let a trailing newline through,
+# which the CHECK on ``contexts.name`` refuses.
 CONTEXT_NAME_PATTERN = re.compile(r"^[a-z0-9_-]+$")
 
 # Issue #950: hard cap on a single context-portability export. One JSON body,
@@ -321,7 +323,7 @@ class ContextService:
         if len(name) > 100:
             raise ValidationError("Context name must be 100 characters or less")
 
-        if not CONTEXT_NAME_PATTERN.match(name):
+        if not CONTEXT_NAME_PATTERN.fullmatch(name):
             raise ValidationError(
                 "Context name must contain only lowercase letters, numbers, hyphens, and underscores"
             )

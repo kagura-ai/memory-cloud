@@ -221,6 +221,29 @@ async def test_contexts_answer_one_404_for_not_owned_deleted_and_unknown(
         assert response.json() == expected
 
 
+async def test_contexts_of_a_workspace_of_a_host_profile_answer_the_same_404(
+    db_session: AsyncSession, mode
+) -> None:
+    """#3383: it takes no slot, so it is not part of this surface. The row is
+    built directly; no code path creates one."""
+    mode("enforce")
+    world = await _world(db_session)
+    owner = world["owner"].user_id
+    profile = make_workspace(owner_user_id=owner, plan_name="free")
+    profile.host_profile_id = "second"
+    db_session.add(profile)
+    await db_session.flush()
+    db_session.add(WorkspaceMember(workspace_id=profile.id, user_id=owner, role="owner"))
+    db_session.add(make_context(workspace_id=profile.id, created_by=owner))
+    await db_session.commit()
+
+    async with _http(db_session, owner) as client:
+        response = await client.get(f"{BASE}/workspaces/{profile.id}/contexts")
+
+    assert response.status_code == 404
+    assert response.json() == {"error": "RES-001", "message": "Workspace not found", "details": {}}
+
+
 @pytest.mark.parametrize("value", ["off", "shadow"])
 async def test_contexts_route_runs_no_statement_unless_enforced(
     db_session: AsyncSession, async_engine: AsyncEngine, mode, value: str

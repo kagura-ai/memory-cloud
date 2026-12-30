@@ -265,6 +265,10 @@ OPERATIONAL_TABLES: frozenset[str] = frozenset(
         # terms version and when. Legal/auth bookkeeping, no user content and
         # no learned structure. Cascades with the user on erasure.
         "terms_acceptances",
+        # Host profiles an account may use (#3385): one row per account and
+        # profile with a state and how it started. Auth bookkeeping, no user
+        # content and no learned structure. Cascades with the user on erasure.
+        "account_host_profiles",
         # Announcement-email consent history (#2761) — whether the user wants
         # announcement emails, which copy they saw, where and when they
         # answered. Consent bookkeeping, no user content and no learned

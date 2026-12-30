@@ -30,6 +30,11 @@ def _profiles() -> tuple[HostProfile, ...]:
     return get_settings().host_profile_list
 
 
+def configured_profiles() -> tuple[HostProfile, ...]:
+    """The configured profiles, enabled or not (no I/O)."""
+    return _profiles()
+
+
 @lru_cache(maxsize=8)
 def _enabled_hosts(profiles: tuple[HostProfile, ...]) -> Mapping[str, str]:
     """Host name (normal form) -> profile id, for the enabled profiles."""

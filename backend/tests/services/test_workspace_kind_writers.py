@@ -1,12 +1,14 @@
-"""Nothing under ``backend/src`` writes ``workspaces.host_profile_id`` (#3378).
+"""One function under ``backend/src`` writes ``workspaces.host_profile_id`` (#3378).
 
-The column is read (``Workspace.kind``, ``services.workspace_kind``) and never
-set in this release: a write would make a workspace of a host profile that no
-code path serves. The scan is by name and stricter than needed on purpose: a
-call with a ``host_profile_id=`` keyword or a dict with that key is reported
-whatever it is passed to, because the dict may reach an INSERT or UPDATE through
-a variable. A place that is no write is added to ``ALLOWED`` with the reason.
-SQL text is not parsed. No database.
+The column is set once, in the ``Workspace(...)`` constructor of the allocation
+of the workspace of a host profile
+(``services.profile_workspace.ensure_profile_workspace``, #3384), and never
+updated; everything else reads it (``Workspace.kind``,
+``services.workspace_kind``). The scan is by name and stricter than needed on
+purpose: a call with a ``host_profile_id=`` keyword or a dict with that key is
+reported whatever it is passed to, because the dict may reach an INSERT or
+UPDATE through a variable. A place that is no write is added to ``ALLOWED`` with
+the reason. SQL text is not parsed. No database.
 """
 
 from __future__ import annotations
@@ -19,10 +21,12 @@ import pytest
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 _NAME = "host_profile_id"
 
-# file -> reported places. Empty: the declaration in ``models/auth.py`` is an
-# annotated class attribute and ``db/migration_helpers.py`` names the column in
-# read-only SQL text; the scan reports neither.
-ALLOWED: dict[str, int] = {}
+# file -> reported places. One: the allocation (#3384) sets the column in the
+# ``Workspace(...)`` constructor. Any other place is reported. The declaration
+# in ``models/auth.py`` is an annotated class attribute and
+# ``db/migration_helpers.py`` names the column in read-only SQL text; the scan
+# reports neither.
+ALLOWED: dict[str, int] = {"services/profile_workspace.py": 1}
 
 
 def _is_name(node: ast.AST | None) -> bool:
@@ -60,7 +64,7 @@ def _writes(tree: ast.AST) -> list[int]:
     return sorted(lines)
 
 
-def test_nothing_writes_the_column() -> None:
+def test_only_the_allocation_writes_the_column() -> None:
     sites = {
         path.relative_to(SRC_ROOT).as_posix(): lines
         for path in sorted(SRC_ROOT.rglob("*.py"))
