@@ -2,7 +2,8 @@
 
 ``services.fixed_settings.FIXED_CONTEXT_SETTINGS`` names the settings with one
 value in a workspace of a host profile. The scans take the names from it and
-read ``backend/src``: what stores one of them (``STORES``), writes to the two
+read ``backend/src``: what stores one of them, a keyword of
+``Context(...)`` included (``STORES``), writes to the two
 tables whose column names the source does not show (``UNNAMED_WRITES``), what
 constructs or inserts a context or a search config (``CONSTRUCTIONS``), and
 the functions that check a request, with the place of the check in each
@@ -10,8 +11,10 @@ the functions that check a request, with the place of the check in each
 writers are classified.
 
 Not seen: a statement built in a variable and given ``.values(**x)`` on a later
-line, and a ``setattr`` with a computed name on an object called otherwise than
-``ROW_NAMES``. No database.
+line, a ``setattr`` with a computed name on an object called otherwise than
+``ROW_NAMES``, a model under another name (``Ctx = Context``, ``aliased``),
+``Context.__table__.update()``, rows given to ``execute`` beside the statement
+(``execute(update(Context), [{...}])``) and raw SQL text. No database.
 """
 
 from __future__ import annotations
@@ -40,17 +43,24 @@ ROW_NAMES = {
 CHECKS = {"assert_fixed_settings", "assert_fixed_context_settings"}
 
 _SERVICE = "Behind the check of the service function itself."
-_HANDLER = "Behind the check of handle_update_context, its one caller."
+_HANDLER = "Called by _apply_context_updates only, behind the check of handle_update_context."
+_PREFLIGHT = "Behind the check of its preflight."
+_TOP = "Behind the check at its top."
+_SEED = "A test seed command, on a standard workspace."
 _CONFIG_ONLY = "A search config: it has no column of the table."
 _CHUNK_GAPS = "Writes the columns of the chunk gaps only."
 
 # (file, function) -> (count, reason). One entry per line.
 # fmt: off
 STORES: dict[tuple[str, str], tuple[int, str]] = {
+    ("cli/seed_e2e_admin.py", "seed_slot_owner"): (1, _SEED),
     ("mcp_server/tools/context.py", "_apply_public_flag"): (2, _HANDLER),
     ("mcp_server/tools/context.py", "_apply_resource_id"): (1, _HANDLER),
+    ("mcp_server/tools/resource.py", "handle_setup_resource"): (3, _PREFLIGHT),
     ("services/context_service.py", "_handle_privacy_transition"): (1, "A private helper with one caller, behind the same check."),
+    ("services/context_service.py", "create_context"): (1, _SERVICE),
     ("services/context_service.py", "update_context"): (3, _SERVICE),
+    ("services/sync_provisioning.py", "create_sync_target"): (3, _TOP),
 }
 
 UNNAMED_WRITES: dict[tuple[str, str], tuple[int, str]] = {
@@ -64,14 +74,14 @@ UNNAMED_WRITES: dict[tuple[str, str], tuple[int, str]] = {
 }
 
 CONSTRUCTIONS: dict[tuple[str, str], tuple[int, str]] = {
-    ("api/routes/admin.py", "recover_context"): (2, "Sets no fixed setting: the column defaults are the fixed values."),
-    ("cli/seed_e2e_admin.py", "seed_slot_owner"): (1, "A test seed command, on a standard workspace."),
-    ("mcp_server/tools/resource.py", "handle_setup_resource"): (2, "Behind the check of its preflight."),
+    ("api/routes/admin.py", "recover_context"): (2, "Sets no fixed setting (see STORES): the column defaults are the fixed values."),
+    ("cli/seed_e2e_admin.py", "seed_slot_owner"): (1, _SEED),
+    ("mcp_server/tools/resource.py", "handle_setup_resource"): (2, _PREFLIGHT),
     ("repositories/config_repository.py", "create_or_get"): (1, _CONFIG_ONLY),
     ("services/context_service.py", "create_context"): (2, _SERVICE),
     ("services/embedding_migration_service.py", "switch_context_embedding"): (1, _CONFIG_ONLY),
     ("services/profile_workspace.py", "_search_settings"): (1, "A search config; the context itself goes through create_context."),
-    ("services/sync_provisioning.py", "create_sync_target"): (2, "Behind the check at its top."),
+    ("services/sync_provisioning.py", "create_sync_target"): (2, _TOP),
     ("services/turn_store.py", "_turn_lane_on"): (1, _CONFIG_ONLY),
 }
 # fmt: on
@@ -135,8 +145,13 @@ def _literal(node: ast.AST | None) -> object:
 
 
 def _on_a_model(call: ast.Call, verbs: Collection[str]) -> bool:
-    """``call`` is ``verb(Model)`` of one of the two tables."""
-    return _name(call.func) in verbs and bool(call.args) and _name(call.args[0]) in MODELS
+    """``call`` is ``verb(Model)`` or ``verb(Model.__table__)`` of one of the two tables."""
+    if _name(call.func) not in verbs or not call.args:
+        return False
+    model = call.args[0]
+    if isinstance(model, ast.Attribute) and model.attr == "__table__":
+        model = model.value
+    return _name(model) in MODELS
 
 
 def _values_of_a_model(node: ast.AST) -> ast.Call | None:
@@ -174,6 +189,8 @@ def _stores(tree: ast.AST, names: Collection[str]) -> list[tuple[str, int]]:
             written = [_literal(node.args[1])]
         elif values := _values_of_a_model(node):
             written = list(_written_columns(values))
+        elif isinstance(node, ast.Call) and _name(node.func) in MODELS:
+            written = [keyword.arg for keyword in node.keywords]
         found += [(function, node.lineno) for name in written if name in names]  # type: ignore[attr-defined]
     return found
 
@@ -190,7 +207,7 @@ def _unnamed_writes(tree: ast.AST) -> list[tuple[str, int]]:
         elif name == "setattr":
             hidden = _literal(node.args[1]) is None and _name(node.args[0]) in ROW_NAMES
         else:
-            values = _values_of_a_model(node)
+            values = node if name == "Context" else _values_of_a_model(node)
             hidden = values is not None and None in _written_columns(values)
         if hidden:
             found.append((function, node.lineno))
@@ -268,11 +285,18 @@ def test_the_place_of_the_check(file: str, function: str) -> None:
     assert {name: lines[name] for name in after if min(lines[name]) <= check} == {}
 
 
-def test_the_privacy_transition_has_one_caller() -> None:
-    sites = _sites({"_handle_privacy_transition"})
-    assert {site: len(lines) for site, lines in sites.items()} == {
-        ("services/context_service.py", "update_context"): 1
-    }
+@pytest.mark.parametrize(
+    ("writer", "file", "caller"),
+    [
+        ("_handle_privacy_transition", "services/context_service.py", "update_context"),
+        ("_apply_context_updates", "mcp_server/tools/context.py", "handle_update_context"),
+        ("_apply_public_flag", "mcp_server/tools/context.py", "_apply_context_updates"),
+        ("_apply_resource_id", "mcp_server/tools/context.py", "_apply_context_updates"),
+    ],
+)
+def test_a_private_writer_has_one_caller(writer: str, file: str, caller: str) -> None:
+    sites = {site: len(lines) for site, lines in _sites({writer}).items()}
+    assert sites == {(file, caller): 1}
 
 
 def test_a_later_row_names_its_writers() -> None:
@@ -302,7 +326,10 @@ def test_a_later_row_names_its_writers() -> None:
         ("setattr(context, 'summary', x)", 0),
         ("update(SyncFeed).values(resource_id=x)", 0),
         ("select(Context).where(Context.is_public.is_(True))", 0),
-        ("Context(is_public=x)", 0),
+        ("update(Context.__table__).values(is_public=x)", 1),
+        ("Context(is_public=x)", 1),
+        ("Context(name=x)", 0),
+        ("ContextMember(is_public=x)", 0),
     ],
 )
 def test_the_store_scan(source: str, count: int) -> None:
@@ -318,6 +345,8 @@ def test_the_store_scan(source: str, count: int) -> None:
         ("update(Context).values({name: x})", 1),
         ("update(Context).values({'summary': x, **y})", 1),
         ("pg_insert(ContextSearchConfig).values(context_id=c, **x).on_conflict_do_nothing()", 1),
+        ("Context(name=y, **x)", 1),
+        ("Context(is_public=x)", 0),
         ("setattr(config, name, x)", 1),
         ("setattr(row.context, name, x)", 1),
         ("set_committed_value(context, name, x)", 1),
