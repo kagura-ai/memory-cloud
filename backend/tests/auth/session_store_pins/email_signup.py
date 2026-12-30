@@ -24,6 +24,7 @@ RENEWING_READS: dict[tuple[str, str], int] = {}
 
 HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/email_signup.py", "complete_email_signup", "_create_password_session"): 1,
+    ("api/routes/email_signup.py", "complete_email_signup", "_safe_redirect_url"): 1,
     # The request: whether a new account may be created on its profile, then
     # the task that carries an additional profile to the pending row (#3391).
     ("api/routes/email_signup.py", "request_email_signup", "require_profile_access"): 1,

@@ -100,8 +100,10 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     # finishes only on the profile that issued it.
     ("api/routes/auth.py", "password_login", "require_profile_access"): 1,
     ("api/routes/auth.py", "password_login", "remember_flow_profile"): 1,
+    ("api/routes/auth.py", "password_login", "_safe_redirect_url"): 1,
     ("api/routes/auth.py", "mfa_verify", "_require_pending_profile"): 1,
     ("api/routes/auth.py", "mfa_verify", "require_profile_access"): 1,
+    ("api/routes/auth.py", "mfa_verify", "_safe_redirect_url"): 1,
     ("api/routes/auth.py", "_require_pending_profile", "flow_profile_matches"): 1,
     # The same comparison (off the event loop) and decision at the passkey step.
     ("api/routes/passkeys.py", "second_step_options", "to_thread"): 1,

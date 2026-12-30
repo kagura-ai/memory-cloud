@@ -364,7 +364,7 @@ async def complete_email_signup(
         raise SignupSessionUnavailableError() from None
     response = Response(
         content=EmailSignupCompleteResponse(
-            redirect_url=auth_module._safe_redirect_url(body.return_to)
+            redirect_url=auth_module._safe_redirect_url(body.return_to, host_profile=host_profile)
         ).model_dump_json(),
         media_type="application/json",
     )

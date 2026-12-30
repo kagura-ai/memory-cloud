@@ -4091,7 +4091,40 @@ _ALLOWED_REDIRECT_SCHEMES = ("http", "https")
 _FORBIDDEN_REDIRECT_CHARS = ("\\", "\n", "\r", "\t", "\x00")
 
 
-def _safe_redirect_url(return_to: str | None) -> str:
+def _profile_redirect_url(return_to: str | None, base_url: str) -> str:
+    """The redirect target of a sign-in on an additional host profile (#3400).
+
+    ``base_url`` is the entry's base URL (an origin without a path). The
+    fallback is that origin's root. ``return_to`` is kept only when it stays on
+    that origin: a path with exactly one leading slash, or an absolute URL
+    whose scheme and host are the ones of ``base_url``. The default host, the
+    API host and the local development ports are other origins here.
+    """
+    from urllib.parse import urlparse
+
+    fallback = f"{base_url}/"
+    if not return_to:
+        return fallback
+    if any(ch in return_to for ch in _FORBIDDEN_REDIRECT_CHARS):
+        return fallback
+    if return_to != return_to.strip():
+        return fallback
+    try:
+        parsed = urlparse(return_to)
+    except ValueError:
+        return fallback
+    if not parsed.scheme and not parsed.netloc:
+        # A path of this host starts with exactly one slash.
+        if return_to.startswith("/") and not return_to.startswith("//"):
+            return return_to
+        return fallback
+    base = urlparse(base_url)
+    if (parsed.scheme, parsed.netloc) == (base.scheme, base.netloc):
+        return return_to
+    return fallback
+
+
+def _safe_redirect_url(return_to: str | None, *, host_profile: str = DEFAULT_PROFILE_ID) -> str:
     """Validate ``return_to`` to prevent CWE-601 open-redirect attacks.
 
     Layered defense (Issue #776):
@@ -4109,8 +4142,18 @@ def _safe_redirect_url(return_to: str | None) -> str:
     Any input that fails the checks above resolves to the configured
     frontend dashboard so the user lands somewhere sane instead of being
     routed to an attacker-controlled origin.
+
+    ``host_profile`` (#3400): on an additional host profile the target is
+    judged by :func:`_profile_redirect_url` against the entry's base URL; the
+    default profile, an unknown id and a listed entry that is not enabled are
+    judged as before.
     """
     from urllib.parse import urlparse
+
+    if host_profile != DEFAULT_PROFILE_ID:
+        entry = profile_entry(host_profile)
+        if entry is not None:
+            return _profile_redirect_url(return_to, entry.base_url)
 
     frontend_url = frontend_base_url()
     default = f"{frontend_url}/workspace/dashboard"
@@ -4846,7 +4889,9 @@ async def password_login(
 
     response = Response(
         content=PasswordLoginResponse(
-            success=True, mfa_required=False, redirect_url=_safe_redirect_url(return_to)
+            success=True,
+            mfa_required=False,
+            redirect_url=_safe_redirect_url(return_to, host_profile=host_profile),
         ).model_dump_json(),
         media_type="application/json",
     )
@@ -4964,7 +5009,9 @@ async def mfa_verify(
             raise
         response = Response(
             content=PasswordLoginResponse(
-                success=True, mfa_required=False, redirect_url=_safe_redirect_url(return_to)
+                success=True,
+                mfa_required=False,
+                redirect_url=_safe_redirect_url(return_to, host_profile=host_profile),
             ).model_dump_json(),
             media_type="application/json",
         )
