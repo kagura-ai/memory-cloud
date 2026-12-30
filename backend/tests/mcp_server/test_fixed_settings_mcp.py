@@ -64,10 +64,10 @@ INVALID_RESOURCE_ID = {
     "message": "resource_id must be lowercase alphanumeric, underscores, and hyphens only "
     "(max 255 chars).",
 }
-NULL_FLAG = {
+NOT_A_BOOLEAN = {
     "status": "error",
     "error": "invalid_argument",
-    "message": "is_public must be true or false, not null.",
+    "message": "is_public must be true or false.",
     "argument": "is_public",
     "help": "Leave is_public out to keep its value.",
 }
@@ -201,7 +201,7 @@ async def test_update_context_in_a_standard_workspace(
     ("args", "answer", "cost"),
     [
         ({"resource_id": ""}, INVALID_RESOURCE_ID, (7, 0)),
-        ({"is_public": None}, NULL_FLAG, (0, 0)),
+        ({"is_public": None}, NOT_A_BOOLEAN, (7, 0)),
         (
             {"is_public": True},
             plan_required("public_contexts", "free", "promax", ("S", "XL")),
@@ -294,7 +294,7 @@ UPDATE_CELLS = [
 ]
 
 
-def test_update_context_takes_every_fixed_setting_but_is_private() -> None:
+async def test_update_context_takes_every_fixed_setting_but_is_private() -> None:
     names = {name for cell in UPDATE_CELLS for name in cell.values[0]}
     assert names == set(FIXED_CONTEXT_SETTINGS) - {"is_private"}
 
@@ -407,7 +407,7 @@ async def test_the_fixed_values_and_the_other_fields_pass(
 
 @pytest.mark.parametrize(
     ("args", "answer"),
-    [({"resource_id": ""}, INVALID_RESOURCE_ID), ({"is_public": None}, NULL_FLAG)],
+    [({"resource_id": ""}, INVALID_RESOURCE_ID), ({"is_public": None}, NOT_A_BOOLEAN)],
 )
 async def test_an_argument_without_a_value_keeps_its_answer(
     slot_world: SlotWorld, async_engine, args: dict[str, Any], answer: dict[str, Any]

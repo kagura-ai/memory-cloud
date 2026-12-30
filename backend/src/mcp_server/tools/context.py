@@ -669,6 +669,19 @@ def _validate_context_field_lengths(args: dict[str, Any]) -> list[TextContent] |
     return None
 
 
+def _not_a_boolean(argument: str, help_text: str) -> list[TextContent]:
+    """The refusal of a boolean argument that holds another type (#3395).
+
+    The dispatcher has turned ``"true"`` / ``"false"`` into booleans before.
+    """
+    return _error_response(
+        "invalid_argument",
+        f"{argument} must be true or false.",
+        argument=argument,
+        help=help_text,
+    )
+
+
 def _workspace_id_argument(
     args: dict[str, Any],
 ) -> tuple[UUID | None, list[TextContent] | None]:
@@ -805,6 +818,14 @@ async def handle_create_context(
     if length_error:
         return length_error
 
+    # Before the workspace is chosen: the choice depends on it. A null is an
+    # argument left out (#3395).
+    is_private = args.get("is_private")
+    if is_private is None:
+        is_private = True
+    elif not isinstance(is_private, bool):
+        return _not_a_boolean("is_private", "Leave is_private out for a private context.")
+
     from db.base import get_db
 
     start_time = time.time()
@@ -816,9 +837,8 @@ async def handle_create_context(
             # #3002: where the context is created — the workspace_id argument,
             # else the connection's workspace, else (unbound) the one workspace
             # where the caller may create this kind of context.
-            is_private = args.get("is_private", True)
             workspace_id, target_refusal = await _create_context_workspace(
-                db, args, user_id, workspace_id, is_private=is_private is not False
+                db, args, user_id, workspace_id, is_private=is_private
             )
             if target_refusal:
                 return target_refusal
@@ -1159,17 +1179,6 @@ async def handle_update_context(
     if length_error:
         return length_error
 
-    # The columns are NOT NULL: a null failed at the commit as a server error
-    # (or, on a public context with a resource_id, as a resource_id conflict).
-    for flag in ("is_public", "is_locked"):
-        if flag in args and args[flag] is None:
-            return _error_response(
-                "invalid_argument",
-                f"{flag} must be true or false, not null.",
-                argument=flag,
-                help=f"Leave {flag} out to keep its value.",
-            )
-
     from db.base import get_db
 
     start_time = time.time()
@@ -1244,10 +1253,18 @@ async def handle_update_context(
 
             await assert_context_mutable(db, context.id)
 
+            # #3395: a null or a string failed at the commit, and the number 1
+            # published past the guards below, which look for ``True``. Here, so
+            # that a caller without access keeps the answer about the context.
+            for flag in ("is_public", "is_locked"):
+                if flag in args and not isinstance(args[flag], bool):
+                    await db.rollback()
+                    return _not_a_boolean(flag, f"Leave {flag} out to keep its value.")
+
             # A fixed setting of a profile workspace keeps its value (#3395):
             # nothing in the call is applied, so this comes before the guard
             # below, the lane withdrawal, store_turns and every assignment. A
-            # null resource_id is its fixed value; a null flag was refused above.
+            # null resource_id is its fixed value.
             from services.fixed_settings import assert_fixed_settings
 
             await assert_fixed_settings(
