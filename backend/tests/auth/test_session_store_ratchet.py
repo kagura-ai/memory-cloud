@@ -51,15 +51,15 @@ request that created it. Every creator passes that profile
 (``host_profile=``; ``add_account`` compares with ``expected_profile=``), and
 the reads that accept or renew a session compare the record with the
 request's profile. Which calls hand a profile on and which compare one is
-pinned below. Three groups do not compare:
+pinned below. Two groups do not compare:
 
-- ``logout``: it ends a session in every state and gains no authority
-  (``scope=current`` leaves the other accounts' session in place, renewed;
-  ``docs/deployment.md`` says so);
 - the provider-link branch of the OAuth callbacks (``_maybe_link_redirect``):
   it reads identities of the pinned session and writes no session;
 - the readers behind a route that needs ``request.state.user``: the session
   middleware compared the same session in the same request.
+
+``logout`` compares since #3402: both of its reads and the delete pass
+``expected_profile=``, so it ends only a session of the request's host profile.
 
 **Session grant (#3379).** Every ``create_session`` and ``add_account`` call
 passes ``grant=``, and the grant comes from ``decide_session_grant``: awaited in

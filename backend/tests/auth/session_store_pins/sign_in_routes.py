@@ -175,6 +175,9 @@ PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
     ("api/routes/auth.py", "google_callback", "add_account"): 1,
     ("api/routes/auth.py", "github_callback", "add_account"): 1,
     ("api/routes/auth.py", "switch_active_account", "switch_account"): 1,
+    # #3402: sign-out ends only a session of the request's profile.
+    ("api/routes/auth.py", "logout", "get_session"): 2,
+    ("api/routes/auth.py", "logout", "delete_session"): 1,
 }
 
 ACCESS_WRITES: dict[tuple[str, str], int] = {

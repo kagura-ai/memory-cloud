@@ -1937,8 +1937,16 @@ async def logout(
             "message": "Logged out successfully",
         }
 
+    # #3402: a sign-out ends only a session of the host profile the request
+    # came in on. A cookie that names a session of another profile ends
+    # nothing: the record stays as it is, and the answer and the cleared
+    # cookie are those of a session that is already gone.
+    host_profile = request_profile_id(request)
+
     if scope == "current":
-        active = _session_manager.get_session(session_id, update_access=False)
+        active = _session_manager.get_session(
+            session_id, update_access=False, expected_profile=host_profile
+        )
         account_id = (active.get("user_id") or active.get("sub")) if active else None
 
         # No account_id means the session is already gone or unusable; that is
@@ -1951,7 +1959,9 @@ async def logout(
                 # "switched to the remaining account" from "that was the last
                 # one". Ask, rather than assume, so this stays correct if the
                 # promotion rule ever changes.
-                remaining = _session_manager.get_session(session_id, update_access=False)
+                remaining = _session_manager.get_session(
+                    session_id, update_access=False, expected_profile=host_profile
+                )
                 if remaining:
                     logger.info(f"Signed one account out of session {session_id[:8]}...")
                     # The session lives on, so the cookie MUST survive — clearing
@@ -1962,7 +1972,9 @@ async def logout(
                         "success": True,
                         "scope": "current",
                         "session_ended": False,
-                        "active_user_id": remaining.get("user_id") or remaining.get("sub"),
+                        "active_user_id": answered_account_id(
+                            host_profile, remaining.get("user_id") or remaining.get("sub")
+                        ),
                         "message": "Signed out of the active account",
                     }
             else:
@@ -1972,7 +1984,7 @@ async def logout(
                 )
 
     # Full sign-out: `scope="all"`, the last account, or the fail-safe above.
-    _session_manager.delete_session(session_id)
+    _session_manager.delete_session(session_id, expected_profile=host_profile)
     logger.info(f"User logged out: session={session_id[:8]}...")
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
 
