@@ -26,7 +26,8 @@ The settings alone decide rows 1 to 4, so nothing is read for them.
 "Configured" means listed, enabled or not: turning a profile off keeps the
 restrictions of the accounts created on it. Every row of an account counts,
 also one of a profile that is no longer configured. ``start`` is an outcome
-only: nothing acts on it.
+only: the password sign-in and the start confirmation act on it (#3401),
+every other caller refuses it.
 
 Removing entries from the setting therefore has two different effects on an
 account that only has rows of removed profiles. While another profile stays

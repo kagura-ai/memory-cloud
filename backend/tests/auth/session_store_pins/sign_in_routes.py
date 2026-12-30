@@ -98,12 +98,14 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ): 1,
     # #3389: decided after the password, and again at the second step, which
     # finishes only on the profile that issued it.
-    ("api/routes/auth.py", "password_login", "require_profile_access"): 1,
+    ("api/routes/auth.py", "password_login", "profile_access"): 1,
     ("api/routes/auth.py", "password_login", "remember_flow_profile"): 1,
     ("api/routes/auth.py", "password_login", "_safe_redirect_url"): 1,
+    ("api/routes/auth.py", "password_login", "_answer_profile_start"): 1,
     ("api/routes/auth.py", "mfa_verify", "_require_pending_profile"): 1,
-    ("api/routes/auth.py", "mfa_verify", "require_profile_access"): 1,
+    ("api/routes/auth.py", "mfa_verify", "profile_access"): 1,
     ("api/routes/auth.py", "mfa_verify", "_safe_redirect_url"): 1,
+    ("api/routes/auth.py", "mfa_verify", "_answer_profile_start"): 1,
     ("api/routes/auth.py", "_require_pending_profile", "flow_profile_matches"): 1,
     # The same comparison (off the event loop) and decision at the passkey step.
     ("api/routes/passkeys.py", "second_step_options", "to_thread"): 1,
@@ -171,6 +173,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/auth.py", "_maybe_link_redirect", "profile_access"): 1,
     ("api/routes/me_account.py", "link_identity", "profile_access"): 1,
     ("api/routes/me_account.py", "list_identity_links", "profile_access"): 1,
+    # #3401: the start path issues its ticket for the request's profile.
+    ("api/routes/auth.py", "_answer_profile_start", "issue_start_ticket"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {

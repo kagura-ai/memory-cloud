@@ -119,6 +119,7 @@ from services.password_account_service import (
     find_password_user_by_email,
     password_unchanged,
 )
+from services.profile_start import ProofMethod, issue_start_ticket, set_start_cookie
 from services.provider_link_confirmation_service import spawn_link_offer
 from services.security_notification_service import (
     PROVIDER_SIGN_IN_LABELS,
@@ -140,6 +141,7 @@ from utils.exceptions import (
     InvalidCredentialsError,
     PasswordLoginDisabledError,
     ProviderLinkConfirmable,
+    SignupSessionUnavailableError,
     SurfaceSwitchedOffError,
     UnlinkedProviderSignInError,
 )
@@ -4692,6 +4694,58 @@ async def _open_password_session(
     return session_id
 
 
+class ProfileStartStep(BaseModel):
+    """What a password sign-in answers when the account first has to confirm
+    that it starts using the host profile (#3401). No route's response model."""
+
+    success: bool = True
+    mfa_required: bool = False
+    profile_start_required: bool = True
+
+
+async def _answer_profile_start(
+    request: Request,
+    user: User,
+    fingerprint: str | None,
+    *,
+    amr: Literal["pwd", "pwd+mfa"],
+    method: ProofMethod,
+    host_profile: str,
+) -> Response:
+    """Answer a proven identity that may start the host profile: a start ticket, no session (#3401).
+
+    The password is re-read first, as after a session write: at the second
+    step ``user`` was read again, so only ``fingerprint`` says whether the
+    password the first step verified is still the account's.
+    """
+    try:
+        still_current = await _password_still_current(user.user_id, fingerprint)
+    except Exception as exc:
+        logger.error(
+            "profile_start_recheck_failed", account_id=user.id, error_type=type(exc).__name__
+        )
+        raise SignupSessionUnavailableError(
+            "Sign-in is temporarily unavailable. Please try again."
+        ) from exc
+    if not still_current:
+        logger.warning("profile_start_superseded", account_id=user.id)
+        await _record_superseded_password(request, user.user_id, method)
+        raise InvalidCredentialsError()
+    try:
+        value = await issue_start_ticket(user, amr=amr, method=method, host_profile=host_profile)
+    except Exception as exc:
+        logger.error(
+            "profile_start_ticket_failed", account_id=user.id, error_type=type(exc).__name__
+        )
+        raise SignupSessionUnavailableError(
+            "Sign-in is temporarily unavailable. Please try again."
+        ) from exc
+    response = Response(content=ProfileStartStep().model_dump_json(), media_type="application/json")
+    set_start_cookie(response, value)
+    logger.info("profile_start_ticket_issued", account_id=user.id)
+    return response
+
+
 async def _record_superseded_password(
     request: Request, user_id: str, method: sign_in_records.SignInMethod
 ) -> None:
@@ -4890,11 +4944,12 @@ async def password_login(
     verified = credential_fingerprint(user.password_hash, getattr(user, "mfa_generation", None))
 
     host_profile = request_profile_id(request)
-    try:
-        await require_profile_access(user.user_id, host_profile=host_profile)
-    except HostProfileAccessRefusedError:
+    access = await profile_access(user.user_id, host_profile=host_profile)
+    if access == "unavailable":
+        raise HostProfileAccessUnavailableError()
+    if access not in ("allow", "start"):
         await _record_profile_refusal(request, user.user_id, "password")
-        raise
+        raise HostProfileAccessRefusedError()
 
     # MFA check. The budget is NOT cleared here: the second factor draws on it
     # (see ``_refuse_second_factor``), and a correct password must not refill
@@ -4924,6 +4979,15 @@ async def password_login(
         return PasswordLoginStep(
             success=True, mfa_required=True, mfa_session_token=mfa_token, mfa_methods=methods
         )
+
+    if access == "start":
+        # #3401: the identity is proven; the account confirms the start of
+        # the host profile before any session is written.
+        response = await _answer_profile_start(
+            request, user, verified, amr="pwd", method="password", host_profile=host_profile
+        )
+        _clear_login_failures(rate_key)
+        return response
 
     # No MFA — create session. The budget is cleared only once the sign-in
     # stands (a superseded password is refused above as a wrong one).
@@ -5002,11 +5066,12 @@ async def mfa_verify(
     )
     # #3389: decided again before the attempt is reserved. The pending step
     # lives five minutes; a refusal here consumes nothing.
-    try:
-        await require_profile_access(user_id, host_profile=host_profile)
-    except HostProfileAccessRefusedError:
+    access = await profile_access(user_id, host_profile=host_profile)
+    if access == "unavailable":
+        raise HostProfileAccessUnavailableError()
+    if access not in ("allow", "start"):
         await _record_profile_refusal(request, user_id, method)
-        raise
+        raise HostProfileAccessRefusedError()
 
     async for db in get_db():
         result = await db.execute(select(User).where(User.user_id == user_id))
@@ -5064,25 +5129,30 @@ async def mfa_verify(
     session_id: str | None = None
     try:
         _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
-        try:
-            session_id = await _open_password_session(
-                user, verified, amr="pwd+mfa", host_profile=host_profile
+        if access == "start":
+            response = await _answer_profile_start(
+                request, user, verified, amr="pwd+mfa", method=method, host_profile=host_profile
             )
-        except InvalidCredentialsError:
-            await _record_superseded_password(request, user.user_id, method)
-            raise
-        except HostProfileAccessRefusedError:
-            await _record_profile_refusal(request, user.user_id, method)
-            raise
-        response = Response(
-            content=PasswordLoginResponse(
-                success=True,
-                mfa_required=False,
-                redirect_url=_safe_redirect_url(return_to, host_profile=host_profile),
-            ).model_dump_json(),
-            media_type="application/json",
-        )
-        _set_session_cookie(response, session_id)
+        else:
+            try:
+                session_id = await _open_password_session(
+                    user, verified, amr="pwd+mfa", host_profile=host_profile
+                )
+            except InvalidCredentialsError:
+                await _record_superseded_password(request, user.user_id, method)
+                raise
+            except HostProfileAccessRefusedError:
+                await _record_profile_refusal(request, user.user_id, method)
+                raise
+            response = Response(
+                content=PasswordLoginResponse(
+                    success=True,
+                    mfa_required=False,
+                    redirect_url=_safe_redirect_url(return_to, host_profile=host_profile),
+                ).model_dump_json(),
+                media_type="application/json",
+            )
+            _set_session_cookie(response, session_id)
         if claim:
             audit = AuditLog(
                 user_id=user.user_id,
@@ -5116,6 +5186,9 @@ async def mfa_verify(
         spawn_security_notification(
             user_id=user.user_id, event=SecurityEvent.RECOVERY_CODE_USED, request=request
         )
+    if access == "start":
+        # #3401: no sign-in happened yet; the confirmation records it.
+        return response
     await _record_terms_acceptance(
         user_id=user.user_id,
         email=user.email,

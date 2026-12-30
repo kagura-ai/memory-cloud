@@ -2138,6 +2138,8 @@ class SignupSessionUnavailableError(MemoryCloudException):
     Email sign-up (#1734): the account is committed; the person signs in with
     the address and the new password. A link confirmed by email (#2786): the
     provider is connected; the person signs in again (pass that message).
+    The start of a host profile (#3401): no start ticket could be issued, or
+    the session of a confirmed start could not be opened.
     The body keeps the ``HTTP-503`` code of a plain 503, and it is logged at
     ``warning`` as that raw ``HTTPException`` was.
     """

@@ -182,11 +182,6 @@ async def test_a_refused_account_gets_the_fixed_refusal(monkeypatch, world) -> N
     await _assert_refused_at_the_password(monkeypatch, world, "refuse")
 
 
-@pytest.mark.asyncio
-async def test_start_is_answered_like_refuse(monkeypatch, world) -> None:
-    await _assert_refused_at_the_password(monkeypatch, world, "start")
-
-
 async def _assert_refused_at_the_password(monkeypatch, world: World, outcome: str) -> None:
     world.redis.setex(BUDGET, 900, 3)
     access = use_access(monkeypatch, default=outcome, log=world.log)
