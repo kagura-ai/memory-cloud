@@ -3124,8 +3124,10 @@ The keys:
   listed twice, in one entry or in two.
 - `base_url`: an `https` origin (`https://host` or `https://host:port`)
   without user info, path, query or fragment, whose host is one of the entry's
-  `hosts`. The links of an e-mail sign-up requested on the profile are built on
-  it ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
+  `hosts`. The links of an e-mail sign-up requested on the profile and the
+  address a browser is sent to after a sign-in or sign-up there are built on
+  it, and it is the one browser origin the MCP endpoint serves there
+  ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
   no profile can be enabled, so nothing reads it on a deployment yet.
 - `enabled`: `false`. `true` fails startup.
 
@@ -3134,10 +3136,12 @@ keys an entry accepts three optional ones for account access: `self_signup`
 (`true` or `false`, default `false`: whether a new account may be created on
 the profile),
 `self_start` (`true` or `false`, default `false`: whether an account that
-cannot use the profile yet may start using it by itself) and `terms_version`
+cannot use the profile yet may start using it by itself, with a password
+sign-in and one confirmation, Issue #3401) and `terms_version`
 (the version of the profile's terms document, in the form of `TERMS_VERSION`;
-empty by default). The decision that reads them is asked at sign-in and on
-every request with a web session
+empty by default). The decision that reads the first two is asked at sign-in
+and on every request with a web session; the third is the version a sign-up, a
+start and a re-acceptance on the profile record
 ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391)).
 No profile can be enabled in this release, so they have no effect yet. A
 release before this one refuses them as unknown keys: remove them before
@@ -3159,9 +3163,11 @@ HOST_PROFILES='[{"id":"second","hosts":["second.example.org","www.second.example
 ```
 
 **Optional keys for the workspace of a profile (Issue #3384).** Two more
-optional keys say what the workspace of that profile is created with; no
-profile can be enabled in this release and nothing calls the allocation, so
-they have no effect yet.
+optional keys say what the workspace of that profile is created with. It is
+prepared once a web session was written for an account on the profile (Issue
+#3400, "The workspace of a profile" in
+[Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
+no profile can be enabled in this release, so they have no effect yet.
 
 | Key | Default | Value |
 |-----|---------|-------|
@@ -3203,7 +3209,8 @@ already has such a name is suspended (`reserved`) by its next check.
 
 **Web sessions (Issue #3374).** A web session records the host profile of the
 request that created it, and is accepted and renewed only by requests of the
-same profile, on the REST API and on the MCP endpoint's cookie sign-in.
+same profile, on the REST API and, on the default profile, on the MCP
+endpoint's cookie sign-in.
 Signing out follows the same rule (Issue #3402):
 `POST /api/v1/auth/logout` ends only a session of the profile the request
 resolves to, and with `scope=current` the accounts that stay signed in keep
@@ -3250,7 +3257,9 @@ profile and every account is admitted. What the release costs depends on
   SAVEPOINT`, so three statements: a passkey sign-in, the last decision of a
   sign-in whose second step is a passkey, the first two of a link confirmation
   by e-mail, the automatic connection of Google to an existing account, an
-  account switch and accepting an invitation):
+  account switch, accepting an invitation, and the reads about another account
+  of the session listed under "Routes a session of an additional profile
+  reaches" below):
   - a sign-in reads once where it decides once (a passkey sign-in, the
     completion of an e-mail sign-up, an account switch), twice where it
     decides before its first irreversible step and again before the session
@@ -3270,6 +3279,9 @@ profile and every account is admitted. What the release costs depends on
     endpoint with the session cookie costs the same: the session middleware
     decides it, and the endpoint's own cookie sign-in takes that outcome;
   - accepting an invitation reads once;
+  - a Google or GitHub callback that completes a link started from a signed-in
+    session reads once, and the two identity-link routes read once per other
+    account they ask about (Issue #3402);
   - when that read fails, the sign-in or the request is refused: `503
     AUTH-304` on the REST API, `/login?error=oauth_failed` after Google or
     GitHub, and the MCP endpoint does not accept the session cookie (the
@@ -3280,7 +3292,9 @@ profile and every account is admitted. What the release costs depends on
 
   Removing the entries and restarting brings the empty behaviour back.
 
-No migration and no new setting.
+Listing an entry also registers two routes, which answer `404` on the default
+profile ("Starting a profile" below). No new setting; one alembic revision
+(Issue #3401, described there too).
 
 The rest of this section describes what the code does once an account can be
 refused. Only tests exercise it.
@@ -3290,10 +3304,10 @@ refused. Only tests exercise it.
 | Outcome | REST API | Google / GitHub callback | MCP cookie sign-in |
 |---|---|---|---|
 | The account may use the profile | as before | as before | as before |
-| It may not (also when it could start using the profile itself, `self_start`: nothing acts on that yet) | `403 AUTH-315`, "This sign-in is not available here." | redirect to `/login?error=profile_not_allowed` | the session is not accepted |
+| It may not (also when it could start using the profile itself, `self_start`; only a password sign-in answers that differently, see "Starting a profile" below) | `403 AUTH-315`, "This sign-in is not available here." | redirect to `/login?error=profile_not_allowed` | the session is not accepted |
 | The account's rows could not be read | `503 AUTH-304` | redirect to `/login?error=oauth_failed` | the session is not accepted |
 
-**Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, and how and when the identity was proven; no address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile and records the sign-in under the method that proved the identity. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write nothing; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is refused as before everywhere else (a Google or GitHub callback, a passkey, a link confirmation, the account switch, a request with a session). With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile, as an unknown path does, and the OpenAPI document lists their two paths; the sign-in reads what it read before. No profile can be enabled in this release, so no deployment issues a ticket or confirms a start.
+**Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, and how and when the identity was proven; no address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write nothing; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is refused as before everywhere else (a Google or GitHub callback, a passkey, a link confirmation, the account switch, a request with a session). With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile, as an unknown path does, and the OpenAPI document lists their two paths; the sign-in reads what it read before. No profile can be enabled in this release, so no deployment issues a ticket or confirms a start.
 
 The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK (the validation commits on its own): run the downgrade again, or stamp the revision before this one and upgrade. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
 
@@ -3308,8 +3322,9 @@ whatever the address.
 record with the reason `profile_not_allowed`
 ([audit trails](ops/audit-trails.md#sign-in-records)). The record names the
 account for a password sign-in and its second step, for a passkey sign-in,
-for an e-mail sign-up completion refused after the account exists and for a
-link confirmation refused after the provider was connected. It is anonymous
+for an e-mail sign-up completion refused after the account exists, for a
+link confirmation refused after the provider was connected and for the
+confirmation of a start. It is anonymous
 for a Google or GitHub callback, for a link confirmation refused before the
 provider is connected and for an e-mail sign-up completion refused before an
 account exists. A refused e-mail sign-up request, account switch or invitation
@@ -3407,7 +3422,8 @@ today when the session store fails.
 
 **Every request with a web session.** The session middleware decides once per
 request for the active account of the session and the profile of the request;
-the MCP endpoint's cookie sign-in, which runs behind it, takes that outcome.
+on the default profile the MCP endpoint's cookie sign-in, which runs behind it,
+takes that outcome (on an additional profile the endpoint reads no cookie).
 
 - Refused: the request is handled as one without a session (each route's own
   `401`; a route with an optional user sees none; the MCP endpoint does not
@@ -3441,8 +3457,8 @@ reaches.
 
 - `GET /api/v1/auth/me` answers the same keys there. `id` is an opaque account
   id and never the account id; `linked_user_ids` is empty;
-  `current_workspace_id` is the workspace of the profile (`null` until it was
-  prepared); `terms_acceptance_required` and `terms_version` are about the
+  `current_workspace_id` is the workspace of the profile (`null` while there is
+  none, see "The workspace of a profile" below); `terms_acceptance_required` and `terms_version` are about the
   profile's own terms document (`false` and `null` when the entry has no
   `terms_version`); `workspace_selection_required` is `false` and
   `announcement_prompt_version` and `mcp_notice_prompt_version` are `null`.
@@ -3529,17 +3545,17 @@ an unknown path there: every route under `/api/v1/auth/passkeys`; the start
 and the callback of a Google or GitHub sign-in
 (`GET /api/v1/auth/google/login`, `GET /api/v1/auth/google/callback`,
 `GET /api/v1/auth/github/login`, `GET /api/v1/auth/github/callback`: an entry
-has no provider settings); the two provider starts of a signed-in session
-(`POST /api/v1/me/account/link-provider`, `POST /api/v1/me/refresh-oauth`);
-and "add another account". `GET /api/v1/auth/config` reports
+has no provider settings), "add another account" included. The two provider
+starts of a signed-in session (`POST /api/v1/me/account/link-provider`,
+`POST /api/v1/me/refresh-oauth`) answer `401` there: a web session does not
+reach them on an additional profile. `GET /api/v1/auth/config` reports
 `google_oauth_enabled` and `github_oauth_enabled` as `false` there. A
 password sign-in offers no passkey step there (`mfa_methods` lists only what
 the profile offers), and one whose only possible second step is a passkey is
 refused (`403 AUTH-315`). The default profile offers all of them as before.
-The `404` is decided after the request body was read: a body that is not valid
-JSON is answered as malformed (`422` or `400`) on these routes too, and the two
-provider starts of a signed-in session answer `401` without a session and `422`
-for a body of the wrong shape before it.
+The `404` and the `401` are decided after the request body was read: a body
+that is not valid JSON is answered as malformed (`422` or `400`) on these
+routes too.
 
 **Invitation acceptance.** `POST /api/v1/invitations/accept` needs an account
 that may use the default profile: `403 AUTH-315` otherwise (`503 AUTH-304`
@@ -3564,13 +3580,13 @@ the default profile. With `HOST_PROFILES` empty, and with an entry that is not
 enabled, the endpoint resolves every request to the default profile: the same
 answers, database statements and Redis commands as before (Issue #3403).
 
-**Not in this release.** Enabling a profile; the self-service start of a
-profile (`self_start`); ending or re-opening a row of `account_host_profiles`,
-and any operator command for rows; a workspace of a profile at sign-up or
-sign-in; provider settings, passkeys and redirect targets per profile (after a
-completed sign-in or sign-up the browser is still sent to the default host);
-OAuth and OIDC token issuance per profile; a terms prompt per profile for
-existing accounts.
+**Not in this release.** Enabling a profile; ending or re-opening a row of
+`account_host_profiles`, and any operator command for rows; provider settings
+and passkeys per profile; routes that read or write memories, contexts or
+workspaces for a session of an additional profile; OAuth and OIDC token
+issuance per profile, so any credential for its MCP endpoint; pages of the
+bundled web UI for an additional profile (the confirmation of a start
+included).
 
 Removing a profile from the setting does not remove the rows of its accounts:
 see "Removing a profile from the setting" in
@@ -8942,8 +8958,9 @@ the new objects and keeps working on the migrated schema.
   ([Additional public host names](#additional-public-host-names-issue-3355))
   with a state (`active`, `ended`), how it started (`signup`, `start`,
   `implicit`, `operator`) and two timestamps. Rows go with the account
-  (`ON DELETE CASCADE`). A row is written only with an account created on an
-  additional profile, by an e-mail sign-up or by a Google or GitHub sign-in
+  (`ON DELETE CASCADE`). A row is written with an account created on an
+  additional profile, by an e-mail sign-up or by a Google or GitHub sign-in,
+  and when an existing account starts such a profile by itself
   ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
   no profile can be enabled, so the table stays empty. An account without a row
   may use the default profile only.
@@ -8955,6 +8972,11 @@ the new objects and keeps working on the migrated schema.
   No index or CHECK of the two tables changes.
 - Creating the table takes a brief `SHARE ROW EXCLUSIVE` lock on `users` for
   the foreign key. An interrupted upgrade is finished by running it again.
+- The next revision, `g01_3401_terms_source_start` (Issue #3401), widens the
+  CHECK on `terms_acceptances.source` by the value `start`: see "Starting a
+  profile" in
+  [Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391),
+  which has its locks and its rollback.
 - Three optional keys of a `HOST_PROFILES` entry are accepted (`self_signup`,
   `self_start`, `terms_version`).
 - No profile can be enabled: sign-in, sign-up and the terms prompt answer as
@@ -9002,7 +9024,7 @@ The previous release does not name it and keeps working on the migrated schema.
   workspace stays `NULL`, the standard kind; nothing is backfilled. A value is
   the id of a host profile
   ([Additional public host names](#additional-public-host-names-issue-3355));
-  nothing in this release writes one.
+  no profile can be enabled, so no deployment writes one.
 - It adds the CHECK `valid_workspace_host_profile_id` (`NULL`, or an id of the
   form `HOST_PROFILES` accepts, never `default`), `NOT VALID` first and then
   validated in a transaction of its own, both bounded by the
@@ -9032,9 +9054,10 @@ The previous release does not name it and keeps working on the migrated schema.
 
 A workspace that belongs to a host profile (`kind` is `profile`, see the
 "Workspace kind" section above) is outside everything that is about the
-standard workspaces of an account. No migration and no setting. Nothing creates
-such a workspace yet, so on every deployment the only visible change is the two
-added fields of the admin user detail.
+standard workspaces of an account. No migration and no setting. Such a
+workspace is prepared for an account that signs in on an additional profile;
+none can be enabled, so no deployment has one and the only visible change is
+the two added fields of the admin user detail.
 
 - **Owned count and cap.** The creation gate, `workspaces` on
   `/usage/current`, the admin user list and detail, and the slot-bonus change
@@ -9064,8 +9087,8 @@ added fields of the admin user detail.
 
 ## Workspaces of a host profile: refused operations and fixed settings — Issues #3394, #3395, #3396
 
-No migration and no setting. Nothing creates a workspace of a host profile yet,
-so on every deployment the answers for the existing workspaces stay as they
+No migration and no setting. No profile can be enabled, so no deployment has a
+workspace of a host profile and the answers for the existing workspaces stay as they
 are, with one exception: the MCP tools `update_context` and `create_context`
 answer `invalid_argument` when `is_public`, `is_locked` or `is_private` is
 neither a boolean nor a string that spells one. Until now such a value failed
