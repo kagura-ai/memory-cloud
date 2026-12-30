@@ -11,7 +11,10 @@ build:
   call passes ``amr=`` (both take it as a required keyword);
 - ``update_session`` has no caller (it skips ``amr`` anyway, but nothing
   should be writing identities outside a sign-in);
-- the pinned set of creators is exact, so a new one is reviewed here.
+- the pinned set of creators is exact, so a new one is reviewed here;
+- a creator is only ever called in place. Handed on as a value (to a thread, a
+  ``partial``, a local), under another name or looked up by its name, it would
+  escape every check above and the grant's below.
 
 **Readers.** With ``REQUIRE_MFA_FOR_PASSWORD`` on, the session middleware
 takes the sign-in policy's verdict on the active identity and withholds the
@@ -151,6 +154,67 @@ def _calls() -> list[tuple[str, str, int, ast.Call]]:
 def test_the_creators_are_the_pinned_set():
     counted = Counter((rel, name) for rel, name, _, _ in _calls() if name in _CREATORS)
     assert dict(counted) == PINNED
+
+
+# The two module-level helpers; the other creators are methods. (``add_account``
+# is also the name of a query parameter, so a bare name says nothing there.)
+_CREATOR_HELPERS = {"_create_password_session", "_open_password_session"}
+
+
+def _creators_not_called_in_place(tree: ast.AST, rel: str) -> list[str]:
+    """References to a creator that are not the callee of a call."""
+    callees = {node.func for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    found = []
+    for node in ast.walk(tree):
+        name: str | None = None
+        if isinstance(node, ast.Attribute) and node not in callees:
+            name = node.attr if node.attr in _CREATORS else None
+        elif isinstance(node, ast.Name) and node not in callees:
+            name = node.id if node.id in _CREATOR_HELPERS else None
+        elif isinstance(node, ast.alias) and node.asname not in (None, node.name):
+            name = node.name if node.name in _CREATOR_HELPERS else None
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            # ``getattr(store, "create_session")``
+            name = node.value if node.value in _CREATORS else None
+        if name is not None:
+            found.append(f"{rel}:{getattr(node, 'lineno', 0)} {name}")
+    return found
+
+
+def test_a_creator_is_only_called_in_place():
+    assert [i for rel, tree in _trees() for i in _creators_not_called_in_place(tree, rel)] == []
+
+
+@pytest.mark.parametrize(
+    ("source", "name"),
+    [
+        ("await asyncio.to_thread(m.create_session, data, amr='passkey')", "create_session"),
+        ("write = m.create_session\nwrite(data)", "create_session"),
+        ("functools.partial(m.add_account, sid, data)()", "add_account"),
+        ("getattr(m, 'create_session')(data)", "create_session"),
+        ("await shield(_create_password_session)", "_create_password_session"),
+        ("run(auth._open_password_session)", "_open_password_session"),
+        ("from api.routes.auth import _open_password_session as o", "_open_password_session"),
+    ],
+)
+def test_the_walk_sees_a_creator_that_is_not_called_in_place(source: str, name: str):
+    tree = ast.parse(source)
+    assert _creators_not_called_in_place(tree, "sample.py") == [f"sample.py:1 {name}"]
+    # The walks over the calls see nothing there.
+    assert _ungranted(tree, "sample.py") == []
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "m.create_session(data, amr='pwd', grant=g)",
+        "sid = await auth._create_password_session(request, user)",
+        "from api.routes.auth import _open_password_session",
+        "def start(add_account=False):\n    return google(select_account=add_account)",
+    ],
+)
+def test_the_walk_accepts_a_creator_called_in_place(source: str):
+    assert _creators_not_called_in_place(ast.parse(source), "sample.py") == []
 
 
 def test_every_creator_passes_amr():
