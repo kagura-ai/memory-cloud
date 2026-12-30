@@ -3244,7 +3244,12 @@ profile and every account is admitted. What the release costs depends on
   force. Every answer for an account is still what it was, because
   `account_host_profiles` is empty and an account without a row may use the
   default profile. But each decision for an existing account now reads that
-  account's rows (one indexed `SELECT`):
+  account's rows (one indexed `SELECT`; where the decision runs on the
+  request's own transaction it is wrapped in `SAVEPOINT` and `RELEASE
+  SAVEPOINT`, so three statements: a passkey sign-in, the last decision of a
+  sign-in whose second step is a passkey, the first two of a link confirmation
+  by e-mail, the automatic connection of Google to an existing account, an
+  account switch and accepting an invitation):
   - a sign-in reads once where it decides once (a passkey sign-in, the
     completion of an e-mail sign-up, an account switch), twice where it
     decides before its first irreversible step and again before the session
@@ -3254,9 +3259,13 @@ profile and every account is admitted. What the release costs depends on
     would reach, and one more Redis `GET`; the second step of a password
     sign-in and an account switch run one more Redis `GET` per request;
   - every REST request with a live web session reads once, and its session is
-    read once more before it is renewed (one more Redis `GET`); on the public
-    paths, where no session is read (`/health`, `/api/v1/auth/config`, the
-    sign-in routes and the like), there is no such read. A request to the MCP
+    read once more before it is renewed (one more Redis `GET`). On the public
+    paths, where the session middleware reads no session, there is no such
+    read: `/health`, `/api/v1/auth/config`, the password, passkey, second
+    step, Google and GitHub sign-in routes, the password reset and set-up
+    links and a few more. E-mail sign-up, the link confirmation, the account
+    switch and accepting an invitation are not among them: sent with a live
+    session cookie they pay this read on top of their own. A request to the MCP
     endpoint with the session cookie costs the same: the session middleware
     decides it, and the endpoint's own cookie sign-in takes that outcome;
   - accepting an invitation reads once;
@@ -3346,14 +3355,19 @@ right before the session is written; once where nothing lies in between.
   the lock of the account's row before the provider is connected, then before
   the session is written. A refusal at the first two is `403 AUTH-315` and
   leaves the mailed link usable; at the third the provider stays connected
-  and the answer is the existing `503` (sign in again). Opened on another
-  profile than the sign-in that offered it, the link is unknown and stays
-  usable.
+  and the answer is the existing `503` (sign in again). Only the completion
+  compares the profile. On another profile than that of the sign-in that
+  offered the link, the completion connects nothing and leaves the link
+  usable (`400 AUTH-301` as for an unknown link; `403 AUTH-310` comes first
+  when the browser is not the one that started the sign-in). The preview
+  shows the provider account there as it does on the right profile and
+  consumes nothing, and "This wasn't me" discards the link on any profile.
 - **E-mail sign-up**: whether a new account may be created on a profile is
   settled by the settings alone (always on the default profile, with
-  `self_signup` on an additional one).
-  `POST /api/v1/auth/signup/email/request` answers `403 AUTH-315` before any
-  limit is counted, whatever the address, and writes no record. The pending
+  `self_signup` on an additional one). On a profile that does not offer
+  sign-up, `POST /api/v1/auth/signup/email/request` answers `403 AUTH-315`
+  before any limit is counted, whatever the address, and writes no record; on
+  every other profile it answers as before. The pending
   request records its profile; the links of the mail (the sign-up link, or
   the "you already have an account" notice) are built on the entry's
   `base_url`; a newer request for an address replaces an older one of any
@@ -3426,6 +3440,10 @@ and "add another account". `GET /api/v1/auth/config` reports
 password sign-in offers no passkey step there (`mfa_methods` lists only what
 the profile offers), and one whose only possible second step is a passkey is
 refused (`403 AUTH-315`). The default profile offers all of them as before.
+The `404` is decided after the request body was read: a body that is not valid
+JSON is answered as malformed (`422` or `400`) on these routes too, and the two
+provider starts of a signed-in session answer `401` without a session and `422`
+for a body of the wrong shape before it.
 
 **Invitation acceptance.** `POST /api/v1/invitations/accept` needs an account
 that may use the default profile: `403 AUTH-315` otherwise (`503 AUTH-304`
