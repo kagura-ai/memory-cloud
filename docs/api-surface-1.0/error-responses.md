@@ -189,7 +189,7 @@ Auth failure before dispatch (`transport.py:531-580`): HTTP 401, body `{"error":
 
 ## Error code catalogue
 
-**Total: 61 distinct error code values** (55 distinct values matched by the `error_code` grep + `RES-004`, which is emitted inline as an `"error"` literal with no exception class — reserved per the comment at `exceptions.py:177-181` + `-32601` / `-32600`, emitted inline in the transport dispatch, #1541 + `BETA-INVITE-001` / `BETA-INVITE-002`, #1581 + `BETA-INVITE-003`, #1595). **61 of 61 enumerated** below. JSON-RPC numeric codes are counted (6 values); `invalid_token` is one value with three emitting classes plus the RFC 6750 path.
+**Total: 108 distinct error code values** in the tables A to E below. The six JSON-RPC numeric codes are counted; `invalid_token` is one value and stands in two tables (three emitting classes plus the RFC 6750 path).
 
 ### A. `MemoryCloudException` hierarchy (REST canonical shape) — `backend/src/utils/exceptions.py`
 
