@@ -3102,8 +3102,8 @@ release.** Listing a host does two things. The API answers every request for it
 with a constant `404`, so such a request is never handled as a request for the
 default host. And the decision whether an account may use a host profile is in
 force: every sign-in and every request with a web session reads the account's
-rows in `account_host_profiles`, and is refused (`503 AUTH-304`) when that read
-fails; every account is still admitted
+rows in `account_host_profiles`, and is refused when that read fails (`503
+AUTH-304` on the REST API); every account is still admitted
 ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391)).
 Empty (the default) lists none, and nothing changes: no middleware is added
 and nothing more is read.
@@ -3184,7 +3184,7 @@ request log, the rate limit, the session and CORS):
   request causes no database or Redis access and no log line;
 - a request with more than one `Host` header is refused with `400`, whatever
   the hosts are;
-- every other request is handled as before.
+- every other request passes the gate unchanged.
 
 A listed host, and every name under it, can also not be added as a
 [public MCP custom domain](public-mcp-domains.md); a custom domain that
@@ -3253,15 +3253,19 @@ profile and every account is admitted. What the release costs depends on
     twice, runs at most two more `SELECT`s to find the account the sign-in
     would reach, and one more Redis `GET`; the second step of a password
     sign-in and an account switch run one more Redis `GET` per request;
-  - every request with a web session cookie, on the REST API and on the MCP
-    endpoint, reads once, and its session is read once more before it is
-    renewed (one more Redis `GET`);
+  - every REST request with a live web session reads once, and its session is
+    read once more before it is renewed (one more Redis `GET`); on the public
+    paths, where no session is read (`/health`, `/api/v1/auth/config`, the
+    sign-in routes and the like), there is no such read. A request to the MCP
+    endpoint with the session cookie does both twice: the session middleware
+    decides it, and then the endpoint's own cookie sign-in;
   - accepting an invitation reads once;
   - when that read fails, the sign-in or the request is refused: `503
     AUTH-304` on the REST API, `/login?error=oauth_failed` after Google or
     GitHub, and the MCP endpoint does not accept the session cookie (the
     completion of an e-mail sign-up answers its existing `503`: the account
-    exists, sign in with the password). With `HOST_PROFILES` empty there is
+    exists, sign in with the password; so does a link confirmation once the
+    provider is connected: sign in again). With `HOST_PROFILES` empty there is
     no such read and no such answer.
 
   Removing the entries and restarting brings the empty behaviour back.
@@ -3293,8 +3297,8 @@ account for a password sign-in and its second step, for a passkey sign-in,
 for an e-mail sign-up completion refused after the account exists and for a
 link confirmation refused after the provider was connected. It is anonymous
 for a Google or GitHub callback, for a link confirmation refused before the
-link is spent and for an e-mail sign-up completion refused before an account
-exists. A refused e-mail sign-up request, account switch or invitation
+provider is connected and for an e-mail sign-up completion refused before an
+account exists. A refused e-mail sign-up request, account switch or invitation
 acceptance writes no record, and neither does a request whose session is held
 (see below). A failed read writes no `profile_not_allowed` record; a Google
 or GitHub callback records `oauth_failed` for it, as for any failure inside
@@ -3305,7 +3309,8 @@ writes nothing but its record: it counts and clears no sign-in attempt, ends
 no session, consumes no invite, code or mailed link, and creates no account,
 provider link or workspace. (A Google or GitHub callback has used its
 single-use sign-in state by then, and what is left of it is dropped; a
-passkey sign-in has used its challenge.) One case is decided later than the
+passkey sign-in has used its challenge, and its attempt stays counted in the
+account's passkey budget.) One case is decided later than the
 sign-up controls: a Google or GitHub sign-in whose address belongs to an
 account that the provider is not connected to yet is decided where the
 connection would be made, so an invite or an allowlist entry can already be
@@ -3327,11 +3332,16 @@ right before the session is written; once where nothing lies in between.
   on the same profile (otherwise the "sign-in expired" answer; the sign-in
   stays valid on the host it was started on). The owner of the provider
   connection, or a new account, is decided before the terms check and the
-  sign-up controls run; an account that only holds the address is decided
-  where the connection would be made. Then the account is decided again
-  before its other sessions are ended. Where the sign-in would only mail a
-  link confirmation to an account that may not use the profile, no mail is
-  sent and the answer is the usual `email_in_use` one.
+  sign-up controls run; an account that only holds the address is decided where
+  the connection would be made. Then the account is decided again before its
+  other sessions are ended. Where the sign-in would only mail a link
+  confirmation to an account that may not use the profile, or whose rows cannot
+  be read, no mail is sent and the answer is the usual `email_in_use` one. An
+  account that such a sign-in creates on an additional profile gets its
+  `account_host_profiles` row and terms acceptance in the transaction that
+  creates it, as an e-mail sign-up does (below); no additional profile offers a
+  Google or GitHub sign-in yet (see "Not offered on an additional profile"
+  below).
 - **Link confirmation by e-mail**: before the link is consumed, again under
   the lock of the account's row before the provider is connected, then before
   the session is written. A refusal at the first two is `403 AUTH-315` and
@@ -3365,27 +3375,28 @@ right before the session is written; once where nothing lies in between.
   session is `404` as before.
 
 **When the second decision does not allow.** The decision right before the
-session is written can refuse, or fail to read, after the path has written:
-an account or a provider connection; in a Google or GitHub callback also the
+session is written can refuse, or fail to read, after the path has written: an
+account or a provider connection; in a Google or GitHub callback also the
 sign-in time, the name and address taken from the provider and the terms
-acceptance; after a second step the code or recovery code is used, the
-attempt is counted and the pending step is gone. Those rows stay (they are
-valid). No session is written, no other session is ended and no workspace is
-created. An e-mail sign-up then answers its existing `503` (the account
-exists; sign in with the password); on the default profile its personal
-workspace was created before that point, as it is today when the session
-store fails.
+acceptance; after a second step the TOTP code or the passkey challenge is used,
+the attempt is counted and the pending step is gone (a recovery code is given
+back). Those rows stay (they are valid). No session is written, no other
+session is ended and no workspace is created. An e-mail sign-up then answers
+its existing `503` (the account exists; sign in with the password); on the
+default profile its personal workspace was created before that point, as it is
+today when the session store fails.
 
-**Every request with a web session.** The session middleware, and the MCP
-endpoint's cookie sign-in, decide once per request for the active account of
-the session and the profile of the request.
+**Every request with a web session.** The session middleware decides once per
+request for the active account of the session and the profile of the request;
+the MCP endpoint's cookie sign-in, which runs behind it, decides again.
 
 - Refused: the request is handled as one without a session (each route's own
   `401`; a route with an optional user sees none; the MCP endpoint does not
   accept the cookie). The session is neither renewed nor deleted, the sign-in
   policy is not evaluated, no usage is counted for the request, no sign-in
   record is written, and one log line `host_profile_session_held` (level
-  `info`: the outcome, with method and path on the REST API) is written.
+  `info`: the outcome, method and path) is written; on the MCP endpoint a
+  second one follows from its cookie sign-in (the outcome and `surface=mcp`).
 - The read failed: `503 AUTH-304` on a route that needs the session's user (a
   route with an optional user sees none; the MCP endpoint does not accept the
   cookie); nothing is renewed.
@@ -8800,9 +8811,11 @@ the new objects and keeps working on the migrated schema.
   ([Additional public host names](#additional-public-host-names-issue-3355))
   with a state (`active`, `ended`), how it started (`signup`, `start`,
   `implicit`, `operator`) and two timestamps. Rows go with the account
-  (`ON DELETE CASCADE`). The only writer is an e-mail sign-up on an additional
-  profile ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
-  no profile can be enabled, so the table stays empty. An account without a row may use the default profile only.
+  (`ON DELETE CASCADE`). A row is written only with an account created on an
+  additional profile, by an e-mail sign-up or by a Google or GitHub sign-in
+  ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
+  no profile can be enabled, so the table stays empty. An account without a row
+  may use the default profile only.
 - It adds `terms_acceptances.host_profile` and
   `email_signup_requests.host_profile`, nullable and without a default: no
   rewrite, a brief `ACCESS EXCLUSIVE` lock on each table, bounded by the

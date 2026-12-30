@@ -267,18 +267,18 @@ of the request is refused (403 `AUTH-315`, or
 [deployment](../deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)).
 The row names the account for a password sign-in and its second step, for a
 passkey sign-in, for an e-mail sign-up completion refused after the account
-exists and for a link confirmation refused after the provider was connected.
-It is anonymous for a Google or GitHub callback, for a link confirmation
-refused before the link is spent and for an e-mail sign-up completion refused
+exists and for a link confirmation refused after the provider was connected. It
+is anonymous for a Google or GitHub callback, for a link confirmation refused
+before the provider is connected and for an e-mail sign-up completion refused
 before an account exists. A refused e-mail sign-up request, account switch or
 invitation acceptance writes no row. A refusal before the session step counts
 no sign-in attempt, and none writes a `sign_in_locked` row. A failed read of
 the account's profiles (503 `AUTH-304`) writes no `profile_not_allowed` row (a
 Google or GitHub callback records `oauth_failed`, as for any failure inside
-it), and neither does a request whose session is held for the same reason:
-that one writes the log line `host_profile_session_held`. No deployment writes
-this reason in this release: no host profile can be enabled, and until one is
-every account is admitted.
+it), and neither does a request whose session is held for the same reason: that
+one writes the log line `host_profile_session_held` (two on the MCP endpoint).
+No deployment writes this reason in this release: no host profile can be
+enabled, and until one is every account is admitted.
 
 **Who.** `user_id` is the account. A failed attempt that named no account (an
 unknown login id or address, an address not yet verified, a passkey nobody
