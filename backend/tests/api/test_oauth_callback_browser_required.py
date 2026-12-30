@@ -306,6 +306,41 @@ async def test_the_browser_that_started_the_sign_in_finishes_it(
     assert not any(state in key for key in redis.store)
 
 
+@pytest.mark.parametrize(
+    "return_to",
+    [
+        "///other.example/x",
+        "////other.example",
+        "http:other.example",
+        "http:/other.example/a",
+        "https:///other.example",
+        "\x01///other.example",
+        "http://[",
+    ],
+)
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.asyncio
+async def test_a_return_target_that_is_no_path_and_no_listed_origin_ends_on_the_dashboard(
+    monkeypatch,
+    redis,  # noqa: F811
+    terms_off,  # noqa: F811
+    github_idp,  # noqa: F811
+    google_idp,  # noqa: F811
+    signed_in_path,
+    provider,
+    return_to,
+) -> None:
+    monkeypatch.setenv("FRONTEND_URL", "http://localhost:3000")
+    nonce = await _login(provider, return_to=return_to)
+    (state,) = _states(redis)
+
+    response = await _callback(provider, state, nonce)
+
+    assert response.status_code == 303
+    assert response.headers["location"] == "http://localhost:3000/workspace/dashboard"
+    signed_in_path.manager.create_session.assert_called_once()
+
+
 @pytest.mark.parametrize("provider", PROVIDERS)
 @pytest.mark.asyncio
 async def test_the_starting_browser_finishes_with_the_host_prefixed_cookie(

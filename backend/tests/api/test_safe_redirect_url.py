@@ -223,7 +223,6 @@ class TestAbsoluteTargetsNameAListedOrigin:
             ("https://app.example", "https://api.example", "http://api.example/x", False),
             ("https://app.example", "https://api.example", "HTTP://app.example", False),
             ("https://app.example:8443", "https://api.example", "http://app.example:8443/x", False),
-            # The local development origins are listed on every deployment.
             ("https://app.example", "https://api.example", "http://localhost:3000/x", True),
             # A site served over https whose configured URL says http.
             ("http://app.example", "http://api.example", "https://app.example/x", True),
