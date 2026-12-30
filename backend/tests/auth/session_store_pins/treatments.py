@@ -39,9 +39,24 @@ EXEMPT_CONTAINER = (
 )
 #: A read inside a sign-in, which decides for its account early and late.
 SIGN_IN_PATH = "inside a sign-in: the account is decided by the sign-in's early and late decision"
+#: The provider callbacks are public paths: no per-request decision runs in
+#: front of the reader, and it runs before the callback's own decision.
+START_REQUEST_DECISION = (
+    "not decided here, deferred: rests on the decision of the request that started the round "
+    "trip, up to 300 s earlier; no account is refused while no profile can be enabled"
+)
+#: The per-request decision was for the active account; this reader is about
+#: another account of the session (or about both).
+NAMED_NOT_DECIDED = (
+    "not decided here, deferred: the per-request decision covers the active account only, not "
+    "the other account named; no account is refused while no profile can be enabled"
+)
+#: The labels that say a decision is missing. Which rows carry them is pinned
+#: literally in the ratchet: a new reader cannot be stated this way unnoticed.
+DEFERRED: frozenset[str] = frozenset({START_REQUEST_DECISION, NAMED_NOT_DECIDED})
 #: A row not stated yet. The ratchet refuses it in every pin module.
 NOT_YET = "not stated yet"
 
 ACCESS_VOCABULARY: frozenset[str] = frozenset(
-    {BEHIND_REQUEST_DECISION, DECIDES, EXEMPT_CONTAINER, SIGN_IN_PATH, NOT_YET}
+    {BEHIND_REQUEST_DECISION, DECIDES, EXEMPT_CONTAINER, SIGN_IN_PATH, NOT_YET, *DEFERRED}
 )

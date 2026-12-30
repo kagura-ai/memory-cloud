@@ -15,9 +15,11 @@ from tests.auth.session_store_pins.treatments import (
     LIFT,
     LIVENESS,
     NAMED,
+    NAMED_NOT_DECIDED,
     PINNED_IDENTITY,
     SIGN_IN,
     SIGN_IN_PATH,
+    START_REQUEST_DECISION,
 )
 
 FILES: frozenset[str] = frozenset(
@@ -180,9 +182,10 @@ ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {
     # The completion of a sign-in reads the session that sign-in just wrote.
     ("api/routes/auth.py", "_complete_password_sign_in", "session_holds_user"): SIGN_IN_PATH,
     # The link round trip: started by a session-only route for the account
-    # that request was admitted as; the callback takes it from that session only.
-    ("api/routes/auth.py", "_maybe_link_redirect", "session_holds_user"): BEHIND_REQUEST_DECISION,
-    ("api/routes/auth.py", "_maybe_link_redirect", "account_identity"): BEHIND_REQUEST_DECISION,
+    # that request was admitted as; the callback, a public path, takes it from
+    # that session only and asks no decision of its own for it.
+    ("api/routes/auth.py", "_maybe_link_redirect", "session_holds_user"): START_REQUEST_DECISION,
+    ("api/routes/auth.py", "_maybe_link_redirect", "account_identity"): START_REQUEST_DECISION,
     # Inside a callback: the account that is added is decided like any sign-in.
     ("api/routes/auth.py", "_take_add_account_intent", "get_session"): SIGN_IN_PATH,
     # The account list and the switch work on the container; the switch
@@ -193,17 +196,15 @@ ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {
     # Ends the session or removes its active account; no account's authority.
     ("api/routes/auth.py", "logout", "get_session"): EXEMPT_CONTAINER,
     ("api/routes/auth.py", "logout", "remove_account"): EXEMPT_CONTAINER,
+    # Linking two accounts of the session: the request was admitted for the
+    # active one, and these readers take or show the other one's proof too.
+    ("api/routes/me_account.py", "link_identity", "session_holds_user"): NAMED_NOT_DECIDED,
+    ("api/routes/me_account.py", "link_identity", "proven_within"): NAMED_NOT_DECIDED,
+    ("api/routes/me_account.py", "link_identity", "account_identity"): NAMED_NOT_DECIDED,
+    ("api/routes/me_account.py", "list_identity_links", "list_accounts"): NAMED_NOT_DECIDED,
+    ("api/routes/me_account.py", "list_identity_links", "proven_within"): NAMED_NOT_DECIDED,
+    ("api/routes/me_account.py", "list_identity_links", "account_identity"): NAMED_NOT_DECIDED,
     # Session-only routes: the request was admitted before the handler runs.
-    ("api/routes/me_account.py", "link_identity", "session_holds_user"): BEHIND_REQUEST_DECISION,
-    ("api/routes/me_account.py", "link_identity", "proven_within"): BEHIND_REQUEST_DECISION,
-    ("api/routes/me_account.py", "link_identity", "account_identity"): BEHIND_REQUEST_DECISION,
-    ("api/routes/me_account.py", "list_identity_links", "list_accounts"): BEHIND_REQUEST_DECISION,
-    ("api/routes/me_account.py", "list_identity_links", "proven_within"): BEHIND_REQUEST_DECISION,
-    (
-        "api/routes/me_account.py",
-        "list_identity_links",
-        "account_identity",
-    ): BEHIND_REQUEST_DECISION,
     ("api/routes/passkeys.py", "register_verify", "mark_second_factor"): BEHIND_REQUEST_DECISION,
     ("api/routes/passkeys.py", "_prove", "proven_within"): BEHIND_REQUEST_DECISION,
 }

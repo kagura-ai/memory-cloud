@@ -13,8 +13,9 @@ build:
   should be writing identities outside a sign-in);
 - the pinned set of creators is exact, so a new one is reviewed here;
 - a creator is only ever called in place. Handed on as a value (to a thread, a
-  ``partial``, a local), under another name or looked up by its name, it would
-  escape every check above and the grant's below.
+  ``partial``, a local), under another name or looked up by its literal name,
+  it would escape every check above and the grant's below. (A name computed at
+  run time is out of reach of a walk over the source.)
 
 **Readers.** With ``REQUIRE_MFA_FOR_PASSWORD`` on, the session middleware
 takes the sign-in policy's verdict on the active identity and withholds the
@@ -82,9 +83,11 @@ called only at the pinned sites (``ACCESS_WRITES``).
 **Access treatment (#3388).** ``READERS`` says how a reader treats an
 identity that is not full. ``ACCESS_TREATMENT``, with the same keys, says how
 the reader is treated for host profile access: behind the per-request
-decision, the decision's own read, exempt, or inside a sign-in that decides
-for its account (``session_store_pins/treatments.py``). A new reader fails the
-walk until both are stated.
+decision, the decision's own read, exempt, inside a sign-in that decides
+for its account, or not decided there yet (two labels, for the literal set of
+rows in ``test_the_readers_without_a_decision_are_the_pinned_set``); see
+``session_store_pins/treatments.py``. A new reader fails the walk until both
+are stated.
 
 **Pin tables.** The tables this walk compares with live in
 ``tests/auth/session_store_pins/``, one module per owner of the source files
@@ -117,7 +120,14 @@ from tests.auth.session_store_pins import (
     RENEWING_READS,
     TABLES,
 )
-from tests.auth.session_store_pins.treatments import ACCESS_VOCABULARY, CONSTRUCTION, NOT_YET
+from tests.auth.session_store_pins.treatments import (
+    ACCESS_VOCABULARY,
+    CONSTRUCTION,
+    DEFERRED,
+    NAMED_NOT_DECIDED,
+    NOT_YET,
+    START_REQUEST_DECISION,
+)
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
 
@@ -1070,7 +1080,7 @@ def test_every_reader_states_its_access_treatment():
 
 
 def test_an_access_treatment_is_one_of_the_vocabulary():
-    assert len(ACCESS_VOCABULARY) == 5
+    assert len(ACCESS_VOCABULARY) == 7
     other = {
         key: value for key, value in ACCESS_TREATMENT.items() if value not in ACCESS_VOCABULARY
     }
@@ -1086,6 +1096,24 @@ def test_no_reader_is_left_without_an_access_treatment():
         if value == NOT_YET
     ]
     assert unstated == []
+
+
+def test_the_readers_without_a_decision_are_the_pinned_set():
+    """To settle before a profile can be enabled; no other reader may join them."""
+    callback = ("api/routes/auth.py", "_maybe_link_redirect")
+    link = ("api/routes/me_account.py", "link_identity")
+    listing = ("api/routes/me_account.py", "list_identity_links")
+    deferred = {key: value for key, value in ACCESS_TREATMENT.items() if value in DEFERRED}
+    assert deferred == {
+        (*callback, "session_holds_user"): START_REQUEST_DECISION,
+        (*callback, "account_identity"): START_REQUEST_DECISION,
+        (*link, "session_holds_user"): NAMED_NOT_DECIDED,
+        (*link, "proven_within"): NAMED_NOT_DECIDED,
+        (*link, "account_identity"): NAMED_NOT_DECIDED,
+        (*listing, "list_accounts"): NAMED_NOT_DECIDED,
+        (*listing, "proven_within"): NAMED_NOT_DECIDED,
+        (*listing, "account_identity"): NAMED_NOT_DECIDED,
+    }
 
 
 def test_the_shared_module_states_its_eight_rows():
