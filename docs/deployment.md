@@ -3475,6 +3475,24 @@ that may use the default profile: `403 AUTH-315` otherwise (`503 AUTH-304`
 when the rows cannot be read), decided before the invitation is looked up;
 no record is written. Not evaluated while `HOST_PROFILES` is empty.
 
+**The MCP endpoint on an additional profile.** A session of the MCP endpoint
+(`Mcp-Session-Id`) belongs to the host profile of the request that opened it.
+A request of another profile that names it gets `404`, the answer for a
+session the caller does not own, and does not keep the session alive. On an
+additional profile the endpoint takes an OAuth access token only: a session
+cookie is not read and the request is answered `401` like one without
+credentials; an API key is answered `401 invalid_token` without being looked
+up, and with `AUDIT_REJECTED_CREDENTIALS` on it is recorded like any other
+rejected key. Because an additional profile accepts no OAuth access token yet
+(see "OAuth access tokens" above), its MCP endpoint accepts no credential at
+all in this release. A request that carries an `Origin` header is served there
+only for the origin of the profile's `base_url`; `CORS_ORIGINS`, `FRONTEND_URL`
+and `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply. The
+`WWW-Authenticate` challenge and the discovery documents are still those of
+the default profile. With `HOST_PROFILES` empty, and with an entry that is not
+enabled, the endpoint resolves every request to the default profile: the same
+answers, database statements and Redis commands as before (Issue #3403).
+
 **Not in this release.** Enabling a profile; the self-service start of a
 profile (`self_start`); ending or re-opening a row of `account_host_profiles`,
 and any operator command for rows; a workspace of a profile at sign-up or
