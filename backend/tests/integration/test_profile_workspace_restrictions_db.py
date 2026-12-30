@@ -2,6 +2,8 @@
 
 - Standard workspace: the literal answer of each entry and the number of
   statements it runs, measured on a session of its own.
+- Workspace of a host profile: what stays allowed, each entry that needs no
+  check of its own included.
 
 Every row is committed through sessions of its own and deleted by id
 afterwards. A workspace of a host profile is always a row written directly.
@@ -10,30 +12,48 @@ afterwards. A workspace of a host profile is always a row written directly.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 import pytest_asyncio
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from api.main import app
 from api.routes import invitations as invitation_routes
+from api.routes import observation_credentials as observation_routes
 from api.routes import share_keys as share_key_routes
+from auth.dependencies import (
+    get_user_from_api_key_or_session,
+    require_admin,
+    require_session_auth,
+)
 from auth.share_keys import ShareKeyManager
+from auth.system_admin_mode import build_operator_principal
+from db.base import get_db
+from models.agent import Agent
 from models.auth import (
     FORCE_TRANSFER_STATUS_PENDING,
     APIKey,
     AuditLog,
     Context,
+    ContextMember,
+    ShareKey,
+    User,
     Workspace,
     WorkspaceInvitation,
     WorkspaceMember,
     WorkspaceOwnershipForceTransferRequest,
 )
+from models.management_grant import ManagementGrant
+from models.observation_credential import ObservationCredential
 from models.operation_history import OperationHistory
+from models.resource import ResourceToken, WorkspaceConnector
 from models.schemas import WorkspaceInvitationCreate
 from services.account_erasure_service import AccountErasureService
 from services.agent_registry_service import AgentRegistryService
@@ -45,7 +65,11 @@ from services.workspace_ownership_service import OwnershipTransferResult, Worksp
 from services.workspace_service import WorkspaceService
 from tests.integration._kind_checks import KIND_READ, kind_reads
 from tests.integration._slot_world import SlotWorld, StatementRecorder
-from utils.exceptions import FeatureNotAvailableError, WorkspaceTransferRequiredError
+from utils.exceptions import (
+    FeatureNotAvailableError,
+    ValidationError,
+    WorkspaceTransferRequiredError,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -189,6 +213,117 @@ def _session(user_id: str, workspace_id: UUID | None = None) -> dict[str, Any]:
         "email": f"{user_id}@example.com",
         "current_workspace_id": workspace_id,
     }
+
+
+def _owner_key(user_id: str, workspace_id: UUID) -> dict[str, Any]:
+    return {
+        "user_id": user_id,
+        "email": f"{user_id}@example.com",
+        "current_workspace_id": workspace_id,
+        "api_key_workspace_id": workspace_id,
+        "api_key_prefix": "kagura_test",
+    }
+
+
+def _admin(user_id: str) -> dict[str, Any]:
+    return {"user_id": user_id, "email": f"{user_id}@example.com", "role": "admin"}
+
+
+def _operator(rows: Rows) -> dict[str, Any]:
+    """Service authentication: an acting administrator without an account."""
+    principal = build_operator_principal(f"ops-{uuid4().hex[:8]}@example.com")
+    rows.operators.append(principal["user_id"])
+    return principal
+
+
+@asynccontextmanager
+async def _http(
+    maker: async_sessionmaker[AsyncSession], principals: dict[Any, dict[str, Any]]
+) -> AsyncIterator[httpx.AsyncClient]:
+    """The app with ``principals`` answering the named dependencies.
+
+    Each request has a session of its own that commits on success and rolls
+    back on an exception, as ``db.base.get_db`` does.
+    """
+
+    async def _db() -> AsyncIterator[AsyncSession]:
+        async with maker() as db:
+            try:
+                yield db
+                await db.commit()
+            except Exception:
+                await db.rollback()
+                raise
+
+    app.dependency_overrides[get_db] = _db
+    for dependency, principal in principals.items():
+        app.dependency_overrides[dependency] = lambda principal=principal: principal
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://t"
+        ) as client:
+            yield client
+    finally:
+        app.dependency_overrides.clear()
+
+
+async def _snapshot(
+    maker: async_sessionmaker[AsyncSession], workspace_id: UUID, user_ids: list[str]
+) -> dict[str, Any]:
+    """Everything the entries of this file write, for ``==`` before and after a call."""
+    contexts = select(Context.id).where(Context.workspace_id == workspace_id)
+    counted: dict[str, tuple[Any, Any]] = {
+        "share_keys": (ShareKey, ShareKey.context_id.in_(contexts)),
+        "resource_tokens": (ResourceToken, ResourceToken.workspace_id == workspace_id),
+        "connectors": (WorkspaceConnector, WorkspaceConnector.workspace_id == workspace_id),
+        "agents": (Agent, Agent.workspace_id == workspace_id),
+        "contexts": (Context, Context.workspace_id == workspace_id),
+        "context_members": (ContextMember, ContextMember.context_id.in_(contexts)),
+        "api_keys": (APIKey, APIKey.user_id.in_(user_ids)),
+        "history": (OperationHistory, OperationHistory.workspace_id == workspace_id),
+        "management_grants": (ManagementGrant, ManagementGrant.workspace_id == workspace_id),
+        "observation_credentials": (
+            ObservationCredential,
+            ObservationCredential.workspace_id == workspace_id,
+        ),
+    }
+    requests = WorkspaceOwnershipForceTransferRequest
+    async with maker() as db:
+        found: dict[str, Any] = {
+            name: await db.scalar(select(func.count()).select_from(model).where(condition))
+            for name, (model, condition) in counted.items()
+        }
+        found["workspace"] = (
+            await db.execute(
+                select(
+                    Workspace.owner_user_id,
+                    Workspace.ownership_epoch,
+                    Workspace.deleted_at,
+                    Workspace.plan_name,
+                    Workspace.name,
+                    Workspace.updated_at,
+                ).where(Workspace.id == workspace_id)
+            )
+        ).one_or_none()
+        members = await db.execute(
+            select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace_id)
+        )
+        found["members"] = {m.user_id: (m.role, m.allowed_context_ids) for m in members.scalars()}
+        invitations = await db.execute(
+            select(WorkspaceInvitation).where(WorkspaceInvitation.workspace_id == workspace_id)
+        )
+        found["invitations"] = {
+            i.token: (i.accepted_at, i.accepted_by) for i in invitations.scalars()
+        }
+        pending = await db.execute(select(requests).where(requests.workspace_id == workspace_id))
+        found["transfer_requests"] = {r.id: r.status for r in pending.scalars()}
+        audits = await db.execute(select(AuditLog.id).where(AuditLog.user_id.in_(user_ids)))
+        found["audit_rows"] = set(audits.scalars())
+        users = await db.execute(
+            select(User.user_id, User.current_workspace_id).where(User.user_id.in_(user_ids))
+        )
+        found["current_workspaces"] = {row.user_id: row.current_workspace_id for row in users}
+    return found
 
 
 async def _measured(rows: Rows, key: str, call: Callable[[AsyncSession], Awaitable[Any]]) -> Any:
@@ -536,3 +671,252 @@ async def test_standard_erasure_handover(rows: Rows) -> None:
         "transferred": [{"workspace_id": str(ws), "new_owner_user_id": other}],
         "sole_owner_workspaces": 0,
     }
+
+
+# ---------------------------------------------------------------------------
+# A workspace of a host profile: what stays allowed
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def notices(monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+    """The security notices of the key routes."""
+    from api.routes import api_keys, member_credentials
+
+    scheduled = MagicMock()
+    monkeypatch.setattr(api_keys, "schedule_security_notification", scheduled)
+    monkeypatch.setattr(member_credentials, "schedule_security_notification", scheduled)
+    return scheduled
+
+
+async def _profile_workspace(rows: Rows, **columns: Any) -> tuple[str, UUID, UUID]:
+    """(owner, workspace of a host profile, its private context)."""
+    owner = await rows.user("own")
+    ws = await rows.workspace(owner, profile="second", **columns)
+    return owner, ws, await rows.context(ws, owner)
+
+
+def _current_user(module: str, user_id: str, workspace_id: UUID) -> Any:
+    """Routes that read the session themselves."""
+    return patch(
+        f"api.routes.{module}.get_current_user",
+        AsyncMock(return_value=_session(user_id, workspace_id)),
+    )
+
+
+async def test_profile_rename_and_switch(rows: Rows) -> None:
+    owner, ws, _ = await _profile_workspace(rows)
+    with _current_user("workspaces", owner, ws):
+        async with _http(rows.maker, {}) as client:
+            renamed = await client.put(f"/api/v1/workspaces/{ws}", json={"name": "renamed"})
+            switched = await client.put(f"/api/v1/workspaces/{ws}/switch")
+    assert renamed.status_code == 200, renamed.text
+    assert (renamed.json()["name"], renamed.json()["kind"]) == ("renamed", "profile")
+    assert switched.status_code == 200, switched.text
+    after = await _snapshot(rows.maker, ws, [owner])
+    assert after["workspace"].name == "renamed"
+    assert after["current_workspaces"] == {owner: ws}
+
+
+async def test_profile_owner_issues_keys_for_itself(
+    rows: Rows, notices: MagicMock, fernet_api_key_secret: str
+) -> None:
+    owner, ws, _ = await _profile_workspace(rows)
+    principals = {
+        require_session_auth: _session(owner, ws),
+        get_user_from_api_key_or_session: _session(owner, ws),
+    }
+    async with _http(rows.maker, principals) as client:
+        key = await client.post("/api/v1/config/api-keys", json={"name": "global"})
+        assert key.status_code == 201, key.text
+        assert (await _snapshot(rows.maker, ws, [owner]))["api_keys"] == 1
+        credential = await client.post(
+            f"/api/v1/workspaces/{ws}/members/{owner}/credentials/api-keys",
+            json={"name": "scoped"},
+        )
+    assert credential.status_code == 201, credential.text
+    assert (await _snapshot(rows.maker, ws, [owner]))["api_keys"] == 2
+
+
+async def test_profile_owner_key_mints_for_nobody(rows: Rows, notices: MagicMock) -> None:
+    owner, ws, _ = await _profile_workspace(rows)
+    stranger = await rows.user("str")
+    before = await _snapshot(rows.maker, ws, [owner, stranger])
+    body = {"name": "service", "expires_days": 30}
+    async with _http(
+        rows.maker, {get_user_from_api_key_or_session: _owner_key(owner, ws)}
+    ) as client:
+        path = f"/api/v1/workspaces/{ws}/members/{{}}/credentials/api-keys"
+        own = await client.post(path.format(owner), json=body)
+        others = await client.post(path.format(stranger), json=body)
+    assert (own.status_code, own.json()["message"]) == (
+        403,
+        "An owner key cannot mint keys for itself. Use session self-mint.",
+    )
+    assert (others.status_code, others.json()["message"]) == (
+        403,
+        "Owner-provisioned keys can only be minted for member/viewer targets, not role=None.",
+    )
+    assert await _snapshot(rows.maker, ws, [owner, stranger]) == before
+
+
+async def test_profile_context_binds_no_public_key(rows: Rows, notices: MagicMock) -> None:
+    owner, ws, context_id = await _profile_workspace(rows)
+    before = await _snapshot(rows.maker, ws, [owner])
+    async with _http(rows.maker, {get_user_from_api_key_or_session: _session(owner, ws)}) as client:
+        response = await client.post(
+            f"/api/v1/workspaces/{ws}/members/{owner}/credentials/api-keys",
+            json={"name": "public", "bound_context_id": str(context_id)},
+        )
+    assert (response.status_code, response.json()["message"]) == (
+        422,
+        "bound_context_id: context is not public (set is_public=true first)",
+    )
+    assert await _snapshot(rows.maker, ws, [owner]) == before
+
+
+async def test_profile_context_takes_no_member(rows: Rows) -> None:
+    owner, ws, context_id = await _profile_workspace(rows)
+    other = await rows.user("oth")
+    before = await _snapshot(rows.maker, ws, [owner, other])
+    with _current_user("contexts", owner, ws):
+        async with _http(rows.maker, {}) as client:
+            response = await client.post(
+                f"/api/v1/contexts/{context_id}/members",
+                json={"user_id": other, "role": "viewer"},
+            )
+    assert (response.status_code, response.json()["message"]) == (
+        400,
+        "Cannot add members to a private context. Change to Shared first.",
+    )
+    assert await _snapshot(rows.maker, ws, [owner, other]) == before
+
+
+async def test_profile_owner_issues_an_observation_credential(rows: Rows) -> None:
+    owner, ws, _ = await _profile_workspace(rows)
+    path = "/api/v1/observation-credentials"
+    for expected, principal in enumerate((_session(owner, ws), _owner_key(owner, ws)), start=1):
+        async with _http(rows.maker, {get_user_from_api_key_or_session: principal}) as client:
+            issued = await client.post(path, json={"name": "dash"})
+            unknown = await client.post(
+                path, json={"name": "dash", "scope": "resource", "resource_id": "products"}
+            )
+        assert issued.status_code == 201, issued.text
+        assert issued.json()["scope"] == "workspace"
+        assert (unknown.status_code, unknown.json()["message"]) == (404, "Resource not found")
+        after = await _snapshot(rows.maker, ws, [owner])
+        assert after["observation_credentials"] == expected
+
+    async with rows.maker() as db:
+        with StatementRecorder(rows.engine) as recorder:
+            answer = await observation_routes.create_observation_credential(
+                body=observation_routes.ObservationCredentialCreate(name="dash"),
+                owner=(owner, ws),
+                db=db,
+            )
+    assert (answer.scope, answer.created_by, answer.status) == ("workspace", owner, "active")
+    assert kind_reads(recorder) == []
+
+
+async def test_profile_workspace_has_no_resource_to_delegate(rows: Rows) -> None:
+    owner, ws, context_id = await _profile_workspace(rows)
+    before = await _snapshot(rows.maker, ws, [owner])
+    async with _http(rows.maker, {get_user_from_api_key_or_session: _session(owner, ws)}) as client:
+        response = await client.post(
+            "/api/v1/resource-management-grants",
+            json={
+                "resource_pk": str(uuid4()),
+                "endpoint_id": str(uuid4()),
+                "context_id": str(context_id),
+                "operations": ["tokens:read"],
+                "approved_fields": ["title"],
+            },
+        )
+    assert response.status_code == 404, response.text
+    assert response.json() == {"error": "RES-001", "message": "Resource not found", "details": {}}
+    assert await _snapshot(rows.maker, ws, [owner]) == before
+
+
+async def test_profile_member_removal(rows: Rows) -> None:
+    owner, other = await rows.user("own"), await rows.user("oth")
+    ws = await rows.workspace(owner, profile="second", members={other: "member"})
+    async with rows.maker() as db:
+        with pytest.raises(ValidationError, match="Cannot remove workspace owner"):
+            await WorkspaceService(db).remove_member(ws, owner, actor_user_id=owner)
+    async with rows.maker() as db:
+        await WorkspaceService(db).remove_member(ws, other, actor_user_id=owner)
+        await db.commit()
+    after = await _snapshot(rows.maker, ws, [owner, other])
+    assert after["members"] == {owner: ("owner", None)}
+
+
+@pytest.mark.parametrize("caller", ["administrator", "service"])
+async def test_profile_transfer_request_can_be_cancelled(rows: Rows, caller: str) -> None:
+    owner, ws, _ = await _profile_workspace(rows)
+    other, admin = await rows.user("oth"), await rows.user("adm")
+    request_id = await rows.transfer_request(ws, other, admin)
+    principal = _admin(admin) if caller == "administrator" else _operator(rows)
+    async with _http(rows.maker, {require_admin: principal}) as client:
+        response = await client.post(f"/api/v1/admin/force-transfer-requests/{request_id}/cancel")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelled"
+    after = await _snapshot(rows.maker, ws, [owner])
+    assert after["transfer_requests"] == {request_id: "cancelled"}
+
+
+@pytest.fixture
+def erased_points() -> Any:
+    """The first step of an erasure: the subject's points in the vector store."""
+    with patch(
+        "services.vector_erasure.delete_subject_points", new=AsyncMock(return_value={})
+    ) as erased:
+        yield erased
+
+
+async def _assert_gone(maker: async_sessionmaker[AsyncSession], workspace_id: UUID) -> None:
+    async with maker() as db:
+        for model, column in (
+            (Workspace, Workspace.id),
+            (WorkspaceMember, WorkspaceMember.workspace_id),
+            (Context, Context.workspace_id),
+        ):
+            count = await db.scalar(
+                select(func.count()).select_from(model).where(column == workspace_id)
+            )
+            assert count == 0, model.__tablename__
+
+
+async def test_profile_workspace_goes_with_a_deleted_user(rows: Rows, vectors: AsyncMock) -> None:
+    owner, ws, _ = await _profile_workspace(rows)
+    admin = await rows.user("adm")
+    async with _http(rows.maker, {require_admin: _admin(admin)}) as client:
+        response = await client.request(
+            "DELETE", f"/api/v1/admin/users/{owner}", json={"delete_workspaces": [str(ws)]}
+        )
+    assert response.status_code == 200, response.text
+    assert [w["id"] for w in response.json()["purged_workspaces"]] == [str(ws)]
+    await _assert_gone(rows.maker, ws)
+
+
+async def test_profile_workspace_goes_with_an_erased_owner(
+    connector_world: Any, rows: Rows, erased_points: AsyncMock
+) -> None:
+    owner = await connector_world.user("own")
+    workspace = await connector_world.workspace(owner)
+    workspace_id = workspace.id
+    await connector_world.db.commit()
+    async with rows.maker() as db:
+        await db.execute(
+            update(Workspace).where(Workspace.id == workspace_id).values(host_profile_id="second")
+        )
+        await db.commit()
+    await rows.context(workspace_id, owner)
+    await connector_world.erase(owner)
+    await _assert_gone(rows.maker, workspace_id)
+    async with rows.maker() as db:
+        left = await db.scalar(
+            select(func.count())
+            .select_from(Workspace)
+            .where(Workspace.host_profile_id == "second", Workspace.owner_user_id == owner)
+        )
+    assert left == 0
