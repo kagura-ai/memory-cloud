@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -731,16 +732,43 @@ def test_the_terms_source_start_floor_is_what_the_revision_refuses_with() -> Non
     assert migration_helpers.DOWNGRADE_FLOOR_REVISIONS[0] == G01
 
 
+def _g01_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("_terms_source_start_migration", G01_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_terms_source_revision_upgrades_in_short_locks(monkeypatch) -> None:
+    """A commit point, one swap that scans nothing, then the scan in a transaction of its own."""
+    module = _g01_module()
+    steps = MagicMock()
+    for name in ("op", "commit_point", "validate_constraint"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    module.upgrade()
+
+    committed, swap, validated = steps.mock_calls
+    assert committed == call.commit_point()
+    assert swap[0] == "op.execute"
+    assert str(swap.args[0]) == (
+        "ALTER TABLE terms_acceptances "
+        "DROP CONSTRAINT IF EXISTS valid_terms_acceptance_source, "
+        "ADD CONSTRAINT valid_terms_acceptance_source "
+        "CHECK (source IN ('login', 'join', 'password', 'reaccept', 'start')) NOT VALID"
+    )
+    assert validated == call.validate_constraint(
+        "terms_acceptances", "valid_terms_acceptance_source"
+    )
+
+
 @pytest.mark.parametrize("found_under_the_lock", [False, True])
 def test_the_terms_source_revision_downgrades_under_the_table_lock(
     monkeypatch, found_under_the_lock
 ) -> None:
     """The second probe runs under the table lock, before the CHECK is swapped."""
-    spec = importlib.util.spec_from_file_location("_terms_source_start_migration", G01_PATH)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-
+    module = _g01_module()
     steps = MagicMock()
     steps.terms_source_start_rows_exist.return_value = found_under_the_lock
     for name in (

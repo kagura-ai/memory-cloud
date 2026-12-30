@@ -5,7 +5,9 @@
 - downgrade refuses, before changing anything, while a row has the source,
   also when the target is a lower revision and also when the row was committed
   while the downgrade waited for the table; otherwise it restores the previous
-  CHECK.
+  CHECK;
+- an upgrade that runs the revision before it too has committed that one while
+  this one waits for the table: nothing is held on ``users``.
 """
 
 from __future__ import annotations
@@ -235,13 +237,84 @@ def test_a_lower_target_refuses_the_same_way_first(seed: _Seed) -> None:
         assert conn.scalar(text("SELECT to_regclass('account_host_profiles')")) is not None
 
 
-#: The backend that waits for ACCESS EXCLUSIVE on the table behind ``:holder``.
-_WAITS_FOR_THE_TABLE = text(
+#: The backend that waits for ACCESS EXCLUSIVE on ``:table`` behind ``:holder``.
+_WAITS_FOR_A_TABLE = text(
     "SELECT pid FROM pg_locks WHERE NOT granted AND locktype = 'relation'"
     " AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"
-    " AND relation = 'terms_acceptances'::regclass AND mode = 'AccessExclusiveLock'"
+    " AND relation = CAST(:table AS regclass) AND mode = 'AccessExclusiveLock'"
     " AND :holder = ANY (pg_blocking_pids(pid))"
 )
+
+
+def _waiter(
+    watch: Connection, holder: Connection, table: str, worker: threading.Thread
+) -> int | None:
+    """The backend that waits for ACCESS EXCLUSIVE on ``table`` behind ``holder``."""
+    pid = holder.scalar(text("SELECT pg_backend_pid()"))
+    deadline = time.monotonic() + 20
+    while worker.is_alive() and time.monotonic() < deadline:
+        waiter = watch.scalar(_WAITS_FOR_A_TABLE, {"holder": pid, "table": table})
+        watch.rollback()
+        if waiter is not None:
+            return waiter
+        time.sleep(0.05)
+    return None
+
+
+def test_the_revision_before_is_committed_while_the_upgrade_waits() -> None:
+    """An upgrade of both revisions waits for the table without a lock on ``users``."""
+    _reset_alembic_state()
+    engine = _sync_engine()
+    errors: list[BaseException] = []
+
+    def _run() -> None:
+        try:
+            with _lock_timeout("30s"):
+                _upgrade(G01_REV)
+        except BaseException as exc:  # reported by the main thread
+            errors.append(exc)
+
+    worker = threading.Thread(target=_run, daemon=True)
+    try:
+        _upgrade("f99_3378_workspace_kind")
+        with engine.connect() as first, engine.connect() as request, engine.connect() as watch:
+            for conn in (first, request):
+                # Ends the holder if the test stops early: no lock outlives it.
+                conn.execute(text("SET idle_in_transaction_session_timeout = '40s'"))
+                conn.commit()
+            # Stops the revision before this one behind its first commit point: it
+            # is done with ``terms_acceptances`` and has not created its table yet.
+            first.scalar(text("SELECT count(*) FROM email_signup_requests"))
+            worker.start()
+            try:
+                assert _waiter(watch, first, "email_signup_requests", worker), errors
+                request.scalar(text("SELECT count(*) FROM terms_acceptances"))
+                first.rollback()
+                waiter = _waiter(watch, request, "terms_acceptances", worker)
+                assert waiter, errors
+                assert _version(watch) == PRIOR_REV
+                held = watch.scalars(
+                    text(
+                        "SELECT mode FROM pg_locks WHERE granted AND pid = :pid"
+                        " AND relation = 'users'::regclass"
+                    ),
+                    {"pid": waiter},
+                ).all()
+                assert held == []
+            finally:
+                first.rollback()
+                request.rollback()
+                worker.join(40)
+        assert not worker.is_alive()
+        assert errors == []
+        with engine.begin() as conn:
+            assert _version(conn) == G01_REV
+            assert _source_check(conn) == (True, NEW)
+    finally:
+        try:
+            _upgrade("head")
+        finally:
+            engine.dispose()
 
 
 def test_a_row_committed_while_the_downgrade_waits_is_seen_under_the_lock(seed: _Seed) -> None:
@@ -261,17 +334,10 @@ def test_a_row_committed_while_the_downgrade_waits_is_seen_under_the_lock(seed: 
         # Ends the request if the test stops early: no lock outlives it.
         request.execute(text("SET idle_in_transaction_session_timeout = '40s'"))
         request.commit()
-        holder = request.scalar(text("SELECT pg_backend_pid()"))
         request.execute(_INSERT, {"u": seed.user_id, "s": "start"})
         worker.start()
         try:
-            waiter = None
-            deadline = time.monotonic() + 20
-            while waiter is None and worker.is_alive() and time.monotonic() < deadline:
-                time.sleep(0.05)
-                waiter = watch.scalar(_WAITS_FOR_THE_TABLE, {"holder": holder})
-                watch.rollback()
-            assert waiter is not None, errors
+            assert _waiter(watch, request, "terms_acceptances", worker), errors
             request.commit()
         finally:
             request.rollback()

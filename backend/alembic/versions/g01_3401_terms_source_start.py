@@ -10,11 +10,16 @@ The CHECK literal is kept byte-identical to the model's and to the ordered
 ``tests/services/test_terms_service.py`` and ``tests/test_schema_drift.py``).
 New values are APPENDED, never reordered.
 
-Locks: one ``ALTER TABLE ... DROP CONSTRAINT ..., ADD CONSTRAINT ... NOT
+Locks: the upgrade starts with a commit point, so the locks of the revisions
+before it in the same ``alembic upgrade`` (the one the new table of
+``g00_3385_host_profile_access`` takes on ``users`` for its foreign key) are
+released before it waits for one of its own. Then one ``ALTER TABLE ... DROP CONSTRAINT ..., ADD CONSTRAINT ... NOT
 VALID`` (a brief ``ACCESS EXCLUSIVE`` on ``terms_acceptances``, no scan), then
 ``validate_constraint`` in a transaction of its own (``SHARE UPDATE
 EXCLUSIVE``: reads and writes continue). The new CHECK only widens the set, so
-every existing row satisfies it. No other table is locked.
+every existing row satisfies it. This revision locks no other table. A lock
+timeout here leaves the revisions before it applied and stamped; the rerun
+starts at this revision.
 
 Order: before or after starting the new code; the previous release never writes
 the new value and works with the wider CHECK. Re-runnable (``DROP CONSTRAINT IF
@@ -39,6 +44,7 @@ from alembic import op
 from db.migration_helpers import (
     TERMS_SOURCE_START_DOWNGRADE_REFUSAL,
     check_downgrade_floors,
+    commit_point,
     terms_source_start_rows_exist,
     validate_constraint,
 )
@@ -51,6 +57,9 @@ depends_on: str | None = None
 
 def upgrade() -> None:
     """DROP + ADD as one ALTER TABLE: no moment without a source CHECK."""
+    # Release the earlier revisions' locks (g00's on users) before waiting for
+    # ACCESS EXCLUSIVE on terms_acceptances.
+    commit_point()
     op.execute(
         sa.text(
             "ALTER TABLE terms_acceptances "
