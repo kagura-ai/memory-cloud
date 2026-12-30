@@ -53,7 +53,7 @@ from models.integration_entitlement_schemas import IntegrationEntitlementPush
 from models.resource import WorkspaceAddon
 from models.sync_installation import SyncAuthorization
 from models.workspace_billing_schemas import BILLING_V1_ADDON_KEYS, WorkspaceBillingPush
-from services import integration_entitlements
+from services import integration_entitlements, sync_setup_handoff
 from tests.auth._billing_handoff_helpers import ed25519_keypair, token_payload
 from tests.integration import sync_installation_fixtures as fixtures
 from tests.integration import test_sync_setup_handoff_db as handoff
@@ -64,7 +64,7 @@ from tests.integration._kind_checks import (
     kind_world,  # noqa: F401
 )
 from tests.integration._slot_world import SlotWorld, StatementRecorder, slot_mode
-from tests.integration.sync_installation_fixtures import approval_body, http
+from tests.integration.sync_installation_fixtures import approval_body, change, http
 from tests.integration.test_integration_entitlements_db import NOW, snapshot
 from utils.exceptions import (
     ActingAdminGoneError,
@@ -659,6 +659,47 @@ async def test_the_owner_of_a_standard_workspace_authorizes_a_feed(
         "used_at": None,
     }
     assert (len(recorder.statements), kind_reads(recorder)) == (16, [])
+
+
+@pytest.mark.parametrize("suffix", ["sync-billing-handoffs", "sync-authorizations"])
+async def test_no_feed_is_set_up_in_a_workspace_of_a_host_profile(
+    setup,  # noqa: F811
+    async_engine,
+    monkeypatch,
+    suffix: str,
+) -> None:
+    mint = MagicMock()
+    monkeypatch.setattr(sync_setup_handoff.SyncSetupHandoffSigner, "mint", mint)
+    await change(setup, Workspace, setup.wid, host_profile_id="second")
+    owner = setup.users["owner"]
+    before = await _stored(setup.factory, setup.wid, owner)
+    for _request in range(2):
+        with StatementRecorder(async_engine) as recorder:
+            response = await http(setup, "POST", suffix, body=_feed_body(setup, suffix))
+        assert (response.status_code, response.json()) == (409, {"error": "WS-KIND-001"})
+        assert response.headers["cache-control"] == "no-store"
+        assert kind_reads(recorder) == []
+        await _assert_unlocked(setup.factory, setup.wid)
+    mint.assert_not_called()
+    # No consent, no installation row and no audit row, a denial included.
+    after = await _stored(setup.factory, setup.wid, owner)
+    assert after == before
+    assert (after["written"], after["audit"]) == (NOTHING_WRITTEN, 0)
+
+
+@pytest.mark.parametrize("role", ["admin", "member", "viewer", "outsider", "next"])
+@pytest.mark.parametrize("suffix", ["sync-billing-handoffs", "sync-authorizations"])
+async def test_a_non_owner_learns_nothing_about_the_kind(
+    setup,  # noqa: F811
+    suffix: str,
+    role: str,
+) -> None:
+    standard = await http(setup, "POST", suffix, role=role, body=_feed_body(setup, suffix))
+    await change(setup, Workspace, setup.wid, host_profile_id="second")
+    profile = await http(setup, "POST", suffix, role=role, body=_feed_body(setup, suffix))
+    for response in (standard, profile):
+        assert (response.status_code, response.json()) == (404, {"error": "not_found"})
+        assert response.headers["cache-control"] == "no-store"
 
 
 # --- no check -------------------------------------------------------------------------

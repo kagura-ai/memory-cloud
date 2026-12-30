@@ -12,4 +12,6 @@ SITES: dict[tuple[str, str], tuple[str, ...]] = {
         "billing_entitlement_change",
     ),
     ("api/routes/billing_handoff.py", "mint_billing_handoff"): ("billing_handoff",),
+    ("services/sync_setup_handoff.py", "create_setup_handoff"): ("feed_setup",),
+    ("services/sync_installations.py", "create_authorization"): ("feed_setup",),
 }

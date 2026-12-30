@@ -12,6 +12,7 @@ from config.settings import get_settings
 from models.sync_setup_handoff_schemas import SyncSetupHandoffCreate, SyncSetupHandoffView
 from services.sync_audit import add_audit, human_actor
 from services.sync_authority import registered_service, sync_authority
+from services.workspace_kind import refuse_on_profile_workspace
 
 
 def _payment_origin(value: object) -> str:
@@ -48,12 +49,19 @@ async def create_setup_handoff(
     principal: SyncPrincipal,
     body: SyncSetupHandoffCreate,
 ) -> SyncSetupHandoffView:
-    """Hold canonical owner/registration fences until signing and COMMIT finish."""
+    """Hold canonical owner/registration fences until signing and COMMIT finish.
+
+    A workspace of a host profile is refused with 409 ``WS-KIND-001``.
+    """
     settings = get_settings()
     origin = _payment_origin(settings.payment_public_base_url)
     signer = SyncSetupHandoffSigner(settings)
     signer.validate_configuration()
     async with sync_authority(db, workspace_id, principal) as authority:
+        # #3394: no feed is set up in a workspace of a host profile. The authority
+        # has authorized the caller and holds the row; nothing of this operation
+        # is read or written before this.
+        refuse_on_profile_workspace(authority.workspace, action="feed_setup")
         # A provided human principal is reloaded by sync_authority, never absent.
         current = cast(SyncPrincipal, authority.principal)
         service = await registered_service(db, browser_client_id=current.client_id)
