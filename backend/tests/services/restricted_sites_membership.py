@@ -11,5 +11,6 @@ SITES: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("services/workspace_ownership_service.py", "initiate_force_transfer"): ("ownership_transfer",),
     ("services/workspace_service.py", "add_member"): ("member_add",),
+    ("services/workspace_service.py", "delete_workspace"): ("workspace_delete",),
     ("services/workspace_service.py", "update_member_role"): ("member_role_change",),
 }

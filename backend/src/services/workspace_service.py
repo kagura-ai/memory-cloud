@@ -646,6 +646,8 @@ class WorkspaceService:
 
         Raises:
             NotFoundException: The workspace is missing or already deleted.
+            WorkspaceKindRestrictedError: The workspace is a workspace of a host
+                profile (409 ``WS-KIND-001``, Issue #3396).
             BillingContractActiveError: A paid subscription is still running
                 (409 ``BILLING-005``, Issue #1940).
         """
@@ -660,6 +662,9 @@ class WorkspaceService:
         # lock); the slow Qdrant cleanup runs afterwards so billing pushes and
         # owner mutations do not wait on network I/O.
         workspace = await lock_workspace_for_update(self.db, workspace_id)
+        # #3396: a workspace of a host profile is not deleted on its own; it goes
+        # with its owner's account.
+        refuse_on_profile_workspace(workspace, action="workspace_delete")
         ensure_no_billing_contract([workspace])
 
         # Issue #218: the users whose current workspace this is, locked in

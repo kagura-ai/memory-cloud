@@ -1093,6 +1093,7 @@ REST_CASES: list[RestCase] = [
         "/api/v1/admin/force-transfer-requests/{request_id}/approve",
         pending=True,
     ),
+    *_for_each(("owner session",), "workspace_delete", "DELETE", "/api/v1/workspaces/{ws}"),
 ]
 
 
@@ -1173,6 +1174,10 @@ DIRECT_CASES: dict[str, DirectCase] = {
             t.ws, t.other, "admin", actor_user_id=t.owner
         ),
         member="member",
+    ),
+    "delete_workspace": DirectCase(
+        "workspace_delete",
+        lambda db, t: WorkspaceService(db).delete_workspace(t.ws, deleted_by=t.owner),
     ),
 }
 
