@@ -136,8 +136,9 @@ def test_every_route_answers_a_session_of_an_additional_profile(walk):
                 mistakes.append("not the MCP endpoint's answer without a credential")
             if held != anonymous:
                 mistakes.append(f"answers {anonymous} without the cookie")
-            elif response.content != without.content and _body(
-                client, method, path, route, without
+            elif (
+                response.content != without.content
+                and _body(client, method, path, route, without) is not None
             ):
                 mistakes.append("answers another body without the cookie")
             if on_the_session:
