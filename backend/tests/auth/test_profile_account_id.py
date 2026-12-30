@@ -28,11 +28,11 @@ def _key(monkeypatch) -> None:
 
 
 def test_known_answers(monkeypatch):
-    assert profile_account_id("second", "u-1") == "0d8f94ec95c0b8a338d52d23ac02c1ed"
-    assert profile_account_id("third", "u-1") == "172c6bcb080ba6e650fb3e0f75e5ff6a"
-    assert profile_account_id("second", "u-2") == "5c6345b489cf78b9c63bd60fdb44d0aa"
+    assert profile_account_id("second", "u-1") == "c80b8bb58b3fe24a3320829a08154a1b"
+    assert profile_account_id("third", "u-1") == "65ef271731e097a5f01901d727468d3b"
+    assert profile_account_id("second", "u-2") == "3eabe88b54601e0c385855b9ae0523f7"
     monkeypatch.setattr(get_settings(), "audit_hmac_key", "other-key")
-    assert profile_account_id("second", "u-1") == "0136bf584847386735c5747d8c21b125"
+    assert profile_account_id("second", "u-1") == "1c8a51345b26c00191fdfcecb80d7a33"
 
 
 def test_the_id_is_stable_and_has_one_shape():
@@ -47,7 +47,19 @@ def test_the_id_is_not_the_account_id_and_does_not_contain_it(account):
     assert account not in profile_account_id("second", account)
 
 
-def test_the_id_has_a_domain_of_its_own():
+@pytest.mark.parametrize("prefix", ["kagura-profile-account:v1:", "kagura-profile-account:v1", ""])
+def test_no_keyed_hash_of_a_text_gives_the_id(prefix):
+    """The ids have a key of their own: no hash taken under ``AUDIT_HMAC_KEY`` itself equals one."""
+    value = profile_account_id("second", "u-1")
+    assert not hmac_sha256_hex(f"{prefix}second:u-1", KEY).startswith(value)
+    # Nor is such a hash of the label the key of the ids.
+    answered = hmac_sha256_hex(prefix, KEY)
+    for key in (answered, answered[:PROFILE_ACCOUNT_ID_LEN]):
+        assert not hmac_sha256_hex("second:u-1", key).startswith(value)
+        assert not hmac_sha256_hex(f"{prefix}second:u-1", key).startswith(value)
+
+
+def test_the_id_is_none_of_the_other_keyed_hashes():
     value = profile_account_id("second", "u-1")
     assert value != hmac_sha256_hex("second:u-1", KEY)[:PROFILE_ACCOUNT_ID_LEN]
     assert value != hmac_sha256_hex("u-1", KEY)[:PROFILE_ACCOUNT_ID_LEN]

@@ -339,7 +339,7 @@ or the `change-me-…` / `kagura-erasure-v1` value from `.env.example` or
 | Variable | Used for | Minimum length |
 |---|---|---|
 | `API_KEY_SECRET` | Fernet encryption of stored provider keys and connector secrets | 32 |
-| `AUDIT_HMAC_KEY` | Keyed hashes in audit rows, known-device cookies, consent CSRF token, secret-store audit chain | 32 |
+| `AUDIT_HMAC_KEY` | Keyed hashes in audit rows, known-device cookies, consent CSRF token, secret-store audit chain, opaque account ids of an additional host profile | 32 |
 | `AUDIT_PSEUDO_SALT` | Erasure pseudonyms (`sha256(salt + identifier)`) | none (placeholder check only) |
 | `API_KEY_SECRET_PREVIOUS` | Older `API_KEY_SECRET` values, comma-separated, still accepted for decryption during a [rotation](#rotating-api_key_secret-issue-2394) (Issue #2394); unset otherwise | none: a placeholder or short entry only logs a warning, never refuses |
 
@@ -368,7 +368,9 @@ any value that is already private has side effects:
   `users.known_devices_since` is reset in the same step; `verify_audit_chain`
   reports a mismatch on every secret-store audit row written before the
   change; consent pages open at that moment answer 400; email HMACs in audit,
-  signup-gate and identity-link rows stop being comparable with new rows.
+  signup-gate and identity-link rows stop being comparable with new rows;
+  every opaque account id an additional host profile answers changes ("Routes a
+  session of an additional profile reaches").
   Moving off the public default is still required — do it once, in a
   maintenance window.
 - `AUDIT_PSEUDO_SALT`: nothing is looked up by pseudonym, but rows
@@ -3465,8 +3467,8 @@ reaches.
   `GET /api/v1/auth/accounts` answers the same opaque id as `user_id`, and a
   sign-out with `scope=current` as `active_user_id`.
 - The opaque account id is 32 hexadecimal characters: a keyed hash
-  (HMAC-SHA256 under `AUDIT_HMAC_KEY`, with a prefix of its own) of the
-  profile id and the account id. It is the same for one account on one
+  (HMAC-SHA256) of the profile id and the account id, under a key that is
+  derived from `AUDIT_HMAC_KEY` for this purpose only. It is the same for one account on one
   profile, differs between profiles, and cannot be turned back into the
   account id without `AUDIT_HMAC_KEY`. A deployment that serves an additional
   profile sets a private value. Rotating `AUDIT_HMAC_KEY` changes every
