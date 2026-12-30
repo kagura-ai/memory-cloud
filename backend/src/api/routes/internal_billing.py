@@ -67,6 +67,7 @@ from services.downgrade_eligibility_service import (
     TierDowngradeEligibility,
 )
 from services.integration_entitlements import read_ordered_billing_mode
+from services.workspace_kind import refuse_on_profile_workspace
 from utils.datetime import to_utc_iso
 from utils.exceptions import (
     AuthenticationError,
@@ -230,6 +231,9 @@ async def set_workspace_plan_from_billing(
     # ``free`` (a cancellation catching up) is still accepted.
     if workspace.deleted_at is not None and body.plan_name != PlanName.FREE:
         raise NotFoundException("Workspace")
+    # #3394: a workspace of a host profile has no billing contract. No plan or
+    # add-on is written from billing, whatever the push carries.
+    refuse_on_profile_workspace(workspace, action="plan_change")
 
     if await read_ordered_billing_mode(db, ws_uuid):
         logger.info(

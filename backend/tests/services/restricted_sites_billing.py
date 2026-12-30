@@ -7,4 +7,8 @@ SITES: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("api/routes/admin_plans.py", "update_workspace_quotas"): ("addon_grant",),
     ("api/routes/admin_plans.py", "update_workspace_spend_cap"): ("spend_cap_change",),
+    ("api/routes/internal_billing.py", "set_workspace_plan_from_billing"): ("plan_change",),
+    ("services/integration_entitlements.py", "apply_integration_entitlements"): (
+        "billing_entitlement_change",
+    ),
 }

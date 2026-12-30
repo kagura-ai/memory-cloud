@@ -49,9 +49,10 @@ from models.integration_entitlement import (
     WorkspaceIntegrationLicense,
     WorkspaceIntegrationState,
 )
+from models.integration_entitlement_schemas import IntegrationEntitlementPush
 from models.resource import WorkspaceAddon
 from models.sync_installation import SyncAuthorization
-from models.workspace_billing_schemas import BILLING_V1_ADDON_KEYS
+from models.workspace_billing_schemas import BILLING_V1_ADDON_KEYS, WorkspaceBillingPush
 from services import integration_entitlements
 from tests.auth._billing_handoff_helpers import ed25519_keypair, token_payload
 from tests.integration import sync_installation_fixtures as fixtures
@@ -68,6 +69,7 @@ from utils.exceptions import (
     ActingAdminGoneError,
     AuthorizationError,
     MemoryCloudException,
+    NotFoundException,
     WorkspaceKindRestrictedError,
 )
 
@@ -324,6 +326,46 @@ async def test_a_plan_push_to_a_standard_workspace(
     assert (len(recorder.statements), kind_reads(recorder)) == (statements, [])
 
 
+@pytest.mark.parametrize(("plan", "deleted"), [("pro", False), ("free", False), ("free", True)])
+async def test_no_plan_push_to_a_workspace_of_a_host_profile(
+    kind_world: KindWorld,  # noqa: F811
+    slot_world: SlotWorld,
+    async_engine,
+    plan: str,
+    deleted: bool,
+) -> None:
+    """``free`` for a soft-deleted workspace too, which a standard one accepts."""
+    wid = kind_world.profile
+    if deleted:
+        await slot_world.soft_delete(wid)
+    before = await _stored(kind_world.maker, wid, kind_world.owner)
+    with (
+        slot_mode("enforce"),
+        StatementRecorder(async_engine) as recorder,
+        structlog.testing.capture_logs() as logs,
+        pytest.raises(WorkspaceKindRestrictedError) as raised,
+    ):
+        await _push_plan(kind_world.maker, wid, plan)
+    _assert_refused(raised.value, "plan_change")
+    # The locked load of the workspace, and nothing after it.
+    assert len(recorder.statements) == 1
+    assert recorder.statements[0].endswith("FOR UPDATE")
+    assert "billing_plan_pushed" not in [entry["event"] for entry in logs]
+    await _assert_unlocked(kind_world.maker, wid)
+    after = await _stored(kind_world.maker, wid, kind_world.owner)
+    assert after == before
+    assert after["written"] == NOTHING_WRITTEN
+
+
+async def test_a_paid_plan_push_to_a_deleted_workspace_of_a_host_profile_is_not_found(
+    kind_world: KindWorld,  # noqa: F811
+    slot_world: SlotWorld,
+) -> None:
+    await slot_world.soft_delete(kind_world.profile)
+    with pytest.raises(NotFoundException):
+        await _push_plan(kind_world.maker, kind_world.profile, "pro")
+
+
 # --- entitlement and billing snapshots ------------------------------------------------
 
 
@@ -432,6 +474,57 @@ async def test_a_snapshot_for_a_standard_workspace(
         {"workspace_id": str(kind_world.standard), **_APPLIED, **own},
     )
     assert (len(recorder.statements), kind_reads(recorder)) == (statements, [])
+
+
+@pytest.mark.parametrize("suffix", PUSHES)
+async def test_no_snapshot_for_a_workspace_of_a_host_profile(
+    kind_world: KindWorld,  # noqa: F811
+    billing_app: FastAPI,
+    async_engine,
+    suffix: str,
+) -> None:
+    """No receipt is stored, so a repeated delivery gets the same answer."""
+    wid = kind_world.profile
+    before = await _stored(kind_world.maker, wid, kind_world.owner)
+    for _delivery in range(2):
+        with slot_mode("enforce"), StatementRecorder(async_engine) as recorder:
+            response = await _put(billing_app, wid, suffix)
+        assert (response.status_code, response.json()) == (
+            409,
+            {
+                "error": "WS-KIND-001",
+                "message": "This operation is not available in a workspace of a host profile.",
+                "details": {"reason": "workspace_kind", "action": "billing_entitlement_change"},
+            },
+        )
+        # The locked load of the workspace, and nothing after it.
+        assert len(recorder.statements) == 1
+        assert recorder.statements[0].endswith("FOR UPDATE")
+    await _assert_unlocked(kind_world.maker, wid)
+    after = await _stored(kind_world.maker, wid, kind_world.owner)
+    assert after == before
+    assert after["written"] == NOTHING_WRITTEN
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        IntegrationEntitlementPush.model_validate(snapshot(1)),
+        WorkspaceBillingPush.model_validate({**_billing_snapshot(), "plan": None}),
+    ],
+    ids=["entitlements", "snapshot-without-a-plan"],
+)
+async def test_the_snapshot_service_refuses_too(
+    kind_world: KindWorld,  # noqa: F811
+    body: IntegrationEntitlementPush,
+) -> None:
+    async with kind_world.maker() as db:
+        with pytest.raises(WorkspaceKindRestrictedError) as raised:
+            await integration_entitlements.apply_integration_entitlements(
+                db, kind_world.profile, body
+            )
+        assert not db.new and not db.dirty
+    _assert_refused(raised.value, "billing_entitlement_change")
 
 
 # --- billing handoff ------------------------------------------------------------------
