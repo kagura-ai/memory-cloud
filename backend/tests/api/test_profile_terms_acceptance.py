@@ -14,11 +14,20 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi import HTTPException
 
+import api.main as api_main
 from api.routes import me_terms
+from auth.session import SESSION_COOKIE_NAME
 from config.settings import get_settings
 from services.terms_service import RecordResult
 from tests.api._profile_requests import DEFAULT_HOST, SECOND_HOST, profile_request
-from tests.auth._host_profiles import SECOND, use_profiles
+from tests.api.test_session_mfa_gate import (
+    GATED,
+    RENEWAL_TTL,
+    manager,  # noqa: F401
+    stack,  # noqa: F401
+)
+from tests.auth._host_profiles import SECOND, recording_store, use_access, use_profiles
+from tests.auth._mfa_policy import set_policy
 
 DEPLOYMENT = "2026-09"
 PROFILE = "2026-10"
@@ -100,4 +109,34 @@ async def test_the_default_profile_records_for_the_deployment_document(record) -
         "version": DEPLOYMENT,
         "source": "reaccept",
         "host_profile": "default",
+    }
+
+
+def test_a_session_of_the_profile_reaches_the_route(monkeypatch, stack, record):  # noqa: F811
+    """Through the application: the session is admitted, and required."""
+    client, _sessions = stack
+    monkeypatch.setattr(get_settings(), "mcp_public_domains_enabled", False)
+    set_policy(monkeypatch, "off")
+    use_access(monkeypatch, default="allow")
+    sessions, _recorder = recording_store(monkeypatch, RENEWAL_TTL)
+    monkeypatch.setattr(api_main, "_session_middleware_manager", sessions)
+
+    def _post() -> int:
+        return client.post(
+            "/api/v1/me/terms-acceptance",
+            json={"version": PROFILE},
+            headers={"host": SECOND_HOST.decode()},
+        ).status_code
+
+    client.cookies.clear()
+    assert _post() == 401
+    client.cookies.set(
+        SESSION_COOKIE_NAME, sessions.create_session(GATED, amr="pwd", host_profile="second")
+    )
+    assert _post() == 200
+    assert _recorded(record) == {
+        "user_id": "u-gated",
+        "version": PROFILE,
+        "source": "reaccept",
+        "host_profile": "second",
     }
