@@ -274,6 +274,37 @@ def test_the_exemption_is_exact(monkeypatch, store, route):
     assert _send(store, _aged(store), *route) == _held("refused")
 
 
+@pytest.mark.parametrize("character", ["%09", "%0A", "%0D"])
+@pytest.mark.parametrize("route", [LIST, SWITCH])
+def test_the_exemption_is_for_the_path_the_router_matches(
+    monkeypatch,
+    stack,  # noqa: F811
+    caplog,
+    route,
+    character,
+):
+    """``request.url`` drops a tab or line break of the path; the router does not."""
+    client, sessions = stack
+    set_policy(monkeypatch, "off")
+    use_profiles(monkeypatch, LISTED)
+    _decide(monkeypatch, "refuse")
+    client.cookies.set(SESSION_COOKIE_NAME, sessions.create_session(GATED, amr="pwd"))
+    method, path = route
+    body = {"json": {"user_id": "u-gated"}} if method == "POST" else {}
+    for position in range(1, len(path) + 1):
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="api.middleware.session"):
+            answer = client.request(method, path[:position] + character + path[position:], **body)
+        assert answer.status_code in (401, 404), position
+        (line,) = [
+            r.getMessage()
+            for r in caplog.records
+            if r.getMessage().startswith("host_profile_session_held:")
+        ]
+        # One line: the logged path carries no line break.
+        assert line == f"host_profile_session_held: outcome=refuse method={method} path={path}"
+
+
 def test_the_exempt_routes_are_the_two_container_routes():
     assert PROFILE_GATE_EXEMPT == {LIST, SWITCH}
     assert PROFILE_GATE_EXEMPT <= set(ENROLMENT_ROUTES)

@@ -170,7 +170,10 @@ class SessionMiddleware(BaseHTTPMiddleware):
                             session_id, session_account_id(session_data), host_profile, outcome
                         ),
                     )
-                    held, may_renew = _profile_hold(request.method, request.url.path, outcome)
+                    # The path the router matches: ``request.url`` is parsed again
+                    # and drops a tab or line break in it (which keeps the log line
+                    # below one line).
+                    held, may_renew = _profile_hold(request.method, request.scope["path"], outcome)
                     renew = renew and may_renew
                     if held is not None:
                         logger.info(
@@ -224,7 +227,8 @@ def _profile_hold(method: str, path: str, outcome: str) -> tuple[str | None, boo
 
     Args:
         method: The request method.
-        path: The request path, compared exactly.
+        path: The request path as the router sees it (``scope["path"]``),
+            compared exactly.
         outcome: The answer of the access decision.
 
     Returns:
