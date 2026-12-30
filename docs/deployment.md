@@ -8944,8 +8944,33 @@ added fields of the admin user detail.
   `owned_count`, `cap` and `is_at_cap` are about standard workspaces:
   `owned_count` equals the list's length minus `profile_workspaces`.
 - **Not changed.** Under `REQUIRE_MFA_FOR_PASSWORD=admins`, owning a live
-  workspace of either kind keeps an account in scope. Access checks, account
-  erasure and user deletion treat both kinds alike.
+  workspace of either kind keeps an account in scope. Access checks treat both
+  kinds alike. Account erasure and user deletion differ in one point: a
+  workspace of a host profile is never handed to another person (next section).
+
+## Workspaces of a host profile: refused operations and fixed settings — Issues #3394, #3395, #3396
+
+No migration and no setting. Nothing creates a workspace of a host profile yet,
+so on every deployment the answers for the existing workspaces stay as they
+are.
+
+- **Plan and billing.** The plan of such a workspace is the one its host profile
+  configures. An administrator cannot change the plan, the add-ons, the spend
+  cap or the integration eligibility, and billing cannot write to it: each of
+  these answers 409 `WS-KIND-001`, and so do the billing handoff and the set-up
+  of a synchronization feed.
+- **Plan limits.** At a memory or context limit only the addition is refused;
+  reading keeps working, and the over-capacity lock does not apply.
+- **People and sharing.** Members, invitations, role changes, ownership
+  transfer, deletion of the workspace, share keys, resource tokens, connectors
+  and agents are refused with 409 `WS-KIND-001`
+  ([API reference](api-reference.md)).
+- **Context settings.** Its contexts stay private, not public and without a
+  resource ID: a request for another value answers 409 `WS-KIND-002`.
+- **Account erasure and user deletion.** The workspace is deleted with its
+  owner's account and never handed on. While another member is in it, the
+  erasure is refused with 409 `ERASURE-005`, and deleting the user with a
+  transfer of this workspace answers 409 `WS-KIND-001`.
 
 ## Migration lock timeout — Issue #2300
 
