@@ -884,7 +884,9 @@ async def test_a_workspace_deleted_between_the_two_locks_answers_ended(
 
     async def _lock_after_a_deletion(db, owner_user_id, *, wait):
         async with maker() as other:
-            await WorkspaceService(other).delete_workspace(workspace_id, deleted_by=user_id)
+            workspace = await lock_workspace_for_update(other, workspace_id)
+            workspace.deleted_at = func.now()
+            await other.commit()
         return await real_lock(db, owner_user_id, wait=wait)
 
     monkeypatch.setattr(profile_workspace, "owner_slot_lock", _lock_after_a_deletion)
