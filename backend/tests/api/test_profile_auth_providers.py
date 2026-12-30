@@ -1,0 +1,67 @@
+"""``GET /auth/providers`` on a host profile (#3402).
+
+A provider is listed only where its sign-in can start, as the two flags of
+``GET /auth/config`` already say.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from config.settings import get_settings
+from tests.api._profile_requests import open_provider_surface
+from tests.api.test_profile_session_route_pins import CASES, EXPECTED, PROVIDERS, run_case
+from tests.api.test_session_mfa_gate import (
+    manager,  # noqa: F401
+    stack,  # noqa: F401
+)
+from tests.auth._host_profiles import LISTED, SECOND, no_access_read, use_profiles
+from tests.auth._mfa_policy import set_providers
+
+APP = "app.example.com"
+SECOND_NAME = "second.example.org"
+BOTH = EXPECTED["providers, both"].body
+
+
+@pytest.fixture
+def client(monkeypatch, stack):  # noqa: F811
+    client, _sessions = stack
+    monkeypatch.setattr(get_settings(), "mcp_public_domains_enabled", False)
+    set_providers(monkeypatch, "google", "github")
+    monkeypatch.setenv("AUTH_PROVIDERS", "auto")
+    use_profiles(monkeypatch, SECOND)
+    return client
+
+
+def _listed(client, host: str) -> dict:
+    """The list, which agrees with the flags of the sign-in page on every host."""
+    answer = client.get(PROVIDERS, headers={"host": host})
+    assert answer.status_code == 200
+    config = client.get("/api/v1/auth/config", headers={"host": host}).json()
+    offered = {config["google_oauth_enabled"], config["github_oauth_enabled"]}
+    assert offered == {answer.json()["providers"] != []}
+    return answer.json()
+
+
+def test_an_additional_profile_lists_no_provider(client):
+    assert _listed(client, SECOND_NAME) == {"providers": []}
+
+
+def test_the_default_profile_lists_them_while_a_profile_is_enabled(client):
+    assert len(BOTH["providers"]) == 2
+    assert _listed(client, APP) == BOTH
+
+
+def test_the_list_follows_the_surface(monkeypatch, client):
+    open_provider_surface(monkeypatch)
+    assert _listed(client, SECOND_NAME) == BOTH
+
+
+@pytest.mark.parametrize("name", [name for name, case in CASES.items() if case.path == PROVIDERS])
+def test_a_listed_profile_changes_nothing(monkeypatch, stack, name):  # noqa: F811
+    client, _sessions = stack
+    use_profiles(monkeypatch, LISTED)
+    entered = no_access_read(monkeypatch)
+    seen = run_case(monkeypatch, client, name)
+    assert seen == EXPECTED[name]
+    assert seen.commands == [] and entered == []

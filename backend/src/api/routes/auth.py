@@ -973,12 +973,15 @@ class ProvidersResponse(BaseModel):
 
 
 @router.get("/providers", response_model=ProvidersResponse)
-async def get_auth_providers() -> ProvidersResponse:
+async def get_auth_providers(request: Request) -> ProvidersResponse:
     """Return list of enabled OAuth providers for login page.
 
     Checks AUTH_PROVIDERS setting and configured credentials.
     Cached per process (env vars don't change at runtime).
     """
+    # #3402: no provider is listed where a provider sign-in cannot start.
+    if not profile_surfaces.provider_sign_in_offered(request_profile_id(request)):
+        return ProvidersResponse(providers=[])
     return ProvidersResponse(providers=_get_enabled_providers())
 
 
