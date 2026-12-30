@@ -302,6 +302,9 @@ async def test_a_sign_in_ends_only_sessions_of_its_profile(monkeypatch, world) -
 
 # --- a profile is listed, none is enabled ----------------------------------------------------
 
+#: A decision read on the transaction of the caller.
+IN_THE_TRANSACTION = ["SAVEPOINT", "SELECT account_host_profiles", "RELEASE SAVEPOINT"]
+
 #: What a listed profile adds to a path of ``pins.EXPECTED_DB``, in order.
 LISTED_STATEMENTS = {
     # After the password check; the grant.
@@ -318,11 +321,40 @@ LISTED_STATEMENTS = {
         "SELECT account_host_profiles",
         "SELECT account_host_profiles",
     ],
+    # The grant, while the account's rows are locked.
+    "passkey": IN_THE_TRANSACTION,
+    # The password step; the second step; the grant, while the rows are locked.
+    "password, then a passkey": [
+        "SELECT account_host_profiles",
+        "SELECT account_host_profiles",
+        *IN_THE_TRANSACTION,
+    ],
+    # Whom the identity reaches; under the row lock of the link; the grant.
+    "google, linked automatically": [
+        "SELECT users",
+        "SELECT users",
+        *IN_THE_TRANSACTION,
+        "SELECT account_host_profiles",
+    ],
+    # The callback: whom the identity reaches; before the mail is offered. The
+    # confirmation: before the link is taken; under the row lock; the grant.
+    "github, confirmed by mail": [
+        "SELECT users",
+        "SELECT users",
+        "SELECT account_host_profiles",
+        *IN_THE_TRANSACTION,
+        *IN_THE_TRANSACTION,
+        "SELECT account_host_profiles",
+    ],
 }
 LISTED_COMMANDS: dict[str, list[tuple[str, str]]] = {
     "password": [],
     "password, then a code": [("get", "mfa_pending_profile:<token>")],
     "google, linked account": [("get", "oauth2_state_profile:st1")],
+    "passkey": [],
+    "password, then a passkey": [("get", "mfa_pending_profile:<token>")] * 2,
+    "google, linked automatically": [("get", "oauth2_state_profile:st1")],
+    "github, confirmed by mail": [("get", "oauth2_state_profile:st1")],
 }
 
 
@@ -359,9 +391,8 @@ async def test_a_listed_profile_adds_only_these_reads(monkeypatch, world, name) 
     commands = [command for seen in world.seen for command in seen.redis]
     pinned_commands = [command for seen in expected for command in seen.redis]
     assert _is_pinned_plus(commands, pinned_commands, LISTED_COMMANDS[name]), commands
-    # Reads only, without a lock and in no SAVEPOINT of their own.
+    # Reads only, without a lock.
     on_the_rows = [sql for sql in world.statements if "account_host_profiles" in sql]
     assert len(on_the_rows) == LISTED_STATEMENTS[name].count("SELECT account_host_profiles")
     for sql in on_the_rows:
         assert sql.startswith("SELECT ") and " FOR " not in sql
-    assert statements.count("SAVEPOINT") == pinned.count("SAVEPOINT")
