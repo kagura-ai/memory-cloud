@@ -3,7 +3,9 @@
 While a host profile is listed, the session cookie is a credential only when
 the active account may use the profile of the request. Any other answer is "no
 credential": there is no exception, and the session is neither renewed nor
-rewritten. With no profile listed the decision is not asked.
+rewritten (one corner is renewed, see
+``test_an_account_that_became_active_in_between_is_decided``). With no profile
+listed the decision is not asked.
 """
 
 from __future__ import annotations
@@ -219,10 +221,14 @@ async def test_an_outcome_for_something_else_is_not_taken(monkeypatch, store, se
 
 @pytest.mark.asyncio
 async def test_an_account_that_became_active_in_between_is_decided(monkeypatch, store):
+    """Refused. This is the one refusal after a renewing read: the middleware admitted
+    and renewed the same session just before, and making another account active
+    writes the record with its full lifetime anyway."""
     recorder = _decide(monkeypatch, "refuse")
     sid, cookie = _aged(store)
     access = RequestAccess(sid, "u-other", "default", "allow")
     assert await _verify_session_cookie(cookie, profile_access=access) is None
+    assert store[1].commands == _renewing_read(sid)
     assert recorder.calls == ONE_DECISION
 
 

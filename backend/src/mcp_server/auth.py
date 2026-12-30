@@ -677,7 +677,10 @@ async def _verify_session_cookie(
         # whose decision could not be read) is no MCP credential either. Not
         # asked while no profile is listed, nor when the middleware's outcome
         # is for this account. Another account became the active one in
-        # between: asked (that change itself renewed the session).
+        # between: asked. The read above renewed the session then, also when
+        # this account is refused: the one exception to "renewed only after
+        # the decision". It gives nothing: the middleware renewed the session
+        # for this request, and that change wrote it with its full lifetime.
         if profile_gated and (decided is None or decided.account_id != user_id):
             outcome = await request_profile_access(session_data, host_profile=host_profile)
             if outcome != "allow":
