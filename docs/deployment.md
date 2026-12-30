@@ -3428,6 +3428,31 @@ password reset, a change of the second factor, account deletion and
 `python -m src.cli.reset_password` end every session of the account, as
 before. With `HOST_PROFILES` empty every session counts, as before.
 
+**The workspace of a profile.** When a web session is written for an account
+on an additional profile (a completed password sign-in, with or without a
+second step, or a completed e-mail sign-up), the workspace of that profile is
+prepared for the account: one workspace, its owner membership and the initial
+context of the entry (`workspace_plan`, `initial_context_name`). This happens
+after the session was written and the account's other sessions of the profile
+were ended, and the sign-in waits for it. A preparation that does not finish
+never fails the sign-in: it is logged as `profile_workspace_prepared` (with
+`status`: `busy`, `incomplete` or `ended`, and `workspace_id`) or as
+`profile_workspace_prepare_failed` (with `error_class`), beside the line the
+allocation itself writes for a busy lock or an unfinished step, and the
+account's next sign-in on that profile tries again. A workspace of a profile
+that was deleted is not created again. For a session of an additional profile
+`current_workspace_id` is that workspace as soon as its row and the owner
+membership exist, also while its initial context is still missing
+(`incomplete`), and `null` while the account has no live workspace of the
+profile; it is never taken from `users.current_workspace_id`, the current
+workspace of the default side, and a sign-in or sign-up there does not write
+that column. After a sign-in or sign-up completed there, `redirect_url` is
+built from the entry's `base_url`: a `return_to` is kept when it is a path
+with one leading `/` or a URL on the origin of `base_url`, and is `base_url`
+followed by `/` otherwise. With `HOST_PROFILES` empty, and with entries that
+are not enabled, none of this runs: no statement, Redis command or answer
+differs.
+
 **Not offered on an additional profile.** These answer `404` with the body of
 an unknown path there: every route under `/api/v1/auth/passkeys`; the start
 and the callback of a Google or GitHub sign-in
