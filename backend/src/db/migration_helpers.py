@@ -80,7 +80,8 @@ the same ``alembic downgrade`` refuses.
   with a ``host_profile_id``; ``g00_3385_host_profile_access``: a row in
   ``account_host_profiles``, or a terms acceptance with a ``host_profile``;
   ``g01_3401_terms_source_start``: a terms acceptance with the source
-  ``start``, checked first).
+  ``start``; ``g03_3405_oauth_host_profile``: a row of the four OAuth tables
+  with a ``host_profile_id``, checked first).
   The downgrade of every revision after f70 that
   commits or changes anything calls it first, so a command that would reach
   one of those refusals refuses with that revision's message before any
@@ -453,6 +454,30 @@ TERMS_SOURCE_START_DOWNGRADE_REFUSAL = (
 )
 
 
+# #3405: ``g03_3405_oauth_host_profile`` adds ``host_profile_id`` to the four OAuth
+# tables. Without the column a client, code or token of an additional host profile
+# reads as one of the default profile, so its downgrade refuses while such a row exists.
+OAUTH_HOST_PROFILE_REVISION = "g03_3405_oauth_host_profile"
+_OAUTH_HOST_PROFILE_COLUMN_EXISTS = (
+    "SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+    "WHERE c.relname = 'oauth_clients' AND pg_catalog.pg_table_is_visible(c.oid) "
+    "AND a.attname = 'host_profile_id' AND NOT a.attisdropped"
+)
+_OAUTH_HOST_PROFILE_ROW_EXISTS = (
+    "SELECT 1 WHERE EXISTS (SELECT 1 FROM oauth_clients WHERE host_profile_id IS NOT NULL) "
+    "OR EXISTS (SELECT 1 FROM oauth_authorization_codes WHERE host_profile_id IS NOT NULL) "
+    "OR EXISTS (SELECT 1 FROM oauth_device_codes WHERE host_profile_id IS NOT NULL) "
+    "OR EXISTS (SELECT 1 FROM oauth_tokens WHERE host_profile_id IS NOT NULL)"
+)
+OAUTH_HOST_PROFILE_DOWNGRADE_REFUSAL = (
+    "an oauth_clients, oauth_authorization_codes, oauth_device_codes or oauth_tokens row has a "
+    "host_profile_id (a client, code or token of an additional host profile); without the column "
+    "it would read as one of the default profile, so this database cannot go below "
+    f"{OAUTH_HOST_PROFILE_REVISION}: decide what those rows become and remove them first; this "
+    "downgrade stops before changing anything"
+)
+
+
 # #3378: ``f99_3378_workspace_kind`` adds ``workspaces.host_profile_id``.
 # Without the column a workspace of a host profile reads as a standard one,
 # so its downgrade refuses while such a row exists (soft-deleted ones too).
@@ -469,6 +494,19 @@ WORKSPACE_KIND_DOWNGRADE_REFUSAL = (
     f"database cannot go below {WORKSPACE_KIND_REVISION}: delete those workspaces "
     "or decide what they become first; this downgrade stops before changing anything"
 )
+
+
+def oauth_host_profile_rows_exist() -> bool:
+    """Whether a row needs what ``g03_3405_oauth_host_profile`` added (#3405).
+
+    False when the column is not there: a lower revision of the same command asks after this
+    revision's downgrade dropped it. The four columns are dropped in one transaction, so one
+    column answers for all.
+    """
+    bind = op.get_bind()
+    if bind.execute(sa.text(_OAUTH_HOST_PROFILE_COLUMN_EXISTS)).first() is None:
+        return False
+    return bind.execute(sa.text(_OAUTH_HOST_PROFILE_ROW_EXISTS)).first() is not None
 
 
 def terms_source_start_rows_exist() -> bool:
@@ -539,6 +577,7 @@ def _sync_schema_v2_refusal() -> str | None:
 
 # Every revision ``check_downgrade_floors()`` asks the database about.
 DOWNGRADE_FLOOR_REVISIONS = (
+    OAUTH_HOST_PROFILE_REVISION,
     TERMS_SOURCE_START_REVISION,
     HOST_PROFILE_ACCESS_REVISION,
     WORKSPACE_KIND_REVISION,
@@ -569,7 +608,9 @@ def check_downgrade_floors() -> None:
     ``g00_3385_host_profile_access`` (a row in ``account_host_profiles``, or
     a terms acceptance with a ``host_profile``) is a floor, checked before
     those. #3401: ``g01_3401_terms_source_start`` (a terms acceptance with
-    the source ``start``) is a floor, checked first.
+    the source ``start``) is a floor, checked before those. #3405:
+    ``g03_3405_oauth_host_profile`` (a client, code or token with a
+    ``host_profile_id``) is a floor, checked first.
     #3386: ``f97_3345_measurement_memory_link`` (an observation with a
     ``memory_id``) is a floor, checked after f99's and before f89's.
 
@@ -584,6 +625,8 @@ def check_downgrade_floors() -> None:
                     "it may run, so a downgrade below it does not run offline (--sql)"
                 )
         return
+    if downgrade_runs(OAUTH_HOST_PROFILE_REVISION) and oauth_host_profile_rows_exist():
+        raise RuntimeError(OAUTH_HOST_PROFILE_DOWNGRADE_REFUSAL)
     if downgrade_runs(TERMS_SOURCE_START_REVISION) and terms_source_start_rows_exist():
         raise RuntimeError(TERMS_SOURCE_START_DOWNGRADE_REFUSAL)
     if downgrade_runs(HOST_PROFILE_ACCESS_REVISION) and host_profile_access_rows_exist():

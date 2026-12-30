@@ -1,7 +1,7 @@
 """Alembic stays additive until an operator explicitly finalizes token storage."""
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import insert, text
 from sqlalchemy.orm import Session
 
 from alembic import command
@@ -76,8 +76,8 @@ def test_populated_upgrade_preserves_legacy_reads_and_writes_until_finalized():
     try:
         _upgrade_to(PRIOR)
         with Session(engine) as db:
-            db.add(
-                OAuth2Client(
+            db.execute(
+                insert(OAuth2Client.__table__).values(
                     client_id="pre-hash-client",
                     client_secret_hash="",
                     client_name="Legacy test",
@@ -89,9 +89,8 @@ def test_populated_upgrade_preserves_legacy_reads_and_writes_until_finalized():
                     provider="custom",
                 )
             )
-            db.flush()
-            db.add(
-                OAuth2Token(
+            db.execute(
+                insert(OAuth2Token.__table__).values(
                     client_id="pre-hash-client",
                     user_id="legacy-user",
                     access_token="pre-migration-access",
@@ -106,10 +105,10 @@ def test_populated_upgrade_preserves_legacy_reads_and_writes_until_finalized():
                 db.execute(text("SELECT mode FROM oauth_token_storage WHERE id=1")).scalar_one()
                 == "bridge"
             )
-            assert db.query(OAuth2Token).one().access_token == "pre-migration-access"
+            assert db.query(OAuth2Token.access_token).one().access_token == "pre-migration-access"
             # The deployment still has old writers when Alembic commits.
-            db.add(
-                OAuth2Token(
+            db.execute(
+                insert(OAuth2Token.__table__).values(
                     client_id="pre-hash-client",
                     user_id="legacy-user",
                     access_token="old-writer-after-migration",
@@ -122,13 +121,13 @@ def test_populated_upgrade_preserves_legacy_reads_and_writes_until_finalized():
             assert finalize_oauth_token_storage(db, writers_drained=True) == 2
         with Session(engine) as db:
             row = (
-                db.query(OAuth2Token)
+                db.query(OAuth2Token.access_token, OAuth2Token.refresh_token)
                 .filter_by(access_token=hash_oauth_token("pre-migration-access"))
                 .one()
             )
             assert row.refresh_token == hash_oauth_token("pre-migration-refresh")
             assert (
-                db.query(OAuth2Token)
+                db.query(OAuth2Token.access_token, OAuth2Token.refresh_token)
                 .filter_by(access_token=hash_oauth_token("old-writer-after-migration"))
                 .one()
                 .refresh_token
