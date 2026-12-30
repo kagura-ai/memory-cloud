@@ -995,6 +995,8 @@ Create a new context.
 }
 ```
 
+`is_private: false` is refused with `409 WS-KIND-002` in a workspace of a host profile (#3395): `details.reason` is `fixed_setting` and `details.setting` `is_private`. At the plan's context limit the quota refusal answers first.
+
 **Response:**
 
 ```json
@@ -1064,6 +1066,8 @@ Update a context. All fields are optional.
 | `sleep_mode` | string | No | Sleep maintenance mode: `full`, `edges_only`, or `skip` (owner-only) |
 
 A context that stores conversation turns, or still holds stored turns after the setting was turned off, stays private ([#3091](https://github.com/kagura-ai/memory-cloud/issues/3091)): a request that makes it shared (`is_private: false`) or public (`is_public: true`), or sets a `resource_id`, answers `409 RES-002` with `details.reason` `store_turns_on` ("Turn store_turns off first.") or `stored_turns_remain` (delete the stored turns or wait for their retention period). The context responses (list and detail) carry `store_turns` (boolean). See [Stored conversation turns](#stored-conversation-turns).
+
+In a workspace of a host profile `is_private`, `is_public` and `resource_id` have fixed values (`true`, `false`, none) (#3395). A request that would set one of them to another value is refused as a whole with `409 WS-KIND-002`; `details.setting` names the first such setting and `details.settings` all of them. Sending the fixed value, or other fields only, is accepted.
 
 **Response:**
 
