@@ -51,14 +51,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # for readers and analyzers alike.
 import auth.oauth_browser as oauth_browser
 import auth.oauth_endpoints as oauth_endpoints
+import auth.profile_surfaces as profile_surfaces
 from auth.admission import SignupAdmission
 from auth.dependencies import SessionUser
 from auth.flow_profile import (
     MFA_PENDING_PROFILE_KEY,
+    OAUTH_STATE_PROFILE_KEY,
     flow_profile_matches,
     remember_flow_profile,
 )
-from auth.host_profile import request_profile_id
+from auth.host_profile import profile_entry, request_profile_id
 from auth.oauth2 import OAuth2Manager
 from auth.password import hash_password, verify_password
 from auth.provider_link import provider_link_established
@@ -72,7 +74,12 @@ from auth.session import (
     browser_cookie_attrs,
     set_session_manager,
 )
-from auth.session_grant import decide_session_grant, require_profile_access
+from auth.session_grant import (
+    decide_session_grant,
+    profile_access,
+    profile_access_in_force,
+    require_profile_access,
+)
 from auth.sign_in_policy import (
     RequestCheck,
     SecondStepMethod,
@@ -128,9 +135,11 @@ from utils.exceptions import (
     AuthenticationError,
     ConflictError,
     HostProfileAccessRefusedError,
+    HostProfileAccessUnavailableError,
     InvalidCredentialsError,
     PasswordLoginDisabledError,
     ProviderLinkConfirmable,
+    SurfaceSwitchedOffError,
     UnlinkedProviderSignInError,
 )
 from utils.hashing import SHA256_HEX_PATTERN, sha256_hex
@@ -511,7 +520,7 @@ def _other_browser_refusal(
     return _oauth_error_redirect(provider, "oauth_other_browser")
 
 
-def _offer_link_confirmation(
+async def _offer_link_confirmation(
     *,
     request: Request,
     state: str,
@@ -520,6 +529,7 @@ def _offer_link_confirmation(
     exc: ProviderLinkConfirmable,
     browser_hash: str | None,
     link_proof: bool,
+    host_profile: str,
 ) -> RedirectResponse:
     """Answer a sign-in that may be confirmed by email, exactly as ``email_in_use``.
 
@@ -530,7 +540,9 @@ def _offer_link_confirmation(
     sign-in was not started by this browser's ``/login`` (no binding: since
     #2791 only a Profile ``refresh`` flow gets this far), or when it carries
     an add-account intent or an identity-link proof: an intent that cannot be
-    honoured is refused, never turned into another sign-in. Never raises.
+    honoured is refused, never turned into another sign-in. Nor when the
+    account may not use the host profile of the sign-in, or that cannot be
+    read (#3389). Never raises.
     """
     try:
         redis = _session_manager._redis if _session_manager else None
@@ -554,6 +566,11 @@ def _offer_link_confirmation(
             if isinstance(return_to, str) and _safe_redirect_url(return_to) == return_to
             else None
         )
+        if await profile_access(exc.account_user_id, host_profile=host_profile) != "allow":
+            logger.info(
+                "provider_link_confirmation_not_offered", provider=provider, reason="host_profile"
+            )
+            return _email_in_use_redirect()
         spawn_link_offer(
             account_user_id=exc.account_user_id,
             account_stamp=exc.account_stamp,
@@ -563,6 +580,7 @@ def _offer_link_confirmation(
             return_to=safe_return_to,
             ip_address=_login_client_ip(request),
             user_agent=request.headers.get("user-agent"),
+            host_profile=host_profile,
         )
     except Exception as e:
         logger.error("provider_link_confirmation_offer_failed", error_type=type(e).__name__)
@@ -1147,8 +1165,16 @@ def _state_hash(state: str | None) -> str | None:
 # removed this sign-in method), so no session is opened for it.
 # ``oauth_other_browser``: the callback was opened in a browser that did not
 # start the sign-in (#2791); nothing was created.
+# ``profile_not_allowed``: the account may not use the host the sign-in came in
+# on (#3389); no session was opened.
 _OAUTH_ERROR_REASONS = frozenset(
-    {"oauth_failed", "oauth_expired", "provider_unlinked", "oauth_other_browser"}
+    {
+        "oauth_failed",
+        "oauth_expired",
+        "provider_unlinked",
+        "oauth_other_browser",
+        "profile_not_allowed",
+    }
 )
 
 
@@ -1158,8 +1184,8 @@ def _oauth_error_redirect(provider: str, reason: str) -> RedirectResponse:
     Counterpart to ``_oauth_cancel_redirect`` for real failures: missing
     params, expired/replayed state, exchange failure, DB trouble. The login
     page maps the well-known ``error`` tokens (``oauth_failed`` /
-    ``oauth_expired`` / ``provider_unlinked`` / ``oauth_other_browser``) to
-    i18n'd banners — the same
+    ``oauth_expired`` / ``provider_unlinked`` / ``oauth_other_browser`` /
+    ``profile_not_allowed``) to i18n'd banners — the same
     channel already used by ``registration_disabled`` / ``email_in_use``.
 
     ``reason`` is an internal literal (never IdP-derived); an unknown value
@@ -1225,6 +1251,7 @@ def _oauth_cancel_redirect(provider: str, error: str | None, state: str | None) 
 
 # #3164: the ``error`` tokens of ``/login`` a provider sign-in can end on, as
 # the reason of its ``sign_in_failed`` row; another token is ``other``.
+# ``profile_not_allowed`` is the host profile access refusal (#3389).
 _PROVIDER_FAILURE_REASONS: frozenset[str] = frozenset(
     {
         "oauth_failed",
@@ -1234,6 +1261,7 @@ _PROVIDER_FAILURE_REASONS: frozenset[str] = frozenset(
         "email_in_use",
         "registration_disabled",
         "terms_required",
+        "profile_not_allowed",
     }
 )
 
@@ -1336,6 +1364,10 @@ async def google_callback(
         - Secure cookie (HTTPS only)
         - SameSite=Lax (CSRF protection)
     """
+    host_profile = request_profile_id(request)
+    if not profile_surfaces.provider_sign_in_offered(host_profile):
+        raise SurfaceSwitchedOffError()
+
     # Issue #727: a cancelled/errored IdP callback arrives as
     # ?error=access_denied&state=... with no code. Short-circuit BEFORE any
     # other validation so the user gets a friendly /login?cancelled=1 page
@@ -1357,7 +1389,13 @@ async def google_callback(
 
     # 1. Validate CSRF state
     stored_state = _session_manager._redis.get(f"oauth2_state:{state}")
-    if not stored_state:
+    # #3389: a state of another host profile is an unknown one here, and stays
+    # valid there: compared before it is deleted.
+    if not stored_state or not flow_profile_matches(
+        _session_manager._redis,
+        OAUTH_STATE_PROFILE_KEY.format(state=state),
+        host_profile=host_profile,
+    ):
         # #1381: expired TTL or replay of a consumed state. The hash keeps the
         # event correlatable for CSRF triage without logging the raw token.
         logger.warning(
@@ -1375,7 +1413,7 @@ async def google_callback(
     # cannot leave it behind for a replay of the same state.
     beta_invite_token_hash = _take_beta_invite_hash(state)
     # #1665: likewise single-use and taken only after the CSRF check.
-    accepted_terms = _take_accepted_terms(state)
+    accepted_terms = _take_accepted_terms(state, host_profile=host_profile)
     # #2700: likewise; seeds a new account only. #2761: the announcement-email
     # opt-in rides in the same carrier.
     signup_prefs = _take_signup_bundle(state)
@@ -1441,6 +1479,16 @@ async def google_callback(
         if refresh_mismatch is not None:
             return refresh_mismatch
 
+        # #3389: the early decision, before any gate can spend or write. The
+        # holder of an address is decided under its row lock (``ensure_user``)
+        # or when a confirmation is offered.
+        if profile_access_in_force():
+            target = await get_role_manager().provider_sign_in_target(
+                auth_provider="google", user_id=user_info["sub"], email=user_info["email"]
+            )
+            if target.kind != "holder":
+                await require_profile_access(target.user_id, host_profile=host_profile)
+
         # 3.45. Terms gate (#1665). Runs BEFORE the signup gate: that gate may
         # redeem a beta invite, which must not be spent on a sign-up that is
         # then refused. Existing users always pass (re-acceptance happens in
@@ -1451,6 +1499,7 @@ async def google_callback(
             email=user_info["email"],
             accepted_terms=accepted_terms,
             state=state,
+            host_profile=host_profile,
         )
         if terms_refusal is not None:
             return terms_refusal
@@ -1511,6 +1560,10 @@ async def google_callback(
             announcement_consent=signup_announcement,
             # #2803: how the gate admitted it; recorded only on a new row.
             admission=gate,
+            # #3389: the profile a new account is created on, and the terms
+            # version this sign-in carried.
+            host_profile=host_profile,
+            accepted_terms=accepted_terms,
         )
 
         # 4.1. Record the terms acceptance this sign-in carried (#1665).
@@ -1582,19 +1635,29 @@ async def google_callback(
         if intent == "add" and not await _session_may_add_account(active):
             return _oauth_error_redirect("google", "add_account_failed")
 
+        if intent != "none" and host_profile != DEFAULT_PROFILE_ID:
+            # #3389: an additional profile holds one account per session.
+            return _oauth_error_redirect("google", "add_account_failed")
+
+        # #3379: what allows the session write below, whichever branch makes it.
+        # #3389: before the sweep, so a refusal signs nobody out.
+        session_grant = await decide_session_grant(owner_id, host_profile=host_profile)
+
         # Issue #114: Invalidate old sessions before creating new one
         # This prevents session fixation attacks and ensures only one active session per user
         #
         # #1488: every OTHER session for this identity still goes — #114 is
         # unchanged. Only the container being added to is spared.
         deleted_count = _session_manager.delete_user_sessions(
-            owner_id, exclude_session_id=add_to_session
+            owner_id, exclude_session_id=add_to_session, host_profile=host_profile
         )
         if user_info["sub"] != owner_id and not await _account_exists(user_info["sub"]):
             # #1805: sessions opened before the fix were keyed by the sub.
             # #1875: not when that sub is a live account's own ``user_id``.
             deleted_count += _session_manager.delete_user_sessions(
-                user_info["sub"], exclude_session_id=add_to_session
+                user_info["sub"],
+                exclude_session_id=add_to_session,
+                host_profile=host_profile,
             )
         if deleted_count > 0:
             logger.info(
@@ -1636,17 +1699,13 @@ async def google_callback(
                 _link_proof_result(auth_time) if can_prove else _LINK_PROOF_RECENT_PROVIDER
             )
 
-        # #3379: what allows the session write below, whichever branch makes it.
-        session_grant = await decide_session_grant(
-            owner_id, host_profile=request_profile_id(request)
-        )
         if intent == "add" and add_to_session:
             if not _session_manager.add_account(
                 add_to_session,
                 session_data,
                 proven_at=proven_at,
                 amr="oauth",
-                expected_profile=request_profile_id(request),
+                expected_profile=host_profile,
                 grant=session_grant,
             ):
                 # The session died between the check and the write. Refuse for
@@ -1660,52 +1719,54 @@ async def google_callback(
                 session_data,
                 proven_at=proven_at,
                 amr="oauth",
-                host_profile=request_profile_id(request),
+                host_profile=host_profile,
                 grant=session_grant,
             )
 
         # Issue #212: Auto-create personal workspace on first login
         # Skip if user has pending invitations (they'll get workspace via invitation)
-        try:
-            async for db in get_db():
-                from services.invitation_service import InvitationService
+        # #3389: the personal workspace belongs to the default host profile.
+        if host_profile == DEFAULT_PROFILE_ID:
+            try:
+                async for db in get_db():
+                    from services.invitation_service import InvitationService
 
-                invitation_service = InvitationService(db)
+                    invitation_service = InvitationService(db)
 
-                # Check for pending invitations
-                pending_invites = await invitation_service.get_pending_invitations_for_email(
-                    email=owner_email
+                    # Check for pending invitations
+                    pending_invites = await invitation_service.get_pending_invitations_for_email(
+                        email=owner_email
+                    )
+                    # #2785: addressed invitations are accepted by a verified address
+                    # only; only then do they stand in for the personal workspace.
+                    if pending_invites and not await invitation_service.account_address_verified(
+                        owner_id
+                    ):
+                        pending_invites = []
+
+                    if pending_invites:
+                        # Issue #276: Skip personal workspace creation if user has pending invitations
+                        # Note: If user never accepts invitations, they'll have 0 workspaces.
+                        # WorkspaceGuard will redirect to /workspace/dashboard where they can create one manually.
+                        logger.info(
+                            f"account={owner.account_id} has {len(pending_invites)} pending "
+                            f"invitation(s), "
+                            f"skipping personal workspace auto-creation"
+                        )
+                    else:
+                        # No pending invitations - create personal workspace
+                        workspace_service = WorkspaceService(db)
+                        await workspace_service.ensure_personal_workspace(
+                            user_id=owner_id,
+                            email=owner_email,
+                        )
+                    break  # Exit async for loop
+            except Exception as e:
+                logger.error(
+                    f"Error ensuring personal workspace for account={owner.account_id}: {e}",
+                    exc_info=True,
                 )
-                # #2785: addressed invitations are accepted by a verified address
-                # only; only then do they stand in for the personal workspace.
-                if pending_invites and not await invitation_service.account_address_verified(
-                    owner_id
-                ):
-                    pending_invites = []
-
-                if pending_invites:
-                    # Issue #276: Skip personal workspace creation if user has pending invitations
-                    # Note: If user never accepts invitations, they'll have 0 workspaces.
-                    # WorkspaceGuard will redirect to /workspace/dashboard where they can create one manually.
-                    logger.info(
-                        f"account={owner.account_id} has {len(pending_invites)} pending "
-                        f"invitation(s), "
-                        f"skipping personal workspace auto-creation"
-                    )
-                else:
-                    # No pending invitations - create personal workspace
-                    workspace_service = WorkspaceService(db)
-                    await workspace_service.ensure_personal_workspace(
-                        user_id=owner_id,
-                        email=owner_email,
-                    )
-                break  # Exit async for loop
-        except Exception as e:
-            logger.error(
-                f"Error ensuring personal workspace for account={owner.account_id}: {e}",
-                exc_info=True,
-            )
-            # Non-blocking: User can create workspace manually if auto-creation fails
+                # Non-blocking: User can create workspace manually if auto-creation fails
 
         # 6. Set HttpOnly cookie and redirect
         # Issue #102: Restore return_to from Redis if exists
@@ -1754,13 +1815,19 @@ async def google_callback(
 
         return redirect
 
+    except HostProfileAccessRefusedError:
+        # #3389: no sweep and no session; the flow ends here.
+        _drop_state_bound_keys(state)
+        return _oauth_error_redirect("google", "profile_not_allowed")
+    except HostProfileAccessUnavailableError:
+        return _oauth_error_redirect("google", "oauth_failed")
     except UnlinkedProviderSignInError:
         # The identity has no link row (its account removed this sign-in
         # method): no session, a banner that says so.
         return _oauth_error_redirect("google", "provider_unlinked")
     except ProviderLinkConfirmable as exc:
         # #2786: the same answer as email_in_use; a confirmation may be mailed.
-        return _offer_link_confirmation(
+        return await _offer_link_confirmation(
             request=request,
             state=state,
             provider="google",
@@ -1768,6 +1835,7 @@ async def google_callback(
             exc=exc,
             browser_hash=browser_hash,
             link_proof=link_proof,
+            host_profile=host_profile,
         )
     except ConflictError:
         return _email_in_use_redirect()
@@ -2174,7 +2242,21 @@ _ACCEPTED_TERMS_KEY = "oauth2_accepted_terms:{state}"
 _ACCEPTED_TERMS_TTL = 300  # same lifetime as oauth2_state:{state}
 
 
-def _remember_accepted_terms(state: str, accepted_terms: str | None) -> None:
+def _sign_in_terms_version(host_profile: str) -> str | None:
+    """The terms version a sign-up on this host profile must accept, or None (#3389).
+
+    The current version on the default profile; the entry's own version on an
+    additional one (empty there means no terms step).
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return current_terms_version()
+    entry = profile_entry(host_profile)
+    return (entry.terms_version or None) if entry is not None else None
+
+
+def _remember_accepted_terms(
+    state: str, accepted_terms: str | None, *, host_profile: str = DEFAULT_PROFILE_ID
+) -> None:
     """Bind the terms version the person agreed to to this OAuth ``state``.
 
     A malformed value is ignored, not an error — the callback then sees no
@@ -2184,7 +2266,7 @@ def _remember_accepted_terms(state: str, accepted_terms: str | None) -> None:
     """
     if not accepted_terms or not _session_manager:
         return
-    if current_terms_version() is None:
+    if _sign_in_terms_version(host_profile) is None:
         return
     if not TERMS_VERSION_RE.fullmatch(accepted_terms):
         return
@@ -2193,7 +2275,7 @@ def _remember_accepted_terms(state: str, accepted_terms: str | None) -> None:
     )
 
 
-def _take_accepted_terms(state: str) -> str | None:
+def _take_accepted_terms(state: str, *, host_profile: str = DEFAULT_PROFILE_ID) -> str | None:
     """Read-and-delete the accepted terms version bound to ``state``.
 
     Call only AFTER the CSRF state check has passed. Consumes the key on every
@@ -2207,7 +2289,7 @@ def _take_accepted_terms(state: str) -> str | None:
     if not value:
         return None
     _session_manager._redis.delete(key)
-    if current_terms_version() is None:
+    if _sign_in_terms_version(host_profile) is None:
         return None
     if not isinstance(value, str) or not TERMS_VERSION_RE.fullmatch(value):
         return None
@@ -2472,18 +2554,25 @@ def _terms_required_redirect(provider: str, return_to: str | None) -> RedirectRe
 
 
 async def _terms_refusal(
-    *, provider: str, idp_sub: str, email: str, accepted_terms: str | None, state: str
+    *,
+    provider: str,
+    idp_sub: str,
+    email: str,
+    accepted_terms: str | None,
+    state: str,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> RedirectResponse | None:
     """Refuse to create an account for a sign-up without the current terms.
 
-    Returns ``None`` (proceed) when ``TERMS_VERSION`` is empty, when the flow
+    The current terms are those of ``host_profile`` (``_sign_in_terms_version``).
+    Returns ``None`` (proceed) when that version is empty, when the flow
     carried the current version, or when the identity already has an account —
     an existing user with a missing or stale acceptance signs in normally and
     is asked to accept in the web UI. Otherwise nothing is created: the flow's
     remaining state-bound keys are dropped and the browser goes back to
     ``/login?error=terms_required``.
     """
-    current = current_terms_version()
+    current = _sign_in_terms_version(host_profile)
     if current is None or accepted_terms == current:
         return None
     if await _identity_exists(provider, idp_sub, email):
@@ -3249,6 +3338,10 @@ async def github_callback(
     ``/auth/github/login`` set for this state the callback goes to
     ``/login?error=oauth_other_browser`` before GitHub is asked anything.
     """
+    host_profile = request_profile_id(request)
+    if not profile_surfaces.provider_sign_in_offered(host_profile):
+        raise SurfaceSwitchedOffError()
+
     # Issue #727: cancelled/errored callback (?error=access_denied&state=...,
     # no code) → friendly /login?cancelled=1 instead of a raw pydantic 422.
     # #1381: truthiness — empty `?error=` must not abort the sign-in; every
@@ -3266,7 +3359,13 @@ async def github_callback(
 
     # 1. Validate CSRF state
     stored_state = _session_manager._redis.get(f"oauth2_state:{state}")
-    if not stored_state:
+    # #3389: a state of another host profile is an unknown one here, and stays
+    # valid there: compared before it is deleted.
+    if not stored_state or not flow_profile_matches(
+        _session_manager._redis,
+        OAUTH_STATE_PROFILE_KEY.format(state=state),
+        host_profile=host_profile,
+    ):
         logger.warning(
             "oauth_callback_state_invalid",
             provider="github",
@@ -3278,7 +3377,7 @@ async def github_callback(
     # #1581: closed-beta invite hash bound to this state — see google_callback.
     beta_invite_token_hash = _take_beta_invite_hash(state)
     # #1665: the accepted terms version — see google_callback.
-    accepted_terms = _take_accepted_terms(state)
+    accepted_terms = _take_accepted_terms(state, host_profile=host_profile)
     # #2700: the sign-in page's language / time zone — see google_callback.
     signup_prefs = _take_signup_bundle(state)
     signup_locale, signup_timezone = signup_prefs.locale, signup_prefs.timezone
@@ -3331,6 +3430,16 @@ async def github_callback(
         if refresh_mismatch is not None:
             return refresh_mismatch
 
+        # #3389: the early decision, before any gate can spend or write. The
+        # holder of an address is decided under its row lock (``ensure_user``)
+        # or when a confirmation is offered.
+        if profile_access_in_force():
+            target = await get_role_manager().provider_sign_in_target(
+                auth_provider="github", user_id=user_info["sub"], email=user_info["email"]
+            )
+            if target.kind != "holder":
+                await require_profile_access(target.user_id, host_profile=host_profile)
+
         # 3.45. Terms gate (#1665) — see google_callback.
         terms_refusal = await _terms_refusal(
             provider="github",
@@ -3338,6 +3447,7 @@ async def github_callback(
             email=user_info["email"],
             accepted_terms=accepted_terms,
             state=state,
+            host_profile=host_profile,
         )
         if terms_refusal is not None:
             return terms_refusal
@@ -3396,6 +3506,10 @@ async def github_callback(
             announcement_consent=signup_announcement,
             # #2803: how the gate admitted it; recorded only on a new row.
             admission=gate,
+            # #3389: the profile a new account is created on, and the terms
+            # version this sign-in carried.
+            host_profile=host_profile,
+            accepted_terms=accepted_terms,
         )
 
         # 4.1. Record the terms acceptance this sign-in carried (#1665).
@@ -3435,15 +3549,25 @@ async def github_callback(
         if intent == "add" and not await _session_may_add_account(active):
             return _oauth_error_redirect("github", "add_account_failed")
 
+        if intent != "none" and host_profile != DEFAULT_PROFILE_ID:
+            # #3389: an additional profile holds one account per session.
+            return _oauth_error_redirect("github", "add_account_failed")
+
+        # #3379: what allows the session write below, whichever branch makes it.
+        # #3389: before the sweep, so a refusal signs nobody out.
+        session_grant = await decide_session_grant(db_user_id, host_profile=host_profile)
+
         # 5. Create session for the account that owns the GitHub identity
         deleted_count = _session_manager.delete_user_sessions(
-            db_user_id, exclude_session_id=add_to_session
+            db_user_id, exclude_session_id=add_to_session, host_profile=host_profile
         )
         if user_info["sub"] != db_user_id and not await _account_exists(user_info["sub"]):
             # #1805: sessions opened before the fix were keyed by the sub.
             # #1875: not when that sub is a live account's own ``user_id``.
             deleted_count += _session_manager.delete_user_sessions(
-                user_info["sub"], exclude_session_id=add_to_session
+                user_info["sub"],
+                exclude_session_id=add_to_session,
+                host_profile=host_profile,
             )
         if deleted_count > 0:
             logger.info(
@@ -3467,17 +3591,13 @@ async def github_callback(
         proven_at = None
         if _identity_can_prove(owner, user_info["sub"]):
             proven_at = _oauth_proven_at(None)
-        # #3379: what allows the session write below, whichever branch makes it.
-        session_grant = await decide_session_grant(
-            db_user_id, host_profile=request_profile_id(request)
-        )
         if intent == "add" and add_to_session:
             if not _session_manager.add_account(
                 add_to_session,
                 session_data,
                 proven_at=proven_at,
                 amr="oauth",
-                expected_profile=request_profile_id(request),
+                expected_profile=host_profile,
                 grant=session_grant,
             ):
                 logger.warning("add_account_write_failed")
@@ -3489,34 +3609,36 @@ async def github_callback(
                 session_data,
                 proven_at=proven_at,
                 amr="oauth",
-                host_profile=request_profile_id(request),
+                host_profile=host_profile,
                 grant=session_grant,
             )
 
         # 6. Auto-create personal workspace
-        try:
-            async for db in get_db():
-                from services.invitation_service import InvitationService
+        # #3389: the personal workspace belongs to the default host profile.
+        if host_profile == DEFAULT_PROFILE_ID:
+            try:
+                async for db in get_db():
+                    from services.invitation_service import InvitationService
 
-                invitation_service = InvitationService(db)
-                pending_invites = await invitation_service.get_pending_invitations_for_email(
-                    email=db_email
-                )
-                # #2785: as for Google, only for a verified address.
-                if pending_invites and not await invitation_service.account_address_verified(
-                    db_user_id
-                ):
-                    pending_invites = []
-
-                if not pending_invites:
-                    workspace_service = WorkspaceService(db)
-                    await workspace_service.ensure_personal_workspace(
-                        user_id=db_user_id,
-                        email=db_email,
+                    invitation_service = InvitationService(db)
+                    pending_invites = await invitation_service.get_pending_invitations_for_email(
+                        email=db_email
                     )
-                break
-        except Exception as e:
-            logger.error(f"Error ensuring workspace for GitHub account={owner.account_id}: {e}")
+                    # #2785: as for Google, only for a verified address.
+                    if pending_invites and not await invitation_service.account_address_verified(
+                        db_user_id
+                    ):
+                        pending_invites = []
+
+                    if not pending_invites:
+                        workspace_service = WorkspaceService(db)
+                        await workspace_service.ensure_personal_workspace(
+                            user_id=db_user_id,
+                            email=db_email,
+                        )
+                    break
+            except Exception as e:
+                logger.error(f"Error ensuring workspace for GitHub account={owner.account_id}: {e}")
 
         # 7. Set cookie and redirect
         return_to_url = _session_manager._redis.get(f"oauth2_return_to:{state}")
@@ -3550,12 +3672,18 @@ async def github_callback(
         )
         return redirect
 
+    except HostProfileAccessRefusedError:
+        # #3389: no sweep and no session; the flow ends here.
+        _drop_state_bound_keys(state)
+        return _oauth_error_redirect("github", "profile_not_allowed")
+    except HostProfileAccessUnavailableError:
+        return _oauth_error_redirect("github", "oauth_failed")
     except UnlinkedProviderSignInError:
         # No link row for this identity (see google_callback): no session.
         return _oauth_error_redirect("github", "provider_unlinked")
     except ProviderLinkConfirmable as exc:
         # #2786: see google_callback.
-        return _offer_link_confirmation(
+        return await _offer_link_confirmation(
             request=request,
             state=state,
             provider="github",
@@ -3563,6 +3691,7 @@ async def github_callback(
             exc=exc,
             browser_hash=browser_hash,
             link_proof=False,
+            host_profile=host_profile,
         )
     except ConflictError:
         return _email_in_use_redirect()

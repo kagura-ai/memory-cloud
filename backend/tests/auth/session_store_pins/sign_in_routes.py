@@ -126,6 +126,28 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
         "require_profile_access",
     ): 1,
     ("api/routes/provider_link_confirm.py", "complete_provider_link", "complete"): 1,
+    # The provider callbacks: a state of another profile is an unknown one, the
+    # early decision, the profile's terms, a new account, the sweep, the offer.
+    ("api/routes/auth.py", "google_callback", "flow_profile_matches"): 1,
+    ("api/routes/auth.py", "google_callback", "_take_accepted_terms"): 1,
+    ("api/routes/auth.py", "google_callback", "require_profile_access"): 1,
+    ("api/routes/auth.py", "google_callback", "_terms_refusal"): 1,
+    ("api/routes/auth.py", "google_callback", "ensure_user"): 1,
+    ("api/routes/auth.py", "google_callback", "delete_user_sessions"): 2,
+    ("api/routes/auth.py", "google_callback", "_offer_link_confirmation"): 1,
+    ("api/routes/auth.py", "github_callback", "flow_profile_matches"): 1,
+    ("api/routes/auth.py", "github_callback", "_take_accepted_terms"): 1,
+    ("api/routes/auth.py", "github_callback", "require_profile_access"): 1,
+    ("api/routes/auth.py", "github_callback", "_terms_refusal"): 1,
+    ("api/routes/auth.py", "github_callback", "ensure_user"): 1,
+    ("api/routes/auth.py", "github_callback", "delete_user_sessions"): 2,
+    ("api/routes/auth.py", "github_callback", "_offer_link_confirmation"): 1,
+    ("api/routes/auth.py", "_offer_link_confirmation", "profile_access"): 1,
+    ("api/routes/auth.py", "_offer_link_confirmation", "spawn_link_offer"): 1,
+    ("auth/roles.py", "RoleManager.ensure_user", "_ensure_user_postgres"): 1,
+    ("auth/roles.py", "RoleManager._ensure_user_postgres", "_link_or_refuse_address_holder"): 1,
+    ("auth/roles.py", "RoleManager._ensure_user_postgres", "stage_initial_acceptance"): 1,
+    ("auth/roles.py", "RoleManager._link_or_refuse_address_holder", "require_profile_access"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
@@ -135,7 +157,10 @@ PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
     ("api/routes/auth.py", "switch_active_account", "switch_account"): 1,
 }
 
-ACCESS_WRITES: dict[tuple[str, str], int] = {}
+ACCESS_WRITES: dict[tuple[str, str], int] = {
+    # #3389: an account created by a provider sign-in on an additional profile.
+    ("auth/roles.py", "RoleManager._ensure_user_postgres"): 1,
+}
 
 # (file, function, reader) -> how the reader is treated for host profile access.
 # Not stated yet: the change that wires these readers states each row.
