@@ -8953,9 +8953,10 @@ added fields of the admin user detail.
 No migration and no setting. Nothing creates a workspace of a host profile yet,
 so on every deployment the answers for the existing workspaces stay as they
 are, with one exception: the MCP tools `update_context` and `create_context`
-answer `invalid_argument` when `is_public`, `is_locked` or `is_private` is not a
-boolean. Until now such a value failed with a server error or, as the number 0
-or 1, was taken as false or true. `update_context` refuses a `null` too;
+answer `invalid_argument` when `is_public`, `is_locked` or `is_private` is
+neither a boolean nor a string that spells one. Until now such a value failed
+with a server error or a plan refusal or, as the number 0 or 1, was taken as
+false or true. `update_context` refuses a `null` too;
 `create_context` reads `is_private: null` as left out (a private context).
 
 - **Plan and billing.** The plan of such a workspace is the `workspace_plan` its
