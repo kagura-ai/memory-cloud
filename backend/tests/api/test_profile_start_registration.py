@@ -117,6 +117,10 @@ def test_a_listed_deployment_answers_the_unknown_path(monkeypatch, stack, listed
             # Header for header, not only the body.
             answer = client.request(case.method, case.path, **case.send)
             assert _headers(answer) == _headers(unknown), name
+    for _method, path in START_ROUTES:
+        slashed = client.post(f"{path}/", json={}, follow_redirects=False)
+        assert slashed.status_code == 307
+        assert slashed.headers["location"].endswith(path)
     assert used == []
 
 

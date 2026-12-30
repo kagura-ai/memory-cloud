@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import fakeredis.aioredis
 import pytest
+from structlog.testing import capture_logs
 
 from api.main import app, memory_cloud_exception_handler
 from api.routes import auth as auth_routes
@@ -49,6 +50,7 @@ from utils.hashing import sha256_hex
 
 STEP = b'{"success":true,"mfa_required":false,"profile_start_required":true}'
 TICKET_COOKIE = "kagura_profile_start"
+ACCOUNT_ROW = 1  # users.id of the account of the harness
 UNAVAILABLE_TEXT = "Sign-in is temporarily unavailable. Please try again."
 CODES = pytest.mark.parametrize(
     ("code", "method"),
@@ -96,6 +98,15 @@ async def _assert_a_ticket(response: Any, tickets: Any, *, amr: str, method: str
     )
 
 
+def _start_lines(lines: list[Any]) -> list[Any]:
+    """The lines of the start path, whole: they name the account by its row id only."""
+    return [line for line in lines if line["event"].startswith("profile_start_")]
+
+
+def _line(event: str, level: str, **more: Any) -> dict[str, Any]:
+    return {"event": event, "log_level": level, "account_id": ACCOUNT_ROW, **more}
+
+
 def _assert_no_sign_in(world: World) -> None:  # noqa: F811
     assert world.sessions() == set()
     assert not list(world.redis.scan_iter("user_sessions:*"))
@@ -114,9 +125,11 @@ async def test_start_at_the_password_step_answers_a_ticket(monkeypatch, world, t
     world.redis.setex(BUDGET, 900, 3)
     access = use_access(monkeypatch, default="start")
 
-    response = await world.login()
+    with capture_logs() as lines:
+        response = await world.login()
 
     await _assert_a_ticket(response, tickets, amr="pwd", method="password")
+    assert _start_lines(lines) == [_line("profile_start_ticket_issued", "info")]
     _assert_no_sign_in(world)
     # The budget is cleared and nothing else is stored; no grant was asked for.
     assert world.keys() == set()
@@ -162,9 +175,11 @@ async def test_start_with_a_second_step(monkeypatch, second_step, tickets, code,
     assert {key.replace(token, "<token>") for key in world.keys()} == as_allowed | {BUDGET}
     assert await tickets.keys("*") == []
 
-    response = await world.verify(token, code=code)
+    with capture_logs() as lines:
+        response = await world.verify(token, code=code)
 
     await _assert_a_ticket(response, tickets, amr="pwd+mfa", method=method)
+    assert _start_lines(lines) == [_line("profile_start_ticket_issued", "info")]
     _assert_no_sign_in(world)
     notice = auth_routes.spawn_security_notification
     # The step is spent, as in a sign-in: only its profile is left to expire.
@@ -300,8 +315,10 @@ async def test_start_after_the_password_changed(monkeypatch, at_step, tickets, s
     request = await _reach(world, step)
     monkeypatch.setattr(auth_routes, "password_unchanged", AsyncMock(return_value=False))
 
-    with pytest.raises(InvalidCredentialsError) as refused:
+    with capture_logs() as lines, pytest.raises(InvalidCredentialsError) as refused:
         await request
+
+    assert _start_lines(lines) == [_line("profile_start_superseded", "warning")]
 
     assert _code(refused.value) == ("AUTH-002", 401)
     assert world.records() == [("sign_in_failed", method, "password_changed", True)]
@@ -336,10 +353,13 @@ async def test_start_when_the_password_cannot_be_re_read(
         auth_routes, "password_unchanged", AsyncMock(side_effect=RuntimeError("database down"))
     )
 
-    with pytest.raises(SignupSessionUnavailableError) as failed:
+    with capture_logs() as lines, pytest.raises(SignupSessionUnavailableError) as failed:
         await request
 
     await _assert_unavailable(failed.value)
+    assert _start_lines(lines) == [
+        _line("profile_start_recheck_failed", "error", error_type="RuntimeError")
+    ]
     assert await tickets.keys("*") == []
     _assert_no_sign_in(world)
     # Not cleared; the second step reserved its attempt.
@@ -358,10 +378,13 @@ async def test_start_when_the_ticket_cannot_be_stored(
     down = MagicMock(set=AsyncMock(side_effect=ConnectionError("down")))
     monkeypatch.setattr(profile_start, "get_redis_client", lambda: down)
 
-    with pytest.raises(SignupSessionUnavailableError) as failed:
+    with capture_logs() as lines, pytest.raises(SignupSessionUnavailableError) as failed:
         await request
 
     await _assert_unavailable(failed.value)
+    assert _start_lines(lines) == [
+        _line("profile_start_ticket_failed", "error", error_type="ConnectionError")
+    ]
     down.set.assert_awaited_once()
     _assert_no_sign_in(world)
     assert world.redis.get(BUDGET) == ("3" if step == "password" else "4")
