@@ -453,6 +453,27 @@ async def test_a_session_that_cannot_be_kept(monkeypatch, world, case) -> None:
         world.db.rollback.assert_awaited_once()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/preview", "/confirm"])
+@pytest.mark.parametrize("other", ["a ticket", "no ticket"])
+async def test_two_cookies_of_the_name_are_no_ticket(world, client, path, other) -> None:
+    """Which of them this browser was given cannot be told: neither is read or taken."""
+    own = await world.ticket()
+    second = await world.ticket() if other == "a ticket" else "x"
+    before = await world.stored()
+
+    for first, last in ((own, second), (second, own)):
+        cookie = f"{PROFILE_START_COOKIE}={first}; a=b; {PROFILE_START_COOKIE}={last}"
+        answer = client("POST", path, headers={"cookie": cookie}, json={"accepted_terms": VERSION})
+        assert (answer.status_code, answer.json()) == (400, NO_TICKET)
+
+    assert await world.stored() == before
+    world.transaction.assert_not_awaited()
+    assert world.sessions() == set()
+    beside = {"a": "b", f"{PROFILE_START_COOKIE}_2": "x"}
+    assert client("POST", "/preview", value=own, cookies=beside).status_code == 200
+
+
 # --- before the ticket is read --------------------------------------------------------------
 
 

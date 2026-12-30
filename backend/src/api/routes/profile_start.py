@@ -123,6 +123,22 @@ async def _ticket(
         raise SignupSessionUnavailableError(_TRY_AGAIN) from exc
 
 
+def _ticket_value(request: Request) -> str | None:
+    """The value of the ticket cookie; None when the request has none or several of the name.
+
+    A browser holds one: it is set for this host and one path. Of several,
+    which one this browser was given cannot be told.
+    """
+    names = [
+        pair.partition("=")[0].strip()
+        for header in request.headers.getlist("cookie")
+        for pair in header.split(";")
+    ]
+    if names.count(PROFILE_START_COOKIE) != 1:
+        return None
+    return request.cookies.get(PROFILE_START_COOKIE)
+
+
 def _session_manager() -> SessionManager:
     manager = auth_module._session_manager
     if manager is None:
@@ -160,7 +176,7 @@ async def preview_start(request: Request) -> ProfileStartPreviewResponse:
     require_password_login()
     await _attempt(request)
     host_profile = request_profile_id(request)
-    ticket = await _ticket(read_start_ticket, request.cookies.get(PROFILE_START_COOKIE))
+    ticket = await _ticket(read_start_ticket, _ticket_value(request))
     if ticket is None or ticket.host_profile != host_profile:
         raise ProfileStartTicketError()
     return ProfileStartPreviewResponse(
@@ -177,7 +193,7 @@ async def confirm_start(
     await _attempt(request)
     session_manager = _session_manager()
     host_profile = request_profile_id(request)
-    value = request.cookies.get(PROFILE_START_COOKIE)
+    value = _ticket_value(request)
     ticket = await _ticket(read_start_ticket, value)
     # A ticket of another profile, and one sent with an outdated terms
     # version, stay usable where and when they are right.

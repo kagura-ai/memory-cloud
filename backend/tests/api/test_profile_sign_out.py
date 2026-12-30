@@ -16,6 +16,7 @@ from api.routes import auth as auth_routes
 from auth.profile_account_id import profile_account_id
 from auth.session import SESSION_COOKIE_NAME
 from config.settings import get_settings
+from services.profile_start import PROFILE_START_COOKIE, PROFILE_START_PATH
 from tests.api._profile_requests import SECOND_HOST, profile_request
 from tests.api.test_profile_session_route_pins import (
     CASES,
@@ -93,7 +94,7 @@ def _ended(scope: str) -> dict[str, Any]:
 
 
 def _assert_cleared(response: Any) -> None:
-    header = response.headers["set-cookie"]
+    header = response.headers.get_list("set-cookie")[-1]
     assert header.startswith(f'{SESSION_COOKIE_NAME}=""') and "Max-Age=0" in header
 
 
@@ -125,6 +126,32 @@ def test_a_session_of_another_profile_stays_as_it_is(visitor, host, profile, sco
     _assert_cleared(response)
     assert not {command for command, _key in visitor.recorder.commands} & WRITES
     assert visitor.stored() == before
+
+
+def _set_names(response: Any) -> list[str]:
+    return [header.split("=", 1)[0] for header in response.headers.get_list("set-cookie")]
+
+
+@pytest.mark.parametrize("scope", ["all", "current"])
+def test_a_sign_out_of_an_additional_profile_removes_a_pending_start(visitor, scope):
+    """With a session, with one that another account keeps, and without one."""
+    one = visitor.sign_out(SECOND_NAME, visitor.session("second", GATED), scope)
+    two = visitor.sign_out(SECOND_NAME, visitor.session("second", OTHER, GATED), scope)
+    visitor.client.cookies.clear()
+    none = visitor.client.post(f"{LOGOUT}?scope={scope}", headers={"host": SECOND_NAME})
+
+    assert _set_names(none) == [PROFILE_START_COOKIE]
+    assert _set_names(one) == [PROFILE_START_COOKIE, SESSION_COOKIE_NAME]
+    kept = scope == "current"
+    assert _set_names(two) == [PROFILE_START_COOKIE, *([] if kept else [SESSION_COOKIE_NAME])]
+    for response in (one, two, none):
+        header = response.headers.get_list("set-cookie")[0]
+        assert "Max-Age=0" in header and f"Path={PROFILE_START_PATH}" in header
+
+
+def test_a_sign_out_of_the_default_profile_sets_the_session_cookie_only(visitor):
+    response = visitor.sign_out(APP, visitor.session("default", GATED), "all")
+    assert _set_names(response) == [SESSION_COOKIE_NAME]
 
 
 def test_the_default_profile_answers_the_account_id_that_remains(visitor):

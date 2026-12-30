@@ -119,7 +119,12 @@ from services.password_account_service import (
     find_password_user_by_email,
     password_unchanged,
 )
-from services.profile_start import ProofMethod, issue_start_ticket, set_start_cookie
+from services.profile_start import (
+    ProofMethod,
+    clear_start_cookie,
+    issue_start_ticket,
+    set_start_cookie,
+)
 from services.provider_link_confirmation_service import spawn_link_offer
 from services.security_notification_service import (
     PROVIDER_SIGN_IN_LABELS,
@@ -1954,6 +1959,12 @@ async def logout(
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
 
+    host_profile = request_profile_id(request)
+    if host_profile != DEFAULT_PROFILE_ID:
+        # #3401: a start of the profile that waits for its confirmation ends
+        # with the sign-out too: this browser forgets the ticket.
+        clear_start_cookie(response)
+
     # Read session_id from cookie (Issue #115: renamed to kagura_session)
     session_id = request.cookies.get(SESSION_COOKIE_NAME)
 
@@ -1970,8 +1981,6 @@ async def logout(
     # came in on. A cookie that names a session of another profile ends
     # nothing: the record stays as it is, and the answer and the cleared
     # cookie are those of a session that is already gone.
-    host_profile = request_profile_id(request)
-
     if scope == "current":
         active = _session_manager.get_session(
             session_id, update_access=False, expected_profile=host_profile

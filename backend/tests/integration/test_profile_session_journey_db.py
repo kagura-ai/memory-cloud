@@ -433,5 +433,10 @@ async def test_a_start_that_is_not_confirmed_leaves_nothing(journey) -> None:
         )
     assert _answer(answer) == (400, "AUTH-316")
     assert await _access(journey) == {}
+    # A sign-out ends the pending start: this browser holds no ticket any more.
+    preview = "/api/v1/auth/profile-start/preview"
+    assert (await journey.browser.post(preview)).status_code == 200
+    assert (await journey.browser.post("/api/v1/auth/logout")).status_code == 200
+    assert _answer(await journey.browser.post(preview)) == (400, "AUTH-316")
     assert await _acceptances(journey) == []
     assert (await _rows(journey.world.maker, journey.account.user_id)).live == []
