@@ -116,6 +116,7 @@ def world(monkeypatch, sign_in_sink) -> World:
         return built.plan
 
     built.workspace = AsyncMock()
+    built.prepare = AsyncMock()
     built.verify_password = MagicMock(wraps=auth_routes.verify_password)
     built.resolve = AsyncMock(return_value=user)
     built.sweep = MagicMock(wraps=manager.delete_user_sessions)
@@ -137,6 +138,7 @@ def world(monkeypatch, sign_in_sink) -> World:
         "WorkspaceService",
         MagicMock(return_value=MagicMock(ensure_personal_workspace=built.workspace)),
     )
+    monkeypatch.setattr(auth_routes, "_prepare_profile_workspace", built.prepare)
     return built
 
 
@@ -476,6 +478,7 @@ async def test_an_allowed_sign_in_opens_a_session_of_the_profile(monkeypatch, wo
     assert world.sweep.call_args.kwargs["host_profile"] == "second"
     assert not world.redis.exists(BUDGET)
     world.workspace.assert_not_awaited()
+    world.prepare.assert_awaited_once_with("u-1", host_profile="second")
 
 
 # --- the terms document ---------------------------------------------------------------------

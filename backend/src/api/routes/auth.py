@@ -3980,7 +3980,9 @@ async def _complete_password_sign_in(
 
     ``host_profile`` is the host profile of the sign-in (#3389): only the
     account's sessions of that profile are swept. The personal workspace is
-    ensured on the default profile only.
+    ensured on the default profile only. On an additional profile the workspace
+    of that profile is prepared instead (#3400); a preparation that does not
+    finish never fails the sign-in.
 
     Returns False, having stamped nothing, when ``session_id`` is no longer
     live: an overlapping sign-in of the account completed first, or a
@@ -4068,6 +4070,11 @@ async def _complete_password_sign_in(
         # #3202: no ``user_id`` (an OAuth account's IdP sub); the service's
         # own error line names the account.
         logger.error(f"Error ensuring personal workspace on a password sign-in: {e}", exc_info=True)
+
+    # #3400: the workspace of an additional host profile, once the session
+    # stands and the other sessions of the profile are gone. Never fails the
+    # sign-in; nothing on the default profile.
+    await _prepare_profile_workspace(user_id, host_profile=host_profile)
 
     return True
 

@@ -18,6 +18,7 @@ import asyncio
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
 import fakeredis
 import pytest
@@ -27,12 +28,14 @@ from api.routes import auth as auth_routes
 from auth.password import hash_password
 from auth.session import SessionManager
 from services.password_account_service import credential_fingerprint
+from services.profile_workspace import ProfileWorkspaceResult, ProfileWorkspaceStatus
 from tests.api._sign_in_plan import totp_only_plan
 from tests.auth._host_profiles import SECOND, use_profiles
 from tests.redis_fake_ops import SessionFakeOps
 from utils.exceptions import AuthenticationError, InvalidCredentialsError
 
 PASSWORD = "Correct-Horse-1!"
+REAL_PREPARE = auth_routes._prepare_profile_workspace
 
 
 class FakeRedis(SessionFakeOps):
@@ -349,6 +352,8 @@ class TestARefusedSignInHasNoSideEffects:
             auth_routes, "get_encryptor", lambda: SimpleNamespace(decrypt=lambda _s: "secret")
         )
         monkeypatch.setattr(auth_routes, "verify_totp", lambda _secret, code: code == "123456")
+        prepare = AsyncMock()
+        monkeypatch.setattr(auth_routes, "_prepare_profile_workspace", prepare)
 
         kept = manager.create_session(
             {"sub": "u-1", "user_id": "u-1", "email": user.email, "name": "Person", "role": "user"}
@@ -360,6 +365,7 @@ class TestARefusedSignInHasNoSideEffects:
             recheck=recheck,
             kept=kept,
             workspace=workspaces.return_value.ensure_personal_workspace,
+            prepare=prepare,
         )
 
     def _sessions(self, real: SimpleNamespace) -> set[str]:
@@ -776,6 +782,40 @@ class TestARefusedSignInHasNoSideEffects:
         real.workspace.assert_not_awaited()
         assert real.user.last_login_at is not None
         real.db.commit.assert_awaited_once()
+        real.prepare.assert_awaited_once_with("u-1", host_profile="second")
+
+    @pytest.mark.asyncio
+    async def test_the_completion_prepares_the_profile_workspace(self, real, monkeypatch) -> None:
+        # #3400: the real helper; only the allocation itself is replaced.
+        use_profiles(monkeypatch, SECOND)
+        monkeypatch.setattr(auth_routes, "_prepare_profile_workspace", REAL_PREPARE)
+        stamped: list[bool] = []
+
+        async def _allocate(_db, user_id: str, profile_id: str) -> ProfileWorkspaceResult:
+            assert (user_id, profile_id) == ("u-1", "second")
+            stamped.append(real.user.last_login_at is not None)
+            if len(stamped) == 2:
+                raise RuntimeError("injected")
+            return ProfileWorkspaceResult(ProfileWorkspaceStatus.READY, uuid4(), uuid4())
+
+        monkeypatch.setattr("services.profile_workspace.ensure_profile_workspace", _allocate)
+
+        async def _complete(host_profile: str) -> bool:
+            real.user.last_login_at = None
+            return await auth_routes._complete_password_sign_in(
+                "u-1",
+                real.user.email,
+                self._new_session(real, host_profile),
+                host_profile=host_profile,
+            )
+
+        assert await _complete("second") is True
+        assert stamped == [True]
+        assert await _complete("second") is True  # the allocation raised
+        assert stamped == [True, True]
+        assert await _complete("default") is True
+        assert stamped == [True, True]
+        real.workspace.assert_awaited_once()
 
     @pytest.mark.asyncio
     async def test_the_profile_is_required(self, real) -> None:
