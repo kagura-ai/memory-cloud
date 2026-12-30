@@ -9,10 +9,8 @@ profile whose account may use it.
   is decided once and the session is renewed.
 - Every other route answers exactly what it answers without a cookie. The
   session record is not read, not renewed and not changed, and no access
-  decision is asked.
-- The MCP endpoint reads the cookie itself, outside the session middleware,
-  and what it makes of it there is not the subject of the route scope: only
-  that it does not fail is asserted.
+  decision is asked. The MCP endpoint is one of them: it signs a cookie in
+  itself, on the default profile only (#3403).
 """
 
 from __future__ import annotations
@@ -54,9 +52,7 @@ MCP_MOUNTS = {key for key in OWN_MEANS if key[1].startswith("/mcp")}
 
 
 def _class(key: tuple[str, str]) -> str:
-    if key in PROFILE_SESSION_ROUTES:
-        return "in scope"
-    return "mcp" if key in MCP_MOUNTS else "outside"
+    return "in scope" if key in PROFILE_SESSION_ROUTES else "outside"
 
 
 def _send(client: TestClient, method: str, path: str, route: Any, sid: str | None) -> Any:
@@ -117,10 +113,9 @@ def test_every_route_answers_a_session_of_an_additional_profile(monkeypatch, sta
                 mistakes.append(f"not read and renewed: {on_the_session}")
             if access.calls != [("u-gated", "second")]:
                 mistakes.append(f"decided {access.calls}")
-        elif kind == "mcp":
-            if held[0] >= 500:
-                mistakes.append("failed")
         else:
+            if (method, path) in MCP_MOUNTS and held != (401, "invalid_request"):
+                mistakes.append("not the MCP endpoint's answer without a credential")
             if held != anonymous:
                 mistakes.append(f"answers {anonymous} without the cookie")
             if on_the_session:
@@ -133,10 +128,10 @@ def test_every_route_answers_a_session_of_an_additional_profile(monkeypatch, sta
         recorder.fake.delete(record)
     assert wrong == [], "\n".join(wrong)
     assert counted["in scope"] == len(PROFILE_SESSION_ROUTES)
-    assert counted["mcp"] == len(MCP_MOUNTS)
+    assert counted["outside"] > 400
 
 
-def test_the_classes_name_routes_of_the_application():
+def test_the_sets_name_routes_of_the_application():
     routes = {(method, path) for method, path, _route in _routes()}
     assert set(PROFILE_SESSION_ROUTES) <= routes
     assert MCP_MOUNTS and MCP_MOUNTS <= routes
