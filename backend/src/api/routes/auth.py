@@ -2899,7 +2899,9 @@ async def switch_active_account(
     this path, so no id a caller invents can widen their access.
 
     404 rather than 403 on a non-member: whether some other account exists is
-    not this caller's business to learn.
+    not this caller's business to learn. A member that may not use the
+    request's host profile is 403 ``AUTH-315``, and nothing is switched
+    (#3389).
     """
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
@@ -2908,9 +2910,15 @@ async def switch_active_account(
     if not session_id:
         raise HTTPException(status_code=401, detail="Not authenticated")
 
-    if not _session_manager.switch_account(
-        session_id, body.user_id, expected_profile=request_profile_id(request)
-    ):
+    host_profile = request_profile_id(request)
+    if profile_access_in_force():
+        # Membership first: the answer for a non-member is unchanged and the
+        # decision cannot be asked about an arbitrary account.
+        if _session_manager.account_identity(session_id, body.user_id) is None:
+            raise HTTPException(status_code=404, detail="Account not found in this session")
+        await require_profile_access(body.user_id, host_profile=host_profile)
+
+    if not _session_manager.switch_account(session_id, body.user_id, expected_profile=host_profile):
         raise HTTPException(status_code=404, detail="Account not found in this session")
 
     logger.info(f"Switched active account on session {session_id[:8]}...")

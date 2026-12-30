@@ -5,6 +5,8 @@
 - A refusal before the gates leaves every row as it was; one directly before
   the session write leaves what the sign-in wrote and opens nothing.
 - An automatic link is not made for an account that may not use the profile.
+- A refused passkey is not counted as used; a sign-in ends only sessions of its
+  own profile.
 
 The harness is the one of ``test_sign_in_route_pins_db.py``: real routes,
 session store and services, with the provider exchange and mail replaced.
@@ -22,13 +24,19 @@ import pytest
 from sqlalchemy import select, text
 
 from api.routes import auth as auth_routes
+from api.routes import passkeys as pk
 from auth.host_profile_access import host_profile_access
 from auth.roles import RoleManager
 from config.settings import get_settings
 from models.account_host_profile import AccountHostProfile
-from models.auth import AuditLog, User, UserOAuthProvider
+from models.auth import AuditLog, User, UserOAuthProvider, WebAuthnCredential
 from models.terms import TermsAcceptance
-from tests.api._profile_requests import SECOND_HOST, open_provider_surface
+from tests.api._profile_requests import (
+    DEFAULT_HOST,
+    SECOND_HOST,
+    open_provider_surface,
+    profile_request,
+)
 from tests.auth._host_profiles import SECOND, use_access, use_profiles
 from tests.integration import test_sign_in_route_pins_db as pins
 from tests.integration.test_sign_in_route_pins_db import (  # noqa: F401
@@ -236,3 +244,55 @@ async def test_a_refused_automatic_link_writes_no_link(monkeypatch, world) -> No
         )
         assert not (await db.scalars(linked)).all()
     assert _sessions(world) == []
+
+
+async def test_a_refused_passkey_does_not_advance_the_counter(monkeypatch, world) -> None:  # noqa: F811
+    use_profiles(monkeypatch, SECOND)
+    account = await world.account("owner")
+    device = await world.passkey(account)
+    access = use_access(monkeypatch, {(account.user_id, "default"): "refuse"})
+    request = profile_request(DEFAULT_HOST)
+    options = await world.request(pk.authenticate_options, request=request)
+    binding = (await world.redis.keys("webauthn_browser:*"))[0].split(":", 1)[1]
+
+    await world.request(
+        pk.authenticate_verify,
+        db=True,
+        body=pk.SignIn(
+            challenge=options["challenge"],
+            credential=device.response(options["challenge"], pk._handle(account), count=2),
+        ),
+        request=profile_request(DEFAULT_HOST, cookies={pk._BROWSER_COOKIE: binding}),
+        return_to=None,
+    )
+
+    seen = world.seen[-1]
+    assert seen.answer[:3] == ("HostProfileAccessRefusedError", 403, "AUTH-315")
+    assert seen.session_cookie is False
+    assert seen.records == [("sign_in_failed", "passkey", "profile_not_allowed", True)]
+    assert access.calls == [(account.user_id, "default")]
+    async with world.maker() as db:
+        count = select(WebAuthnCredential.sign_count).where(
+            WebAuthnCredential.user_id == account.user_id
+        )
+        assert await db.scalar(count) == 1
+    assert _sessions(world) == []
+
+
+async def test_a_sign_in_ends_only_sessions_of_its_profile(monkeypatch, world) -> None:  # noqa: F811
+    use_profiles(monkeypatch, SECOND)
+    account = await world.account("owner", password_hash=pins.PASSWORD_HASH)
+    use_access(monkeypatch, default="allow")
+    on_default = world.session(account, "<default sid>")
+    monkeypatch.setattr(pins, "DEFAULT_HOST", SECOND_HOST)
+
+    await world.password(account.email)
+    first = world.sid
+    await world.password(account.email)
+
+    assert first and world.sid and first != world.sid
+    # The second sign-in ended the first one of its profile and nothing else.
+    assert _sessions(world) == sorted([f"session:{on_default}", f"session:{world.sid}"])
+    assert world.manager.get_session(on_default, expected_profile="default") is not None
+    assert world.manager.get_session(world.sid, expected_profile="second") is not None
+    assert (await _rows(world, account.user_id))["workspace_members"] == []

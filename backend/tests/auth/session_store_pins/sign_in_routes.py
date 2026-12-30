@@ -10,6 +10,7 @@ from tests.auth.session_store_pins.treatments import (
     ACTIVE_REFUSAL,
     ALLOW_LISTED,
     EVERY_STATE,
+    EXEMPT_CONTAINER,
     LIFT,
     LIVENESS,
     NAMED,
@@ -52,6 +53,7 @@ READERS: dict[tuple[str, str, str], tuple[int, str]] = {
     ("api/routes/auth.py", "_take_add_account_intent", "get_session"): (1, ACTIVE_REFUSAL),
     ("api/routes/auth.py", "list_signed_in_accounts", "list_accounts"): (1, ALLOW_LISTED),
     ("api/routes/auth.py", "switch_active_account", "switch_account"): (1, ALLOW_LISTED),
+    ("api/routes/auth.py", "switch_active_account", "account_identity"): (1, ALLOW_LISTED),
     ("api/routes/auth.py", "logout", "get_session"): (2, EVERY_STATE),
     ("api/routes/auth.py", "logout", "remove_account"): (1, EVERY_STATE),
     ("api/routes/me_account.py", "link_identity", "session_holds_user"): (1, NAMED),
@@ -126,6 +128,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
         "require_profile_access",
     ): 1,
     ("api/routes/provider_link_confirm.py", "complete_provider_link", "complete"): 1,
+    # The switch decides for the account it activates.
+    ("api/routes/auth.py", "switch_active_account", "require_profile_access"): 1,
     # The four starts keep the profile beside the state; the two sign-ins carry
     # the acceptance of the profile's terms.
     ("api/routes/auth.py", "google_login", "remember_flow_profile"): 1,
@@ -172,4 +176,9 @@ ACCESS_WRITES: dict[tuple[str, str], int] = {
 
 # (file, function, reader) -> how the reader is treated for host profile access.
 # Not stated yet: the change that wires these readers states each row.
-ACCESS_TREATMENT: dict[tuple[str, str, str], str] = dict.fromkeys(READERS, NOT_YET)
+ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {
+    **dict.fromkeys(READERS, NOT_YET),
+    # The switch works on the container; the route decides for the account it activates.
+    ("api/routes/auth.py", "switch_active_account", "switch_account"): EXEMPT_CONTAINER,
+    ("api/routes/auth.py", "switch_active_account", "account_identity"): EXEMPT_CONTAINER,
+}

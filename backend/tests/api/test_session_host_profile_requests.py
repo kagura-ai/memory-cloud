@@ -177,6 +177,9 @@ def test_the_add_account_intent_is_unusable_from_another_profile(monkeypatch, st
 
 @pytest.mark.asyncio
 async def test_switching_is_refused_from_another_profile(monkeypatch, store):
+    from tests.auth._host_profiles import use_access
+
+    use_access(monkeypatch, default="allow")
     manager, recorder = store
     monkeypatch.setattr(auth_routes, "_session_manager", manager)
     use_profiles(monkeypatch, SECOND)
