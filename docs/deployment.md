@@ -3204,13 +3204,14 @@ already has such a name is suspended (`reserved`) by its next check.
 **Web sessions (Issue #3374).** A web session records the host profile of the
 request that created it, and is accepted and renewed only by requests of the
 same profile, on the REST API and on the MCP endpoint's cookie sign-in.
-Signing out is the exception: `POST /api/v1/auth/logout` acts on the session the
-cookie names whatever profile the request resolves to, and with
-`scope=current` the accounts that stay signed in keep the session. A
-session without the record belongs to the default profile. Because no profile
-can be enabled in this release, every request resolves to the default profile
-without its `Host` header being read for this, the stored session is the same
-as before, and sessions opened before the upgrade keep working.
+Signing out follows the same rule (Issue #3402):
+`POST /api/v1/auth/logout` ends only a session of the profile the request
+resolves to, and with `scope=current` the accounts that stay signed in keep
+the session. A session without the record belongs to the default profile.
+Because no profile can be enabled in this release, every request resolves to
+the default profile without its `Host` header being read for this, the stored
+session is the same as before, and sessions opened before the upgrade keep
+working.
 
 **OAuth access tokens (Issue #3379).** Which token audiences a route accepts
 is one table (`auth.audience_policy`), asked by the REST API and by the MCP
@@ -3421,6 +3422,72 @@ the MCP endpoint's cookie sign-in, which runs behind it, takes that outcome.
   `GET /api/v1/auth/me` is not exempt, and a failed read holds these two as
   well.
 - API keys and OAuth access tokens are not part of this decision.
+
+**Routes a session of an additional profile reaches.** On an additional
+profile a web session is a credential on four routes only:
+`GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts`
+and `POST /api/v1/me/terms-acceptance`, each compared as the method and the
+path the router matches. On every other route of that host the session cookie
+is not read: the request is handled as one without a session (each route's own
+`401`; a route with an optional user sees none), nothing is read from the
+session store, the session is not renewed and no access decision is asked. The
+account switch is one of those routes, so on an additional profile the account
+list is the only one of the two exempt routes above that a held session still
+reaches.
+
+- `GET /api/v1/auth/me` answers the same keys there. `id` is an opaque account
+  id and never the account id; `linked_user_ids` is empty;
+  `current_workspace_id` is the workspace of the profile (`null` until it was
+  prepared); `terms_acceptance_required` and `terms_version` are about the
+  profile's own terms document (`false` and `null` when the entry has no
+  `terms_version`); `workspace_selection_required` is `false` and
+  `announcement_prompt_version` and `mcp_notice_prompt_version` are `null`.
+  `GET /api/v1/auth/accounts` answers the same opaque id as `user_id`, and a
+  sign-out with `scope=current` as `active_user_id`.
+- The opaque account id is 32 hexadecimal characters: a keyed hash
+  (HMAC-SHA256 under `AUDIT_HMAC_KEY`, with a prefix of its own) of the
+  profile id and the account id. It is the same for one account on one
+  profile, differs between profiles, and cannot be turned back into the
+  account id without `AUDIT_HMAC_KEY`. A deployment that serves an additional
+  profile sets a private value. Rotating `AUDIT_HMAC_KEY` changes every
+  opaque account id.
+- `POST /api/v1/me/terms-acceptance` accepts the profile's `terms_version`
+  there and records the acceptance for that document: `404` when the entry
+  has none, `409` for another version.
+- An API key is no credential on an additional profile: every route that
+  takes its credential through the REST API's key and session dependencies
+  answers it `401` ("Invalid or expired API key") without looking it up, a
+  session-only route included. The public search routes check a key
+  themselves and are unchanged. An OAuth access token is refused there by
+  the audience table, as before.
+- `GET /api/v1/auth/providers` lists no provider on a profile where provider
+  sign-in is not offered.
+- On every profile, `POST /api/v1/auth/logout` ends only a session of the
+  profile the request came in on. A cookie that names a session of another
+  profile ends nothing and changes nothing; the answer is the same and the
+  browser's cookie is cleared.
+- Three places act for another account of the session than the one the
+  request was admitted for, and ask the decision for that account at their
+  own request: the callback of a provider link started from a signed-in
+  session (not allowed or not readable: `/profile?error=link_failed`, nothing
+  is attached), `POST /api/v1/me/account/identity-links` (not allowed: the
+  `404` of an account that is not signed in here; not readable:
+  `503 AUTH-304`) and `GET /api/v1/me/account/identity-links` (not allowed:
+  left out of `linkable`; not readable: listed with
+  `signed_in_recently: false`).
+
+With `HOST_PROFILES` empty none of this is evaluated: no answer differs and no
+statement or Redis command is added. With an entry listed (it cannot be
+enabled) every answer is as before, and exactly this is added: one read of the
+account's rows in `account_host_profiles` in a provider link round trip, one
+in `POST /api/v1/me/account/identity-links` when it names another account,
+and one per linkable account in `GET /api/v1/me/account/identity-links`. The
+default profile refuses only an account that has rows and none for `default`,
+which no deployment holds while no profile can be enabled; when the read
+fails, the three "not readable" answers above are given. A session record
+that names a profile although none is configured (the application writes
+none) is not ended by a sign-out any more; the session middleware does not
+admit it either, and it expires.
 
 **Sessions ended by a sign-in.** A sign-in ends the account's other web
 sessions of the same profile only; its sessions of another profile stay. A
