@@ -27,6 +27,7 @@ from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from auth.host_profile import request_profile_id
+from auth.profile_route_scope import session_route_in_scope
 from auth.session import SESSION_COOKIE_NAME, SessionManager
 from auth.session_grant import (
     PROFILE_GATE_EXEMPT,
@@ -138,6 +139,19 @@ class SessionMiddleware(BaseHTTPMiddleware):
             # renewed only once the request is admitted (#3366). Every read
             # compares the record's host profile with the request's (#3374).
             host_profile = request_profile_id(request)
+            # #3402: on an additional host profile a web session is a
+            # credential on the routes of ``auth.profile_route_scope`` only.
+            # Elsewhere the cookie is not read: nothing is fetched, decided,
+            # renewed or handed on, and the request goes on without a user,
+            # as one without a session. The path the router matches, as for
+            # the hold below.
+            if not session_route_in_scope(host_profile, request.method, request.scope["path"]):
+                logger.debug(
+                    "Session cookie not read outside the route scope: %s %s",
+                    request.method,
+                    request.url.path,
+                )
+                return await call_next(request)
             policy_gated = verdict_needed()
             profile_gated = profile_access_in_force()
             if policy_gated or profile_gated:

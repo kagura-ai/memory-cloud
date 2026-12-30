@@ -323,7 +323,7 @@ async def test_a_session_is_held_once_the_accounts_row_ended(
     assert redis.fake.get(key) == before
 
     # The account's session of the other profile: its row there is active.
-    assert await _send(app, "GET", "/probe", elsewhere, SECOND_HOST) == 200
+    assert await _send(app, "GET", "/api/v1/auth/accounts", elsewhere, SECOND_HOST) == 200
     assert seen[-1]["user"] == account and seen[-1]["profile_gate"] == "unset"
     assert redis.fake.ttl(f"session:{elsewhere}") > AGED_TTL
 

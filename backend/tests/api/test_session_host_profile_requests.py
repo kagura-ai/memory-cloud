@@ -2,7 +2,8 @@
 
 The REST side: the session middleware, the add-account intent and the account
 switch. A mismatch is "no session": one read, nothing renewed, nothing
-deleted.
+deleted. The route probed on an additional profile is one of the route scope
+(#3402): elsewhere the cookie is not read there.
 """
 
 from __future__ import annotations
@@ -38,6 +39,8 @@ from tests.auth._host_profiles import (
 from tests.auth._mfa_policy import patch_state, set_policy, state
 
 APP = "app.example.com"
+#: A route a web session reaches on an additional profile (#3402).
+IN_SCOPE = "/api/v1/auth/me"
 
 
 @pytest.fixture
@@ -54,11 +57,14 @@ def _aged(store, profile: str) -> str:
     return sid
 
 
-def _probe(store, sid: str, host: str) -> dict[str, Any]:
+def _probe(store, sid: str, host: str, *, path: str = "/probe") -> dict[str, Any]:
     replica, seen = _replica(store[0])
+    if path != "/probe":
+        (probe,) = [r.endpoint for r in replica.routes if getattr(r, "path", None) == "/probe"]
+        replica.add_api_route(path, probe, methods=["GET"])
     client = TestClient(replica)
     client.cookies.set(SESSION_COOKIE_NAME, sid)
-    assert client.get("/probe", headers={"host": host}).status_code == 200
+    assert client.get(path, headers={"host": host}).status_code == 200
     return seen[-1]
 
 
@@ -92,7 +98,7 @@ def test_a_session_of_another_profile_is_no_session(monkeypatch, store, profile,
     use_profiles(monkeypatch, SECOND, THIRD)
     sid = _aged(store, profile)
     before = recorder.fake.get(f"session:{sid}")
-    seen = _probe(store, sid, host)
+    seen = _probe(store, sid, host, path=IN_SCOPE)
     assert seen["user"] == "unset" and seen["user_id"] is None
     assert recorder.commands == [("get", f"session:{sid}")]
     assert not _is_renewed(recorder, sid)
@@ -111,7 +117,7 @@ def test_a_session_of_the_same_profile_is_admitted_and_renewed(monkeypatch, stor
     _manager, recorder = store
     use_profiles(monkeypatch, SECOND)
     sid = _aged(store, profile)
-    assert _probe(store, sid, host)["user"]["user_id"] == "u-gated"
+    assert _probe(store, sid, host, path=IN_SCOPE)["user"]["user_id"] == "u-gated"
     assert recorder.commands == [("get", f"session:{sid}"), *_renewing_read(sid)]
     assert _is_renewed(recorder, sid)
 
@@ -135,7 +141,7 @@ def test_an_admitted_request_renews_under_the_policy(monkeypatch, store):
     set_policy(monkeypatch, "all")
     patch_state(monkeypatch, state(has_password=False))
     sid = _aged(store, "second")
-    assert _probe(store, sid, "second.example.org")["user"]["user_id"] == "u-gated"
+    assert _probe(store, sid, "second.example.org", path=IN_SCOPE)["user"]["user_id"] == "u-gated"
     assert recorder.commands == [("get", f"session:{sid}"), *_renewing_read(sid)]
     assert _is_renewed(recorder, sid)
 
@@ -146,7 +152,7 @@ def test_a_flat_record_keeps_working_on_the_default_host(monkeypatch, store):
     flat = json.dumps(dict(GATED))
     recorder.fake.setex("session:flat-1", AGED_TTL, flat)
 
-    assert _probe(store, "flat-1", "second.example.org")["user"] == "unset"
+    assert _probe(store, "flat-1", "second.example.org", path=IN_SCOPE)["user"] == "unset"
     assert recorder.fake.get("session:flat-1") == flat
     assert recorder.fake.ttl("session:flat-1") <= AGED_TTL
 
