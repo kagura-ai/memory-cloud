@@ -600,6 +600,15 @@ async def create_context(
             )
             workspace = workspace_result.scalar_one_or_none()
 
+            # A profile workspace holds private contexts only (#3395): before
+            # the plan gate, so the answer never names a plan.
+            if workspace:
+                from services.fixed_settings import assert_fixed_settings
+
+                await assert_fixed_settings(
+                    service.db, workspace, {"is_private": request.is_private}
+                )
+
             if workspace and not has_feature(workspace.plan_name, "shared_contexts"):
                 raise FeatureNotAvailableError.for_feature(workspace.plan_name, "shared_contexts")
 

@@ -42,6 +42,7 @@ from services.sync_provisioning import create_sync_target
 from tests.integration._fixed_settings import (
     EVERY_FEATURE,
     FIXED_MESSAGE,
+    KINDS,
     NO_FEATURE,
     ROOM_WITHOUT_SHARED,
     Pair,
@@ -68,6 +69,7 @@ from utils.exceptions import (
     FeatureNotAvailableError,
     NotFoundException,
     QuotaExceededError,
+    ValidationError,
 )
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -663,6 +665,78 @@ async def test_the_fixed_values_and_the_other_settings_pass(
     (row,) = (await stored(pair.maker, pair.workspaces["profile"]))["contexts"]
     assert {name: row[name] for name in FIXED_CONTEXT_SETTINGS} == dict(FIXED_CONTEXT_SETTINGS)
     assert row["display_name"] == "With the fixed values"
+
+
+# ------------------------------------ a profile workspace: context creation
+
+CREATES = {
+    "service": (service_create, inspect.signature(ContextService.create_context).parameters),
+    "rest": (rest_create, contexts_routes.ContextCreate.model_fields),
+}
+CREATE_CELLS = [
+    pytest.param(entry, {name: value}, id=f"{entry}-{name}")
+    for entry, (_, names) in CREATES.items()
+    for name, value in changes_of(names)
+]
+
+
+@pytest.mark.parametrize("plan", [ROOM_WITHOUT_SHARED, EVERY_FEATURE])
+@pytest.mark.parametrize(("entry", "body"), CREATE_CELLS)
+async def test_a_creation_with_another_value_is_refused(
+    slot_world: SlotWorld, async_engine, entry: str, body: dict[str, Any], plan: str
+) -> None:
+    pair = await make_pair(slot_world, plan)
+    before = await stored(pair.maker, pair.workspaces["profile"])
+    with side_effects() as effects:
+        done = await run(async_engine, pair.maker, CREATES[entry][0](pair, "profile", body))
+    assert_fixed_setting_error(done.answer, *body)
+    assert (done.writes, done.events) == ([], [])
+    # Service: creator, workspace, membership. Route: two for the quota, workspace.
+    assert done.cost == (3, 0)
+    assert effects.ran() == []
+    assert effects.slot.await_count == 0
+    assert await stored(pair.maker, pair.workspaces["profile"]) == before
+
+
+@pytest.mark.parametrize("entry", CREATES)
+async def test_a_private_context_is_created_in_a_profile_workspace(
+    slot_world: SlotWorld, async_engine, entry: str
+) -> None:
+    pair = await make_pair(slot_world, ROOM_WITHOUT_SHARED)
+    with side_effects():
+        done = await run(
+            async_engine, pair.maker, CREATES[entry][0](pair, "profile", {"is_private": True})
+        )
+    assert done.answer["is_private"] is True
+    assert done.kind_reads == []
+    assert len((await stored(pair.maker, pair.workspaces["profile"]))["contexts"]) == 2
+
+
+async def test_the_context_limit_answers_first_over_rest(
+    slot_world: SlotWorld, async_engine
+) -> None:
+    """At the plan's context limit the route has loaded no workspace row yet:
+    the quota refusal comes first. The service has no quota check of its own."""
+    pair = await make_pair(slot_world, NO_FEATURE)
+    body = {"is_private": False}
+    for kind in KINDS:
+        done = await run(async_engine, pair.maker, rest_create(pair, kind, body))
+        assert_context_limit(done.answer)
+        assert (done.events, done.cost) == (["context_creation_denied"], (2, 0))
+    done = await run(async_engine, pair.maker, service_create(pair, "profile", body))
+    assert_fixed_setting_error(done.answer, "is_private")
+
+
+async def test_a_member_who_may_not_create_gets_the_role_answer(
+    slot_world: SlotWorld, async_engine
+) -> None:
+    member = await slot_world.user("member")
+    pair = await make_pair(slot_world, EVERY_FEATURE, members={member: "member"})
+    done = await run(
+        async_engine, pair.maker, service_create(pair, "profile", {"is_private": False}, member)
+    )
+    assert isinstance(done.answer, ValidationError)
+    assert done.answer.message == "Only workspace owners and admins can create contexts."
 
 
 # ----------------------------------------- publication: no check of its own

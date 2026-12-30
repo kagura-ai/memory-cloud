@@ -372,6 +372,7 @@ class ContextService:
             ValidationError: If name invalid, exists, or role insufficient
             FeatureNotAvailableError: If the workspace plan does not carry
                 ``shared_contexts`` and ``is_private`` is False (#1644 S11)
+            FixedSettingError: A shared context in a profile workspace
         """
         # Fence administrative deletion/erasure before any context or workspace lock.
         if created_by:
@@ -421,6 +422,13 @@ class ContextService:
             raise AuthorizationError(
                 "This API key was issued by another account and cannot create contexts."
             )
+
+        # #3395: a profile workspace holds private contexts only. After the role
+        # check, so a non-member learns nothing; before the slot, capacity and
+        # plan gates, so the answer never names a plan.
+        from services.fixed_settings import assert_fixed_settings
+
+        await assert_fixed_settings(self.db, workspace, {"is_private": is_private})
 
         # #2918: a slot-suspended workspace takes no new context, for any
         # credential (REST and MCP share this path). After the role check, so

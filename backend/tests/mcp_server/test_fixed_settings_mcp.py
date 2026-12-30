@@ -29,6 +29,7 @@ from models.auth import Context
 from services.fixed_settings import FIXED_CONTEXT_SETTINGS
 from tests.integration._fixed_settings import (
     EVERY_FEATURE,
+    KINDS,
     NO_FEATURE,
     ROOM_WITHOUT_SHARED,
     Pair,
@@ -407,4 +408,53 @@ async def test_an_argument_without_a_value_keeps_its_answer(
     pair = await make_pair(slot_world, NO_FEATURE)
     done = await update_context(async_engine, pair, "profile", args)
     assert done.answer == answer
+    assert done.kind_reads == []
+
+
+# ------------------------------------------ a profile workspace: create_context
+
+
+@pytest.mark.parametrize("plan", [ROOM_WITHOUT_SHARED, EVERY_FEATURE])
+async def test_create_context_shared_is_refused(
+    slot_world: SlotWorld, async_engine, plan: str
+) -> None:
+    pair = await make_pair(slot_world, plan)
+    before = await stored(pair.maker, pair.workspaces["profile"])
+    with side_effects() as effects:
+        done = await create_context(async_engine, pair, "profile", {"is_private": False})
+    assert done.answer == fixed_envelope("is_private")
+    assert (done.writes, done.cost) == ([], (7, 0))
+    assert done.events == ["mcp_tool_refused"]
+    assert effects.ran() == []
+    assert effects.slot.await_count == 0
+    assert await stored(pair.maker, pair.workspaces["profile"]) == before
+
+
+async def test_create_context_private_works(slot_world: SlotWorld, async_engine) -> None:
+    pair = await make_pair(slot_world, ROOM_WITHOUT_SHARED)
+    with side_effects():
+        done = await create_context(async_engine, pair, "profile", {"is_private": True})
+    assert (done.answer["status"], done.answer["context_is_private"]) == ("success", True)
+    assert done.kind_reads == []
+
+
+async def test_the_context_limit_answers_first(slot_world: SlotWorld, async_engine) -> None:
+    pair = await make_pair(slot_world, NO_FEATURE)
+    for kind in KINDS:
+        done = await create_context(async_engine, pair, kind, {"is_private": False})
+        assert done.answer == CONTEXT_LIMIT
+        assert (done.events, done.cost) == (["context_creation_denied"], (3, 0))
+
+
+async def test_create_context_answers_the_role_first(slot_world: SlotWorld, async_engine) -> None:
+    member = await slot_world.user("member")
+    pair = await make_pair(slot_world, EVERY_FEATURE, members={member: "member"})
+    done = await create_context(async_engine, pair, "profile", {"is_private": False}, member)
+    assert done.answer == {
+        "status": "error",
+        "error": "permission_denied",
+        "message": "Only workspace owners and admins can create contexts.",
+        "your_role": "member",
+        "required_role": "owner or admin",
+    }
     assert done.kind_reads == []

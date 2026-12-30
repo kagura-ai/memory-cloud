@@ -304,7 +304,9 @@ async def _post_shared(plan_name: str) -> None:
     from api.routes.contexts import ContextCreate, create_context
 
     service = MagicMock()
-    service.db.execute = AsyncMock(return_value=_result(one=SimpleNamespace(plan_name=plan_name)))
+    service.db.execute = AsyncMock(
+        return_value=_result(one=SimpleNamespace(plan_name=plan_name, host_profile_id=None))
+    )
     with patch(
         "services.quota_service.QuotaService.check_context_creation_allowed",
         new=AsyncMock(return_value=(True, None)),

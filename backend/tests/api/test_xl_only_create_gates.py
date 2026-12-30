@@ -283,7 +283,10 @@ class TestContextCreateShared:
         service.create_context = AsyncMock(return_value=created)
         # 1) workspace (plan) lookup, 2) search-config lookup for the response
         service.db.execute = AsyncMock(
-            side_effect=[_result(one=SimpleNamespace(plan_name=plan_name)), _result(one=None)]
+            side_effect=[
+                _result(one=SimpleNamespace(plan_name=plan_name, host_profile_id=None)),
+                _result(one=None),
+            ]
         )
 
         with patch(
