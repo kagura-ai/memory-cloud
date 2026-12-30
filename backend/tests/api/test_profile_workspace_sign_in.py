@@ -23,12 +23,14 @@ from services import sign_in_records
 from services.profile_workspace import ProfileWorkspaceResult, ProfileWorkspaceStatus
 from tests.api._profile_requests import DEFAULT_HOST
 from tests.api.test_profile_password_sign_in import (  # noqa: F401
+    RECOVERY_CODE,
     World,
     second_step,
     world,
 )
 from tests.auth._host_profiles import use_access
 from utils.exceptions import (
+    AuthenticationError,
     HostProfileAccessRefusedError,
     HostProfileAccessUnavailableError,
     InvalidCredentialsError,
@@ -79,6 +81,24 @@ async def test_the_second_step_prepares_it_too(monkeypatch, second_step) -> None
     assert response.status_code == 200
     world.prepare.assert_awaited_once_with("u-1", host_profile="second")
     world.workspace.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_recovery_code_that_cannot_be_settled_leaves_the_workspace(
+    monkeypatch, second_step
+) -> None:
+    """The one sign-in refused after the preparation: the code is settled last."""
+    world = second_step
+    use_access(monkeypatch, default="allow")
+    world.settle.side_effect = [False, True]
+    token = (await world.login()).mfa_session_token
+
+    with pytest.raises(AuthenticationError):
+        await world.verify(token, code=RECOVERY_CODE)
+
+    world.prepare.assert_awaited_once()
+    assert world.sessions() == set()
+    assert world.records() == []
 
 
 @pytest.mark.asyncio

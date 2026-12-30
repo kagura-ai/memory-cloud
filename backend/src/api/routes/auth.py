@@ -4053,7 +4053,9 @@ async def _complete_password_sign_in(
     account's sessions of that profile are swept. The personal workspace is
     ensured on the default profile only. On an additional profile the workspace
     of that profile is prepared instead (#3400); a preparation that does not
-    finish never fails the sign-in.
+    finish never fails the sign-in. The second step settles a recovery code
+    after this: a code that cannot be settled then refuses the sign-in, and the
+    prepared workspace stays for the next one.
 
     Returns False, having stamped nothing, when ``session_id`` is no longer
     live: an overlapping sign-in of the account completed first, or a
