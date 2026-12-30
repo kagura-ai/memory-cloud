@@ -7,6 +7,8 @@
 - Workspace of a host profile: each refused operation, for every caller that
   reaches it, on the free plan and on the highest one. Nothing is written and
   nothing is sent.
+- Account erasure: a workspace of a host profile with another member is never
+  handed on; the erasure stops with its existing answer.
 
 Every row is committed through sessions of its own and deleted by id
 afterwards. A workspace of a host profile is always a row written directly.
@@ -56,6 +58,12 @@ from models.auth import (
     WorkspaceInvitation,
     WorkspaceMember,
     WorkspaceOwnershipForceTransferRequest,
+)
+from models.erasure import (
+    FAILURE_PREFIX_WORKSPACE_TRANSFER,
+    REASON_USER_REQUEST_VIA_SUPPORT,
+    STATUS_FAILED,
+    ErasureRequest,
 )
 from models.management_grant import ManagementGrant
 from models.observation_credential import ObservationCredential
@@ -1307,3 +1315,78 @@ async def test_a_user_deletion_hands_no_workspace_on_when_one_is_refused(
         assert await db.scalar(select(User.user_id).where(User.user_id == owner)) == owner
     notified.assert_not_awaited()
     vectors.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# Account erasure with another member in the workspace of a host profile
+# ---------------------------------------------------------------------------
+
+
+def _assert_transfer_required(error: Any, workspace_id: UUID) -> None:
+    assert type(error) is WorkspaceTransferRequiredError
+    assert (error.status_code, error.error_code) == (409, "ERASURE-005")
+    assert error.details == {"workspace_id": str(workspace_id), "member_count": 1}
+
+
+@pytest.mark.parametrize("role", ["admin", "member"])
+@pytest.mark.parametrize(
+    "entry", ["_check_no_blocking_workspace_transfers", "_handle_owned_workspaces"]
+)
+async def test_an_erasure_never_hands_a_profile_workspace_on(
+    rows: Rows, entry: str, role: str
+) -> None:
+    owner, other = await rows.user("own"), await rows.user("oth")
+    ws = await rows.workspace(owner, profile="second", members={other: role})
+    async with rows.maker() as db:
+        with StatementRecorder(rows.engine) as recorder:
+            with pytest.raises(WorkspaceTransferRequiredError) as stopped:
+                await getattr(AccountErasureService(db), entry)(owner)
+        await db.rollback()
+    _assert_transfer_required(stopped.value, ws)
+    assert kind_reads(recorder) == []
+
+
+async def test_a_stopped_erasure_hands_nothing_on(
+    connector_world: Any, rows: Rows, erased_points: AsyncMock
+) -> None:
+    """The standard workspace comes first, in id order: its hand-over is undone."""
+    owner, other = await connector_world.user("own"), await connector_world.user("oth")
+    pair = [(await connector_world.workspace(owner, **{other: "admin"})).id for _ in range(2)]
+    standard, profile = sorted(pair)
+    await connector_world.db.commit()
+    async with rows.maker() as db:
+        await db.execute(
+            update(Workspace).where(Workspace.id == profile).values(host_profile_id="second")
+        )
+        await db.commit()
+    before = [await _snapshot(rows.maker, ws, [owner, other]) for ws in (standard, profile)]
+
+    async with rows.maker() as db:
+        with StatementRecorder(rows.engine) as recorder:
+            with pytest.raises(WorkspaceTransferRequiredError) as stopped:
+                await AccountErasureService(db).admin_force_erase(
+                    target_user_id=owner,
+                    initiator_user_id="admin-runner",
+                    reason_code=REASON_USER_REQUEST_VIA_SUPPORT,
+                    reason_detail="integration test",
+                )
+    _assert_transfer_required(stopped.value, profile)
+    assert kind_reads(recorder) == []
+
+    async with rows.maker() as db:
+        request = (
+            await db.execute(select(ErasureRequest).where(ErasureRequest.user_id == owner))
+        ).scalar_one()
+        assert await db.scalar(select(User.user_id).where(User.user_id == owner)) == owner
+    assert request.status == STATUS_FAILED
+    assert request.failure_reason == (
+        f"{FAILURE_PREFIX_WORKSPACE_TRANSFER}workspace_id={profile} member_count=1. "
+        "Promote another member to admin (or remove members), then create a new erasure request."
+    )
+    after = [await _snapshot(rows.maker, ws, [owner, other]) for ws in (standard, profile)]
+    for state in (*before, *after):
+        state.pop("audit_rows")  # the request itself is recorded
+    assert after == before
+    for state in after:
+        assert state["workspace"].owner_user_id == owner
+        assert state["members"] == {owner: ("owner", None), other: ("admin", None)}
