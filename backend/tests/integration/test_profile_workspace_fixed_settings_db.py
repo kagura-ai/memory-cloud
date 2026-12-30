@@ -20,6 +20,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import func, select, update
 from structlog.testing import capture_logs
 
@@ -497,7 +498,7 @@ UPDATE_CELLS = [
 ]
 
 
-def test_every_fixed_setting_is_covered_by_an_update_entry() -> None:
+async def test_every_fixed_setting_is_covered_by_an_update_entry() -> None:
     assert {name for cell in UPDATE_CELLS for name in cell.values[1]} == set(FIXED_CONTEXT_SETTINGS)
 
 
@@ -645,7 +646,7 @@ OTHER_FIELDS = {
 }
 
 
-def test_the_other_fields_are_every_other_field() -> None:
+async def test_the_other_fields_are_every_other_field() -> None:
     assert set(OTHER_FIELDS) | set(FIXED_CONTEXT_SETTINGS) == set(
         contexts_routes.ContextUpdate.model_fields
     )
@@ -732,13 +733,21 @@ async def test_the_context_limit_answers_first_over_rest(
 async def test_a_member_who_may_not_create_gets_the_role_answer(
     slot_world: SlotWorld, async_engine
 ) -> None:
+    """In the service. The route checks the fixed setting where its plan gate
+    stands, before the service looks at the role."""
     member = await slot_world.user("member")
     pair = await make_pair(slot_world, EVERY_FEATURE, members={member: "member"})
-    done = await run(
-        async_engine, pair.maker, service_create(pair, "profile", {"is_private": False}, member)
-    )
-    assert isinstance(done.answer, ValidationError)
-    assert done.answer.message == "Only workspace owners and admins can create contexts."
+    body = {"is_private": False}
+    message = "Only workspace owners and admins can create contexts."
+    for kind in KINDS:
+        done = await run(async_engine, pair.maker, service_create(pair, kind, body, member))
+        assert isinstance(done.answer, ValidationError)
+        assert done.answer.message == message
+    done = await run(async_engine, pair.maker, rest_create(pair, "standard", body, member))
+    assert isinstance(done.answer, HTTPException)
+    assert (done.answer.status_code, done.answer.detail) == (400, message)
+    done = await run(async_engine, pair.maker, rest_create(pair, "profile", body, member))
+    assert_fixed_setting_error(done.answer, "is_private")
 
 
 # ---------------------------------- a profile workspace: the target of a feed
