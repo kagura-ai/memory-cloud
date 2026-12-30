@@ -82,7 +82,8 @@ the same ``alembic downgrade`` refuses.
   The downgrade of every revision after f70 that
   commits or changes anything calls it first, so a command that would reach
   one of those refusals refuses with that revision's message before any
-  revision above it changes anything.
+  revision above it changes anything. It asks the database, so a command that
+  goes below one of them does not run offline (``--sql``).
 """
 
 from __future__ import annotations
@@ -512,6 +513,17 @@ def _sync_schema_v2_refusal() -> str | None:
     return None
 
 
+# Every revision ``check_downgrade_floors()`` asks the database about.
+DOWNGRADE_FLOOR_REVISIONS = (
+    HOST_PROFILE_ACCESS_REVISION,
+    WORKSPACE_KIND_REVISION,
+    MEASUREMENT_MEMORY_REVISION,
+    SLEEP_WRITER_REVISION,
+    USAGE_EPOCH_REVISION,
+    SYNC_SCHEMA_V2_REVISION,
+)
+
+
 def check_downgrade_floors() -> None:
     """Refuse a downgrade that would stop at a lower revision, before any change.
 
@@ -533,7 +545,18 @@ def check_downgrade_floors() -> None:
     a terms acceptance with a ``host_profile``) is a floor, checked first.
     #3386: ``f97_3345_measurement_memory_link`` (an observation with a
     ``memory_id``) is a floor, checked after f99's and before f89's.
+
+    Offline (``--sql``) there is no database to ask, and the script would skip
+    the refusal: a command that goes below a floor raises instead.
     """
+    if op.get_context().as_sql:
+        for revision in DOWNGRADE_FLOOR_REVISIONS:
+            if downgrade_runs(revision):
+                raise RuntimeError(
+                    f"the downgrade of {revision} reads the database to decide whether "
+                    "it may run, so a downgrade below it does not run offline (--sql)"
+                )
+        return
     if downgrade_runs(HOST_PROFILE_ACCESS_REVISION) and host_profile_access_rows_exist():
         raise RuntimeError(HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL)
     if downgrade_runs(WORKSPACE_KIND_REVISION) and profile_workspaces_exist():

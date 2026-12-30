@@ -8543,6 +8543,9 @@ neither the column nor the new table and keeps working on the migrated schema.
   downgrade of the revisions above dropped, such as the recorded creation
   sources of memories, does not come back.
 
+  The downgrade reads the database, so it does not run offline
+  (`alembic downgrade --sql`).
+
 ## Creation source of memories — Issue #3346
 
 Migration `f98_3346_memory_source` (after `f97_3345_measurement_memory_link`)

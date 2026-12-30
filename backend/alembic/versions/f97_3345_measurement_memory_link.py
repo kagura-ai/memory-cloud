@@ -42,7 +42,8 @@ It asks again under the ``ACCESS EXCLUSIVE`` locks on ``measurements`` and
 ``memories`` that the foreign key's drop takes, so a combined write that commits
 while the command runs is not detached. The revisions above may be down by then:
 it commits them before it asks, so a refusal here leaves the schema and the
-version stamp of this revision, and ``alembic upgrade head`` goes back up.
+version stamp of this revision, and ``alembic upgrade head`` goes back up. The
+downgrade reads the database, so it does not run offline either.
 
 Revision ID: f97_3345_measurement_memory_link
 Revises: f96_3344_measurements_time_idx

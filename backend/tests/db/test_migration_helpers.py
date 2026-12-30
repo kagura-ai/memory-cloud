@@ -260,8 +260,9 @@ class _Env:
 
 
 class _Ctx:
-    def __init__(self, env: _Env | None, current: tuple[str, ...]) -> None:
+    def __init__(self, env: _Env | None, current: tuple[str, ...], *, as_sql: bool = False) -> None:
         self.environment_context = env
+        self.as_sql = as_sql
         self._current = current
 
     def get_current_heads(self) -> tuple[str, ...]:
@@ -677,6 +678,20 @@ def test_the_access_revision_downgrades_in_one_transaction(
         call.op.drop_column("email_signup_requests", "host_profile", if_exists=True),
         call.op.drop_column("terms_acceptances", "host_profile", if_exists=True),
     ]
+
+
+@pytest.mark.parametrize("revision", migration_helpers.DOWNGRADE_FLOOR_REVISIONS)
+def test_a_downgrade_below_a_floor_does_not_run_offline(monkeypatch, revision) -> None:
+    """There is no database to ask, and the script would skip the refusal."""
+    env = _Env("-1", (revision,))
+    _fake_op(monkeypatch, _Ctx(env, (revision,), as_sql=True))
+    with pytest.raises(RuntimeError, match=rf"downgrade of {revision} .* offline \(--sql\)"):
+        migration_helpers.check_downgrade_floors()
+
+
+def test_a_downgrade_that_crosses_no_floor_runs_offline(monkeypatch) -> None:
+    _fake_op(monkeypatch, _Ctx(_Env(F97, (F98,)), (F98,), as_sql=True))
+    migration_helpers.check_downgrade_floors()
 
 
 def test_the_f70_floor_matches_f70_itself() -> None:
