@@ -9,6 +9,7 @@
   nothing is sent.
 - Account erasure: a workspace of a host profile with another member is never
   handed on; the erasure stops with its existing answer.
+- MCP ``register_agent`` and ``setup_connector`` through the tool dispatcher.
 
 Every row is committed through sessions of its own and deleted by id
 afterwards. A workspace of a host profile is always a row written directly.
@@ -16,6 +17,7 @@ afterwards. A workspace of a host profile is always a row written directly.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -45,6 +47,7 @@ from auth.share_keys import ShareKeyManager
 from auth.system_admin_mode import build_operator_principal
 from config.settings import get_settings
 from db.base import get_db
+from mcp_server.tools import execute_tool_call
 from models.agent import Agent
 from models.auth import (
     FORCE_TRANSFER_STATUS_PENDING,
@@ -1460,3 +1463,50 @@ async def test_a_stopped_erasure_hands_nothing_on(
     for state in after:
         assert state["workspace"].owner_user_id == owner
         assert state["members"] == {owner: ("owner", None), other: ("admin", None)}
+
+
+# ------------------------------------------------ MCP, through the dispatcher
+
+
+@pytest.mark.parametrize("plan", ["free", "promax"])
+@pytest.mark.parametrize(
+    ("tool", "arguments", "action"),
+    [
+        ("register_agent", {"name": "ci-bot"}, "agent_register"),
+        (
+            "setup_connector",
+            {"connector_type": "slack", "resource_id": "slack-general"},
+            "connector_create",
+        ),
+    ],
+)
+async def test_profile_refusal_of_an_mcp_tool(
+    target: Callable[..., Awaitable[Target]],
+    rows: Rows,
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, Any],
+    action: str,
+    plan: str,
+) -> None:
+    """The whole call: dispatcher, handler and service, on the committed rows."""
+    made = await target(plan)
+
+    async def own_db() -> AsyncIterator[AsyncSession]:
+        async with rows.maker() as db:
+            yield db
+
+    monkeypatch.setattr("db.base.get_db", own_db)
+    before = await made.snapshot()
+    reply = await execute_tool_call(tool, arguments, made.owner, made.ws)
+    answer = json.loads(reply[0].text)
+    assert answer == {
+        "status": "error",
+        "error": "conflict",
+        "message": "This operation is not available in a workspace of a host profile.",
+        "help": "A workspace of a host profile does not allow this. "
+        "Repeating the call gives the same answer.",
+        "reason": "workspace_kind",
+        "action": action,
+    }
+    assert await made.snapshot() == before
