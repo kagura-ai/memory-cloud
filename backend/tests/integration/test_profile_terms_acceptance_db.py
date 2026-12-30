@@ -10,7 +10,9 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import delete
 
+from models.auth import User
 from services.terms_service import TermsService
 from tests.api._profile_requests import DEFAULT_HOST, SECOND_HOST
 from tests.auth._host_profiles import SECOND, use_profiles
@@ -40,6 +42,20 @@ async def _required(world: World, account: Any) -> dict[str, tuple[bool, bool]]:
         reported = (await world.identity(account)).answer["user"]["terms_acceptance_required"]
         said[profile] = (asked, reported)
     return said
+
+
+async def test_an_account_that_is_gone_is_not_named_there(world) -> None:
+    """The request was admitted, then the account was deleted."""
+    account = await world.account("owner")
+    async with world.maker() as db:
+        await db.execute(delete(User).where(User.user_id == account.user_id))
+        await db.commit()
+
+    world.host = SECOND_HOST
+    answer = (await world.accept_terms(account, "2026-10")).answer
+
+    assert "User not found" in str(answer)
+    assert "owner" not in str(answer)
 
 
 async def test_each_document_is_accepted_on_its_own(world) -> None:

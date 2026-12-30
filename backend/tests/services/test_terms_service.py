@@ -355,6 +355,31 @@ class TestRecord:
             )
         db.add.assert_not_called()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("host_profile", "message"),
+        [
+            (None, "User not found: gone"),
+            ("default", "User not found: gone"),
+            ("second", "User not found"),
+        ],
+    )
+    async def test_the_answer_for_a_missing_user_per_profile(self, host_profile, message) -> None:
+        """The account id of the deployment is answered on the default profile only."""
+        from utils.exceptions import NotFoundException
+
+        db = _db(None)
+        db.scalar = AsyncMock(return_value=None)
+        with pytest.raises(NotFoundException) as missing:
+            await TermsService(db).record(
+                user_id="gone",
+                user_email="g@example.test",
+                version=VERSION,
+                source="reaccept",
+                host_profile=host_profile,
+            )
+        assert (missing.value.status_code, missing.value.message) == (404, message)
+
 
 class TestModel:
     def test_check_constraint_matches_the_source_vocabulary(self) -> None:

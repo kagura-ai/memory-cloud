@@ -108,18 +108,20 @@ class TermsService:
         )
         return result.scalar_one_or_none()
 
-    async def _lock_user(self, user_id: str) -> None:
+    async def _lock_user(self, user_id: str, *, stored: str | None) -> None:
         """Row-lock the user for the rest of the transaction.
 
         Raises:
             NotFoundException: No ``users`` row (e.g. a session whose account is
                 gone) — the acceptance would violate the foreign key anyway.
+                With a ``stored`` profile it does not name the account: an
+                additional host profile never answers the account id (#3402).
         """
         locked = await self.db.scalar(
             select(User.user_id).where(User.user_id == user_id).with_for_update()
         )
         if locked is None:
-            raise NotFoundException("User", user_id)
+            raise NotFoundException("User", user_id if stored is None else None)
 
     async def acceptance_required(self, user_id: str, host_profile: str | None = None) -> bool:
         """True when the profile's document has a version and the user has not accepted it."""
@@ -161,7 +163,7 @@ class TermsService:
             NotFoundException: No ``users`` row.
         """
         stored = stored_profile(host_profile)
-        await self._lock_user(user_id)
+        await self._lock_user(user_id, stored=stored)
         if await self.latest_version(user_id, host_profile) == version:
             # Release the row lock (ends the transaction; nothing was written).
             await self.db.commit()
