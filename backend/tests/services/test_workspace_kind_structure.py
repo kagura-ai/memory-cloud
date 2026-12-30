@@ -16,11 +16,13 @@ outside that scan.
 
 Three more scans (#3394) keep the kind in one module: every read of an
 attribute named ``host_profile_id`` (``KIND_READS``), every use of the two kind
-constants and every comparison of a ``.kind`` with their values
+constants and every comparison or ``match`` of a ``.kind`` with their values
 (``KIND_NAMES``), and every call of a restricted-operation check, which names
 its action as a literal and is listed in a ``restricted_sites_*.py`` module of
-this folder. A check imported under another name is outside the last one. No
-database.
+this folder. A ``.kind`` copied to a variable before it is compared, and a check
+imported under another name, are outside them. Who asks for the kind or raises
+its errors without one of these checks is in ``test_profile_row_readers.py``.
+No database.
 """
 
 from __future__ import annotations
@@ -200,6 +202,14 @@ def _kind_reads(tree: ast.AST) -> list[tuple[str, int]]:
     ]
 
 
+def _is_kind(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == "kind"
+
+
+def _is_kind_value(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value in ("profile", "standard")
+
+
 def _names_the_kind(node: ast.AST) -> bool:
     constants = {"WORKSPACE_KIND_PROFILE", "WORKSPACE_KIND_STANDARD"}
     if isinstance(node, ast.Name):
@@ -209,9 +219,21 @@ def _names_the_kind(node: ast.AST) -> bool:
     if isinstance(node, ast.alias):
         return node.name in constants
     if isinstance(node, ast.Compare):
-        operands = (node.left, *node.comparators)
-        return any(isinstance(o, ast.Attribute) and o.attr == "kind" for o in operands) and any(
-            isinstance(o, ast.Constant) and o.value in ("profile", "standard") for o in operands
+        operands = [node.left, *node.comparators]
+        # ``kind in ("profile",)``: the members of a literal collection count too.
+        values = [
+            value
+            for operand in operands
+            for value in (
+                operand.elts if isinstance(operand, ast.Tuple | ast.List | ast.Set) else [operand]
+            )
+        ]
+        return any(_is_kind(operand) for operand in operands) and any(map(_is_kind_value, values))
+    if isinstance(node, ast.Match):
+        return _is_kind(node.subject) and any(
+            isinstance(pattern, ast.MatchValue) and _is_kind_value(pattern.value)
+            for case in node.cases
+            for pattern in ast.walk(case.pattern)
         )
     return False
 
@@ -342,8 +364,6 @@ def test_every_restricted_call_is_pinned() -> None:
 
 
 def test_every_restricted_action_is_called() -> None:
-    if not {"restricted_sites_billing", "restricted_sites_membership"} <= set(_site_modules()):
-        pytest.skip("needs both restricted_sites_billing and restricted_sites_membership")
     called = {action for actions in _pinned_restricted_sites().values() for action in actions}
     assert called == RESTRICTED_ACTIONS
 
@@ -477,6 +497,13 @@ def test_the_read_scan_sees_a_read_and_no_write(source: str, reads: int) -> None
         ("from models.auth import WORKSPACE_KIND_PROFILE", 1),
         ("ws.kind == WORKSPACE_KIND_STANDARD", 1),
         ("auth.WORKSPACE_KIND_PROFILE", 1),
+        ("ws.kind in ('profile',)", 1),
+        ("ws.kind not in ['standard']", 1),
+        ("ws.kind in {'profile', 'other'}", 1),
+        ("match ws.kind:\n    case 'other' | 'profile':\n        pass", 1),
+        ("match ws.kind:\n    case 'operator':\n        pass", 0),
+        ("match name:\n    case 'profile':\n        pass", 0),
+        ("principal.kind in ('operator',)", 0),
         ("principal.kind == 'operator'", 0),
         ("kind = ws.kind", 0),
         ("kind == 'profile'", 0),
