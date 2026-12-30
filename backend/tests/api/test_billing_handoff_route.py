@@ -94,6 +94,7 @@ def _db_with_epoch(epoch: int = 0) -> MagicMock:
     result = MagicMock()
     result.scalar_one.return_value = epoch
     db.execute = AsyncMock(return_value=result)
+    db.scalar = AsyncMock(return_value=None)
     return db
 
 

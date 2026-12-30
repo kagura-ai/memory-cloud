@@ -11,4 +11,5 @@ SITES: dict[tuple[str, str], tuple[str, ...]] = {
     ("services/integration_entitlements.py", "apply_integration_entitlements"): (
         "billing_entitlement_change",
     ),
+    ("api/routes/billing_handoff.py", "mint_billing_handoff"): ("billing_handoff",),
 }

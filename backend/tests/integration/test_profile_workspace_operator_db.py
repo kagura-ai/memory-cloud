@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID
 
 import pytest
@@ -58,6 +58,7 @@ from tests.auth._billing_handoff_helpers import ed25519_keypair, token_payload
 from tests.integration import sync_installation_fixtures as fixtures
 from tests.integration import test_sync_setup_handoff_db as handoff
 from tests.integration._kind_checks import (
+    KIND_READ,
     KindWorld,
     kind_reads,
     kind_world,  # noqa: F401
@@ -565,7 +566,7 @@ async def test_the_owner_of_a_standard_workspace_gets_a_handoff_token(
         answer.jti,
     )
     mint_counter.assert_awaited_once()
-    assert (len(recorder.statements), kind_reads(recorder)) == (3, [])
+    assert (len(recorder.statements), kind_reads(recorder)) == (4, [KIND_READ])
 
 
 @pytest.mark.parametrize("kind", ["standard", "profile"])
@@ -585,6 +586,30 @@ async def test_another_user_gets_no_handoff_and_no_kind_read(
     assert raised.value.status_code == 403
     assert kind_reads(recorder) == []
     mint_counter.assert_not_awaited()
+
+
+async def test_the_owner_of_a_workspace_of_a_host_profile_gets_no_handoff_token(
+    kind_world: KindWorld,  # noqa: F811
+    async_engine,
+    monkeypatch,
+    mint_counter: AsyncMock,
+) -> None:
+    signer = MagicMock()
+    monkeypatch.setattr(billing_handoff, "BillingHandoffSigner", signer)
+    before = await _stored(kind_world.maker, kind_world.profile, kind_world.owner)
+    with (
+        StatementRecorder(async_engine) as recorder,
+        pytest.raises(WorkspaceKindRestrictedError) as raised,
+    ):
+        await _mint(kind_world.maker, kind_world.profile, kind_world.owner)
+    _assert_refused(raised.value, "billing_handoff")
+    assert kind_reads(recorder) == [KIND_READ]
+    # Refused before the rate limit counts the request and before the mint.
+    mint_counter.assert_not_awaited()
+    signer.assert_not_called()
+    after = await _stored(kind_world.maker, kind_world.profile, kind_world.owner)
+    assert after == before
+    assert after["written"] == NOTHING_WRITTEN
 
 
 # --- feed set-up ----------------------------------------------------------------------
