@@ -433,6 +433,33 @@ def test_an_unreadable_decision_is_answered_inside_cors(monkeypatch, stack):  # 
     assert response.headers.get("access-control-allow-origin") == origin
 
 
+@pytest.mark.parametrize(
+    ("method", "path", "decisions"),
+    [("GET", "/api/v1/agents", 1), ("POST", "/mcp", 2), ("GET", "/api/v1/auth/config", 0)],
+)
+def test_how_often_one_request_is_decided(
+    monkeypatch,
+    stack,  # noqa: F811
+    caplog,
+    method,
+    path,
+    decisions,
+):
+    """Once on the REST API, never on a public path, and twice on the MCP endpoint:
+    the middleware runs in front of it and the endpoint reads the cookie itself.
+    ``docs/deployment.md`` tells the operator what a listed entry costs."""
+    client, sessions = stack
+    set_policy(monkeypatch, "off")
+    use_profiles(monkeypatch, LISTED)
+    recorder = _decide(monkeypatch, "refuse")
+    client.cookies.set(SESSION_COOKIE_NAME, sessions.create_session(GATED, amr="pwd"))
+    with caplog.at_level(logging.INFO):
+        client.request(method, path, json={} if method == "POST" else None)
+    assert recorder.calls == ONE_DECISION * decisions
+    held = [r for r in caplog.records if r.getMessage().startswith("host_profile_session_held:")]
+    assert len(held) == decisions
+
+
 # --- the pins -------------------------------------------------------------------------------------------
 
 
