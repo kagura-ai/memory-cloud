@@ -18,7 +18,7 @@ import pytest_asyncio
 import structlog
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient, Response
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.main import memory_cloud_exception_handler
@@ -78,7 +78,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="session")
 
 # The feed control fixture (owner, roles, tokens) with the set-up signing keys.
 store = fixtures.store
-setup = handoff.setup
+signed_setup = handoff.setup
 
 ADMIN_ID = "kind-admin"
 BILLING_TOKEN = "kind-billing-token"
@@ -86,6 +86,16 @@ CALLERS: dict[str, dict[str, Any]] = {
     "session": {"user_id": ADMIN_ID, "email": "admin@example.com", "role": "admin"},
     "service": build_operator_principal("ops@example.org"),
 }
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def setup(signed_setup) -> AsyncIterator[Any]:
+    """The set-up fixture, with the audit rows of its callers deleted afterwards."""
+    yield signed_setup
+    async with signed_setup.factory() as db:
+        users = list(signed_setup.users.values())
+        await db.execute(delete(AuditLog).where(AuditLog.user_id.in_(users)))
+        await db.commit()
 
 
 @pytest_asyncio.fixture(autouse=True)

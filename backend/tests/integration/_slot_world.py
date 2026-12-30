@@ -18,7 +18,8 @@ from sqlalchemy import delete, event, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from config.settings import get_settings
-from models.auth import User, Workspace, WorkspaceMember
+from models.auth import AuditLog, Context, User, Workspace, WorkspaceMember
+from models.operation_history import OperationHistory
 from models.workspace_slots import WorkspaceSlotState, WorkspaceSlotSuspension
 from services.workspace_slots import owner_slot_lock, owner_slot_lock_key
 
@@ -242,6 +243,18 @@ class SlotWorld:
             )
             await s.execute(
                 delete(WorkspaceMember).where(WorkspaceMember.workspace_id.in_(self.workspaces))
+            )
+            # No foreign key: these two outlive the workspace and its contexts.
+            contexts = await s.scalars(
+                select(Context.id).where(Context.workspace_id.in_(self.workspaces))
+            )
+            await s.execute(
+                delete(AuditLog).where(
+                    AuditLog.resource.in_([f"context:{context_id}" for context_id in contexts])
+                )
+            )
+            await s.execute(
+                delete(OperationHistory).where(OperationHistory.workspace_id.in_(self.workspaces))
             )
             await s.execute(delete(Workspace).where(Workspace.id.in_(self.workspaces)))
             await s.execute(delete(User).where(User.user_id.in_(self.users)))

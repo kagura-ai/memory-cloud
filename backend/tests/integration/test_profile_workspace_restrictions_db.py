@@ -1497,6 +1497,8 @@ async def test_profile_refusal_of_an_mcp_tool(
             yield db
 
     monkeypatch.setattr("db.base.get_db", own_db)
+    # The usage row is committed and names no workspace: nothing would delete it.
+    monkeypatch.setattr("mcp_server.tools.resource._log_tool_usage", AsyncMock())
     before = await made.snapshot()
     reply = await execute_tool_call(tool, arguments, made.owner, made.ws)
     answer = json.loads(reply[0].text)
