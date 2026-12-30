@@ -783,6 +783,8 @@ async def _maybe_link_redirect(
       record expired (TTL) before the IdP round-trip returned, the callback
       did not come from the browser session that started the link, or that
       session no longer holds the account — we cannot attribute the link.
+    - ``error=link_failed`` also when the account may not use the host profile
+      of this request, or that could not be read (#3402).
     - ``error=provider_already_linked``: the returned identity is already
       bound to a different account (``AccountLinkingService.link`` raised
       ``ConflictError`` after writing the failed-attempt audit row), or a
@@ -888,6 +890,28 @@ async def _maybe_link_redirect(
                     _safe_redirect_url(f"{frontend_url}/profile?error=link_failed"),
                     status_code=303,
                 )
+            # #3402: the pinned account is decided for the host profile of
+            # this request, under the lock: the request that started the
+            # round trip was decided up to 300 s ago, on another request.
+            # Asked only while a profile is listed. Not allowed, or not
+            # readable: nothing is attached.
+            if profile_access_in_force():
+                host_profile = request_profile_id(request)
+                outcome = await profile_access(user_id, host_profile=host_profile, db=db)
+                if outcome != "allow":
+                    # Read before the rollback, which expires the row.
+                    account_id = session_user.id
+                    await db.rollback()
+                    logger.warning(
+                        "host_profile_link_refused",
+                        outcome=outcome,
+                        provider=provider,
+                        account_id=account_id,
+                    )
+                    return RedirectResponse(
+                        _safe_redirect_url(f"{frontend_url}/profile?error=link_failed"),
+                        status_code=303,
+                    )
             # #3162: the link was authorized by a request up to 300 s ago and
             # completes on a public path, so the pinned identity's verdict is
             # taken again here, under the lock. Not full (held at the gate,

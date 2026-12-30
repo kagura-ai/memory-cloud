@@ -10,16 +10,15 @@ from tests.auth.session_store_pins.treatments import (
     ACTIVE_REFUSAL,
     ALLOW_LISTED,
     BEHIND_REQUEST_DECISION,
+    DECIDES_NAMED,
     EVERY_STATE,
     EXEMPT_CONTAINER,
     LIFT,
     LIVENESS,
     NAMED,
-    NAMED_NOT_DECIDED,
     PINNED_IDENTITY,
     SIGN_IN,
     SIGN_IN_PATH,
-    START_REQUEST_DECISION,
 )
 
 FILES: frozenset[str] = frozenset(
@@ -168,6 +167,10 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("auth/roles.py", "RoleManager._link_or_refuse_address_holder", "require_profile_access"): 1,
     # #3402: the identity route asks about the terms document of the profile.
     ("api/routes/auth.py", "get_current_user_info", "acceptance_required"): 1,
+    # #3402: the readers about another account of the session ask for it.
+    ("api/routes/auth.py", "_maybe_link_redirect", "profile_access"): 1,
+    ("api/routes/me_account.py", "link_identity", "profile_access"): 1,
+    ("api/routes/me_account.py", "list_identity_links", "profile_access"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {
@@ -190,10 +193,10 @@ ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {
     # The completion of a sign-in reads the session that sign-in just wrote.
     ("api/routes/auth.py", "_complete_password_sign_in", "session_holds_user"): SIGN_IN_PATH,
     # The link round trip: started by a session-only route for the account
-    # that request was admitted as; the callback, a public path, takes it from
-    # that session only and asks no decision of its own for it.
-    ("api/routes/auth.py", "_maybe_link_redirect", "session_holds_user"): START_REQUEST_DECISION,
-    ("api/routes/auth.py", "_maybe_link_redirect", "account_identity"): START_REQUEST_DECISION,
+    # that request was admitted as; the callback, a public path, asks the
+    # decision for that account again, under the lock on its row (#3402).
+    ("api/routes/auth.py", "_maybe_link_redirect", "session_holds_user"): DECIDES_NAMED,
+    ("api/routes/auth.py", "_maybe_link_redirect", "account_identity"): DECIDES_NAMED,
     # Inside a callback: the account that is added is decided like any sign-in.
     ("api/routes/auth.py", "_take_add_account_intent", "get_session"): SIGN_IN_PATH,
     # The account list and the switch work on the container; the switch
@@ -205,13 +208,14 @@ ACCESS_TREATMENT: dict[tuple[str, str, str], str] = {
     ("api/routes/auth.py", "logout", "get_session"): EXEMPT_CONTAINER,
     ("api/routes/auth.py", "logout", "remove_account"): EXEMPT_CONTAINER,
     # Linking two accounts of the session: the request was admitted for the
-    # active one, and these readers take or show the other one's proof too.
-    ("api/routes/me_account.py", "link_identity", "session_holds_user"): NAMED_NOT_DECIDED,
-    ("api/routes/me_account.py", "link_identity", "proven_within"): NAMED_NOT_DECIDED,
-    ("api/routes/me_account.py", "link_identity", "account_identity"): NAMED_NOT_DECIDED,
-    ("api/routes/me_account.py", "list_identity_links", "list_accounts"): NAMED_NOT_DECIDED,
-    ("api/routes/me_account.py", "list_identity_links", "proven_within"): NAMED_NOT_DECIDED,
-    ("api/routes/me_account.py", "list_identity_links", "account_identity"): NAMED_NOT_DECIDED,
+    # active one; the route asks the decision for each other account it
+    # names or lists (#3402).
+    ("api/routes/me_account.py", "link_identity", "session_holds_user"): DECIDES_NAMED,
+    ("api/routes/me_account.py", "link_identity", "proven_within"): DECIDES_NAMED,
+    ("api/routes/me_account.py", "link_identity", "account_identity"): DECIDES_NAMED,
+    ("api/routes/me_account.py", "list_identity_links", "list_accounts"): DECIDES_NAMED,
+    ("api/routes/me_account.py", "list_identity_links", "proven_within"): DECIDES_NAMED,
+    ("api/routes/me_account.py", "list_identity_links", "account_identity"): DECIDES_NAMED,
     # Session-only routes: the request was admitted before the handler runs.
     ("api/routes/passkeys.py", "register_verify", "mark_second_factor"): BEHIND_REQUEST_DECISION,
     ("api/routes/passkeys.py", "_prove", "proven_within"): BEHIND_REQUEST_DECISION,
