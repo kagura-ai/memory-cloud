@@ -3849,6 +3849,54 @@ OAUTH_SURFACE_AUDIENCE_CLIENTS=example-cli,another-cli
 
 No migration. Restart every API process after a change.
 
+## OAuth codes and tokens of a host profile (Issue #3407)
+
+An authorization code, a device code and a token record the host profile they
+were issued on in `host_profile_id` (`NULL` for the default profile). Codes,
+approved device codes and tokens also record a grant id in `grant_id`: a UUID
+made when an account approves a client, copied to every token issued from that
+approval and to every token a refresh writes. A token approved before the
+upgrade has none, and its refreshes keep none. The columns come with the
+revision `g03_3405_oauth_host_profile` (Issue #3405); this change adds none.
+
+With `HOST_PROFILES` empty, and with entries listed, no answer changes; new
+codes, approvals and the tokens issued from them carry a grant id. No profile
+can be enabled in this release, and the OAuth routes are not served on an
+additional profile.
+
+The rules for the rows of an additional profile:
+
+- A code or a token is found within the host profile of the request only. One of
+  another profile is answered as an unknown one, and is neither locked, used,
+  revoked nor changed:
+
+  | Request | Answer |
+  |---------|--------|
+  | Authorization code at the token endpoint | `400 invalid_grant` |
+  | Refresh token at the token endpoint | `400 invalid_grant` |
+  | Device code at the token endpoint | `400 invalid_request` |
+  | User code at the device verification or approval | `404` |
+  | Introspection | `{"active": false}` |
+  | Revocation | `{"status": "ok"}`, nothing is revoked |
+
+- The device grant type is not offered on an additional profile: the token
+  request is answered `400 unsupported_grant_type`.
+- A code and a token of an additional profile are always bound to the MCP
+  resource of that profile, also when the request names no `resource`. Any other
+  `resource` is `400 invalid_target`, and `OAUTH_SURFACE_AUDIENCE_CLIENTS`
+  assigns nothing there.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `OAUTH_REFRESH_PROFILE_ACCESS_CHECK` | `true` | When a token issued on an additional host profile is refreshed, the server asks whether the token's account may still use that profile (`account_host_profiles`). Any answer but "allowed" refuses the refresh with `invalid_grant` (`temporarily_unavailable` when the rows cannot be read); the token is neither rotated nor revoked and works again once the account may use the profile. `false` skips the question. Never asked on the default host profile. |
+
+A password reset, the erasure of an account, the recovery command, the deletion
+of a client and the removal of a member's credentials act on the grants of every
+host profile alike.
+
+No migration of its own. Restart every API process after a change of the
+setting.
+
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 
 After a memory is embedded, one step reads its nearest neighbours. Two features
