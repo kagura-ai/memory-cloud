@@ -9714,10 +9714,12 @@ account without a workspace has the Free numbers.
   tool calls have a count of their own against the same number.
 - **Other REST requests/day**: API keys and OAuth access tokens only, add-ons
   included. Requests of a web session are the web UI and are not counted here.
-- **Not counted**: requests without an accepted credential, `/health`, `/docs`,
-  `/static`, the MCP endpoints (`/mcp*`) and the public API (`/api/v1/public/*`),
-  which have limits of their own; resource tokens, share keys and service
-  credentials; a web session of a system admin (`SYSTEM_ADMIN_MODE=session`).
+- **Not counted**: requests without an accepted credential; `/`, `/health`,
+  `/docs`, `/redoc`, `/openapi.json` and `/static*`; the MCP endpoints (`/mcp*`)
+  and the public API (`/api/v1/public/*`), which have limits of their own;
+  resource tokens, share keys and service credentials, also with a session cookie
+  beside a service credential; a web session of a system admin
+  (`SYSTEM_ADMIN_MODE=session`).
 
 A counted answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
 `X-RateLimit-Reset`. Over a limit the answer is `429`: `RATE-001` with

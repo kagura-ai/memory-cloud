@@ -424,6 +424,33 @@ async def test_a_system_admin_session_is_not_counted(limits, small, monkeypatch)
     assert (await limits.get(GENERAL, admin)).status_code == 429
 
 
+@pytest.mark.parametrize(
+    ("setting", "path"),
+    [
+        ("system_admin_service_token", "/api/v1/admin/users"),
+        (
+            "audit_reader_token",
+            "/api/v1/audit/export?trail=audit_logs"
+            "&from=2026-01-01T00:00:00Z&to=2026-01-01T00:01:00Z",
+        ),
+    ],
+)
+async def test_a_service_credential_beside_a_session_is_not_counted(
+    limits, small, monkeypatch, setting, path
+):
+    small(0)
+    token = secrets.token_urlsafe(32)
+    monkeypatch.setattr(get_settings(), "system_admin_mode", "service")
+    monkeypatch.setattr(get_settings(), setting, token)
+    operator = {**limits.session, "X-Operator-Email": "operator@example.com"}
+    answer = await limits.get(path, {**operator, "Authorization": f"Bearer {token}"})
+    assert answer.status_code == 200
+    assert await limits.minutes() == {}
+    # Another bearer value leaves the request the session's.
+    other = await limits.get(GENERAL, {**operator, "Authorization": "Bearer other"})
+    assert other.status_code == 429
+
+
 async def test_an_unreadable_counter_refuses_nothing(limits, small, monkeypatch):
     small(0)
 

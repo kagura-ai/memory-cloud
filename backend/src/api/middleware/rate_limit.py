@@ -18,14 +18,45 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from auth.system_admin_mode import is_effective_session_admin
+from auth.audit_reader import match_audit_reader_token
+from auth.single_authorization import sole_authorization
+from auth.system_admin_mode import (
+    is_effective_session_admin,
+    system_admin_mode,
+    verify_service_credential,
+)
 from config.rate_limits import should_rate_limit_path
 from db.base import get_db
 from services.request_limits import limit_session_request
-from utils.exceptions import QuotaExceededError, RateLimitError
+from utils.exceptions import (
+    QuotaExceededError,
+    RateLimitError,
+    SystemAdminCredentialError,
+    SystemAdminNotConfiguredError,
+)
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+
+def _carries_service_credential(request: Request) -> bool:
+    """Whether the request presents the operator's or the audit reader's credential.
+
+    The routes that accept one act for that principal and ignore a session
+    cookie sent along, so the request is not the session's.
+    """
+    authorization = sole_authorization(request)
+    if authorization is None:
+        return False
+    if match_audit_reader_token(authorization) is not None:
+        return True
+    if system_admin_mode() != "service":
+        return False
+    try:
+        verify_service_credential(authorization)
+    except (SystemAdminCredentialError, SystemAdminNotConfiguredError):
+        return False
+    return True
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
@@ -38,8 +69,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         """Count the request, run it, and add the ``X-RateLimit-*`` headers.
 
-        A request without a session, a system admin's and an excluded path go
-        on uncounted. The route runs exactly once, whatever the limits do.
+        A request without a session, a system admin's, one with a service
+        credential and an excluded path go on uncounted. The route runs exactly once, whatever the limits do.
         """
         if not should_rate_limit_path(request.scope["path"]):
             return await call_next(request)
@@ -58,6 +89,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return None
         if is_effective_session_admin(getattr(request.state, "user", None)):
             logger.debug("rate_limit_admin_bypass", user_id=user_id)
+            return None
+        if _carries_service_credential(request):
             return None
         try:
             # A session of its own, closed before the route runs.
