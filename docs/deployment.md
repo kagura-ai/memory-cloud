@@ -3605,10 +3605,10 @@ profile; it is never taken from `users.current_workspace_id`, the current
 workspace of the default side, and a sign-in or sign-up there does not write
 that column. After a sign-in or sign-up completed there, `redirect_url` is
 built from the entry's `base_url`: a `return_to` is kept when it is a path
-with one leading `/` or a URL on the origin of `base_url`, and is `base_url`
-followed by `/` otherwise. The session cookie belongs to the host name that
-answered the sign-in, so an entry with several `hosts` serves its sign-in page
-on the host of `base_url`. With `HOST_PROFILES` empty, and with entries that
+with one leading `/`, or a URL on the origin of `base_url` whose path does not
+start with `//`, and is `base_url` followed by `/` otherwise. The session
+cookie belongs to the host name that answered the sign-in, so an entry with
+several `hosts` serves its sign-in page on the host of `base_url`. With `HOST_PROFILES` empty, and with entries that
 are not enabled, none of this runs: no statement, Redis command or answer
 differs.
 

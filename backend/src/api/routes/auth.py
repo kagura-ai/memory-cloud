@@ -4177,8 +4177,9 @@ def _profile_redirect_url(return_to: str | None, base_url: str) -> str:
     ``base_url`` is the entry's base URL (an origin without a path). The
     fallback is that origin's root. ``return_to`` is kept only when it stays on
     that origin: a path with exactly one leading slash, or an absolute URL
-    whose scheme and host are the ones of ``base_url``. The default host, the
-    API host and the local development ports are other origins here.
+    whose scheme and host are the ones of ``base_url`` and whose path does not
+    start with ``//``. The default host, the API host and the local development
+    ports are other origins here.
     """
     from urllib.parse import urlparse
 
@@ -4197,6 +4198,8 @@ def _profile_redirect_url(return_to: str | None, base_url: str) -> str:
         # A path of this host starts with exactly one slash.
         if return_to.startswith("/") and not return_to.startswith("//"):
             return return_to
+        return fallback
+    if parsed.path.startswith("//"):
         return fallback
     base = urlparse(base_url)
     if (parsed.scheme, parsed.netloc) == (base.scheme, base.netloc):
@@ -4217,7 +4220,8 @@ def _safe_redirect_url(return_to: str | None, *, host_profile: str = DEFAULT_PRO
        header-injection style smuggling.
     3. Allow only same-origin absolute URLs (matched against
        ``FRONTEND_URL``/``API_URL`` or the dev localhost ports). ``https`` is
-       also accepted for an origin configured with ``http``.
+       also accepted for an origin configured with ``http``. The path of an
+       absolute URL does not start with ``//``.
 
     Any input that fails the checks above resolves to the configured
     frontend dashboard so the user lands somewhere sane instead of being
@@ -4261,6 +4265,8 @@ def _safe_redirect_url(return_to: str | None, *, host_profile: str = DEFAULT_PRO
     try:
         target = urlparse(return_to)
     except ValueError:
+        return default
+    if target.path.startswith("//"):
         return default
 
     # Same-origin absolute URLs only.
