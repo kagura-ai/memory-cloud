@@ -51,7 +51,8 @@ async def test_a_token_of_an_additional_profile_sets_the_record(monkeypatch, acc
     assert answer == ("user-1", None, None)
     assert get_mcp_profile_credential() == ProfileCredential("second", "client-1")
     assert get_mcp_oauth_scopes() == {"memory:read", "memory:write"}
-    assert get_mcp_credential_default_context() == CONTEXT
+    # #3419: the default context stored for the client is of the default profile.
+    assert get_mcp_credential_default_context() is None
 
 
 async def test_a_token_of_the_default_profile_does_not(monkeypatch) -> None:

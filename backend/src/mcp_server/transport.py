@@ -27,6 +27,12 @@ from mcp_server.auth import (
     authenticate_mcp_request,
     get_mcp_oauth_scopes,
 )
+from mcp_server.profile_connection import (
+    ProfileConnection,
+    ProfileConnectionRefusal,
+    RefusalReason,
+    resolve_profile_connection,
+)
 from mcp_server.session import get_session_manager, is_server_minted_session_id
 from utils.exceptions import AuthenticationError
 
@@ -110,6 +116,29 @@ async def _send_json_error(
         headers.extend(extra_headers)
     await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": json.dumps(payload).encode("utf-8")})
+
+
+# #3419: fixed texts, which name no profile, workspace or account.
+_PROFILE_REFUSALS: dict[RefusalReason, dict[str, str]] = {
+    "no_access": {
+        "error": "access_denied",
+        "error_description": "This account cannot use this service.",
+    },
+    "no_workspace": {
+        "error": "workspace_not_available",
+        "error_description": "No workspace is available for this connection.",
+    },
+}
+
+
+async def _refuse_profile_connection(send: Send, reason: RefusalReason, profile_id: str) -> None:
+    """403 for an accepted credential without a workspace on its host profile (#3419).
+
+    No ``WWW-Authenticate``: the credential is good, and a new authorization
+    would be refused in the same way.
+    """
+    logger.info(f"MCP profile connection refused: reason={reason}, profile={profile_id}")
+    await _send_json_error(send, 403, dict(_PROFILE_REFUSALS[reason]))
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -1984,38 +2013,61 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             profile_access=handed_on_access(scope),
         )
 
-        # Issue #963: record the PURE API-key workspace scope (None unless this
-        # request is authenticated with a workspace-scoped API key) so the
-        # context-resolution chokepoints can confine such a key to its workspace.
-        # Must use api_key_workspace_id, NOT the conflated workspace_id below —
-        # the latter becomes the user's *current* workspace for OAuth2/session/
-        # global-key auth and would over-confine those (non-key-scoped) callers.
+        # #3419: a request on an additional host profile works in the account's
+        # workspace of that profile. Decided by the request's profile, on every
+        # request, before an MCP session is opened or looked up; the URL and the
+        # settings of the default profile are not read for it below.
+        connection: ProfileConnection | None = None
+        if host_profile != DEFAULT_PROFILE_ID:
+            resolved = await resolve_profile_connection(user_id, host_profile=host_profile)
+            if isinstance(resolved, ProfileConnectionRefusal):
+                await _refuse_profile_connection(send, resolved.reason, host_profile)
+                return
+            connection = resolved
+
+        # Issue #963: record the PURE credential workspace scope (None unless this
+        # request is authenticated with a workspace-scoped API key or belongs to
+        # an additional host profile) so the context-resolution chokepoints can
+        # confine such a credential to its workspace. NOT the conflated
+        # workspace_id below — the latter becomes the user's *current* workspace
+        # for OAuth2/session/global-key auth and would over-confine those callers.
         from mcp_server.tools._default_context import select_default_context
         from mcp_server.tools._helpers import (
             get_mcp_default_context_selection,
+            set_mcp_credential_default_context,
             set_mcp_default_context_selection,
             set_mcp_guardrails_selection,
             set_mcp_key_workspace_scope,
             set_mcp_tool_view_query,
         )
 
-        set_mcp_key_workspace_scope(api_key_workspace_id)
+        if connection is None:
+            query = scope.get("query_string", b"")
+            set_mcp_key_workspace_scope(api_key_workspace_id)
+        else:
+            query = b""
+            set_mcp_key_workspace_scope(connection.workspace_id)
+            set_mcp_credential_default_context(connection.context_id)
 
         # #1621: the URL's ``?guardrails=`` switch, parsed once per request
         # (pure, no I/O) at the same seam so the ``get_context_info`` handler
         # can honour ``?guardrails=off`` without threading a parameter through
         # the tool dispatch. ``build_instructions`` re-parses the same bytes.
-        from services.guardrail_digest import select_guardrail_context
+        # #3419: off on an additional host profile; an absent parameter would
+        # leave the ``get_context_info`` lane on.
+        from services.guardrail_digest import GuardrailSelection, select_guardrail_context
 
-        set_mcp_guardrails_selection(select_guardrail_context(scope.get("query_string", b"")))
+        set_mcp_guardrails_selection(
+            select_guardrail_context(query) if connection is None else GuardrailSelection("off")
+        )
         # #1849: the same URL picks what ``tools/list`` shows; ``describe_tools``
         # and ``recall`` with explore hints derive the view from these bytes when
         # (and only when) they need it.
-        set_mcp_tool_view_query(scope.get("query_string", b""))
+        set_mcp_tool_view_query(query)
         # #2125: ``?context=<uuid>`` names the connection's default context;
         # the tool dispatcher fills a missing ``context_id`` from it. Pure parse
         # here, per request on both eras (sessions are not extended).
-        set_mcp_default_context_selection(select_default_context(scope.get("query_string", b"")))
+        set_mcp_default_context_selection(select_default_context(query))
 
         # RFC-0002 P0-4 (#1277): parse W3C traceparent + baggage into the
         # per-request correlation contextvar at the same auth seam (sibling of
@@ -2047,6 +2099,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             set_correlation(None)
 
         # #3000: how this request's workspace is decided (``tools._workspace_binding``):
+        # the account's workspace of an additional host profile, else
         # the URL's workspace, else a workspace-scoped key's, else the workspace
         # of the connection's default context when it passes the check, else
         # the user's current workspace (unbound). Reset first, so nothing of an
@@ -2059,10 +2112,13 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
         )
 
         set_mcp_workspace_binding(None)
-        workspace_id_from_url = scope.get("workspace_id_from_url")
+        workspace_id_from_url = scope.get("workspace_id_from_url") if connection is None else None
         binding: WorkspaceBinding
         # Issue #169: For workspace-scoped API keys, use workspace_id from key; otherwise get from user
-        if api_key_workspace_id:
+        if connection is not None:
+            workspace_id = connection.workspace_id
+            binding = "profile"
+        elif api_key_workspace_id:
             workspace_id = api_key_workspace_id
             binding = "key"
         elif workspace_id_from_url:

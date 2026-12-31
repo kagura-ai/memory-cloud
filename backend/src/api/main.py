@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -1515,6 +1515,7 @@ app.openapi = _system_admin_mode_openapi  # type: ignore[method-assign]
 
 # MCP Remote Server (Phase 3)
 # Custom route to avoid 307 redirect from app.mount
+from auth.profile_surfaces import require_default_profile  # noqa: E402
 from mcp_server.transport import mcp_asgi_app  # noqa: E402
 
 
@@ -1522,6 +1523,9 @@ from mcp_server.transport import mcp_asgi_app  # noqa: E402
     "/mcp/w/{workspace_id}{path:path}",
     methods=["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"],
     include_in_schema=False,
+    # #3419: an additional host profile has one workspace per account and one
+    # address, ``/mcp``. Refused as an unknown path, before Origin and credentials.
+    dependencies=[Depends(require_default_profile)],
 )
 async def mcp_workspace_handler(request: Request, workspace_id: str, path: str):
     """Handle workspace-scoped MCP requests.

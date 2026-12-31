@@ -21,6 +21,7 @@ import pytest
 
 import mcp_server.transport as transport
 import mcp_server.transport_stateless as transport_stateless
+from mcp_server.profile_connection import ProfileConnection
 from tests.auth._host_profiles import SECOND, THIRD, use_profiles
 from tests.mcp_server.test_mcp_host_profile_pins import (
     ACCOUNT,
@@ -72,8 +73,15 @@ def endpoint(monkeypatch: pytest.MonkeyPatch) -> Endpoint:
 @pytest.fixture
 def admitted(endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch) -> Endpoint:
     """Admits one account on every host: no credential is accepted on an
-    additional profile, so this is how a request reaches the session code there."""
+    additional profile, so this is how a request reaches the session code there.
+    Its workspace is the same on every host, so only the profile tells two
+    sessions apart."""
     admit(monkeypatch, endpoint)
+
+    async def connection(_user_id: str, *, host_profile: str) -> ProfileConnection:
+        return ProfileConnection(endpoint.workspace, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(transport, "resolve_profile_connection", connection)
     return endpoint
 
 

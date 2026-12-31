@@ -91,7 +91,9 @@ async def test_a_token_of_the_profile_itself_on_the_mcp_endpoint(
 ) -> None:
     token = await bearers.seed(profile="second", grant_id=uuid4())
     seen = await bearers.mcp(token, era_name, SECOND_HOST)
-    assert seen.answer == MCP_OTHER_RESOURCE
+    # #3419: without the default context stored for the client on the default profile.
+    status, body, _statements, redis = MCP_OTHER_RESOURCE
+    assert seen.answer == (status, body, ["SELECT oauth_tokens"], redis)
     assert seen.lines[0] == MISMATCH_LINE
     assert seen.refused == {("mcp", "audience_mismatch", "<client>"): 1}
 

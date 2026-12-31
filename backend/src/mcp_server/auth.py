@@ -172,8 +172,8 @@ def set_mcp_profile_credential(value: ProfileCredential | None) -> None:
 # it. A positive allow: ``False`` by default (a direct handler call, any
 # caller outside the MCP auth seam) and reset on every request; only
 # ``authenticate_mcp_request`` sets it, for a session cookie, an OAuth access
-# token, or an API key that is neither agent-bound nor a connector's shared
-# key.
+# token of the default host profile, or an API key that is neither agent-bound
+# nor a connector's shared key.
 _mcp_notice_eligible: ContextVar[bool] = ContextVar("mcp_notice_eligible", default=False)
 
 
@@ -414,7 +414,8 @@ async def authenticate_mcp_request(
             )
             set_mcp_credential_default_context(grant.default_context_id)
             set_history_principal("oauth", client_id=grant.client_id)
-            _mcp_notice_eligible.set(True)
+            # #3419: the notices speak of settings and links of the default profile.
+            _mcp_notice_eligible.set(host_profile == DEFAULT_PROFILE_ID)
             # #3356: one accepted HTTP request (no I/O, never raises).
             observe_oauth_accept("mcp", grant.client_id, grant.resource, grant.scope)
             logger.debug("MCP auth success: method=oauth2, user=%s", grant.user_id)
@@ -568,7 +569,13 @@ async def _verify_oauth2_token(access_token: str, *, host_profile: str) -> OAuth
                 resource=token.resource,
                 client_scope=client_scope,
                 client_scope_unavailable=client_scope_unavailable,
-                default_context_id=await _grant_default_context(token.user_id, token.client_id, db),
+                # #3419: the setting is of the default profile. A connection
+                # on another one works in a context of its own workspace.
+                default_context_id=(
+                    await _grant_default_context(token.user_id, token.client_id, db)
+                    if host_profile == DEFAULT_PROFILE_ID
+                    else None
+                ),
                 client_id=token.client_id,
                 host_profile=host_profile,
                 grant_id=token.grant_id,

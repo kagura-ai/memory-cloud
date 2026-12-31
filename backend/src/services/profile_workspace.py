@@ -222,6 +222,22 @@ async def _pick_context(db: AsyncSession, workspace_id: UUID, name: str) -> _Pic
     return _Pick(row.id, row.named) if row.live else _Pick(None, False)
 
 
+async def profile_default_context_id(
+    db: AsyncSession, workspace_id: UUID, *, host_profile: str
+) -> UUID | None:
+    """The context a connection of the profile works in when it names none (#3419).
+
+    The live context with the configured name, else the oldest live one. None:
+    the workspace holds no live context. One read; creates nothing.
+
+    Raises:
+        HostProfileNotEnabledError: The id names no enabled profile.
+    """
+    name = _enabled_profile(host_profile).workspace.initial_context_name
+    pick = await _pick_context(db, workspace_id, name)
+    return pick.context_id if pick is not None else None
+
+
 async def _initial_context(
     db: AsyncSession, user_id: str, workspace_id: UUID, name: str
 ) -> _Pick | Literal[ProfileWorkspaceStatus.BUSY, ProfileWorkspaceStatus.ENDED]:

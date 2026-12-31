@@ -3,9 +3,12 @@
 A connection is **bound** to a workspace when one of these holds, in this
 order of precedence:
 
-1. the URL names a workspace (``/mcp/w/{id}``) — ``url``;
-2. the credential is a workspace-scoped API key — ``key``;
-3. the connection has an effective default context that passes the check in
+1. the request belongs to an additional host profile: the account's workspace
+   of that profile (``mcp_server.profile_connection``) — ``profile``. Nothing
+   below is looked at then;
+2. the URL names a workspace (``/mcp/w/{id}``) — ``url``;
+3. the credential is a workspace-scoped API key — ``key``;
+4. the connection has an effective default context that passes the check in
    ``default_context_workspace`` — ``default_context``.
 
 Otherwise it is **unbound** (``unbound``) and its workspace is the user's
@@ -17,7 +20,7 @@ URL, else the credential's own default (a user API key's
 ``default_context_id`` or the OAuth grant's). An invalid ``?context=`` never
 falls through to the credential default. The agent-binding fallback of an
 agent-bound key is not a binding source: such a key is always workspace-scoped
-(``ck_api_keys_agent_requires_workspace``), so precedence 2 binds it first.
+(``ck_api_keys_agent_requires_workspace``), so precedence 3 binds it first.
 
 The transport decides once per request, before any tool runs, and stores the
 outcome here; ``list_contexts`` and ``create_context`` read it to tell a bound
@@ -40,7 +43,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-WorkspaceBinding = Literal["url", "key", "default_context", "unbound"]
+WorkspaceBinding = Literal["profile", "url", "key", "default_context", "unbound"]
 
 # ``None``: not decided (a handler called outside the transport, which only
 # tests do). It reads as bound: the single-workspace behaviour of before.
@@ -203,7 +206,7 @@ async def charge_workspace(
 
     A call on a context counts in the context's workspace when the caller is a
     member there, else in the connection's workspace. Under a workspace-scoped
-    key it is always the key's workspace (no read). One indexed read, only
+    credential it is always that workspace (no read). One indexed read, only
     when the call names a context. ``target_workspace_id`` is a workspace the
     call names instead (``create_context(workspace_id=)``): it counts there
     when the caller is a member. Only a live context in a live workspace

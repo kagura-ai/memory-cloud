@@ -150,7 +150,8 @@ async def test_a_token_of_the_requests_own_additional_profile_is_refused_for_its
     assert observer is not None
     db = use_db(monkeypatch, ProfileDb(token_row(host_profile="second")))
     assert "different resource" in await refused("second")
-    assert db.shapes == ["SELECT oauth_tokens", "SELECT oauth_grant_settings"]
+    # #3419: the default context stored for the client is one of the default profile.
+    assert db.shapes == ["SELECT oauth_tokens"]
     assert module_lines(caplog) == [MISMATCH_LINE]
     assert rejected == []
     assert observer._refusals == {("mcp", "audience_mismatch", "client-1"): 1}
@@ -172,7 +173,7 @@ async def test_the_credential_carries_the_profile_and_the_grant_id(
     assert (grant.user_id, grant.client_id, grant.default_context_id) == (
         "user-1",
         "client-1",
-        CONTEXT,
+        CONTEXT if asked == "default" else None,
     )
 
 
@@ -189,7 +190,9 @@ async def test_the_profile_is_a_required_keyword() -> None:
 # ------------------------------------------- the registered scope of the client
 
 SCOPE_LINE = "MCP OAuth client scope lookup failed: LookupError"
-READ_ALL = ["SELECT oauth_tokens", "SELECT oauth_clients", "SELECT oauth_grant_settings"]
+READ_CLIENT = ["SELECT oauth_tokens", "SELECT oauth_clients"]
+#: On the default profile the default context stored for the client is read as well.
+READ_ALL = [*READ_CLIENT, "SELECT oauth_grant_settings"]
 
 
 def client_row(
@@ -216,7 +219,7 @@ async def grant_of(
     db = use_db(monkeypatch, ProfileDb(row, client=client))
     grant = await mcp_auth._verify_oauth2_token(TOKEN, host_profile=asked)
     assert grant is not None
-    assert db.shapes == READ_ALL
+    assert db.shapes == (READ_ALL if asked == "default" else READ_CLIENT)
     return grant, db
 
 
