@@ -195,6 +195,20 @@ def test_the_default_profile_reads_no_access_row(
     assert not any("account_host_profiles" in shape for shape in shapes)
 
 
+@pytest.mark.parametrize("profiles", [(), (LISTED,), (SECOND,)], ids=["empty", "listed", "second"])
+def test_an_exchange_on_the_default_profile_reads_no_access_row(
+    pg_rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    profiles: Any,
+) -> None:
+    use_profiles(monkeypatch, *profiles)
+    code = pg_rows.code()
+    with SyncStatements(pg_rows.engine) as ran:
+        answer = pg_rows.exchange("default", code.value)
+    assert answer.status_code == 200, answer.body
+    assert ran.shapes == FOUND_SHAPES["code"]
+
+
 @pytest.mark.parametrize("role", ["web", "kept"])
 def test_a_refused_refresh_leaves_the_rows_and_the_locks(
     pg_rows: OAuthRows,  # noqa: F811
