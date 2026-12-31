@@ -137,14 +137,12 @@ async def test_a_password_reset_revokes_the_grants_of_every_profile(
     assert _outcome(pg_rows, grants) == _both(code="gone", device="gone", token="revoked")
 
 
-async def test_a_password_set_up_and_the_grant_rows_of_two_profiles(
+async def test_a_password_set_up_revokes_the_grants_of_every_profile(
     db_session: AsyncSession,
     pg_rows: OAuthRows,  # noqa: F811
     grants: Grants,
 ) -> None:
-    """The six rows are compared before and after."""
     await _set_user(db_session, password_hash=None, email_verified_at=utcnow())
-    before = {key: pg_rows.columns(seeded) for key, seeded in grants.items()}
     email = AsyncMock()
     email.send_password_setup = AsyncMock(return_value=True)
     service = PasswordAccountService(db_session, email_service=email)
@@ -153,7 +151,7 @@ async def test_a_password_set_up_and_the_grant_rows_of_two_profiles(
 
     await service.complete_setup(raw_token=_link_token(url), new_password=NEW)
 
-    assert {key: pg_rows.columns(seeded) for key, seeded in grants.items()} == before
+    assert _outcome(pg_rows, grants) == _both(code="gone", device="gone", token="revoked")
 
 
 @pytest.mark.usefixtures("patched_external_stores")
