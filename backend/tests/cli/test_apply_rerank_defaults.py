@@ -154,12 +154,13 @@ def test_is_code_default_matches_only_the_never_chosen_values():
             reranker_model=model,
         )
 
-    assert is_code_default(row(False, "voyage", "rerank-3"))
+    assert is_code_default(row(False, "voyage", "rerank-3-lite"))
     assert is_code_default(row(False, "voyage", "rerank-2"))
     assert is_code_default(row(False, "voyage", "rerank-2-lite"))
     assert not is_code_default(row(True, "voyage", "rerank-2"))
     assert not is_code_default(row(False, "cohere", "rerank-multilingual-v3.0"))
     assert not is_code_default(row(False, "voyage", "rerank-2.5"))
+    assert not is_code_default(row(False, "voyage", "rerank-3"))
     assert not is_code_default(row(False, "self_hosted", "rerank-2"))
 
 
@@ -247,7 +248,7 @@ async def test_all_scope_spans_workspaces(db_session: AsyncSession, scenario, cl
 async def test_unset_deployment_defaults_only_normalize_the_earlier_models(
     db_session: AsyncSession, scenario, clean_env
 ):
-    """Defaults unset → target is the code default (off / voyage / rerank-3):
+    """Defaults unset → target is the code default (off / voyage / rerank-3-lite):
     a row with an earlier default model (rerank-2, rerank-2-lite) is
     normalized, explicit rows stay."""
     result = await apply_rerank_defaults(

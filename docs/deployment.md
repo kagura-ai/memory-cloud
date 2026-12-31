@@ -7183,7 +7183,7 @@ out and for a deployment that accepts no other key.
 | `HYBRID_FUSION` | `weighted` | How a hybrid recall fuses its semantic and keyword legs: the deployment default, which a context's `fusion` setting `auto` follows while the context's weights are 0.6 / 0.4: `weighted` \| `rrf` \| `keyword_floor` (case-insensitive; empty ⇒ `weighted`; any other value refuses start-up). See [Hybrid fusion](#hybrid-fusion--issue-2958). |
 | `DEFAULT_RERANKER_PROVIDER` | `voyage` | `voyage` \| `cohere` \| `self_hosted`. Written to **new** context search configs. |
 | `DEFAULT_USE_RERANK` | `false` | `use_rerank` written to new context search configs. `true` with `self_hosted` requires `RERANK_BASE_URL` or `SELF_HOSTED_BASE_URL`, else the API refuses to start. |
-| `DEFAULT_RERANKER_MODEL` | — | Model written to new configs. Empty ⇒ the provider's default (`rerank-3`, `rerank-v5.0-pro`, or for `self_hosted` `RERANK_MODEL` when `RERANK_BASE_URL` is set, else `SELF_HOSTED_RERANK_MODEL`). For voyage/cohere it must be a model the UI offers. |
+| `DEFAULT_RERANKER_MODEL` | — | Model written to new configs. Empty ⇒ the provider's default (`rerank-3-lite`, `rerank-v5.0-fast`, or for `self_hosted` `RERANK_MODEL` when `RERANK_BASE_URL` is set, else `SELF_HOSTED_RERANK_MODEL`). For voyage/cohere it must be a model the UI offers. |
 | `RERANK_BASE_URL` | — | OpenAI/Jina-style `/v1/rerank` endpoint (vLLM `--runner pooling`, TEI, Infinity). When set, `self_hosted` makes **one batched** `POST {RERANK_BASE_URL}/v1/rerank` per recall. |
 | `RERANK_MODEL` | `qwen3-reranker-0.6b` | Served model name on that endpoint (vLLM `--served-model-name`). |
 | `RERANK_API_KEY` | — | Bearer token when the `/v1/rerank` endpoint is behind auth. |
@@ -7193,11 +7193,11 @@ out and for a deployment that accepts no other key.
 
 The `DEFAULT_*` values apply to contexts created from now on; **existing rows
 are never rewritten by a migration** (#1207 decision) — see the recipe below.
-Unset, they are `false` / `voyage` / `rerank-3`.
+Unset, they are `false` / `voyage` / `rerank-3-lite`.
 
-**Models of the API-key providers.** A context can name `rerank-3` (the default),
-`rerank-3-lite`, `rerank-2.5`, `rerank-2.5-lite`, `rerank-2` or `rerank-2-lite`
-for Voyage AI, and `rerank-v5.0-pro` (the default), `rerank-v5.0-fast`,
+**Models of the API-key providers.** A context can name `rerank-3-lite` (the default),
+`rerank-3`, `rerank-2.5`, `rerank-2.5-lite`, `rerank-2` or `rerank-2-lite`
+for Voyage AI, and `rerank-v5.0-fast` (the default), `rerank-v5.0-pro`,
 `rerank-multilingual-v3.0` or `rerank-english-v3.0` for Cohere. Before
 [#3393](https://github.com/kagura-ai/memory-cloud/issues/3393) the defaults were
 `rerank-2` and `rerank-multilingual-v3.0`; a context keeps the model it stores.
@@ -7641,7 +7641,7 @@ python -m src.cli.apply_rerank_defaults --all --apply --yes  # write; --workspac
 The report goes to stdout; diagnostics go to stderr at `--log-level` (default `INFO`).
 
 Only rows still carrying the **code default** (`use_rerank=false`,
-`reranker_provider=voyage`, `reranker_model` `rerank-3`, or the earlier defaults
+`reranker_provider=voyage`, `reranker_model` `rerank-3-lite`, or the earlier defaults
 `rerank-2` and `rerank-2-lite`) are converted; any other value is treated as an explicit choice and left alone. An
 owner who explicitly picked the old default is indistinguishable and is
 converted too. Re-running after `--apply` changes 0 rows.

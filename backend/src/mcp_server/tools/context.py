@@ -446,7 +446,7 @@ async def handle_get_context_info(
                         )
                         or "voyage",
                         "reranker_model": (search_config.reranker_model if search_config else None)
-                        or "rerank-3",
+                        or "rerank-3-lite",
                         # #2980: stored, and the one a hybrid search uses.
                         "fusion": stored_fusion(search_config),
                         "fusion_effective": resolve_fusion(search_config, _settings.hybrid_fusion),

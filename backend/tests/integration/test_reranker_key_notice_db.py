@@ -316,7 +316,7 @@ async def reranking_context(world: _World) -> ContextSearchConfig:
         context_id=context.id,
         use_rerank=True,
         reranker_provider="voyage",
-        reranker_model="rerank-3",
+        reranker_model="rerank-3-lite",
     )
     world.db.add(config)
     await world.db.commit()

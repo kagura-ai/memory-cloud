@@ -149,7 +149,7 @@ Results A       Results B
 - **BM25 Full-text**: 40% (better for exact keywords) — a Qdrant sparse vector with IDF (`bm25_weight`); the document side carries the BM25 term saturation and length normalisation per field, with per-context average lengths (`backend/src/utils/sparse_vector.py`, `backend/src/services/keyword_stats.py`, #2984)
 - **Fusion**: each lane's scores are normalised by its maximum, then summed with the weights, unless the context's `fusion` setting (`auto` follows `HYBRID_FUSION` while the weights are the defaults) picks reciprocal rank fusion or the keyword floor (`resolve_fusion` in `backend/src/services/search_service.py`)
 - **Modes**: `search_mode` = `hybrid` (default), `semantic` or `keyword`; a context can opt into the deterministic query router (`routing_mode`)
-- **Reranking**: off by default (`use_rerank`); when on, Voyage `rerank-3` by default, or Cohere or a self-hosted reranker (`backend/src/services/reranker_service.py`); plan-gated
+- **Reranking**: off by default (`use_rerank`); when on, Voyage `rerank-3-lite` by default, or Cohere or a self-hosted reranker (`backend/src/services/reranker_service.py`); plan-gated
 - **Embedding**: OpenAI by default; Cohere, Hugging Face and self-hosted (Ollama / vLLM) providers are supported (`EMBEDDING_PROVIDER`)
 
 ## Neural Memory Engine

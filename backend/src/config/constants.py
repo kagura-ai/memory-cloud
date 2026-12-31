@@ -402,16 +402,16 @@ NEVER_DELIVERED_AGE_DAYS = 180
 # provider's default first. Ids of earlier models stay: contexts store them.
 RERANKER_PROVIDER_MODELS: dict[str, tuple[str, ...]] = {
     "voyage": (
-        "rerank-3",
         "rerank-3-lite",
+        "rerank-3",
         "rerank-2.5",
         "rerank-2.5-lite",
         "rerank-2",
         "rerank-2-lite",
     ),
     "cohere": (
-        "rerank-v5.0-pro",
         "rerank-v5.0-fast",
+        "rerank-v5.0-pro",
         "rerank-multilingual-v3.0",
         "rerank-english-v3.0",
     ),

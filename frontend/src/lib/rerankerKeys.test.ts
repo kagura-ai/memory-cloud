@@ -49,8 +49,8 @@ describe("reranker key providers (#3393)", () => {
       ...RERANKER_PROVIDER_MODELS.cohere,
     ]);
     expect(RERANKER_DEFAULT_MODELS).toEqual({
-      voyage: "rerank-3",
-      cohere: "rerank-v5.0-pro",
+      voyage: "rerank-3-lite",
+      cohere: "rerank-v5.0-fast",
     });
   });
 

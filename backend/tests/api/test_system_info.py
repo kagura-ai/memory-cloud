@@ -120,7 +120,7 @@ def test_system_info_reranking_on_and_todays_defaults_when_unset(info_with) -> N
     assert body["search_defaults"] == {
         "use_rerank": False,
         "reranker_provider": "voyage",
-        "reranker_model": "rerank-3",
+        "reranker_model": "rerank-3-lite",
         "content_chunks_enabled": False,
     }
 

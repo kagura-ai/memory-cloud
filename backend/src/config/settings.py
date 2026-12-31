@@ -2266,7 +2266,7 @@ class Settings(BaseSettings):
     # Deployment defaults stamped on new context search configs (#1572). They
     # apply to contexts created from now on; existing rows are never rewritten
     # by a migration (#1207 decision) — use `python -m src.cli.apply_rerank_defaults`
-    # to convert default-valued rows. Unset = today's values (off / voyage / rerank-3).
+    # to convert default-valued rows. Unset = today's values (off / voyage / rerank-3-lite).
     default_reranker_provider: Literal["voyage", "cohere", "self_hosted"] = Field(
         default="voyage",
         description=(
@@ -2286,7 +2286,7 @@ class Settings(BaseSettings):
         default="",
         description=(
             "reranker_model written to new context search configs. Empty = the "
-            "provider's default (voyage rerank-3, cohere rerank-v5.0-pro, "
+            "provider's default (voyage rerank-3-lite, cohere rerank-v5.0-fast, "
             "self_hosted RERANK_MODEL when RERANK_BASE_URL is set else "
             "SELF_HOSTED_RERANK_MODEL)."
         ),

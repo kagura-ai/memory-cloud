@@ -2892,7 +2892,7 @@ System information. Public (no authentication): the version plus non-sensitive d
   "search_defaults": {
     "use_rerank": false,
     "reranker_provider": "voyage",
-    "reranker_model": "rerank-3",
+    "reranker_model": "rerank-3-lite",
     "content_chunks_enabled": false
   },
   "features": {

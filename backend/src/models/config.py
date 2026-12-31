@@ -132,7 +132,7 @@ class ContextSearchConfig(Base):
     # Reranker settings
     use_rerank: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     reranker_provider: Mapped[str | None] = mapped_column(String(20), default="voyage")
-    reranker_model: Mapped[str | None] = mapped_column(String(50), default="rerank-3")
+    reranker_model: Mapped[str | None] = mapped_column(String(50), default="rerank-3-lite")
 
     # Embedding configuration (Issue #146: Immutable after context creation)
     embedding_model: Mapped[str] = mapped_column(

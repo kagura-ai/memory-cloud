@@ -53,7 +53,7 @@ let features: Record<string, boolean> = {};
 let defaults = {
   use_rerank: false,
   reranker_provider: "voyage",
-  reranker_model: "rerank-3",
+  reranker_model: "rerank-3-lite",
 };
 vi.mock("@/hooks/useSystemFeatures", () => ({
   isSystemInfoUnavailable: () => false,
@@ -96,7 +96,7 @@ const config = (overrides: Record<string, unknown> = {}) => ({
   fetch_factor: 3,
   use_rerank: false,
   reranker_provider: "voyage",
-  reranker_model: "rerank-3",
+  reranker_model: "rerank-3-lite",
   external_reranker_provider: null,
   reranker_key_provider: null,
   created_at: "2026-01-01T00:00:00Z",
@@ -119,7 +119,7 @@ beforeEach(() => {
   defaults = {
     use_rerank: false,
     reranker_provider: "voyage",
-    reranker_model: "rerank-3",
+    reranker_model: "rerank-3-lite",
   };
   api.getConfig.mockResolvedValue(config());
   api.listKeys.mockResolvedValue([]);
@@ -172,7 +172,7 @@ describe("without a reranker of the deployment (#3393)", () => {
     expect(api.update.mock.calls[0][1]).toMatchObject({
       use_rerank: true,
       reranker_provider: "voyage",
-      reranker_model: "rerank-3",
+      reranker_model: "rerank-3-lite",
     });
   });
 

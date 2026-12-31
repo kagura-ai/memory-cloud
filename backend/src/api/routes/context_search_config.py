@@ -530,7 +530,7 @@ async def reset_context_search_config(
     - fetch_factor: 3
     - use_rerank / reranker_provider / reranker_model: the deployment default
       (DEFAULT_USE_RERANK / DEFAULT_RERANKER_PROVIDER / DEFAULT_RERANKER_MODEL,
-      #1572; unset: false / 'voyage' / 'rerank-3')
+      #1572; unset: false / 'voyage' / 'rerank-3-lite')
     - content_chunks_enabled: false — while it is on, that is a change and takes
       the context owner or a workspace owner/admin (#2015)
     - fusion: 'auto' (#2980)

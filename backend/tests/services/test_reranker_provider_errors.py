@@ -167,7 +167,7 @@ class TestCohereFailure:
         assert "error" not in line
         assert MARKER not in repr(logs)
         assert MARKER not in str(raised.value)
-        assert "Reranking failed for model rerank-v5.0-pro" in str(raised.value)
+        assert "Reranking failed for model rerank-v5.0-fast" in str(raised.value)
 
     async def test_the_client_gets_the_time_limit(self, monkeypatch):
         created: list[dict] = []

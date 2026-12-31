@@ -148,10 +148,10 @@ class TestVoyageReranker:
     """VoyageReranker validation and success/error mapping."""
 
     def test_init_defaults(self):
-        """Default model is rerank-3 and provider_name is voyage."""
+        """Default model is rerank-3-lite and provider_name is voyage."""
         r = VoyageReranker("key-abc")
         assert r.api_key == "key-abc"
-        assert r.model == "rerank-3"
+        assert r.model == "rerank-3-lite"
         assert r.provider_name == "voyage"
 
     async def test_empty_documents_returns_empty(self):
@@ -233,9 +233,9 @@ class TestCohereReranker:
     """CohereReranker validation and success/error mapping."""
 
     def test_init_defaults(self):
-        """Default model is rerank-v5.0-pro and provider_name is cohere."""
+        """Default model is rerank-v5.0-fast and provider_name is cohere."""
         r = CohereReranker("ck")
-        assert r.model == "rerank-v5.0-pro"
+        assert r.model == "rerank-v5.0-fast"
         assert r.provider_name == "cohere"
 
     async def test_empty_documents_returns_empty(self):
@@ -564,7 +564,7 @@ class TestRerankerServiceProviderSelection:
 
         assert isinstance(provider, VoyageReranker)
         assert provider.api_key == "decrypted-voyage-key"
-        assert provider.model == "rerank-3"  # default when no context_id
+        assert provider.model == "rerank-3-lite"  # default when no context_id
         encryptor.decrypt.assert_called_once_with("enc-blob")
 
     async def test_cohere_key_returns_cohere_provider(self, service, mock_db, monkeypatch):
@@ -584,7 +584,7 @@ class TestRerankerServiceProviderSelection:
 
         assert isinstance(provider, CohereReranker)
         assert provider.api_key == "decrypted-cohere-key"
-        assert provider.model == "rerank-v5.0-pro"
+        assert provider.model == "rerank-v5.0-fast"
 
     async def test_unknown_provider_returns_none(self, service, mock_db, monkeypatch):
         """A key with an unrecognized provider name returns None after decrypt."""
@@ -774,16 +774,16 @@ class TestGetRerankerModel:
         return RerankerService(mock_db)
 
     async def test_no_context_id_voyage_default(self, service):
-        """Without a context_id, voyage resolves to its default 'rerank-3'."""
-        assert await service._get_reranker_model(None, "voyage") == "rerank-3"
+        """Without a context_id, voyage resolves to its default 'rerank-3-lite'."""
+        assert await service._get_reranker_model(None, "voyage") == "rerank-3-lite"
 
     async def test_no_context_id_cohere_default(self, service):
         """Without a context_id, cohere resolves to its default."""
-        assert await service._get_reranker_model(None, "cohere") == "rerank-v5.0-pro"
+        assert await service._get_reranker_model(None, "cohere") == "rerank-v5.0-fast"
 
     async def test_no_context_id_unknown_provider_falls_back(self, service):
-        """An unknown provider with no context falls back to 'rerank-3'."""
-        assert await service._get_reranker_model(None, "weird") == "rerank-3"
+        """An unknown provider with no context falls back to 'rerank-3-lite'."""
+        assert await service._get_reranker_model(None, "weird") == "rerank-3-lite"
 
     async def test_context_config_model_used(self, service, mock_db):
         """A context config with a reranker_model returns that model."""
@@ -799,8 +799,8 @@ class TestGetRerankerModel:
         ("config_provider", "config_model", "key_provider", "used"),
         [
             # The other provider's model would only be refused.
-            ("voyage", "rerank-3", "cohere", "rerank-v5.0-pro"),
-            ("cohere", "rerank-multilingual-v3.0", "voyage", "rerank-3"),
+            ("voyage", "rerank-3-lite", "cohere", "rerank-v5.0-fast"),
+            ("cohere", "rerank-multilingual-v3.0", "voyage", "rerank-3-lite"),
             # A name no list has may be meant for the key's provider.
             ("self_hosted", "a-model", "voyage", "a-model"),
         ],
@@ -824,13 +824,13 @@ class TestGetRerankerModel:
         mock_db.execute.return_value = _result_scalar_one_or_none(cfg)
 
         model = await service._get_reranker_model(str(uuid4()), "cohere")
-        assert model == "rerank-v5.0-pro"
+        assert model == "rerank-v5.0-fast"
 
     async def test_repo_exception_falls_back_to_default(self, service, mock_db):
         """A DB error during config load falls back to the provider default."""
         mock_db.execute = AsyncMock(side_effect=RuntimeError("db down"))
         model = await service._get_reranker_model(str(uuid4()), "voyage")
-        assert model == "rerank-3"
+        assert model == "rerank-3-lite"
 
 
 # ---------------------------------------------------------------------------

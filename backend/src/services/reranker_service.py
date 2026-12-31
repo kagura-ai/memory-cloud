@@ -9,8 +9,8 @@ can drive prompt-based reranking.
 
 Architecture:
 - RerankerProvider: Abstract base class for reranker providers
-- VoyageReranker: Voyage AI implementation (rerank-3 default)
-- CohereReranker: Cohere implementation (rerank-v5.0-pro default)
+- VoyageReranker: Voyage AI implementation (rerank-3-lite default)
+- CohereReranker: Cohere implementation (rerank-v5.0-fast default)
 - SelfHostedReranker: Self-hosted OpenAI-compatible reranker (registers under
   the "self_hosted" provider key; no API key needed for keyless backends)
 - VLLMReranker: Local true cross-encoder via an OpenAI/Jina-style /v1/rerank
@@ -463,7 +463,7 @@ class RerankerProvider(ABC):
 class VoyageReranker(RerankerProvider):
     """Voyage AI reranker implementation.
 
-    Uses the rerank-3 model by default.
+    Uses the rerank-3-lite model by default.
     API Reference: https://docs.voyageai.com/docs/reranker
 
     Issue #105: Voyage AI integration for cost reduction.
@@ -471,12 +471,12 @@ class VoyageReranker(RerankerProvider):
 
     provider_name = "voyage"
 
-    def __init__(self, api_key: str, model: str = "rerank-3"):
+    def __init__(self, api_key: str, model: str = "rerank-3-lite"):
         """Initialize Voyage reranker.
 
         Args:
             api_key: Voyage AI API key
-            model: Model name (default: rerank-3)
+            model: Model name (default: rerank-3-lite)
         """
         self.api_key = api_key
         self.model = model
@@ -548,18 +548,18 @@ class VoyageReranker(RerankerProvider):
 class CohereReranker(RerankerProvider):
     """Cohere reranker implementation.
 
-    Uses the rerank-v5.0-pro model by default.
+    Uses the rerank-v5.0-fast model by default.
     API Reference: https://docs.cohere.com/reference/rerank
     """
 
     provider_name = "cohere"
 
-    def __init__(self, api_key: str, model: str = "rerank-v5.0-pro"):
+    def __init__(self, api_key: str, model: str = "rerank-v5.0-fast"):
         """Initialize Cohere reranker.
 
         Args:
             api_key: Cohere API key
-            model: Model name (default: rerank-v5.0-pro)
+            model: Model name (default: rerank-v5.0-fast)
         """
         self.api_key = api_key
         self.model = model
