@@ -52,6 +52,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from auth.mcp_scopes import ALL_ADVERTISED_SCOPES, DCR_DEFAULT_SCOPE
+from config.host_profiles import DEFAULT_PROFILE_ID
 
 ENV_NAME = "OAUTH_DEPLOYMENT_CLIENTS"
 
@@ -88,7 +89,9 @@ class DeploymentClient:
     """One validated ``OAUTH_DEPLOYMENT_CLIENTS`` entry.
 
     ``client_secret_sha256`` is left out of the ``repr`` so that logging an
-    entry never writes the digest.
+    entry never writes the digest. ``host_profile``: the id of the host profile
+    the client belongs to (#3406); the default profile unless the entry names
+    one.
     """
 
     client_id: str
@@ -97,6 +100,7 @@ class DeploymentClient:
     token_endpoint_auth_method: str
     client_secret_sha256: str = field(repr=False)
     scope: str
+    host_profile: str = DEFAULT_PROFILE_ID
 
 
 def _error(position: int, message: str) -> ValueError:

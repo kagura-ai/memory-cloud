@@ -15,6 +15,7 @@ FILES: frozenset[str] = frozenset(
         "auth/oauth2_server.py",
         "auth/oauth2_bearer.py",
         "auth/oauth_profile.py",
+        "auth/oauth_client_profile.py",
     }
 )
 
