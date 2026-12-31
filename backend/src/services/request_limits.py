@@ -228,7 +228,7 @@ async def _count(
         # Put on the response by the middleware, whatever the answer is.
         request.state.rate_limit_headers = headers
     if count > limit:
-        _log_refusal(enforced, "rate_limit_exceeded", "per_minute", count, limit, log)
+        _log_refusal(request, enforced, "rate_limit_exceeded", "per_minute", count, limit, log)
         if enforced:
             refusal = RateLimitError(
                 f"Rate limit exceeded: {count}/{limit} requests per minute", retry_after=_MINUTE
@@ -252,7 +252,7 @@ async def _count(
         if used is None or used <= limit:
             return
         count = used
-    _log_refusal(enforced, "daily_quota_exceeded", f"daily_{mode}", count, limit, log)
+    _log_refusal(request, enforced, "daily_quota_exceeded", f"daily_{mode}", count, limit, log)
     if enforced:
         refuse_day(mode, allowance.plan, count, limit)
 
@@ -290,8 +290,22 @@ async def _increment(
 
 
 def _log_refusal(
-    enforced: bool, event: str, quota: str, count: int, limit: int, log: dict[str, str | None]
+    request: Request,
+    enforced: bool,
+    event: str,
+    quota: str,
+    count: int,
+    limit: int,
+    log: dict[str, str | None],
 ) -> None:
+    """One line per request: the first limit it meets is the one that refuses it.
+
+    In report mode the request goes on, and may be counted again for a second
+    credential.
+    """
+    if getattr(request.state, "request_limit_logged", False):
+        return
+    request.state.request_limit_logged = True
     logger.warning(
         event if enforced else "request_limit_would_refuse",
         quota=quota,

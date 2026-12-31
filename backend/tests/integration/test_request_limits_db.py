@@ -378,6 +378,17 @@ async def test_report_mode_counts_and_logs_and_refuses_nothing(limits, small):
 
 
 @pytest.mark.usefixtures("report")
+@pytest.mark.parametrize("credential", ["key", "oauth"])
+async def test_report_mode_logs_a_request_with_two_credentials_once(limits, small, credential):
+    await limits.plan("basic")
+    small(0)
+    with structlog.testing.capture_logs() as logs:
+        await limits.get(GENERAL, {**limits.session, **getattr(limits, credential)})
+    would = [line for line in logs if line["event"] == "request_limit_would_refuse"]
+    assert [(line["quota"], line["caller"]) for line in would] == [("per_minute", "session")]
+
+
+@pytest.mark.usefixtures("report")
 async def test_report_mode_logs_a_plan_without_rest_calls(limits):
     with structlog.testing.capture_logs() as logs:
         assert (await limits.get(GENERAL, limits.key)).status_code == 200
