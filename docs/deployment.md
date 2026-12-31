@@ -3950,7 +3950,8 @@ only.
   rows stay with their time stamps; a time stamp that was set before is kept.
 - An account that loses the access to the profile keeps its connections, but
   their refreshes are refused, and the account can neither list nor end them
-  there. Both work again once the access is back.
+  there. Both work again once the access is back. A code that was not exchanged
+  yet is refused too (Issue #3418).
 - A password reset, the set-up of a first password and the recovery command
   revoke the connections of the account on every host profile; an erasure
   deletes them.
@@ -3992,6 +3993,14 @@ The rules for the rows of an additional profile:
   URIs, scope or authentication method is `400 invalid_grant`. A rotated client
   secret alone does not refuse it; the exchange needs the new secret. Existing
   connections go on, with the client's present scope at the next refresh.
+- When a code is exchanged, the server asks whether the account may still use the
+  profile (Issue #3418). An account that may not is answered
+  `400 invalid_grant`; access rows that cannot be read are
+  `400 temporarily_unavailable`. Nothing is written in either case, and the same
+  code can be sent again until it expires. `OAUTH_REFRESH_PROFILE_ACCESS_CHECK`
+  does not switch this off. A refusal logs
+  `oauth_exchange_profile_access_refused` (WARNING; `outcome`, `client_id`,
+  `profile`). An exchange on the default profile never asks.
 - A page opened on one instance is answered by another, so all instances need the
   same `AUDIT_HMAC_KEY` and the same client settings.
 - A refresh token that was already rotated and is presented again by its client
