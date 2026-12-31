@@ -10,12 +10,14 @@
  * Issue #1613 - "Required" follows the API's is_protected, not the provider
  * Issue #2968 - BYOK off: a delete-only list of stored keys, or, with none
  *   stored, the page answers as a feature that is off
+ * Issue #3393 - a reranker key is stored or enabled only after its provider's
+ *   notice is confirmed; only the kinds of keys the deployment accepts are offered
  * Fix: Added permission check and redirect on workspace change
  */
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useTranslations } from "next-intl";
+import { useFormatter, useTranslations } from "next-intl";
 import { WorkspacePageHeader as PageHeader } from "@/components/dashboard/WorkspacePageHeader";
 import { PageContainer } from "@/components/common/PageContainer";
 import { FeatureGuide } from "@/components/common/FeatureGuide";
@@ -73,8 +75,16 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Switch } from "@/components/ui/switch";
+import { RerankerKeyNotice } from "@/components/integrations/RerankerKeyNotice";
 import {
-  listExternalAPIKeys,
+  EXTERNAL_KEY_KINDS,
+  RERANKER_NOTICE_VERSIONS,
+  acceptsProvider,
+  isRerankerKeyProvider,
+  type ExternalKeyKind,
+} from "@/lib/rerankerKeys";
+import {
+  getExternalKeyList,
   createExternalAPIKey,
   updateExternalAPIKey,
   deleteExternalAPIKey,
@@ -93,6 +103,7 @@ export default function ExternalKeysPage() {
   const t = useTranslations("externalKeys");
   const tCommon = useTranslations("common");
   const tAccess = useTranslations("featureAccess");
+  const format = useFormatter();
   const router = useRouter();
 
   // Provider definitions with auto-generated key names
@@ -157,7 +168,15 @@ export default function ExternalKeysPage() {
   // keys stored earlier, #1613; the nav entry follows the same rule, #1616).
   const systemFeatures = useSystemFeatures();
   const byokEnabled = systemFeatures?.byok === true;
+  // #3393: only the workspace owner may read, store or enable a key. Anyone
+  // else is sent away below and sees no form meanwhile.
+  const isOwner = currentWorkspace?.current_user_role === "owner";
   const [keys, setKeys] = useState<ExternalAPIKey[]>([]);
+  // #3393: the kinds of keys the deployment accepts now; undefined before the
+  // list answered and for an older backend (nothing is held back then).
+  const [acceptedKinds, setAcceptedKinds] = useState<
+    ExternalKeyKind[] | undefined
+  >(undefined);
   const [loading, setLoading] = useState(true);
   // #2968: whether the last list request failed (the "feature is off" answer
   // needs a list that actually loaded empty).
@@ -169,6 +188,15 @@ export default function ExternalKeysPage() {
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<ExternalAPIKey | null>(null);
+  // #3393: the key whose enabling waits for the notice to be confirmed.
+  const [keyToEnable, setKeyToEnable] = useState<ExternalAPIKey | null>(null);
+  // Of the open create / edit / enable dialog (one at a time).
+  const [noticeAcknowledged, setNoticeAcknowledged] = useState(false);
+  const [dialogError, setDialogError] = useState<string | null>(null);
+  const resetDialogState = () => {
+    setNoticeAcknowledged(false);
+    setDialogError(null);
+  };
   const [formData, setFormData] = useState({
     key_name: "",
     provider: "",
@@ -178,8 +206,67 @@ export default function ExternalKeysPage() {
 
   // Filter providers - only show ones not already configured
   const availableProviders = PROVIDERS.filter(
-    (p) => !keys.some((k) => k.provider === p.value),
+    (p) =>
+      !keys.some((k) => k.provider === p.value) &&
+      (!byokEnabled || acceptsProvider(acceptedKinds, p.value)),
   );
+  // #3393: BYOK is on for some kinds of keys only.
+  const kindsLimited =
+    byokEnabled &&
+    acceptedKinds !== undefined &&
+    acceptedKinds.length < EXTERNAL_KEY_KINDS.length;
+  const embeddingKeysAccepted =
+    acceptedKinds === undefined || acceptedKinds.includes("embedding");
+  const kindLabels: Record<ExternalKeyKind, string> = {
+    llm: t("keyKinds.llm"),
+    embedding: t("keyKinds.embedding"),
+    reranker: t("keyKinds.reranker"),
+  };
+  // #2968: with BYOK off a stored key can be disabled, not enabled again,
+  // except a protected one (#1613: re-enabling it stays possible).
+  const canEnable = (key: ExternalAPIKey) =>
+    byokEnabled
+      ? acceptsProvider(acceptedKinds, key.provider)
+      : key.is_protected === true;
+
+  /** #3393: what a request for a key of `provider` has to carry, if anything. */
+  const noticeVersionFor = (provider: string): string | undefined =>
+    isRerankerKeyProvider(provider)
+      ? RERANKER_NOTICE_VERSIONS[provider]
+      : undefined;
+  const noticePending = (provider: string) =>
+    isRerankerKeyProvider(provider) && !noticeAcknowledged;
+
+  /** #3393: the page's own words for the two typed refusals, else null. */
+  const typedRefusalText = (error: unknown): string | null => {
+    if (!(error instanceof ApiError)) return null;
+    if (error.error === "BYOK-001") return t("kindNotAccepted");
+    if (error.error === "BYOK-002")
+      return error.details?.reason === "outdated"
+        ? t("noticeOutdated")
+        : t("noticeMissing");
+    return null;
+  };
+
+  /** Show why a dialog's request failed, inside the dialog. */
+  const showDialogError = (error: unknown, fallback: string) => {
+    const detail: unknown =
+      error instanceof ApiError ? error.details?.detail : undefined;
+    const detailText =
+      typeof detail === "string"
+        ? detail
+        : ((detail as { message?: string } | null | undefined)?.message ??
+          null);
+    const typed = typedRefusalText(error);
+    // What the server refused is confirmed again, not sent a second time.
+    if (typed !== null) setNoticeAcknowledged(false);
+    setDialogError(
+      typed ||
+        detailText ||
+        (error instanceof Error && error.message) ||
+        fallback,
+    );
+  };
 
   // Issue #169: Quick add handler for dropdown
   const handleQuickAdd = (provider: (typeof PROVIDERS)[0]) => {
@@ -188,6 +275,7 @@ export default function ExternalKeysPage() {
       provider: provider.value,
       value: "",
     });
+    resetDialogState();
     setCreateDialogOpen(true);
   };
 
@@ -230,6 +318,8 @@ export default function ExternalKeysPage() {
       provider,
       key_name: selectedProvider?.keyName || "",
     });
+    // #3393: a confirmation is for one provider.
+    resetDialogState();
   };
 
   // Permission check: Redirect if not owner when workspace changes
@@ -247,20 +337,18 @@ export default function ExternalKeysPage() {
     // still see and delete/disable already-stored keys. Only create/update are
     // gated (see byokEnabled below). The page already redirects non-owners, so
     // the owner-only list call always succeeds here.
-    if (currentWorkspaceId !== null) {
+    if (currentWorkspaceId !== null && isOwner) {
       loadKeys();
     }
-  }, [contextId, currentWorkspaceId]);
+  }, [contextId, currentWorkspaceId, isOwner]);
 
   const loadKeys = async () => {
     try {
       setLoading(true);
-      const response = await listExternalAPIKeys();
-      // API returns { keys: [], total: 0 } structure
-      const loaded: ExternalAPIKey[] = Array.isArray(response)
-        ? response
-        : (response as any).keys || [];
+      const response = await getExternalKeyList();
+      const loaded = response.keys ?? [];
       setKeys(loaded);
+      setAcceptedKinds(response.accepted_key_kinds);
       setLoadFailed(false);
       // #2968: tell the Integrations menus what the list holds now, so the
       // entry they show with BYOK off goes once the last key is deleted.
@@ -280,8 +368,14 @@ export default function ExternalKeysPage() {
   };
 
   const handleCreate = async () => {
+    if (noticePending(formData.provider)) return;
+    const version = noticeVersionFor(formData.provider);
+    setDialogError(null);
     try {
-      await createExternalAPIKey(formData);
+      await createExternalAPIKey({
+        ...formData,
+        ...(version ? { acknowledged_notice_version: version } : {}),
+      });
       toast({
         title: tCommon("success"),
         description: t("successCreate"),
@@ -290,23 +384,20 @@ export default function ExternalKeysPage() {
       setFormData({ key_name: "", provider: "", value: "" });
       loadKeys();
     } catch (error: unknown) {
-      const apiErr = error instanceof ApiError ? error : null;
-      const errorMessage =
-        apiErr?.details?.detail ||
-        (error instanceof Error ? error.message : t("errorCreateKey"));
-      toast({
-        title: tCommon("error"),
-        description: errorMessage,
-        variant: "destructive",
-      });
+      showDialogError(error, t("errorCreateKey"));
     }
   };
 
   const handleUpdate = async () => {
-    if (!selectedKey) return;
+    if (!selectedKey || noticePending(selectedKey.provider)) return;
 
+    setDialogError(null);
     try {
-      await updateExternalAPIKey(selectedKey.key_name, formData.value);
+      await updateExternalAPIKey(
+        selectedKey.key_name,
+        formData.value,
+        noticeVersionFor(selectedKey.provider),
+      );
       toast({
         title: tCommon("success"),
         description: t("successUpdate"),
@@ -316,15 +407,29 @@ export default function ExternalKeysPage() {
       setFormData({ key_name: "", provider: "", value: "" });
       loadKeys();
     } catch (error: unknown) {
-      const apiErr = error instanceof ApiError ? error : null;
-      const errorMessage =
-        apiErr?.details?.detail ||
-        (error instanceof Error ? error.message : t("errorUpdateKey"));
+      showDialogError(error, t("errorUpdateKey"));
+    }
+  };
+
+  /** #3393: enable a reranker key, once its notice is confirmed. */
+  const handleEnable = async () => {
+    if (!keyToEnable || noticePending(keyToEnable.provider)) return;
+
+    setDialogError(null);
+    try {
+      await toggleExternalAPIKey(
+        keyToEnable.key_name,
+        true,
+        noticeVersionFor(keyToEnable.provider),
+      );
       toast({
-        title: tCommon("error"),
-        description: errorMessage,
-        variant: "destructive",
+        title: tCommon("success"),
+        description: t("successToggle", { action: t("enabled") }),
       });
+      setKeyToEnable(null);
+      loadKeys();
+    } catch (error: unknown) {
+      showDialogError(error, t("errorToggleKey"));
     }
   };
 
@@ -361,9 +466,13 @@ export default function ExternalKeysPage() {
   };
 
   const handleToggle = async (key: ExternalAPIKey) => {
-    // #2968: with BYOK off a stored key can be disabled, not enabled again,
-    // except a protected one (#1613: re-enabling it stays possible).
-    if (!byokEnabled && !key.enabled && key.is_protected !== true) return;
+    if (!key.enabled && !canEnable(key)) return;
+    // #3393: recalls use the key once it is enabled, so the notice comes first.
+    if (!key.enabled && isRerankerKeyProvider(key.provider)) {
+      resetDialogState();
+      setKeyToEnable(key);
+      return;
+    }
     try {
       await toggleExternalAPIKey(key.key_name, !key.enabled);
       const action = key.enabled ? t("disabled") : t("enabled");
@@ -397,7 +506,7 @@ export default function ExternalKeysPage() {
       } else {
         toast({
           title: tCommon("error"),
-          description: t("errorToggleKey"),
+          description: typedRefusalText(error) ?? t("errorToggleKey"),
           variant: "destructive",
         });
       }
@@ -407,6 +516,7 @@ export default function ExternalKeysPage() {
   const openEditDialog = (key: ExternalAPIKey) => {
     setSelectedKey(key);
     setFormData({ key_name: key.key_name, provider: key.provider, value: "" });
+    resetDialogState();
     setEditDialogOpen(true);
   };
 
@@ -415,7 +525,9 @@ export default function ExternalKeysPage() {
   // is OFF we do NOT block the whole page — an owner keeps a management console
   // (list + disable + delete) for already-stored keys, only the create/update
   // affordances are hidden (see byokEnabled gates in the render below).
-  if (systemFeatures === null) {
+  // #3393: the same while the workspace loads, and for anyone but its owner
+  // (the redirect above is on its way): no form and no key.
+  if (systemFeatures === null || !isOwner) {
     return (
       <PageContainer className="space-y-4">
         <PageHeader title={t("title")} description={t("description")} />
@@ -502,16 +614,33 @@ export default function ExternalKeysPage() {
         </Alert>
       )}
 
+      {kindsLimited && (
+        <Alert>
+          <AlertDescription>
+            {t("limitedKinds", {
+              kinds: format.list(acceptedKinds.map((kind) => kindLabels[kind])),
+            })}
+          </AlertDescription>
+        </Alert>
+      )}
+
       <div className="space-y-3">
-        <FeatureGuide storageKey="external-keys" title={t("featureGuide.title")}>
-          <p>{t("featureGuide.overview")}</p>
-          <p>{t("featureGuide.useCases")}</p>
-          <p className="font-medium">{t("featureGuide.howItWorks")}</p>
-        </FeatureGuide>
+        {/* The guide describes every kind of key (#3393). */}
+        {!kindsLimited && (
+          <FeatureGuide
+            storageKey="external-keys"
+            title={t("featureGuide.title")}
+          >
+            <p>{t("featureGuide.overview")}</p>
+            <p>{t("featureGuide.useCases")}</p>
+            <p className="font-medium">{t("featureGuide.howItWorks")}</p>
+          </FeatureGuide>
+        )}
 
         {/* #1495: fires on "embedding is unavailable", NOT on "you have no key
-            of your own" — with a platform credential configured those differ. */}
-        {!loading && canEmbed === false && (
+            of your own" — with a platform credential configured those differ.
+            #3393: none of the three speaks of a key that cannot be added. */}
+        {!loading && embeddingKeysAccepted && canEmbed === false && (
           <Alert
             variant="destructive"
             className="border-red-300 bg-red-50 dark:bg-red-950/50"
@@ -525,7 +654,7 @@ export default function ExternalKeysPage() {
         )}
 
         {/* Embedding works because this workspace supplied its own key. */}
-        {!loading && canEmbed === true && hasOpenAIKey && (
+        {!loading && embeddingKeysAccepted && canEmbed === true && hasOpenAIKey && (
           <Alert className="border-green-300 bg-green-50 dark:bg-green-950/50">
             <CheckCircle className="h-5 w-5 text-green-600" />
             <AlertDescription className="ml-2 text-green-800 dark:text-green-200">
@@ -538,7 +667,7 @@ export default function ExternalKeysPage() {
         {/* #1495: embedding works, but on the platform credential rather than a
             key of this workspace's own. Saying so is the whole point — otherwise
             an empty key list reads as a broken workspace. */}
-        {!loading && canEmbed === true && !hasOpenAIKey && (
+        {!loading && embeddingKeysAccepted && canEmbed === true && !hasOpenAIKey && (
           <Alert>
             <CheckCircle className="h-5 w-5" />
             <AlertDescription className="ml-2">
@@ -596,7 +725,9 @@ export default function ExternalKeysPage() {
                     <TableCell className="font-medium">
                       {key.provider}
                       {key.enabled &&
-                        ["cohere", "voyage"].includes(key.provider) && (
+                        isRerankerKeyProvider(key.provider) &&
+                        (!kindsLimited ||
+                          acceptsProvider(acceptedKinds, key.provider)) && (
                           <span className="ml-2 text-xs text-orange-600">
                             {t("activeReranker")}
                           </span>
@@ -624,9 +755,7 @@ export default function ExternalKeysPage() {
                           onCheckedChange={() => handleToggle(key)}
                           disabled={
                             (key.is_protected === true && key.enabled) ||
-                            (!byokEnabled &&
-                              !key.enabled &&
-                              key.is_protected !== true)
+                            (!key.enabled && !canEnable(key))
                           }
                           title={
                             key.is_protected === true
@@ -635,8 +764,10 @@ export default function ExternalKeysPage() {
                           }
                         />
                         {/* Edit performs an update (PUT), gated with provisioning
-                            (#32). Toggle + delete stay available when BYOK off. */}
-                        {byokEnabled && (
+                            (#32). Toggle + delete stay available when BYOK off.
+                            #3393: and only for a kind the deployment accepts. */}
+                        {byokEnabled &&
+                          acceptsProvider(acceptedKinds, key.provider) && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -726,6 +857,19 @@ export default function ExternalKeysPage() {
                 }
               />
             </div>
+            {isRerankerKeyProvider(formData.provider) && (
+              <RerankerKeyNotice
+                provider={formData.provider}
+                acknowledged={noticeAcknowledged}
+                onAcknowledgedChange={setNoticeAcknowledged}
+              />
+            )}
+            {dialogError && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>{dialogError}</AlertDescription>
+              </Alert>
+            )}
           </div>
           <DialogFooter>
             <Button
@@ -734,7 +878,12 @@ export default function ExternalKeysPage() {
             >
               {tCommon("cancel")}
             </Button>
-            <Button onClick={handleCreate}>{tCommon("create")}</Button>
+            <Button
+              onClick={handleCreate}
+              disabled={noticePending(formData.provider)}
+            >
+              {tCommon("create")}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
@@ -761,12 +910,73 @@ export default function ExternalKeysPage() {
                 }
               />
             </div>
+            {isRerankerKeyProvider(formData.provider) && (
+              <RerankerKeyNotice
+                provider={formData.provider}
+                acknowledged={noticeAcknowledged}
+                onAcknowledgedChange={setNoticeAcknowledged}
+              />
+            )}
+            {dialogError && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>{dialogError}</AlertDescription>
+              </Alert>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditDialogOpen(false)}>
               {tCommon("cancel")}
             </Button>
-            <Button onClick={handleUpdate}>{tCommon("update")}</Button>
+            <Button
+              onClick={handleUpdate}
+              disabled={noticePending(formData.provider)}
+            >
+              {tCommon("update")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Enable Dialog (#3393): reranker keys only */}
+      <Dialog
+        open={keyToEnable !== null}
+        onOpenChange={(open) => {
+          if (!open) setKeyToEnable(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("enableApiKey")}</DialogTitle>
+            <DialogDescription>
+              {t("enableApiKeyDesc", { keyName: keyToEnable?.key_name || "" })}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            {isRerankerKeyProvider(keyToEnable?.provider) && (
+              <RerankerKeyNotice
+                provider={keyToEnable.provider}
+                acknowledged={noticeAcknowledged}
+                onAcknowledgedChange={setNoticeAcknowledged}
+              />
+            )}
+            {dialogError && (
+              <Alert variant="destructive">
+                <AlertCircle className="h-4 w-4" />
+                <AlertDescription>{dialogError}</AlertDescription>
+              </Alert>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setKeyToEnable(null)}>
+              {tCommon("cancel")}
+            </Button>
+            <Button
+              onClick={handleEnable}
+              disabled={noticePending(keyToEnable?.provider ?? "")}
+            >
+              {t("enableKey")}
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
