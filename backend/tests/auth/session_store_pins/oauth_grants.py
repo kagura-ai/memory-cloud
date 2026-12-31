@@ -66,7 +66,9 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/oauth.py", "oauth_revoke._sync", "end_grant"): 1,
     ("services/oauth_grant_revocation.py", "revoke_grant", "grant_end_statements"): 1,
     ("services/oauth_grant_revocation.py", "revoke_grant_sync", "grant_end_statements"): 1,
-    # --- the notice of an approval (#3412)
+    # --- the authorize page and the notice of an approval (#3412)
+    ("api/routes/oauth.py", "oauth_authorize_get._sync", "validate_authorization_parameters"): 1,
+    ("api/routes/oauth.py", "oauth_authorize_post", "schedule_security_notification"): 1,
     (
         "services/security_notification_service.py",
         "schedule_security_notification",

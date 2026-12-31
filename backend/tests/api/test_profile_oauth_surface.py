@@ -54,6 +54,8 @@ VALUES = {"{client_id}": "some-client", "{token}": TOKEN}
 
 #: The routes an additional profile serves -> the origin whose host serves them.
 SERVED: dict[tuple[str, str], str] = {
+    ("GET", "/api/v1/oauth/authorize"): "browser",
+    ("POST", "/api/v1/oauth/authorize"): "browser",
     ("POST", "/api/v1/oauth/token"): "issuer",
     ("POST", "/api/v1/oauth/revoke"): "issuer",
     ("POST", "/api/v1/oauth/introspect"): "issuer",
@@ -74,8 +76,6 @@ CLOSED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/oauth/clients/{client_id}/hide"),
         ("POST", "/api/v1/oauth/clients/{client_id}/regenerate-secret"),
         ("GET", "/api/v1/oauth/providers"),
-        ("GET", "/api/v1/oauth/authorize"),
-        ("POST", "/api/v1/oauth/authorize"),
         ("POST", "/api/v1/oauth/token/"),
         ("POST", "/api/v1/oauth/device/authorize"),
         ("POST", "/api/v1/oauth/device/verify"),
@@ -211,11 +211,12 @@ def test_a_closed_route_is_an_unknown_path_on_another_profile(surface, method, p
 
 def test_the_required_query_is_not_asked_first(surface) -> None:
     path = "/api/v1/oauth/authorize"
-    answer = surface.send(SECOND_HOST, "GET", path)
+    answer = surface.send(ALIAS_HOST, "GET", path)
     assert answer.status_code == 404
-    assert answer.content == surface.send(SECOND_HOST, "GET", _unknown(path)).content
-    # On the default profile the same request lacks a parameter.
-    assert surface.send(DEFAULT_HOST, "GET", path).status_code == 422
+    assert answer.content == surface.send(ALIAS_HOST, "GET", _unknown(path)).content
+    # On a host that serves the page the same request lacks a parameter.
+    for host in (DEFAULT_HOST, SECOND_HOST):
+        assert surface.send(host, "GET", path).status_code == 422
 
 
 @pytest.mark.parametrize(("method", "path"), sorted(CLOSED))
@@ -253,8 +254,8 @@ def test_a_served_route_answers_on_its_host_only(
     surface, monkeypatch, method, path, profile, issuer_host
 ) -> None:
     use_profiles(monkeypatch, profile)
-    assert SERVED[method, path] == "issuer"
-    (other_host,) = {SECOND_HOST, ALIAS_HOST} - {issuer_host}
+    host = issuer_host if SERVED[method, path] == "issuer" else SECOND_HOST
+    (other_host,) = {SECOND_HOST, ALIAS_HOST} - {host}
     body = surface.body(method)
 
     unknown = surface.send(other_host, method, _unknown(path), **body)
@@ -264,7 +265,7 @@ def test_a_served_route_answers_on_its_host_only(
     assert elsewhere.headers == unknown.headers
     assert surface.touched() == []
 
-    answer = surface.send(issuer_host, method, path, **body)
+    answer = surface.send(host, method, path, **body)
     assert (answer.status_code, answer.content) != (unknown.status_code, unknown.content)
 
 

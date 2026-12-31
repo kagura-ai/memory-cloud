@@ -37,6 +37,8 @@ async def _served(host: bytes, method: str, path: str) -> bool:
 
 async def test_the_table() -> None:
     assert dict(OAUTH_SURFACE) == {
+        ("GET", "/api/v1/oauth/authorize"): "browser",
+        ("POST", "/api/v1/oauth/authorize"): "browser",
         ("POST", "/api/v1/oauth/token"): "issuer",
         ("POST", "/api/v1/oauth/revoke"): "issuer",
         ("POST", "/api/v1/oauth/introspect"): "issuer",

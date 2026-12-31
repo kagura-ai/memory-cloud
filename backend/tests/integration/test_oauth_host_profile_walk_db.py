@@ -9,8 +9,9 @@ the host profile ``second``.
   answered as the same request with a value that no row carries, it runs the
   same statements and Redis commands, and no stored row changes.
 - On the issuer host of ``second`` the token, the revocation and the
-  introspection endpoint find the rows (``SERVED_THERE``). Every other OAuth
-  route is closed there, and these three on another host of the profile: they
+  introspection endpoint find the rows (``SERVED_THERE``). The authorize page
+  answers a request without a session of the profile. Every other OAuth route is
+  closed there, and these three on another host of the profile: they
   answer as a path that does not exist and read nothing.
 
 Nothing of the application is replaced but what ``oauth_world`` replaces.
@@ -654,6 +655,14 @@ async def test_a_closed_route_of_the_application_reads_nothing(
 SERVED_ENDPOINTS = frozenset({"oauth_token", "oauth_revoke", "introspect_token"})
 
 
+#: The presentations of the authorize page, sent with a session of the default profile:
+#: the status, and the start of the address the browser is sent to.
+SIGNED_OUT_THERE = {
+    "authorize_page": (307, f"https://{SECOND_HOST}/login?return_to="),
+    "consent": (401, ""),
+}
+
+
 @pytest.mark.parametrize(
     "name", sorted(n for n, p in PRESENTATIONS.items() if p.endpoint not in SERVED_ENDPOINTS)
 )
@@ -665,7 +674,14 @@ async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, na
 
     answer = await walk.send(name, Presented(walk.second, values), SECOND_HOST)
 
-    if PRESENTATIONS[name].endpoint:
+    if name in SIGNED_OUT_THERE:
+        status, address = SIGNED_OUT_THERE[name]
+        assert answer.status == status
+        assert answer.headers.get("location", "").startswith(address)
+        assert ("location" in answer.headers) == bool(address)
+        assert (answer.statements, answer.redis) == ([], [])
+        assert answer.store == [("get", "session:<sid>")]
+    elif PRESENTATIONS[name].endpoint:
         assert (answer.status, answer.body) == (404, NOT_FOUND)
         assert (answer.statements, answer.store, answer.redis) == ([], [], [])
     else:

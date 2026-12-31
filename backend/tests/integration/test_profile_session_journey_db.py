@@ -303,7 +303,7 @@ async def test_an_account_starts_uses_and_leaves_the_profile(
     assert len(collections) == 1
     (workspace_id,) = prepared.live
 
-    # --- the four routes of the route scope
+    # --- four routes of the route scope (the consent page is in test_oauth_profile_authorize_db.py)
     opaque = profile_account_id("second", uid)
     identity = await journey.browser.get("/api/v1/auth/me")
     assert identity.status_code == 200

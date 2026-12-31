@@ -23,6 +23,9 @@ PROFILE_SESSION_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
         ("POST", "/api/v1/auth/logout"),
         ("GET", "/api/v1/auth/accounts"),
         ("POST", "/api/v1/me/terms-acceptance"),
+        # The consent page and its submission (#3412).
+        ("GET", "/api/v1/oauth/authorize"),
+        ("POST", "/api/v1/oauth/authorize"),
     }
 )
 

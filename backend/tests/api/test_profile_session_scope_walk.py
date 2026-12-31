@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import Counter
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -83,6 +84,10 @@ def walk(monkeypatch, stack) -> tuple[Any, ...]:  # noqa: F811
     client, _sessions = stack
     # The custom-domain guard would answer the host of this test itself.
     monkeypatch.setattr(config_settings.get_settings(), "mcp_public_domains_enabled", False)
+    # The consent page looks its client up in a synchronous session: there is none.
+    no_client = MagicMock()
+    no_client.query.return_value.filter_by.return_value.first.return_value = None
+    monkeypatch.setattr("api.routes.oauth.get_sync_session", lambda: no_client)
     # The MCP endpoint opens a database session of its own.
     monkeypatch.setattr("db.base.get_db", _quiet_db)
     set_policy(monkeypatch, "off")

@@ -29,6 +29,8 @@ OAuthOrigin = Literal["browser", "issuer"]
 #: A route that is not listed is closed there, so a new route is closed until it is listed.
 OAUTH_SURFACE: Final[Mapping[tuple[str, str], OAuthOrigin]] = MappingProxyType(
     {
+        ("GET", "/api/v1/oauth/authorize"): "browser",
+        ("POST", "/api/v1/oauth/authorize"): "browser",
         ("POST", "/api/v1/oauth/token"): "issuer",
         ("POST", "/api/v1/oauth/revoke"): "issuer",
         ("POST", "/api/v1/oauth/introspect"): "issuer",

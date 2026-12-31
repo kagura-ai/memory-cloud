@@ -32,17 +32,21 @@ OUTSIDE = [
     ("GET", "/api/v1/me/terms-acceptance"),
     ("GET", "/api/v1/memories"),
     ("POST", "/mcp"),
-    ("GET", "/api/v1/oauth/authorize"),
+    ("HEAD", "/api/v1/oauth/authorize"),
+    ("GET", "/api/v1/oauth/authorize/"),
+    ("POST", "/api/v1/oauth/token"),
 ]
 
 
-def test_the_scope_is_exactly_these_four_routes():
+def test_the_scope_is_exactly_these_six_routes():
     assert PROFILE_SESSION_ROUTES == frozenset(
         {
             ("GET", "/api/v1/auth/me"),
             ("POST", "/api/v1/auth/logout"),
             ("GET", "/api/v1/auth/accounts"),
             ("POST", "/api/v1/me/terms-acceptance"),
+            ("GET", "/api/v1/oauth/authorize"),
+            ("POST", "/api/v1/oauth/authorize"),
         }
     )
 

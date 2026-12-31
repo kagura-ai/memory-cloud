@@ -89,8 +89,8 @@ DOCUMENTS: dict[str, dict[str, dict[str, Any]]] = {
         OPENID: {**_TWO_HOSTS, **_OPENID_KEYS},
     },
 }
-#: An endpoint the documents name and no row of the table serves yet.
-NOT_SERVED_YET = {("GET", "/api/v1/oauth/authorize")}
+#: Every endpoint the documents name is a row of the table.
+NOT_SERVED_YET: set[tuple[str, str]] = set()
 
 PATHS = pytest.mark.parametrize("path", [RESOURCE, SERVER, OPENID])
 
