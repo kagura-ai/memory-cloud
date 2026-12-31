@@ -50,12 +50,13 @@ ENDPOINT_RATE_LIMITS = {
     "/api/v1/oauth/introspect": 10,  # Token introspection
     "/api/v1/oauth/clients": 10,  # OAuth client registration
     "/api/v1/auth/": 10,  # Auth endpoints (login, callback, logout); see below
-    "/api/v1/contexts": 50,  # Context management (CRUD)
+    "/api/v1/contexts": 50,  # Changes to contexts and their settings; see below
 }
 
 # Groups whose reads count against the plan's per-minute limit instead. The web
-# UI reads the signed-in account on every page load.
-WRITE_ONLY_ENDPOINT_LIMITS = frozenset({"/api/v1/auth/"})
+# UI reads the signed-in account on every page load, and several parts of a
+# context per page (every few seconds while an analysis runs).
+WRITE_ONLY_ENDPOINT_LIMITS = frozenset({"/api/v1/auth/", "/api/v1/contexts"})
 
 
 # ============================================================================

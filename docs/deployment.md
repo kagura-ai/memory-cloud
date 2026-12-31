@@ -9706,9 +9706,10 @@ account without a workspace has the Free numbers.
 
 - **Per minute** (clock minute): all callers of one account share the counter:
   web sessions, API keys and OAuth access tokens. Some route groups have a
-  smaller limit on every plan and a counter of their own: `/api/v1/contexts*` 50;
-  `/api/v1/config/api-keys*`, `/api/v1/oauth/token`, `/oauth/authorize`,
-  `/oauth/introspect`, `/oauth/clients*` and writes under `/api/v1/auth/` 10 each.
+  smaller limit on every plan and a counter of their own: writes under
+  `/api/v1/contexts` 50; `/api/v1/config/api-keys*`, `/api/v1/oauth/token`,
+  `/oauth/authorize`, `/oauth/introspect`, `/oauth/clients*` and writes under
+  `/api/v1/auth/` 10 each. Reads under those two prefixes use the plan's limit.
 - **Memory requests/day** (`/api/v1/memory/*`): every caller. The number is the
   plan's MCP calls per day (`PLAN_<KEY>_MCP_CALLS_PER_DAY` and add-ons apply). MCP
   tool calls have a count of their own against the same number.

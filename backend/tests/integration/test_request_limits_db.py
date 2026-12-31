@@ -268,10 +268,18 @@ async def test_a_request_with_a_session_and_a_key_counts_once(limits):
 async def test_an_endpoint_group_has_a_counter_of_its_own(limits):
     for _ in range(3):
         assert (await limits.get(GENERAL, limits.session)).status_code == 200
-    contexts = await limits.get(CONTEXTS, limits.session)
+    contexts = await limits.client.post(CONTEXTS, headers=limits.session, json={})
+    assert contexts.status_code == 422
     assert contexts.headers["x-ratelimit-limit"] == "50"
     assert contexts.headers["x-ratelimit-remaining"] == "49"
     assert await limits.minutes() == {"minute": 3, "minute-contexts": 1}
+
+
+async def test_reads_of_a_context_spend_the_limit_of_the_plan(limits):
+    answers = [await limits.get(CONTEXTS, limits.session) for _ in range(51)]
+    assert _codes(answers) == [200] * 51
+    assert answers[-1].headers["x-ratelimit-limit"] == "100"
+    assert await limits.minutes() == {"minute": 51}
 
 
 async def test_the_signed_in_account_can_be_read_more_often_than_sign_in_writes(limits):
