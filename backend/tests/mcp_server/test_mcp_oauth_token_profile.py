@@ -143,7 +143,7 @@ async def test_the_answer_on_the_wire_is_the_one_of_an_unknown_token(
     assert await endpoint.call(body, headers | bearer(TOKEN)) == unknown
 
 
-async def test_a_token_of_the_requests_own_additional_profile_is_refused_for_its_audience(
+async def test_a_token_of_the_requests_own_additional_profile_without_an_audience_is_refused(
     monkeypatch, caplog, rejected
 ) -> None:
     observer = _install(monkeypatch, "on")
@@ -370,8 +370,9 @@ async def test_the_verdict_is_asked_for_the_profile_of_the_request(
 
     monkeypatch.setattr(audience_policy, "verdict", verdict)
     use_db(monkeypatch, ProfileDb(token_row(host_profile=stored, resource=resource)))
-    if judged[1:] == ("default", "mcp"):
-        assert await authenticate_mcp_request(f"Bearer {TOKEN}") == ("user-1", None, None)
+    if judged[1:] in {("default", "mcp"), ("additional", "profile_mcp")}:
+        answer = await authenticate_mcp_request(f"Bearer {TOKEN}", host_profile=asked)
+        assert answer == ("user-1", None, None)
     else:
         assert "different resource" in await refused(asked)
     assert calls == [judged]

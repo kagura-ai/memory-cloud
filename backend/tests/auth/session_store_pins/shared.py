@@ -63,8 +63,12 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
         "resolve_profile_connection",
         "profile_default_context_id",
     ): 1,
-    # #3405: the 401 challenge names the metadata document on the default profile only.
+    # #3405, #3420: each challenge names the metadata document of the request's profile.
     ("mcp_server/transport.py", "mcp_asgi_app", "_bearer_challenge"): 2,
+    ("mcp_server/transport.py", "_dispatch_message", "_reject_insufficient_scope"): 1,
+    ("mcp_server/transport.py", "_reject_insufficient_scope", "_bearer_challenge"): 1,
+    ("mcp_server/transport.py", "mcp_asgi_app", "handle_stateless_post"): 1,
+    ("mcp_server/transport_stateless.py", "handle_stateless_post", "_reject_insufficient_scope"): 1,
     ("mcp_server/transport.py", "_end_session", "get_owned_session"): 1,
     ("mcp_server/transport.py", "_refuse_get_stream", "get_owned_session"): 1,
     # #3403: the session records the profile it was opened on.

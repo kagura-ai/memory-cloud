@@ -18,7 +18,7 @@ from authlib.oauth2 import OAuth2Error
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from auth.audience_policy import REFUSE, ROUTES, profile_kind, verdict
+from auth.audience_policy import ACCEPT, REFUSE, ROUTES, profile_kind, verdict
 from auth.mcp_resource import request_audience_class
 from auth.oauth2_bearer import find_active_oauth_token
 from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN
@@ -268,7 +268,8 @@ async def test_what_an_approval_issues_is_known_on_its_own_profile_only(
     assert len({token.grant_id for token in tokens}) == 1
     assert {token.host_profile for token in tokens} == {None if server == "default" else server}
     if server != "default":
-        # Found on its own profile, and accepted by no route there.
+        # Found on its own profile, and accepted by the MCP endpoint there only.
         audience = request_audience_class(tokens[-1].resource, server)
         assert audience == "profile_mcp"
-        assert {verdict(route, profile_kind(server), audience) for route in ROUTES} == {REFUSE}
+        judged = {route: verdict(route, profile_kind(server), audience) for route in ROUTES}
+        assert judged == {"mcp": ACCEPT, "rest": REFUSE}

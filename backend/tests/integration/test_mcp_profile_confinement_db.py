@@ -26,7 +26,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import db.redis
 import mcp_server.transport as transport
-from auth import audience_policy
 from auth.host_profile_access import add_account_host_profile
 from auth.oauth_token_storage import hash_oauth_token
 from config.settings import get_settings
@@ -429,14 +428,6 @@ async def _profile_place(rows: TurnWorld, user_id: str) -> Place:
 async def confined(world: World, monkeypatch) -> Confined:
     use_profiles(monkeypatch, SECOND)
     monkeypatch.setattr(profile_workspace, "ensure_kagura_memories_collection", AsyncMock())
-    # No token is accepted on an additional profile yet: this one kind is here.
-    real = audience_policy.verdict
-
-    def verdict(*asked: Any) -> str:
-        served = ("mcp", "additional", "profile_mcp")
-        return audience_policy.ACCEPT if asked == served else real(*asked)
-
-    monkeypatch.setattr(audience_policy, "verdict", verdict)
     own = await _profile_place(world.rows, world.account)
     foreign = await _profile_place(world.rows, await world.rows.user("foreign"))
     token = await world.add_token(profile="second", resource=SECOND_MCP)

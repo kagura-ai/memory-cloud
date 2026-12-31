@@ -18,6 +18,9 @@ from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
 from auth.host_profile import profile_entry, request_profile_id
+from auth.mcp_resource import mcp_base_path
+from auth.oauth_profile import oauth_profile
+from auth.profile_display import profile_display_name
 from auth.session_grant import handed_on_access
 from config.constants import APP_VERSION
 from config.host_profiles import DEFAULT_PROFILE_ID
@@ -59,6 +62,37 @@ def _sanitize_challenge_attr_value(value: str) -> str:
     return value.replace("\r", " ").replace("\n", " ").replace('"', "'")
 
 
+_DEFAULT_REALM = "Kagura Memory Cloud"
+
+
+def _challenge_realm(host_profile: str) -> str:
+    """The realm of a challenge: on an additional host profile, the name of that profile (#3420).
+
+    A name that cannot stand in a quoted ASCII header value as it is gives way
+    to the host of the profile.
+    """
+    entry = profile_entry(host_profile) if host_profile != DEFAULT_PROFILE_ID else None
+    if entry is None:
+        return _DEFAULT_REALM
+    name = profile_display_name(host_profile)
+    if name and name.isascii() and not set(name) & {'"', "\\"}:
+        return name
+    return urlsplit(entry.base_url).hostname or _DEFAULT_REALM
+
+
+def _challenge_metadata(host_profile: str) -> str | None:
+    """Where the protected resource metadata of ``host_profile`` is served; None for an unknown id."""
+    document = "/.well-known/oauth-protected-resource"
+    if host_profile == DEFAULT_PROFILE_ID:
+        return f"{get_settings().frontend_url.strip().rstrip('/')}{document}"
+    settings = oauth_profile(host_profile)
+    if settings is None:
+        return None
+    # RFC 9728 §3.1 inserts the path of the resource; that form is served for ``/mcp``.
+    path = mcp_base_path()
+    return f"{settings.issuer}{document}{path if path == '/mcp' else ''}"
+
+
 def _bearer_challenge(
     *,
     error: str | None = None,
@@ -69,24 +103,23 @@ def _bearer_challenge(
     """Build a ``WWW-Authenticate: Bearer ...`` value (RFC 6750 §3, RFC 9728 §5.1).
 
     ``error`` is left out for a request that carried no credentials (RFC 6750
-    §3.1). ``resource_metadata`` is present on the default host profile and
-    anchored to ``frontend_url`` so a reverse-proxied deployment produces the
-    same absolute URL the well-known endpoints publish. On another profile it is
-    left out: the endpoint accepts no token there (#3405). Every
-    interpolated value is sanitized — ``frontend_url`` is server-side config, but
-    a typo or stale value with a stray quote / CR / LF would corrupt the header
+    §3.1). ``resource_metadata`` is anchored to ``frontend_url`` on the default
+    host profile, so a reverse-proxied deployment produces the same absolute URL
+    the well-known endpoints publish. On an additional one it names the document
+    of that profile at its issuer, and the realm is the profile's name (#3420).
+    Every interpolated value is sanitized — ``frontend_url`` is server-side config,
+    but a typo or stale value with a stray quote / CR / LF would corrupt the header
     just as effectively as user-controlled token bytes. Defense in depth.
     """
-    base_url = get_settings().frontend_url.strip().rstrip("/")
-    attrs = [("realm", "Kagura Memory Cloud")]
+    attrs = [("realm", _challenge_realm(host_profile))]
     if error:
         attrs.append(("error", error))
     if error_description:
         attrs.append(("error_description", error_description))
     if scope:
         attrs.append(("scope", scope))
-    if host_profile == DEFAULT_PROFILE_ID:
-        attrs.append(("resource_metadata", f"{base_url}/.well-known/oauth-protected-resource"))
+    if metadata := _challenge_metadata(host_profile):
+        attrs.append(("resource_metadata", metadata))
     challenge = ", ".join(f'{name}="{_sanitize_challenge_attr_value(v)}"' for name, v in attrs)
     return f"Bearer {challenge}".encode()
 
@@ -174,13 +207,17 @@ def _allowed_origins(host_profile: str = DEFAULT_PROFILE_ID) -> set[str]:
     On the default profile: ``CORS_ORIGINS`` (the web UI and whatever the
     deployment already trusts cross-origin), the ``FRONTEND_URL`` origin and
     ``MCP_ALLOWED_ORIGINS``. A ``*`` entry is not an origin and allows nothing
-    here. On an additional profile (#3403): the origin of the profile's
-    ``base_url`` and nothing else; none of the three settings applies there.
+    here. On an additional profile (#3403): the origin of its issuer, where the
+    endpoint is, and the one of its ``base_url`` (#3420); none of the three
+    settings applies there.
     """
     if host_profile != DEFAULT_PROFILE_ID:
-        entry = profile_entry(host_profile)
-        origin = _normalize_origin(entry.base_url) if entry is not None else None
-        return {origin} if origin else set()
+        entry, oauth = profile_entry(host_profile), oauth_profile(host_profile)
+        if entry is None or oauth is None:
+            return set()
+        return {
+            origin for origin in map(_normalize_origin, (oauth.issuer, entry.base_url)) if origin
+        }
     settings = get_settings()
     candidates = [
         *settings.cors_origins_list,
@@ -1066,7 +1103,12 @@ def _tool_call_result(
 
 
 async def _reject_insufficient_scope(
-    send: Send, request_id: Any, tool_name: object, *, jsonrpc_code: int
+    send: Send,
+    request_id: Any,
+    tool_name: object,
+    *,
+    jsonrpc_code: int,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> bool:
     """Refuse a ``tools/call`` whose OAuth token lacks the tool's scope (#1686).
 
@@ -1081,6 +1123,7 @@ async def _reject_insufficient_scope(
         request_id: The JSON-RPC request id to echo.
         tool_name: ``params.name`` as sent (client-supplied).
         jsonrpc_code: The era's code for a refused call.
+        host_profile: The host profile of the request, named by the challenge.
 
     Returns:
         True when the refusal was sent and the call must not run.
@@ -1118,6 +1161,7 @@ async def _reject_insufficient_scope(
         error="insufficient_scope",
         error_description=f"This tool needs the {required} scope",
         scope=challenge_scope(granted, required),
+        host_profile=host_profile,
     )
     await _send_json_error(
         send,
@@ -1820,6 +1864,7 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
             request_id,
             call_name,
             jsonrpc_code=-32002,  # Custom: Permission denied (see the catch-all below)
+            host_profile=request_profile_id(scope),
         ):
             return
 
@@ -1945,6 +1990,11 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
     )
 
 
+def _authorization_count(scope: Scope) -> int:
+    """How many ``Authorization`` headers the request carries."""
+    return sum(name == b"authorization" for name, _value in scope.get("headers", []))
+
+
 async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     """ASGI app for MCP over Streamable HTTP with multi-client support.
 
@@ -2002,6 +2052,11 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     logger.debug(f"MCP cookie_header: {cookie_header is not None}")
 
     try:
+        # #3420: which of two credentials counts must not depend on their order.
+        # The default profile takes the last one, as it always did.
+        if host_profile != DEFAULT_PROFILE_ID and _authorization_count(scope) > 1:
+            raise AuthenticationError("Malformed Authorization header: more than one was sent")
+
         # Try Authorization header first, then session cookie
         # Issue #245: context_id removed from auth (now required in tool args)
         user_id, _, api_key_workspace_id = await authenticate_mcp_request(
@@ -2293,6 +2348,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
                     user_id=user_id,
                     workspace_id=workspace_id,
                     query_string=scope.get("query_string", b""),  # #1601 tool profile
+                    host_profile=host_profile,
                 )
             except Exception as e:
                 if tracked.started:

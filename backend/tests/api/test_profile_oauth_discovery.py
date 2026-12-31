@@ -37,6 +37,8 @@ SCOPES = [
     "memory:delete",
     "offline_access",
 ]
+#: What the operations of the MCP endpoint need (#3420).
+TOOL_SCOPES = ["memory:read", "memory:write"]
 SECRET_METHODS = ["client_secret_post", "client_secret_basic"]
 _COMMON = {
     "authorization_endpoint": "https://second.example.org/api/v1/oauth/authorize",
@@ -70,7 +72,7 @@ DOCUMENTS: dict[str, dict[str, dict[str, Any]]] = {
         RESOURCE: {
             "resource": "https://second.example.org/mcp",
             "authorization_servers": ["https://second.example.org"],
-            "scopes_supported": SCOPES,
+            "scopes_supported": TOOL_SCOPES,
             "bearer_methods_supported": ["header"],
             "mcp_endpoint": "https://second.example.org/mcp",
         },
@@ -81,7 +83,7 @@ DOCUMENTS: dict[str, dict[str, dict[str, Any]]] = {
         RESOURCE: {
             "resource": "https://www.second.example.org/mcp",
             "authorization_servers": ["https://www.second.example.org"],
-            "scopes_supported": SCOPES,
+            "scopes_supported": TOOL_SCOPES,
             "bearer_methods_supported": ["header"],
             "mcp_endpoint": "https://www.second.example.org/mcp",
         },

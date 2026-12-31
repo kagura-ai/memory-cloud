@@ -657,6 +657,13 @@ async def test_a_closed_route_of_the_application_reads_nothing(
 SERVED_ENDPOINTS = frozenset({"oauth_token", "oauth_revoke", "introspect_token"})
 
 
+#: The presentations of an access token to the MCP endpoint.
+MCP_PRESENTATIONS = ("mcp", "mcp_no_memory_scope")
+NO_ACCESS = {
+    "error": "access_denied",
+    "error_description": "This account cannot use this service.",
+}
+
 #: The presentations of the authorize page, sent with a session of the default profile:
 #: the status, and the start of the address the browser is sent to.
 SIGNED_OUT_THERE = {
@@ -669,7 +676,8 @@ SIGNED_OUT_THERE = {
     "name", sorted(n for n, p in PRESENTATIONS.items() if p.endpoint not in SERVED_ENDPOINTS)
 )
 async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, name: str) -> None:
-    """The other OAuth routes are closed there, and no route accepts a token of the profile."""
+    """The other OAuth routes are closed there. The MCP endpoint accepts a token of the
+    profile, whose account may not use it here (#3420); the REST API accepts none."""
     use_profiles(monkeypatch, SECOND)
     values = await walk.rows(walk.second, "second")
     before = await walk.stored()
@@ -686,6 +694,8 @@ async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, na
     elif PRESENTATIONS[name].endpoint:
         assert (answer.status, answer.body) == (404, NOT_FOUND)
         assert (answer.statements, answer.store, answer.redis) == ([], [], [])
+    elif name in MCP_PRESENTATIONS:
+        assert (answer.status, answer.body) == (403, NO_ACCESS)
     else:
         assert answer.status == 401
     assert await walk.stored() == before

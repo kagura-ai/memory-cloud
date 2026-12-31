@@ -454,17 +454,17 @@ async def test_the_service_notices_belong_to_the_default_profile(
     monkeypatch, host_profile: str, eligible: bool
 ) -> None:
     import mcp_server.auth as mcp_auth
-    from auth import audience_policy
+    from auth.mcp_resource import profile_mcp_resource_identifier
 
     use_profiles(monkeypatch, SECOND)
 
     async def verify(_token: str, *, host_profile: str) -> Any:
+        resource = profile_mcp_resource_identifier(host_profile)
         return mcp_auth.OAuthGrant(
-            ACCOUNT, "memory:read", None, client_id=CLIENT, host_profile=host_profile
+            ACCOUNT, "memory:read", resource, client_id=CLIENT, host_profile=host_profile
         )
 
     monkeypatch.setattr(mcp_auth, "_verify_oauth2_token", verify)
-    monkeypatch.setattr(audience_policy, "verdict", lambda *_args: audience_policy.ACCEPT)
     header = bearer(TOKEN)[b"authorization"]
     await mcp_auth.authenticate_mcp_request(header, host_profile=host_profile)
     assert get_mcp_notice_eligible() is eligible

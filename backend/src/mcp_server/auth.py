@@ -31,7 +31,7 @@ from uuid import UUID
 
 # In this form for the type checker: here ``from auth import ...`` names this file.
 import auth.audience_policy as audience_policy
-from auth.mcp_resource import request_audience_class
+from auth.mcp_resource import profile_mcp_resource_identifier, request_audience_class
 from auth.oauth_usage_observation import (
     observe_oauth_accept,
     observe_oauth_refusal,
@@ -380,14 +380,15 @@ async def authenticate_mcp_request(
             # So is the surface value (REST API and MCP endpoint together), by
             # exact match and whatever the settings are.
             # #3379: the verdict is the table of ``auth.audience_policy`` for the
-            # request's host profile; an additional profile accepts no OAuth token.
-            if (
-                audience_policy.verdict(
-                    "mcp",
-                    audience_policy.profile_kind(host_profile),
-                    request_audience_class(grant.resource, host_profile),
-                )
-                != audience_policy.ACCEPT
+            # request's host profile. #3420: an additional profile accepts its own
+            # resource only, in the one form the server stores.
+            if audience_policy.verdict(
+                "mcp",
+                audience_policy.profile_kind(host_profile),
+                request_audience_class(grant.resource, host_profile),
+            ) != audience_policy.ACCEPT or (
+                host_profile != DEFAULT_PROFILE_ID
+                and grant.resource != profile_mcp_resource_identifier(host_profile)
             ):
                 logger.warning("MCP auth failed: method=oauth2, reason=audience_mismatch")
                 observe_oauth_refusal("mcp", "audience_mismatch", grant.client_id)

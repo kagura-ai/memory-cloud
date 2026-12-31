@@ -21,6 +21,7 @@ from uuid import UUID
 
 from starlette.types import Send
 
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from mcp_server.transport import (
     MODERN_PROTOCOL_VERSIONS,
@@ -293,6 +294,7 @@ async def handle_stateless_post(
     user_id: str,
     workspace_id: "UUID | None",
     query_string: bytes = b"",
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> None:
     """Serve one modern (MCP 2026-07-28) ``POST /mcp`` request, statelessly.
 
@@ -309,6 +311,7 @@ async def handle_stateless_post(
         query_string: The raw ASGI query string: ``tools/list`` reads the tool
             profile from it (#1601), ``server/discover`` the ``?guardrails=``
             selection (#1621).
+        host_profile: The host profile of the request, for the scope challenge.
     """
     request_id = body.get("id")
     method = body.get("method")
@@ -455,7 +458,9 @@ async def handle_stateless_post(
     elif method == "tools/call":
         # #1686: the OAuth scope check. -32603 as for any refused call on this
         # era (``_call_tool``); ``data.error`` carries ``insufficient_scope``.
-        if await _reject_insufficient_scope(send, request_id, params["name"], jsonrpc_code=-32603):
+        if await _reject_insufficient_scope(
+            send, request_id, params["name"], jsonrpc_code=-32603, host_profile=host_profile
+        ):
             return
         await _call_tool(send, request_id, params, user_id, workspace_id)
 

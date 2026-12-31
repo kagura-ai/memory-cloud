@@ -5,9 +5,9 @@ host. Every other route of the OAuth server, the identity provider and the
 discovery router belongs to the default host profile: on another one, and a
 served route on another host of the profile, it answers like a path that does
 not exist, before a database session or a Redis command. The other
-documents under ``/.well-known/`` are served on every profile, and the ``401``
-challenge of the MCP endpoint names the metadata document on the default profile
-only. The settings parser enables no additional profile, so one is put in place
+documents under ``/.well-known/`` are served on every profile, and the
+challenge of the MCP endpoint names the metadata document of the request's profile
+(#3420). The settings parser enables no additional profile, so one is put in place
 with ``use_profiles``.
 """
 
@@ -30,7 +30,7 @@ from api.main import (
     request_validation_exception_handler,
 )
 from api.routes import oauth, oidc, well_known
-from auth.audience_policy import AUDIENCE_CLASSES, REFUSE, ROUTES, verdict
+from auth.audience_policy import ACCEPT, AUDIENCE_CLASSES, ROUTES, verdict
 from auth.profile_surfaces import (
     OAUTH_SURFACE,
     require_default_profile,
@@ -323,16 +323,22 @@ def test_the_other_documents_are_served_on_every_profile(
         },
     ],
 )
-def test_the_challenge_names_the_metadata_on_the_default_profile_only(attributes) -> None:
+def test_the_challenge_names_the_metadata_of_its_own_profile(monkeypatch, attributes) -> None:
+    use_profiles(monkeypatch, SPLIT)
+    monkeypatch.delenv("MCP_BASE_PATH", raising=False)
     default = _bearer_challenge(**attributes)
     assert _bearer_challenge(host_profile="default", **attributes) == default
     additional = _bearer_challenge(host_profile="second", **attributes)
-    assert b"resource_metadata" not in additional
+    given = "".join(f', {name}="{value}"' for name, value in attributes.items())
     base_url = get_settings().frontend_url.strip().rstrip("/")
-    metadata = f"{base_url}/.well-known/oauth-protected-resource"
-    assert default == additional + f', resource_metadata="{metadata}"'.encode()
-    if not attributes:
-        assert additional == b'Bearer realm="Kagura Memory Cloud"'
+    document = "/.well-known/oauth-protected-resource"
+    assert default.decode() == (
+        f'Bearer realm="Kagura Memory Cloud"{given}, resource_metadata="{base_url}{document}"'
+    )
+    assert additional.decode() == (
+        f'Bearer realm="second.example.org"{given}, '
+        f'resource_metadata="https://www.second.example.org{document}/mcp"'
+    )
 
 
 def _challenge_calls() -> list[tuple[str, str, str | None]]:
@@ -355,14 +361,18 @@ def _challenge_calls() -> list[tuple[str, str, str | None]]:
     return found
 
 
-def test_the_one_call_without_a_profile_is_the_scope_refusal() -> None:
+def test_every_challenge_is_built_for_a_profile() -> None:
     file = "mcp_server/transport.py"
     assert _challenge_calls() == [
-        (file, "_reject_insufficient_scope", None),
+        (file, "_reject_insufficient_scope", "host_profile"),
         (file, "mcp_asgi_app", "host_profile"),
         (file, "mcp_asgi_app", "host_profile"),
     ]
-    # No token is accepted on an additional profile, so no call is judged by its scope there.
-    for route in ROUTES:
-        for audience in AUDIENCE_CLASSES:
-            assert verdict(route, "additional", audience) == REFUSE
+    # The calls judged by their scope on an additional profile are those of one kind of token.
+    accepted = [
+        (route, audience)
+        for route in ROUTES
+        for audience in AUDIENCE_CLASSES
+        if verdict(route, "additional", audience) == ACCEPT
+    ]
+    assert accepted == [("mcp", "profile_mcp")]
