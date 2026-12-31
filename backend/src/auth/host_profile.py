@@ -5,10 +5,10 @@ reachable under (``config/host_profiles.py``); the host of ``FRONTEND_URL`` is
 the ``default`` one. This module is the only place that maps a request to a
 profile: callers pass the result on and never read ``Host`` themselves.
 
-Only an enabled profile is resolved, and the settings parser enables none in
-this release. So every request resolves to the default profile, and the
-request is not read for it. ``request_host_is`` tells the hosts of one
-profile apart.
+Only an enabled profile is resolved, and one is enabled only outside production
+(``HOST_PROFILES_ALLOW_ENABLED``, ``config/settings.py``). While none is enabled
+every request resolves to the default profile, and the request is not read for
+it. ``request_host_is`` tells the hosts of one profile apart.
 
 Of a request only the raw ``Host`` header is ever read, never a forwarded
 header. No log line, no database, no Redis.

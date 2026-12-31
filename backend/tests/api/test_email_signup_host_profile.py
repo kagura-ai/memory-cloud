@@ -1,7 +1,7 @@
 """The e-mail sign-up routes on an additional host profile (#3391).
 
-No profile can be enabled by a deployment of this release: the profiles are
-injected (``tests/auth/_host_profiles.py``). The statements and the rows are
+The profiles are injected (``tests/auth/_host_profiles.py``), not enabled through
+the settings. The statements and the rows are
 in ``tests/integration/test_email_signup_host_profile_db.py``.
 """
 

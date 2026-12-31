@@ -1,6 +1,6 @@
 """Session requests and the host profile access decision on real rows (#3390).
 
-- A deployment that lists a host profile (none can be enabled), the real
+- A deployment that lists a host profile (not enabled), the real
   decision: a request with a session cookie is answered as on a deployment
   that lists none, for one more statement and one more Redis command, on the
   REST API and on the MCP endpoint (through the application, where the session

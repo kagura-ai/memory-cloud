@@ -35,9 +35,10 @@ spellings of it, so the endpoint compares the stored audience with the
 profile's identifier as well.
 
 ``default`` is the host of the public base URL. ``additional`` is a host
-listed in ``HOST_PROFILES`` (``config.host_profiles``): none can be enabled,
-and a request for one is answered before any credential is read
-(``api.middleware.host_profile_gate``).
+listed in ``HOST_PROFILES`` (``config.host_profiles``) whose entry is enabled,
+which it is only outside production (``HOST_PROFILES_ALLOW_ENABLED``,
+``config/settings.py``). A request for a listed host that is not enabled is
+answered before any credential is read (``api.middleware.host_profile_gate``).
 
 The verdict is about the audience only. An accepted token must still be
 active and carry the scope the request needs. API keys and session cookies

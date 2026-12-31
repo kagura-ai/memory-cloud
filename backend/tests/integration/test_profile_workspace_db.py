@@ -2,8 +2,8 @@
 
 ``services.profile_workspace.ensure_profile_workspace`` against real PostgreSQL
 with independent sessions: advisory locks, the partial unique index, several
-commits and the state left between them. No profile can be enabled through the
-settings, so the tests build the profiles and use the shared replacement. No
+commits and the state left between them. The tests build the profiles and use
+the shared replacement instead of enabling one through the settings. No
 vector store runs here: the collection call is recorded.
 """
 

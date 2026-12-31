@@ -4,7 +4,7 @@
   request's own transaction, before the invitation is looked up.
 - An account that may not use the default profile is refused: the invitation
   is not read, stays pending, and no membership is written.
-- A deployment that lists a profile (none can be enabled) gets the same
+- A deployment that lists a profile (not enabled) gets the same
   answers for the same three additional statements.
 - A failed read is 503, and the caller's transaction stays usable.
 

@@ -5,8 +5,8 @@ host profile (``config/host_profiles.py``), one workspace of that profile, its
 owner membership and one private initial context with its search settings row
 and vector collection. It is called once a web session was written for the
 account on that profile: after a completed password sign-in and after a
-completed e-mail sign-up (``api/routes/auth.py``, #3400). No profile can be
-enabled in this release, so no deployment runs it.
+completed e-mail sign-up (``api/routes/auth.py``, #3400). A profile is enabled
+only outside production (``HOST_PROFILES_ALLOW_ENABLED``, ``config/settings.py``).
 
 The kind of the workspace is its column ``workspaces.host_profile_id``. This
 module is the only place that writes the column: once, when the row is created.

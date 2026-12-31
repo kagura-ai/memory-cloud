@@ -2,8 +2,8 @@
 
 ``ensure_profile_workspace`` is called from one helper of the sign-in routes
 (#3400) and refuses an id that names no enabled profile before any statement.
-The refusal is what makes it unreachable in a deployment (no profile can be
-enabled in this release), so both are pinned here, together with what the
+The refusal is what makes it unreachable while no profile is enabled (one is only
+outside production), so both are pinned here, together with what the
 module must not use. What it writes is tested against PostgreSQL
 (``tests/integration/test_profile_workspace_db.py``).
 """

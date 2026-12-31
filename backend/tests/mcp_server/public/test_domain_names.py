@@ -22,6 +22,7 @@ from mcp_server.public.domains import (
     public_domains_enabled,
 )
 from models.public_mcp_domain import CHALLENGE_LABEL, CHALLENGE_VALUE_PREFIX
+from tests.config._host_profile_switch import serve_profiles
 
 # What ``configured`` makes ``application_hosts().names()`` return: exact
 # names sorted, then zones with a leading dot. The billing, CORS, origin and
@@ -288,3 +289,27 @@ def test_names_in_the_cname_proof_zone_are_reserved(configured) -> None:
     assert classify_request_host("x.proof.example.net") == "foreign"
     configured.setattr(s, "mcp_public_domains_cname_proof_zone", "")
     assert claimable_hostname("x.proof.example.net") == "x.proof.example.net"
+
+
+# --------------------------------------------------- hosts of HOST_PROFILES (#3421)
+
+PROFILE_HOSTS = ("second.example.org", "www.second.example.org")
+
+
+def _profile(enabled: bool) -> dict[str, object]:
+    return {
+        "id": "second",
+        "hosts": list(PROFILE_HOSTS),
+        "base_url": f"https://{PROFILE_HOSTS[0]}",
+        "enabled": enabled,
+    }
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_the_hosts_of_a_profile_are_never_claimable(configured, enabled: bool) -> None:
+    serve_profiles(configured, _profile(enabled))
+    for host in PROFILE_HOSTS:
+        for name in (host, f"x.{host}"):
+            assert is_reserved(name), name
+            assert claimable_hostname(name) is None, name
+    assert claimable_hostname("mcp.customer.example.org") == "mcp.customer.example.org"

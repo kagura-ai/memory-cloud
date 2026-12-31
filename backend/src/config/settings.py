@@ -148,6 +148,11 @@ _PRODUCTION_SECRET_LENGTH_EXEMPT: frozenset[str] = frozenset({"audit_pseudo_salt
 AUDIT_STDOUT_MIRROR_TRAILS: tuple[str, ...] = ("audit_logs", "operation_history", "access_events")
 
 
+# #3421: the values of ENVIRONMENT an enabled host profile is accepted under. An
+# allow-list: any other word, a typo included, refuses.
+_HOST_PROFILE_ENVIRONMENTS: frozenset[str] = frozenset({"development", "staging"})
+
+
 def is_placeholder_secret(value: str) -> bool:
     """Whether ``value`` is a shipped, public placeholder secret (#2225).
 
@@ -463,31 +468,67 @@ class Settings(BaseSettings):
 
     # #3355: additional public host names of the deployment
     # (config/host_profiles.py). JSON array; empty (the default) lists none
-    # and adds no middleware. No entry can be enabled in this release: a
-    # request for a listed host gets one constant answer at the entry of the
-    # application. A malformed value refuses startup; the error names entry
-    # and key, never a value.
+    # and adds no middleware. A request for a host of an entry that is not
+    # enabled gets one constant answer at the entry of the application. An entry
+    # can be enabled only outside production (host_profiles_allow_enabled). A
+    # malformed value refuses startup; the error names entry and key, never a
+    # value.
     host_profiles: str = Field(
         default="",
         description=(
             "JSON array of additional public host names (#3355), each "
             '{"id", "hosts", "base_url", "enabled"}. The host of FRONTEND_URL is '
-            'not listed. Only "enabled": false is accepted: a request for a '
-            "listed host is answered 404 before any other step. Empty lists none."
+            'not listed. With "enabled": false a request for a listed host is '
+            'answered 404 before any other step. "enabled": true is accepted only '
+            "with HOST_PROFILES_ALLOW_ENABLED. Empty lists none."
+        ),
+    )
+    host_profiles_allow_enabled: bool = Field(
+        default=False,
+        description=(
+            'Accept "enabled": true in HOST_PROFILES (#3421). Only with ENVIRONMENT set '
+            "explicitly to development or staging and a private AUDIT_HMAC_KEY; otherwise an "
+            "enabled entry stops startup. Without an enabled entry it has no effect."
         ),
     )
 
     @field_validator("host_profiles")
     @classmethod
     def _validate_host_profiles(cls, value: str) -> str:
-        """Refuse a malformed entry, a duplicate or an enabled entry at startup."""
-        parse_host_profiles(value)
+        """Refuse a malformed entry or a duplicate at startup."""
+        # The form only: other fields are not known here. Whether an entry may be
+        # enabled is decided by _enabled_host_profiles_only_outside_production.
+        parse_host_profiles(value, allow_enabled=True)
         return value
 
     @property
+    def _host_profiles_may_be_enabled(self) -> bool:
+        """Whether an entry of ``host_profiles`` may be enabled (#3421).
+
+        The one place of the condition. ``environment`` has to be set, in the
+        process environment or in the settings env file: its default says
+        nothing about the deployment.
+        """
+        return (
+            self.host_profiles_allow_enabled is True
+            and "environment" in self.model_fields_set
+            and self.environment.strip().lower() in _HOST_PROFILE_ENVIRONMENTS
+            and not is_placeholder_secret(self.audit_hmac_key)
+        )
+
+    @property
     def host_profile_list(self) -> tuple[HostProfile, ...]:
-        """Parsed ``host_profiles`` (cached per raw value)."""
-        return parse_host_profiles(self.host_profiles)
+        """Parsed ``host_profiles`` (the parse is cached per raw value).
+
+        Whether an entry may be enabled is asked on every read, so the answer
+        does not depend on a validator that ran earlier.
+
+        Raises:
+            ValueError: An entry is enabled and the condition is not met.
+        """
+        return parse_host_profiles(
+            self.host_profiles, allow_enabled=self._host_profiles_may_be_enabled
+        )
 
     # #3360: OAuth clients whose tokens are bound to the audience that names
     # the REST API and the MCP endpoint together
@@ -1912,6 +1953,24 @@ class Settings(BaseSettings):
                 "MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE must not be an application host "
                 "(FRONTEND_URL, API_URL, OIDC_ISSUER, KMC_MCP_URL, "
                 "MCP_PUBLIC_DOMAINS_APP_HOSTS) or a name under one"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _enabled_host_profiles_only_outside_production(self) -> "Settings":
+        """#3421: refuse an enabled ``HOST_PROFILES`` entry, or warn about it.
+
+        Reading the list refuses. The warning carries the number of enabled
+        entries and the environment, which is one of two words here; no name.
+        """
+        enabled = sum(profile.enabled for profile in self.host_profile_list)
+        if enabled:
+            logger.warning(
+                "HOST_PROFILES: %d additional host profile(s) enabled, ENVIRONMENT=%s. For test "
+                "deployments only (docs/deployment.md, 'Trying a host profile outside "
+                "production').",
+                enabled,
+                self.environment.strip().lower(),
             )
         return self
 

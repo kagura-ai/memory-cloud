@@ -9,8 +9,8 @@ credential of any kind, and the sign-out ends this session only. The account's
 session and current workspace of the default profile are the same afterwards.
 
 The two start routes are registered on the shared application for the time of
-the test, as a non-empty ``HOST_PROFILES`` does it. No profile can be enabled
-through the settings: the profile is put into the resolver's table. The vector
+the test, as a non-empty ``HOST_PROFILES`` does it. The profile is not enabled
+through the settings but put into the resolver's table. The vector
 collection call is recorded, not made.
 
 Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...``).

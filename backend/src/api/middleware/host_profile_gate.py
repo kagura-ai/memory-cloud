@@ -1,9 +1,11 @@
 """Gate of listed, not enabled public host names (#3355).
 
 ``HOST_PROFILES`` lists additional host names of the deployment
-(``config/host_profiles.py``). None of them can be enabled in this release, so
-a request for one must never be handled as a request for the default host:
-no session, no discovery document, no MCP transport, no custom-domain lookup.
+(``config/host_profiles.py``). An entry is enabled only outside production
+(``HOST_PROFILES_ALLOW_ENABLED``, ``config/settings.py``). A request for a host
+of an entry that is not enabled must never be handled as a request for the
+default host: no session, no discovery document, no MCP transport, no
+custom-domain lookup.
 
 ``HostProfileGate`` is a pure ASGI middleware. ``register_host_profile_gate``
 adds it to the application only while the parsed setting lists a host, after

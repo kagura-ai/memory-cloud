@@ -13,7 +13,8 @@ holds the account id, a digest of the account's security state
 (``auth.roles.account_stamp``), the host profile, how and when the identity
 was proven and when the ticket expires: no address and no password material.
 
-No profile can be enabled in this release, so no deployment issues a ticket.
+A ticket is issued on an enabled profile only, and a profile is enabled only
+outside production (``HOST_PROFILES_ALLOW_ENABLED``, ``config/settings.py``).
 """
 
 from __future__ import annotations

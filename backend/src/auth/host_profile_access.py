@@ -4,8 +4,9 @@ One decision table, one reader in two forms (async, and sync for code that runs
 in a worker thread) and one writer of ``account_host_profiles``.
 The reader is asked through ``auth/session_grant.py`` only, and the writer is
 called at the sites ``tests/auth/test_session_store_ratchet.py`` pins (#3388).
-No profile can be enabled in this release; with none listed the reader answers
-from the settings alone.
+A profile is enabled only outside production (``HOST_PROFILES_ALLOW_ENABLED``,
+``config/settings.py``); with none listed the reader answers from the settings
+alone.
 
 The table, first match decides ("additional" is any profile but ``default``):
 

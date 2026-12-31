@@ -173,7 +173,8 @@ def _host_sets(sources: tuple[str, ...]) -> _HostSets:
     # #3355: a listed additional host of the deployment is never a custom
     # domain. Reserved only: it is not an application host, so the Host guard
     # does not pass it through.
-    for profile in parse_host_profiles(host_profiles):
+    # Names only: the settings decided whether an entry may be enabled.
+    for profile in parse_host_profiles(host_profiles, allow_enabled=True):
         reserved.update(profile.hosts)
     return _HostSets(application=application, reserved=HostSet(zones=frozenset(reserved)))
 
