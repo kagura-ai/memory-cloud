@@ -1179,13 +1179,12 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
 
         On an additional host profile a code approved before the client row
         changed is refused like an unknown one, and its row stays until it
-        expires (#3413). Whole seconds are compared: the two times come from two
-        clocks. What that comparison does and does not cover:
+        expires (#3413). The comparison is by whole seconds, since the two times
+        come from two clocks:
 
-        - ``updated_at`` is the start of the transaction that wrote the row, so a
-          code approved while that transaction runs is not caught;
-        - a changed secret alone writes no row and refuses no code. The client is
-          authenticated before the code is read, so the exchange needs the new
+        - ``updated_at`` is the start time of the transaction that wrote the row;
+        - a changed secret alone writes no row, so the code stays valid. The client
+          is authenticated before the code is read, so the exchange needs the new
           secret;
         - any other write of the row refuses the pending codes, which live for at
           most ten minutes.
