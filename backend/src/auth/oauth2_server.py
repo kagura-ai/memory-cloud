@@ -486,8 +486,8 @@ class TemporarilyUnavailableError(OAuth2Error):
     """RFC 6749 §4.1.2.1 ``temporarily_unavailable``.
 
     Raised when the owner row was held too long, when the access rows of an
-    additional host profile could not be read at a refresh (#3407), and when a
-    grant that had to be ended could not be (#3410).
+    additional host profile could not be read at a refresh (#3407) or a code
+    exchange (#3418), and when a grant that had to be ended could not be (#3410).
     """
 
     error = "temporarily_unavailable"
@@ -959,6 +959,34 @@ class _ResourceBoundGrant:
 # ============================================================================
 
 
+def _refuse_without_profile_access(
+    session: Session,
+    credential: OAuth2AuthorizationCode | OAuth2Token,
+    host_profile: str,
+    event: str,
+    **fields: Any,
+) -> None:
+    """Refuse a token request whose account may not use the additional host profile.
+
+    Nothing is asked on the default profile. The caller has proven the credential,
+    holds its row lock and has written nothing: a refusal changes no row.
+    ``event`` and ``fields`` name the log line of a refusal.
+
+    Raises:
+        InvalidGrantError: The decision is ``refuse`` or ``start``.
+        TemporarilyUnavailableError: The access rows could not be read.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return
+    outcome = profile_access_sync(credential.user_id, host_profile=host_profile, db=session)
+    if outcome == "allow":
+        return
+    logger.warning(event, outcome=outcome, client_id=credential.client_id, **fields)
+    if outcome == "unavailable":
+        raise TemporarilyUnavailableError()
+    raise InvalidGrantError()
+
+
 class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant):
     """Authorization Code Grant implementation.
 
@@ -981,6 +1009,8 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         - Granted scope: requested ∩ registered ∩ advertised (``granted_scope``)
         - ``resource`` (RFC 8707) must be this server's MCP resource; the
           code carries it and the token takes it as its audience
+        - On an additional host profile the code's account must still be allowed
+          to use the profile (#3418)
         - Authorization codes expire after 10 minutes
         - Codes are single-use (deleted after exchange)
         - Client secret required (confidential clients only)
@@ -1032,10 +1062,21 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         Raises:
             OAuth2Error: The request is invalid; ``invalid_target`` when the
                 token request's ``resource`` is not this server's MCP resource
-                or differs from the code's.
+                or differs from the code's; ``invalid_grant`` or
+                ``temporarily_unavailable`` when the code's account may not
+                use the additional host profile, or its access rows cannot be
+                read (#3418).
         """
         super().validate_token_request()
         code = cast(OAuth2AuthorizationCode, self.request.authorization_code)
+        # #3418: before the audience, as at a refresh. The code row stays on a refusal.
+        _refuse_without_profile_access(
+            self.server.db_session,
+            code,
+            self.server.host_profile,
+            "oauth_exchange_profile_access_refused",
+            profile=self.server.host_profile,
+        )
         self.token_resource = settle_audience(
             requested_resource(self.request.payload, self.server.host_profile),
             code.resource,
@@ -1296,17 +1337,9 @@ def _refuse_refresh_without_profile_access(
         return
     if not get_settings().oauth_refresh_profile_access_check:
         return
-    outcome = profile_access_sync(credential.user_id, host_profile=host_profile, db=session)
-    if outcome == "allow":
-        return
-    logger.warning(
-        "oauth_refresh_profile_access_refused",
-        outcome=outcome,
-        client_id=credential.client_id,
+    _refuse_without_profile_access(
+        session, credential, host_profile, "oauth_refresh_profile_access_refused"
     )
-    if outcome == "unavailable":
-        raise TemporarilyUnavailableError()
-    raise InvalidGrantError()
 
 
 def _end_reused_grant(

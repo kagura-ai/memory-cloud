@@ -136,9 +136,7 @@ def test_only_a_client_and_a_row_of_the_servers_profile_are_found(
             before["grant_id"],
             own_resource(server),
         )
-        assert ("SELECT account_host_profiles" in ran.shapes) == (
-            server != "default" and kind.startswith("refresh")
-        )
+        assert ("SELECT account_host_profiles" in ran.shapes) == (server != "default")
     else:
         if kind == "device_code" and server != "default":
             assert seen == (400, {"error": "unsupported_grant_type"})

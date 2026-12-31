@@ -20,7 +20,8 @@ profile (``auth.host_profile_access``) and the one place that builds a grant;
 - ``profile_access``: the outcome itself, for a caller that answers in its own
   way.
 - ``profile_access_sync``: the outcome for code that runs on a synchronous
-  session (the refresh of an OAuth token, #3407).
+  session (the refresh of an OAuth token, #3407, and the exchange of an
+  authorization code, #3418).
 
 ``start`` is answered like ``refuse`` by every function that raises; the
 password sign-in asks ``profile_access`` and answers it with a start ticket

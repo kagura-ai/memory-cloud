@@ -222,7 +222,7 @@ def test_real_rows_decide(
     assert answer() == refused
 
 
-def test_only_the_refresh_asks() -> None:
+def test_only_the_refresh_grant_uses_this_helper() -> None:
     tree = ast.parse(Path(oauth2_server.__file__).read_text(encoding="utf-8"))
     helper = _refuse_refresh_without_profile_access.__name__
     callers = [

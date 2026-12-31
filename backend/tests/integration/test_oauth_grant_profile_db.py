@@ -264,6 +264,110 @@ def test_an_unreadable_access_table_leaves_the_transaction_usable(
     assert pg_rows.counts() == counts
 
 
+# --- the access decision at an exchange -----------------------------------------------
+
+
+def _code(oauth: OAuthRows) -> Seeded:
+    """A code of ``second``, for its client ``web``."""
+    return oauth.code(
+        client=client_id_of("web", "second"),
+        profile="second",
+        resource=own_resource("second"),
+        grant_id=uuid.uuid4(),
+    )
+
+
+@pytest.mark.parametrize("refresh_check", [True, False], ids=["refresh-asks", "refresh-asks-not"])
+def test_the_statements_of_an_exchange_on_an_additional_profile(
+    pg_rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    refresh_check: bool,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    monkeypatch.setattr(get_settings(), "oauth_refresh_profile_access_check", refresh_check)
+    found = FOUND_SHAPES["code"]
+    after_the_code = found.index("SELECT oauth_authorization_codes FOR UPDATE") + 1
+    seeded = _code(pg_rows)
+
+    with SyncStatements(pg_rows.engine) as ran:
+        answer = pg_rows.exchange("second", seeded.value)
+
+    assert answer.status_code == 200, answer.body
+    assert ran.shapes == [*found[:after_the_code], *_ACCESS_READ, *found[after_the_code:]]
+
+
+def test_a_refused_exchange_leaves_the_rows_and_the_locks(
+    pg_rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    with pg_rows.factory() as db:
+        db.execute(delete(AccountHostProfile).where(AccountHostProfile.user_id == USER_ID))
+        db.commit()
+    seeded = _code(pg_rows)
+    before, counts = pg_rows.columns(seeded), pg_rows.counts()
+
+    with SyncStatements(pg_rows.engine) as ran:
+        answer = pg_rows.exchange("second", seeded.value)
+
+    assert (answer.status_code, answer.body) == (400, {"error": "invalid_grant"})
+    assert ran.shapes == [
+        "SELECT oauth_clients",
+        "SELECT oauth_authorization_codes FOR UPDATE",
+        *_ACCESS_READ,
+    ]
+    assert before is not None and pg_rows.columns(seeded) == before
+    assert pg_rows.counts() == counts
+    assert _is_locked(pg_rows, OAuth2AuthorizationCode, id=seeded.id) is False
+
+
+def test_an_exchange_with_an_unreadable_access_table_can_be_sent_again(
+    pg_rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    seeded = _code(pg_rows)
+    before, counts = pg_rows.columns(seeded), pg_rows.counts()
+
+    with monkeypatch.context() as patched, capture_logs() as logs:
+        patched.setattr(
+            host_profile_access,
+            "_rows_statement",
+            lambda _user_id: text("SELECT 1 FROM no_such_table"),
+        )
+        with _BeforeCommit(pg_rows, seeded) as seen:
+            answer = pg_rows.exchange("second", seeded.value)
+
+    assert (answer.status_code, answer.body) == (400, {"error": "temporarily_unavailable"})
+    assert [line["event"] for line in logs] == ["host_profile_access_read_failed"]
+    # The failed read ended its SAVEPOINT only: the request still held the row.
+    assert seen.locked == [True]
+    assert before is not None and pg_rows.columns(seeded) == before
+    assert pg_rows.counts() == counts
+
+    assert pg_rows.exchange("second", seeded.value).status_code == 200
+
+
+def test_two_exchanges_of_one_code_on_an_additional_profile(
+    pg_rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    seeded = _code(pg_rows)
+
+    with pg_rows.factory() as holder, ThreadPoolExecutor(max_workers=2) as executor:
+        holder.query(OAuth2AuthorizationCode).filter_by(id=seeded.id).with_for_update().one()
+        futures = [executor.submit(pg_rows.exchange, "second", seeded.value) for _ in range(2)]
+        _wait_for_lock_waiters(pg_rows, 2)
+        holder.commit()
+        answers = [future.result(timeout=30) for future in futures]
+
+    issued, refused = sorted(answers, key=lambda answer: answer.status_code)
+    assert issued.status_code == 200 and issued.body["access_token"]
+    assert (refused.status_code, refused.body) == UNKNOWN_GRANT_ANSWERS["code"]
+    assert len(pg_rows.all(OAuth2Token)) == 1
+
+
 # --- the grant id ---------------------------------------------------------------------
 
 
