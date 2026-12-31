@@ -1809,6 +1809,53 @@ class WorkspaceKindRestrictedError(WorkspaceKindError):
         )
 
 
+class KeyKindNotAcceptedError(MemoryCloudException):
+    """The deployment does not accept external API keys of this kind (403 ``BYOK-001``).
+
+    #3393: ``BYOK_KEY_KINDS`` names none of the kinds the provider's key is
+    used for. A setting of the deployment, not of the plan or the caller's role.
+    """
+
+    log_level = "warning"
+
+    def __init__(self, *, provider: str, accepted_kinds: Sequence[str]) -> None:
+        super().__init__(
+            "This deployment does not accept an API key of this provider.",
+            status_code=403,
+            error_code="BYOK-001",
+            gate=GATE_DEPLOYMENT,
+            provider=provider,
+            accepted_kinds=list(accepted_kinds),
+        )
+
+
+class RerankerKeyNoticeRequiredError(MemoryCloudException):
+    """The request does not acknowledge the notice of the reranker provider (422 ``BYOK-002``).
+
+    #3393: storing or enabling a reranker key makes recalls send the search
+    query and the text of the candidate memories to the provider, so the
+    request names the version of the notice the caller was shown. Nothing was
+    changed. ``details.reason``: ``missing``, or ``outdated`` for any version
+    other than the provider's current one.
+    """
+
+    log_level = "warning"
+
+    def __init__(
+        self, *, provider: str, notice_version: str, reason: Literal["missing", "outdated"]
+    ) -> None:
+        super().__init__(
+            "Storing or enabling this key sends search queries and the text of candidate "
+            f"memories to {provider}. Set acknowledged_notice_version to the current version "
+            "of the provider's notice to confirm.",
+            status_code=422,
+            error_code="BYOK-002",
+            reason=reason,
+            provider=provider,
+            notice_version=notice_version,
+        )
+
+
 class FixedSettingError(WorkspaceKindError):
     """The request would change a setting that is fixed in a workspace of a host
     profile (409 ``WS-KIND-002``).

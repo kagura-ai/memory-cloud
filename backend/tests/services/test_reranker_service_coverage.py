@@ -503,7 +503,7 @@ class TestRerankerServiceProviderSelection:
     async def test_stored_keys_disabled_ignores_present_key(self, service, mock_db, monkeypatch):
         """#1569: RESOLVE_STORED_BYOK_KEYS=false — a stored voyage key is not
         even looked up; the API-key rerankers have no platform fallback."""
-        monkeypatch.setattr("services.byok_resolution.stored_byok_keys_disabled", lambda: True)
+        monkeypatch.setattr("services.byok_resolution.stored_byok_keys_disabled", lambda kind: True)
         mock_db.execute.return_value = _result_scalar_one_or_none(
             _make_api_key_row("voyage", "enc")
         )

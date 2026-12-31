@@ -1078,7 +1078,7 @@ class TestDisallowEnvFallback:
         """#1569: RESOLVE_STORED_BYOK_KEYS=false — the workspace's stored key is
         not even looked up; the platform env credential resolves as ``env``."""
         monkeypatch.setenv("OPENAI_API_KEY", "sk-platform-only")
-        monkeypatch.setattr("services.byok_resolution.stored_byok_keys_disabled", lambda: True)
+        monkeypatch.setattr("services.byok_resolution.stored_byok_keys_disabled", lambda kind: True)
         api_key_entry = MagicMock(encrypted_value="enc", context_id=None)
         execute_result = MagicMock()
         execute_result.scalar_one_or_none.return_value = api_key_entry
@@ -1097,7 +1097,7 @@ class TestDisallowEnvFallback:
         """#1569: the BYOK existence probe mirrors the resolver's gate — a
         stored key row is not looked up, so the spend-cap plan gate,
         ``resolve_paid_by`` and the shared-context preflight see no BYOK."""
-        monkeypatch.setattr("services.byok_resolution.stored_byok_keys_disabled", lambda: True)
+        monkeypatch.setattr("services.byok_resolution.stored_byok_keys_disabled", lambda kind: True)
         execute_result = MagicMock()
         execute_result.scalar_one_or_none.return_value = uuid4()
         service.db.execute = AsyncMock(return_value=execute_result)

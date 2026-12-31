@@ -1370,7 +1370,7 @@ class RerankerService:
         # only as external_api_keys rows, so there is nothing left to resolve.
         from services.byok_resolution import stored_byok_keys_disabled
 
-        if stored_byok_keys_disabled():
+        if stored_byok_keys_disabled("reranker"):
             logger.debug(
                 "no_reranker_configured", user_id=user_id, reason="stored_byok_keys_disabled"
             )

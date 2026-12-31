@@ -396,3 +396,8 @@ IDENTITY_LINK_SIGN_IN_WINDOW = timedelta(minutes=10)
 # by the never-delivered review filter and counted on the context Overview tab.
 # A fixed server default, not a setting; age counts from ``created_at``.
 NEVER_DELIVERED_AGE_DAYS = 180
+
+
+# Issue #3393: the kinds of stored external API keys, in canonical order
+# (``BYOK_KEY_KINDS``).
+BYOK_KEY_KINDS: tuple[str, ...] = ("llm", "embedding", "reranker")

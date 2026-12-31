@@ -622,7 +622,11 @@ async def list_embedding_models(
             conditions.append(ExternalAPIKey.user_id == user_id)
 
         result = await db.execute(select(ExternalAPIKey).where(*conditions).limit(1))
-        openai_available = result.scalar_one_or_none() is not None
+        openai_available = (
+            result.scalar_one_or_none() is not None
+            # #3393: a stored key embeds only while BYOK_KEY_KINDS names it.
+            and "embedding" in settings.byok_key_kind_set
+        )
 
         # Fallback: check env var
         if not openai_available:

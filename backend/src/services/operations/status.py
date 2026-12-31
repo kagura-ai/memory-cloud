@@ -27,6 +27,7 @@ from sqlalchemy import select, text
 
 from models.api_base import TZAwareBaseModel
 from models.operations_status import OperationsLlmLane, ScheduledJobStatus
+from services.byok_resolution import stored_key_kind_resolved
 from services.operations.backlogs import DEADLINE_EXCEEDED, read_backlogs
 from services.operations.job_status import is_overdue, is_running
 from services.operations.llm_lanes import UsageAttribution, lane_usage
@@ -287,7 +288,7 @@ async def read_operations_status(
                         row.provider,
                         row.model,
                         now=now,
-                        resolve_stored_byok_keys=settings.resolve_stored_byok_keys,
+                        resolve_stored_byok_keys=stored_key_kind_resolved(settings, "llm"),
                     )
             except Exception as exc:  # noqa: BLE001 - one lane's failure never hides the rest
                 error_class = sanitize_error_class(type(exc).__name__)
@@ -304,7 +305,7 @@ async def read_operations_status(
                     if usage
                     else (
                         "includes_workspace_keys"
-                        if row.lane == "sleep_judge" and settings.resolve_stored_byok_keys
+                        if row.lane == "sleep_judge" and stored_key_kind_resolved(settings, "llm")
                         else "platform"
                     )
                 ),

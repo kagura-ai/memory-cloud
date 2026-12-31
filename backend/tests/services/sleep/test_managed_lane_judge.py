@@ -42,7 +42,10 @@ class TestJudgePlatformOnly:
     def test_truth_table(self, monkeypatch, from_managed, resolve_stored, expected) -> None:
         monkeypatch.setattr(
             "services.sleep.judge_lane.get_settings",
-            lambda: MagicMock(resolve_stored_byok_keys=resolve_stored),
+            lambda: MagicMock(
+                resolve_stored_byok_keys=resolve_stored,
+                byok_key_kind_set=frozenset({"llm", "embedding", "reranker"}),
+            ),
         )
         assert judge_platform_only(_config(from_managed=from_managed)) is expected
 

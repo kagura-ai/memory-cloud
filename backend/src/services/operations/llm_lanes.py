@@ -421,7 +421,8 @@ async def lane_usage(
         provider: The lane's provider as the leader stored it.
         model: The lane's model as the leader stored it.
         now: Timezone-aware current time.
-        resolve_stored_byok_keys: ``RESOLVE_STORED_BYOK_KEYS``. Sleep records
+        resolve_stored_byok_keys: Whether stored language-model keys are used
+            (``RESOLVE_STORED_BYOK_KEYS``, ``BYOK_KEY_KINDS``). Sleep records
             every run as platform-paid even when a workspace's own key served
             it, so with stored keys resolved the Sleep judge's usage includes
             own-key calls (``includes_workspace_keys``).

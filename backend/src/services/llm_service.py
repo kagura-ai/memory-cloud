@@ -524,7 +524,7 @@ class LLMService:
             # rules the stored row out, in which case settings alone decide.
             base_url: str | None = None
             source: KeySource = "env"
-            if not platform_only and not stored_byok_keys_disabled():
+            if not platform_only and not stored_byok_keys_disabled("llm"):
                 try:
                     # The self-hosted base URL is stored under provider="self_hosted"
                     # in ExternalAPIKey so the UI can treat it like any other
@@ -654,7 +654,7 @@ class LLMService:
                 workspace_id=workspace_id,
                 context_id=context_id,
             )
-        elif workspace_id and not stored_byok_keys_disabled():
+        elif workspace_id and not stored_byok_keys_disabled("llm"):
             workspace_uuid = UUID(workspace_id) if isinstance(workspace_id, str) else workspace_id
             conditions = [
                 ExternalAPIKey.workspace_id == workspace_uuid,
