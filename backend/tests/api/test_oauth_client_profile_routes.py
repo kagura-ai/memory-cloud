@@ -37,6 +37,7 @@ from structlog.testing import capture_logs
 from api.main import app
 from api.routes import oauth as oauth_routes
 from auth.consent_csrf import consent_csrf_token
+from auth.dependencies import require_session_auth
 from auth.deployment_clients import DEPLOYMENT_PROVIDER, DEPLOYMENT_SECRET_PLACEHOLDER
 from config.host_profiles import HostProfile
 from config.oauth_deployment_clients import DeploymentClient
@@ -485,3 +486,64 @@ def test_a_client_of_the_default_profile_is_answered_as_before(
         ),
     )
     assert (unknown_token.status, unknown_token.body) == (200, '{"active":false}')
+
+
+# --- the client routes ------------------------------------------------------------------------------
+
+#: Route -> its method, what follows the client id in its path, and its body.
+CLIENT_ROUTES: dict[str, tuple[str, str, dict[str, Any]]] = {
+    "get": ("GET", "", {}),
+    "update": ("PUT", "", {"json": {"client_name": "Renamed client"}}),
+    "hide": ("POST", "/hide", {}),
+    "regenerate": ("POST", "/regenerate-secret", {}),
+    "delete": ("DELETE", "", {}),
+}
+
+
+@pytest.fixture
+def client_route(world: World) -> Iterator[Callable[[str], Callable[[str], Any]]]:
+    """Send a client route as the account that owns the stored clients."""
+    account = {"user_id": USER_ID, "email": EMAIL}
+    app.dependency_overrides[require_session_auth] = lambda: account
+    world.monkeypatch.setattr(oauth_routes, "get_current_user_id", lambda _request: USER_ID)
+
+    def route(name: str) -> Callable[[str], Any]:
+        method, path, kwargs = CLIENT_ROUTES[name]
+        return lambda client_id: world.api.request(
+            method, f"/api/v1/oauth/clients/{client_id}{path}", **kwargs
+        )
+
+    yield route
+    app.dependency_overrides.pop(require_session_auth, None)
+
+
+@pytest.mark.parametrize("name", CLIENT_ROUTES)
+def test_a_client_route_finds_no_client(
+    world: World, client_route: Callable[[str], Callable[[str], Any]], name: str
+) -> None:
+    world.store_clients()
+    commits = MagicMock()
+    event.listen(world.factory.kw["bind"], "commit", commits)
+
+    answer = world.shared_answer(client_route(name))
+
+    assert answer.status == 404
+    assert '"message":"OAuth2 client not found: <id>"' in answer.body
+    assert _tables(answer) == ["oauth_clients"]
+    commits.assert_not_called()
+    # The recorder does see the commit of a change.
+    if name != "get":
+        world.answer(STORED, client_route(name))
+        commits.assert_called_once()
+
+
+@pytest.mark.parametrize("profiles", STATES)
+def test_the_client_routes_answer_for_the_default_profile_as_before(
+    world: World,
+    client_route: Callable[[str], Callable[[str], Any]],
+    profiles: tuple[HostProfile, ...],
+) -> None:
+    use_profiles(world.monkeypatch, *profiles)
+    world.store_clients()
+    assert world.answer(STORED, client_route("get")).status == 200
+    assert world.answer(CONFIGURED, client_route("get")).status == 403

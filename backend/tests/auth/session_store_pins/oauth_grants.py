@@ -51,6 +51,11 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/oauth.py", "device_authorize._sync", "load_client_sync"): 1,
     ("api/routes/oauth.py", "device_verify._sync", "load_client_sync"): 1,
     ("api/routes/oauth.py", "_authenticate_endpoint_client", "load_client_sync"): 1,
+    ("api/routes/oauth.py", "get_oauth2_client._sync", "load_client_sync"): 1,
+    ("api/routes/oauth.py", "update_oauth2_client._sync", "load_client_sync"): 1,
+    ("api/routes/oauth.py", "hide_oauth2_client_secret._sync", "load_client_sync"): 1,
+    ("api/routes/oauth.py", "regenerate_oauth2_client_secret._sync", "load_client_sync"): 1,
+    ("api/routes/oauth.py", "delete_oauth2_client._sync", "load_client_sync"): 1,
     # --- the Bearer check (#3408)
 }
 

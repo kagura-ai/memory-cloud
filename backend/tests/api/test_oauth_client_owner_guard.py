@@ -102,6 +102,7 @@ def _make_client(owner_id: str | None) -> SimpleNamespace:
         owner_id=owner_id,
         workspace_id=None,  # a personal client without a workspace records no history
         provider="custom",
+        host_profile=None,
         created_at=utcnow(),
         hidden_at=None,
         visibility_expires_at=None,

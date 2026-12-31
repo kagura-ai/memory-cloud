@@ -1447,6 +1447,8 @@ async def get_oauth2_client(
 ) -> OAuth2ClientResponse:
     """Get OAuth2 client details.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
 
@@ -1462,7 +1464,9 @@ async def get_oauth2_client(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(
@@ -1529,6 +1533,8 @@ async def update_oauth2_client(
 ) -> OAuth2ClientResponse:
     """Update OAuth2 client.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
         data: Update data
@@ -1553,7 +1559,9 @@ async def update_oauth2_client(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(
@@ -1648,6 +1656,8 @@ async def hide_oauth2_client_secret(
 
     Sets hidden_at timestamp and deletes plaintext_secret_encrypted.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
 
@@ -1660,7 +1670,9 @@ async def hide_oauth2_client_secret(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(
@@ -1726,6 +1738,8 @@ async def regenerate_oauth2_client_secret(
 
     WARNING: This immediately invalidates the old secret. Update all applications.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
 
@@ -1741,7 +1755,9 @@ async def regenerate_oauth2_client_secret(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(
@@ -1847,6 +1863,8 @@ async def delete_oauth2_client(
 ):
     """Delete OAuth2 client.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
 
@@ -1866,7 +1884,9 @@ async def delete_oauth2_client(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(

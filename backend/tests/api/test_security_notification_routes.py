@@ -446,6 +446,7 @@ class TestOAuthRoutes:
             owner_id="owner-1",
             workspace_id=None,
             provider="custom",
+            host_profile=None,
             created_at=utcnow(),
             client_secret_hash="",
             plaintext_secret_encrypted=None,
