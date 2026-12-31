@@ -31,8 +31,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import structlog
 
-from api.middleware.request_logger import RequestLoggingMiddleware
 from tests.structlog_state import preserved_structlog_config
+from tests.utils._request_logging import log_request
 from utils.logger import redact_pg_detail, setup_logger
 from utils.url_redact import redact_invite_tokens
 
@@ -267,14 +267,7 @@ class TestUsageStatsNeverStoresTheToken:
 
         monkeypatch.setattr("api.middleware.request_logger.get_db", fake_get_db)
 
-        request = MagicMock()
-        request.url.path = f"/api/v1/beta-invites/{TOKEN}/preview"
-        request.method = "GET"
-        request.state = MagicMock(user_id="user_1", workspace_id=None)
-        response = MagicMock(status_code=200)
-
-        middleware = RequestLoggingMiddleware(app=MagicMock())
-        await middleware.dispatch(request, AsyncMock(return_value=response))
+        await log_request(f"/api/v1/beta-invites/{TOKEN}/preview", method="GET", status=200)
 
         endpoint = log_usage.await_args.kwargs["endpoint"]
         assert endpoint == "/api/v1/beta-invites/{token}/preview"
@@ -293,14 +286,7 @@ class TestUsageStatsNeverStoresTheToken:
 
         monkeypatch.setattr("api.middleware.request_logger.get_db", fake_get_db)
 
-        request = MagicMock()
-        request.url.path = f"/api/v1/invitations/{TOKEN}"
-        request.method = "GET"
-        request.state = MagicMock(user_id="user_1", workspace_id=None)
-        response = MagicMock(status_code=200)
-
-        middleware = RequestLoggingMiddleware(app=MagicMock())
-        await middleware.dispatch(request, AsyncMock(return_value=response))
+        await log_request(f"/api/v1/invitations/{TOKEN}", method="GET", status=200)
 
         assert log_usage.await_args.kwargs["endpoint"] == "/api/v1/invitations/{token}"
         assert TOKEN not in repr(log_usage.await_args)
@@ -317,12 +303,6 @@ class TestUsageStatsNeverStoresTheToken:
 
         monkeypatch.setattr("api.middleware.request_logger.get_db", fake_get_db)
 
-        request = MagicMock()
-        request.url.path = "/api/v1/resources/res-1/events"
-        request.method = "POST"
-        request.state = MagicMock(user_id="user_1", workspace_id=None)
-
-        middleware = RequestLoggingMiddleware(app=MagicMock())
-        await middleware.dispatch(request, AsyncMock(return_value=MagicMock(status_code=201)))
+        await log_request("/api/v1/resources/res-1/events", method="POST", status=201)
 
         assert log_usage.await_args.kwargs["endpoint"] == "/api/v1/resources/res-1/events"

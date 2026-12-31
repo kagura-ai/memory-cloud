@@ -353,6 +353,12 @@ async def lifespan(app: FastAPI):
 
     await stop_writes(timeout=5.0)
 
+    # Wait briefly for the usage rows of the last requests (#3397); they use
+    # the database, closed below.
+    from api.middleware.request_logger import stop_usage_writes
+
+    await stop_usage_writes(timeout=5.0)
+
     # Stop this worker's MCP session cleanup loop (#1980).
     cleanup_task = getattr(app.state, "mcp_session_cleanup_task", None)
     if cleanup_task is not None and not cleanup_task.done():
