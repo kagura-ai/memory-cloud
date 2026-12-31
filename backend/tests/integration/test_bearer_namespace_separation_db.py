@@ -42,7 +42,10 @@ from models.oidc import OIDCClient, OIDCGrant, OIDCToken
 from tests.conftest import TEST_DATABASE_URL
 from utils.datetime import utcnow
 
-pytestmark = pytest.mark.asyncio(loop_scope="session")
+pytestmark = [
+    pytest.mark.asyncio(loop_scope="session"),
+    pytest.mark.usefixtures("request_limits_reported"),
+]
 
 GENERAL_ROUTE = "/_t/general"
 WORKSPACES_ROUTE = "/api/v1/me/workspaces"

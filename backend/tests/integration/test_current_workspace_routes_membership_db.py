@@ -38,7 +38,10 @@ from auth.workspace_roles import WorkspaceRole
 from models.auth import APIKey, Context, ExternalAPIKey, User, Workspace, WorkspaceMember
 from models.memory import Memory
 
-pytestmark = pytest.mark.asyncio(loop_scope="session")
+pytestmark = [
+    pytest.mark.asyncio(loop_scope="session"),
+    pytest.mark.usefixtures("request_limits_reported"),
+]
 
 REFUSAL = {"error": "AUTH-101", "message": "Insufficient permissions", "details": {}}
 FAILED_SUMMARY = "Shared runbook row whose embedding failed"

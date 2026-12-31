@@ -42,6 +42,8 @@ from tests.integration.test_oauth_google_connected_apps_db import _wait_for_lock
 from utils.datetime import utcnow
 from utils.exceptions import InvalidTokenError
 
+pytestmark = pytest.mark.usefixtures("request_limits_reported")
+
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 KEPT_URI = "https://oauth-redirect.googleusercontent.com/r/example-connected-app"
 
