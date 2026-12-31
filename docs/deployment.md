@@ -3043,9 +3043,12 @@ that run is written; so does a database error during this step.
 - **Changing the host profile.** Edit `host_profile` and restart. The stored
   row is updated like any other field, and users who consent afterwards get the
   new-authorization email once. From then on the client is unknown on its
-  previous profile. Authorization codes, device approvals and refresh tokens
-  issued under the previous profile keep that profile and stop working; they
-  are neither moved nor revoked, and users connect again on the new profile.
+  previous profile. Authorization codes and refresh tokens issued under the
+  previous profile keep that profile and stop working; they are neither moved
+  nor revoked. Setting the key back and restarting makes those that have not
+  expired usable again, without the users consenting again. On the new profile
+  users connect again, once that profile is served; no additional profile is
+  served in this release.
   One limit: an access token issued before the restart stays accepted on the
   profile it was issued for until it expires (`3600` s); on the MCP endpoint
   such a token keeps the scopes it names itself, and one that names no
