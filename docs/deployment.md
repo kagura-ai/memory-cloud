@@ -9296,10 +9296,12 @@ the new objects and keeps working on the migrated schema.
   `workspaces` and next reads `users` closes a lock cycle. Run such a downgrade
   in a quiet window or with the API stopped: it can stop at the lock timeout or
   with `deadlock detected`. When it stops in this revision's step or a later
-  one, the table, the columns and the rows of this revision are unchanged, but
-  the downgrades of the two later revisions are committed: the database is
-  stamped `g01_3401_terms_source_start`, the previous CHECK on
-  `terms_acceptances.source` is back, and the seven columns of
+  one, or while the downgrade of `g01_3401_terms_source_start` validates its
+  CHECK, the table, the columns and the rows of this revision are unchanged,
+  but the earlier steps are committed: the database is stamped
+  `g01_3401_terms_source_start`, the previous CHECK on
+  `terms_acceptances.source` is back (not yet validated in the last case), and
+  the seven columns of
   `g03_3405_oauth_host_profile` are dropped, with every grant id. This release
   cannot read or issue an OAuth client, code or token in that state. Run the
   command again; to keep the new release instead, stamp
