@@ -276,6 +276,19 @@ class Settings(BaseSettings):
         description="Enforce PKCE (RFC 7636) at /token for public clients",
     )
 
+    # OAuth2 - access decision at a refresh on an additional host profile (#3407)
+    # When True, a refresh of a token issued on an additional host profile asks
+    # whether the token's account may still use that profile; any answer but
+    # "allow" refuses the refresh and changes nothing. Never asked on the
+    # default host profile.
+    oauth_refresh_profile_access_check: bool = Field(
+        default=True,
+        description=(
+            "Ask the host profile access decision when a token of an additional "
+            "host profile is refreshed"
+        ),
+    )
+
     # OAuth2 - Device Authorization Grant (RFC 8628, Issue #536)
     oauth_device_code_expires_in: int = Field(
         default=600,

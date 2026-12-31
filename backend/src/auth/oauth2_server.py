@@ -79,6 +79,7 @@ from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN, o
 from auth.oauth_scope import client_registered_scope, granted_scope
 from auth.oauth_token_storage import hash_oauth_token, issuance_storage_mode, token_lookup_values
 from auth.session import get_session_manager
+from auth.session_grant import profile_access_sync
 from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from models.auth import (
@@ -479,7 +480,11 @@ def browser_session_is_live(session_id: str | None, user_id: str) -> bool:
 
 
 class TemporarilyUnavailableError(OAuth2Error):
-    """RFC 6749 §4.1.2.1 ``temporarily_unavailable``: the owner row was held too long."""
+    """RFC 6749 §4.1.2.1 ``temporarily_unavailable``.
+
+    Raised when the owner row was held too long, and when the access rows of an
+    additional host profile could not be read at a refresh (#3407).
+    """
 
     error = "temporarily_unavailable"
 
@@ -1139,6 +1144,36 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
 # ============================================================================
 
 
+def _refuse_refresh_without_profile_access(
+    session: Session, credential: OAuth2Token, host_profile: str
+) -> None:
+    """Refuse a refresh whose account may not use the additional host profile (#3407).
+
+    Nothing is asked on the default profile or with
+    ``OAUTH_REFRESH_PROFILE_ACCESS_CHECK`` off. The caller holds the row locks
+    of the refresh and has written nothing: a refusal changes no row.
+
+    Raises:
+        InvalidGrantError: The decision is ``refuse`` or ``start``.
+        TemporarilyUnavailableError: The access rows could not be read.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return
+    if not get_settings().oauth_refresh_profile_access_check:
+        return
+    outcome = profile_access_sync(credential.user_id, host_profile=host_profile, db=session)
+    if outcome == "allow":
+        return
+    logger.warning(
+        "oauth_refresh_profile_access_refused",
+        outcome=outcome,
+        client_id=credential.client_id,
+    )
+    if outcome == "unavailable":
+        raise TemporarilyUnavailableError()
+    raise InvalidGrantError()
+
+
 class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
     """Refresh Token Grant implementation.
 
@@ -1188,10 +1223,16 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         Raises:
             OAuth2Error: The request is invalid; ``invalid_target`` when the
                 ``resource`` is not this server's MCP resource or differs from
-                the refreshed token's audience.
+                the refreshed token's audience; ``invalid_grant`` or
+                ``temporarily_unavailable`` when the token's account may not
+                use the additional host profile, or its access rows cannot be
+                read (#3407).
         """
         super().validate_token_request()
         credential = cast(OAuth2Token, self.request.refresh_token)
+        _refuse_refresh_without_profile_access(
+            self.server.db_session, credential, self.server.host_profile
+        )
         client = cast(OAuth2Client, self.request.client)
         requested_audience = requested_resource(self.request.payload, self.server.host_profile)
         audience = settle_audience(
