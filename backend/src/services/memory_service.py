@@ -1717,7 +1717,9 @@ class MemoryService:
             user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
         )
         context_id = UUID(context_id_str)
-        receipt = await self._claim_write_receipt(context_id, user_id, key, request_hash)
+        receipt = await self._claim_write_receipt(
+            context_id, user_id, key, request_hash, caller_scope=""
+        )
         if receipt is not None:
             return await self._replay_response(receipt)
 
@@ -1773,6 +1775,7 @@ class MemoryService:
                 .where(
                     MemoryWriteReceipt.context_id == context_id,
                     MemoryWriteReceipt.user_id == user_id,
+                    MemoryWriteReceipt.caller_scope == "",
                     MemoryWriteReceipt.idempotency_key == key,
                 )
                 .values(memory_id=memory.id, measurement_ids=measurement_ids)
@@ -1804,7 +1807,13 @@ class MemoryService:
         return response
 
     async def _claim_write_receipt(
-        self, context_id: UUID, user_id: str, key: str, request_hash: str
+        self,
+        context_id: UUID,
+        user_id: str,
+        key: str,
+        request_hash: str,
+        *,
+        caller_scope: str = "",
     ) -> MemoryWriteReceipt | None:
         """Take ``key`` for this transaction, or the receipt of the write that has it (#3345).
 
@@ -1819,7 +1828,12 @@ class MemoryService:
                 read, twice.
             RuntimeError: A committed receipt without a memory, which no write leaves.
         """
-        scope = {"context_id": context_id, "user_id": user_id, "idempotency_key": key}
+        scope = {
+            "context_id": context_id,
+            "user_id": user_id,
+            "caller_scope": caller_scope,
+            "idempotency_key": key,
+        }
         for _attempt in range(2):
             claimed = await self.db.scalar(
                 pg_insert(MemoryWriteReceipt)

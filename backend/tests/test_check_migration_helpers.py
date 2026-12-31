@@ -41,8 +41,8 @@ _SESSION_SET_LOCK_TIMEOUT = re.compile(r"\bSET\s+lock_timeout\b", re.I)
 # CONCURRENTLY sites the walker finds across ``alembic/versions``. A new
 # revision that builds or drops an index concurrently bumps it; a drop means
 # the walker lost a shape.
-# f83, f85, f86, f93, f96, f98, g04: one create, two drops each; f97, f99: one create, one drop.
-_KNOWN_CONCURRENTLY_SITE_COUNT = 101
+# f83, f85, f86, f93, f96, f98, g04: one create, two drops each; f97, f99, g05: one create, one drop.
+_KNOWN_CONCURRENTLY_SITE_COUNT = 103
 
 # Revisions that carry their own copy of a helper (written before #2240).
 _LEGACY_INVALID_INDEX_PROBE = frozenset(

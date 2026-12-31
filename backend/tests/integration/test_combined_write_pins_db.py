@@ -79,9 +79,9 @@ COUNTED = [("INCRBY", 1), ("TTL",), ("EXPIRE", 86400)]
 GIVEN_BACK = [("INCRBY", -1), ("TTL",)]
 
 RECEIPT_COLUMNS = {
-    "INSERT": ["context_id", "user_id", "idempotency_key", "request_hash"],
-    "SELECT": ["context_id", "user_id", "idempotency_key"],
-    "UPDATE": ["context_id", "user_id", "idempotency_key"],
+    "INSERT": ["context_id", "user_id", "caller_scope", "idempotency_key", "request_hash"],
+    "SELECT": ["context_id", "user_id", "caller_scope", "idempotency_key"],
+    "UPDATE": ["context_id", "user_id", "caller_scope", "idempotency_key"],
 }
 
 

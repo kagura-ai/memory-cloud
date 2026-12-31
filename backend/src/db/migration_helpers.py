@@ -81,7 +81,9 @@ the same ``alembic downgrade`` refuses.
   ``account_host_profiles``, or a terms acceptance with a ``host_profile``;
   ``g01_3401_terms_source_start``: a terms acceptance with the source
   ``start``; ``g03_3405_oauth_host_profile``: a row of the four OAuth tables
-  with a ``host_profile_id``, checked first).
+  with a ``host_profile_id``, checked after g05's;
+  ``g05_3416_receipt_caller_scope``: a write receipt with a ``caller_scope``,
+  checked first).
   The downgrade of every revision after f70 that
   commits or changes anything calls it first, so a command that would reach
   one of those refusals refuses with that revision's message before any
@@ -454,6 +456,30 @@ TERMS_SOURCE_START_DOWNGRADE_REFUSAL = (
 )
 
 
+# #3416: ``g05_3416_receipt_caller_scope`` adds ``memory_write_receipts.caller_scope`` to
+# the key of a receipt. The previous release finds and updates a receipt by the other
+# three columns, so its downgrade refuses while a receipt has a scope.
+RECEIPT_CALLER_SCOPE_REVISION = "g05_3416_receipt_caller_scope"
+_RECEIPT_CALLER_SCOPE_COLUMN_EXISTS = (
+    "SELECT 1 FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid "
+    "WHERE c.relname = 'memory_write_receipts' AND pg_catalog.pg_table_is_visible(c.oid) "
+    "AND a.attname = 'caller_scope' AND NOT a.attisdropped"
+)
+_SCOPED_WRITE_RECEIPT_EXISTS = (
+    "SELECT 1 FROM memory_write_receipts WHERE caller_scope <> '' LIMIT 1"
+)
+_DELETE_SCOPED_WRITE_RECEIPTS = "DELETE FROM memory_write_receipts WHERE caller_scope <> ''"
+RECEIPT_CALLER_SCOPE_DOWNGRADE_REFUSAL = (
+    "a memory_write_receipts row has a caller_scope (the receipt of a write that is scoped to "
+    "one client of the account); the previous release finds and updates a receipt without it "
+    "and could take the receipt of one client for that of another, so this database cannot go "
+    f"below {RECEIPT_CALLER_SCOPE_REVISION}: delete those receipts on purpose "
+    f"({_DELETE_SCOPED_WRITE_RECEIPTS}) first, with the API and the workers stopped (the "
+    "memories stay; a later retry of such a write stores a second memory); this downgrade "
+    "stops before changing anything"
+)
+
+
 # #3405: ``g03_3405_oauth_host_profile`` adds ``host_profile_id`` to the four OAuth
 # tables. Without the column a client, code or token of an additional host profile
 # reads as one of the default profile, so its downgrade refuses while such a row exists.
@@ -494,6 +520,18 @@ WORKSPACE_KIND_DOWNGRADE_REFUSAL = (
     f"database cannot go below {WORKSPACE_KIND_REVISION}: delete those workspaces "
     "or decide what they become first; this downgrade stops before changing anything"
 )
+
+
+def scoped_write_receipts_exist() -> bool:
+    """Whether a ``memory_write_receipts`` row has a caller scope (#3416).
+
+    False when the column is not there: a lower revision of the same command
+    asks after this revision's downgrade dropped it.
+    """
+    bind = op.get_bind()
+    if bind.execute(sa.text(_RECEIPT_CALLER_SCOPE_COLUMN_EXISTS)).first() is None:
+        return False
+    return bind.execute(sa.text(_SCOPED_WRITE_RECEIPT_EXISTS)).first() is not None
 
 
 def oauth_host_profile_rows_exist() -> bool:
@@ -577,6 +615,7 @@ def _sync_schema_v2_refusal() -> str | None:
 
 # Every revision ``check_downgrade_floors()`` asks the database about.
 DOWNGRADE_FLOOR_REVISIONS = (
+    RECEIPT_CALLER_SCOPE_REVISION,
     OAUTH_HOST_PROFILE_REVISION,
     TERMS_SOURCE_START_REVISION,
     HOST_PROFILE_ACCESS_REVISION,
@@ -610,7 +649,9 @@ def check_downgrade_floors() -> None:
     those. #3401: ``g01_3401_terms_source_start`` (a terms acceptance with
     the source ``start``) is a floor, checked before those. #3405:
     ``g03_3405_oauth_host_profile`` (a client, code or token with a
-    ``host_profile_id``) is a floor, checked first.
+    ``host_profile_id``) is a floor, checked before those. #3416:
+    ``g05_3416_receipt_caller_scope`` (a write receipt with a
+    ``caller_scope``) is a floor, checked first.
     #3386: ``f97_3345_measurement_memory_link`` (an observation with a
     ``memory_id``) is a floor, checked after f99's and before f89's.
 
@@ -625,6 +666,8 @@ def check_downgrade_floors() -> None:
                     "it may run, so a downgrade below it does not run offline (--sql)"
                 )
         return
+    if downgrade_runs(RECEIPT_CALLER_SCOPE_REVISION) and scoped_write_receipts_exist():
+        raise RuntimeError(RECEIPT_CALLER_SCOPE_DOWNGRADE_REFUSAL)
     if downgrade_runs(OAUTH_HOST_PROFILE_REVISION) and oauth_host_profile_rows_exist():
         raise RuntimeError(OAUTH_HOST_PROFILE_DOWNGRADE_REFUSAL)
     if downgrade_runs(TERMS_SOURCE_START_REVISION) and terms_source_start_rows_exist():
