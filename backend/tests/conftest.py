@@ -327,6 +327,37 @@ def _bearer_limits_need_a_session(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _request_limit_counts_of_one_test(request, monkeypatch):
+    """Count requests against the limits per test, in memory.
+
+    The counters are per account and minute in Redis. Route tests share a few
+    account ids, so with a database and Redis at hand the requests of earlier
+    tests in the same minute would use up the limit of a later one. The limits
+    themselves stay on. The tests in ``tests/integration`` count in Redis.
+    """
+    if _TESTS_DIR / "integration" in Path(str(request.node.path)).resolve().parents:
+        return
+    from services import request_limits
+
+    counts: dict[str, int] = {}
+
+    async def _increment(key: str, ttl: int | None = None) -> int:
+        counts[key] = counts.get(key, 0) + 1
+        return counts[key]
+
+    monkeypatch.setattr(request_limits, "increment_counter", _increment)
+
+
+@pytest.fixture
+def request_limits_reported(monkeypatch):
+    """``REQUEST_LIMITS_MODE=report``: for tests of another rule whose account
+    sends more requests than the limits of a Free workspace."""
+    from config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "request_limits_mode", "report")
+
+
+@pytest.fixture(autouse=True)
 def _clear_pricing_cache():
     """Reset the process-local ``llm_pricing`` cache around every test (#713).
 

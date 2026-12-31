@@ -377,6 +377,7 @@ def _routes() -> list[tuple[str, str, Any]]:
 
 
 @pytest.mark.timeout(300)
+@pytest.mark.usefixtures("request_limits_reported")
 @pytest.mark.parametrize(("verdict", "amr"), CASES)
 def test_every_route_answers_a_held_session_as_its_class(monkeypatch, stack, verdict, amr):
     client, manager = stack

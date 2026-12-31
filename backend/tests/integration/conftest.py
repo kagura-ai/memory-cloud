@@ -219,15 +219,6 @@ async def storage_keys(db_session):
 
 
 @pytest.fixture
-def request_limits_reported(monkeypatch):
-    """``REQUEST_LIMITS_MODE=report``: for tests of another rule whose API key or
-    access token sends more requests than the limits of a Free workspace."""
-    from config.settings import get_settings
-
-    monkeypatch.setattr(get_settings(), "request_limits_mode", "report")
-
-
-@pytest.fixture
 def vectors():
     """The vector store calls made after the commit."""
     from unittest.mock import AsyncMock, patch
