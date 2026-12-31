@@ -190,9 +190,10 @@ def granted_scopes(
     offline_access`` or a client-specific value) gets the ``memory:*`` scopes
     its client registered, or the DCR default scope when the client is
     unknown or registered none. When the client's registration could not be
-    read, such a token grants no ``memory:*`` scope (fail closed: every
-    ``tools/call`` is refused with ``insufficient_scope``). The token's other
-    scopes are kept, so they reappear in an ``insufficient_scope`` challenge.
+    read, or the client is not one of the token's host profile, such a token
+    grants no ``memory:*`` scope (fail closed: every ``tools/call`` is refused
+    with ``insufficient_scope``). The token's other scopes are kept, so they
+    reappear in an ``insufficient_scope`` challenge.
     """
     stored = _scope_set(scope)
     if _memory_scopes(stored):
@@ -517,7 +518,9 @@ async def _verify_oauth2_token(access_token: str, *, host_profile: str) -> OAuth
             client_scope_unavailable = False
             if not names_memory_scope(token.scope):
                 try:
-                    client_scope = await _registered_client_scope(token.client_id, db)
+                    client_scope = await _registered_client_scope(
+                        token.client_id, db, host_profile=host_profile
+                    )
                 except Exception as e:  # noqa: BLE001 - fail closed, see granted_scopes
                     logger.warning(f"MCP OAuth client scope lookup failed: {type(e).__name__}")
                     client_scope_unavailable = True
@@ -560,18 +563,21 @@ async def _grant_default_context(user_id: str, client_id: str, db: "AsyncSession
     return result.scalar_one_or_none()
 
 
-async def _registered_client_scope(client_id: str, db: "AsyncSession") -> str | None:
+async def _registered_client_scope(
+    client_id: str, db: "AsyncSession", *, host_profile: str
+) -> str | None:
     """The scope the OAuth client registered, or ``None`` for an unknown client.
 
+    ``None`` also for a client that registered no scope. The client is read
+    within ``host_profile`` (#3406).
+
     Raises:
+        LookupError: The client belongs to another host profile.
         Exception: Whatever the lookup raises; the caller fails closed.
     """
-    from sqlalchemy import select
+    from auth.oauth_client_profile import load_registered_scope
 
-    from models.auth import OAuth2Client
-
-    result = await db.execute(select(OAuth2Client.scope).where(OAuth2Client.client_id == client_id))
-    return result.scalar_one_or_none()
+    return await load_registered_scope(db, client_id, host_profile=host_profile)
 
 
 def _session_cookie_id(cookie_header: bytes | str) -> str | None:

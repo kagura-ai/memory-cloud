@@ -8,16 +8,26 @@ a token only to a statement that asks for its host profile.
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 import pytest
 
 import mcp_server.auth as mcp_auth
+from auth.deployment_clients import DEPLOYMENT_PROVIDER
 from auth.history_principal import get_history_principal
-from mcp_server.auth import OAuthGrant, authenticate_mcp_request, get_mcp_oauth_scopes
+from auth.mcp_scopes import DCR_DEFAULT_SCOPE
+from config.oauth_deployment_clients import DeploymentClient
+from mcp_server.auth import (
+    OAuthGrant,
+    authenticate_mcp_request,
+    get_mcp_oauth_scopes,
+    granted_scopes,
+)
 from mcp_server.tools._helpers import get_mcp_credential_default_context
-from tests.auth._host_profiles import SECOND, use_profiles
+from tests.auth._host_profiles import LISTED, SECOND, use_profiles
 from tests.auth.test_oauth_bearer_profile import ProfileDb, token_row
 from tests.auth.test_oauth_usage_rest_hook import _install
 from tests.mcp_server.test_mcp_host_profile_pins import ERAS, bearer, era, make_endpoint
@@ -173,3 +183,132 @@ def test_a_grant_built_without_them_is_one_of_the_default_profile() -> None:
 async def test_the_profile_is_a_required_keyword() -> None:
     with pytest.raises(TypeError):
         await mcp_auth._verify_oauth2_token(TOKEN)  # type: ignore[call-arg]
+
+
+# ------------------------------------------- the registered scope of the client
+
+SCOPE_LINE = "MCP OAuth client scope lookup failed: LookupError"
+READ_ALL = ["SELECT oauth_tokens", "SELECT oauth_clients", "SELECT oauth_grant_settings"]
+
+
+def client_row(
+    host_profile: str | None = None,
+    scope: str | None = "memory:read",
+    provider: str = "custom",
+) -> SimpleNamespace:
+    """A client row with every attribute the read looks at."""
+    return SimpleNamespace(
+        client_id="client-1",
+        provider=provider,
+        owner_id=None,
+        workspace_id=None,
+        host_profile=host_profile,
+        scope=scope,
+    )
+
+
+async def grant_of(
+    monkeypatch, client: Any, asked: str = "default"
+) -> tuple[OAuthGrant, ProfileDb]:
+    """The grant of a live token of ``asked`` that names no memory scope."""
+    row = token_row(host_profile=None if asked == "default" else asked, scope="openid")
+    db = use_db(monkeypatch, ProfileDb(row, client=client))
+    grant = await mcp_auth._verify_oauth2_token(TOKEN, host_profile=asked)
+    assert grant is not None
+    assert db.shapes == READ_ALL
+    return grant, db
+
+
+def scopes_of(grant: OAuthGrant) -> frozenset[str]:
+    return granted_scopes(
+        grant.scope,
+        grant.client_scope,
+        client_scope_unavailable=grant.client_scope_unavailable,
+    )
+
+
+@pytest.mark.parametrize("scope", ["memory:read", None])
+@pytest.mark.parametrize(("stored", "asked"), [(None, "default"), ("second", "second")])
+async def test_the_registered_scope_of_a_client_of_the_tokens_profile(
+    monkeypatch, caplog, stored: str | None, asked: str, scope: str | None
+) -> None:
+    grant, db = await grant_of(monkeypatch, client_row(stored, scope), asked)
+    assert (grant.client_scope, grant.client_scope_unavailable) == (scope, False)
+    assert module_lines(caplog) == []
+    assert db.statements[1].compile().params == {"client_id_1": "client-1"}
+
+
+@OTHER_PROFILE
+async def test_a_client_of_another_profile_gives_no_memory_scope(
+    monkeypatch, caplog, stored: str | None, asked: str
+) -> None:
+    grant, _db = await grant_of(monkeypatch, client_row(stored), asked)
+    assert (grant.client_scope, grant.client_scope_unavailable) == (None, True)
+    assert module_lines(caplog) == [SCOPE_LINE]
+    assert scopes_of(grant) == {"openid"}
+
+
+async def test_a_token_whose_client_is_of_another_profile_is_still_authenticated(
+    monkeypatch,
+) -> None:
+    db = use_db(monkeypatch, ProfileDb(token_row(scope="openid"), client=client_row("second")))
+    assert await authenticate_mcp_request(f"Bearer {TOKEN}") == ("user-1", None, None)
+    assert get_mcp_oauth_scopes() == {"openid"}
+    assert db.shapes == READ_ALL
+
+
+@pytest.mark.parametrize("stored", [None, "listed", "second"])
+async def test_a_deployment_defined_client_belongs_to_the_profile_its_entry_names(
+    monkeypatch, caplog, stored: str | None
+) -> None:
+    use_profiles(monkeypatch, LISTED)
+    entry = DeploymentClient(
+        client_id="client-1",
+        client_name="Deployment client",
+        redirect_uris=("https://client.example.test/callback",),
+        scope="memory:read",
+        token_endpoint_auth_method="none",
+        client_secret_sha256="0" * 64,
+        host_profile="listed",
+    )
+    monkeypatch.setattr(
+        "auth.deployment_clients.configured_deployment_client", lambda _client_id: entry
+    )
+    row = client_row(stored, provider=DEPLOYMENT_PROVIDER)
+    grant, _db = await grant_of(monkeypatch, row)
+    assert (grant.client_scope, grant.client_scope_unavailable) == (None, True)
+    assert module_lines(caplog) == [SCOPE_LINE]
+    assert scopes_of(grant) == {"openid"}
+    assert await authenticate_mcp_request(f"Bearer {TOKEN}") == ("user-1", None, None)
+    assert get_mcp_oauth_scopes() == {"openid"}
+
+    # An entry that names no profile: a client of the default profile.
+    caplog.clear()
+    entry = replace(entry, host_profile="default")
+    grant, _db = await grant_of(monkeypatch, row)
+    assert (grant.client_scope, grant.client_scope_unavailable) == ("memory:read", False)
+    assert module_lines(caplog) == []
+
+
+async def test_a_client_id_without_a_row_keeps_the_default_registration_scope(
+    monkeypatch, caplog
+) -> None:
+    grant, _db = await grant_of(monkeypatch, None)
+    assert (grant.client_scope, grant.client_scope_unavailable) == (None, False)
+    assert module_lines(caplog) == []
+    assert scopes_of(grant) == {
+        "openid",
+        *(name for name in DCR_DEFAULT_SCOPE.split() if name.startswith("memory:")),
+    }
+    assert any(name.startswith("memory:") for name in scopes_of(grant))
+
+
+@pytest.mark.parametrize("stored", [None, "second"])
+async def test_a_token_that_names_a_memory_scope_reads_no_client(
+    monkeypatch, stored: str | None
+) -> None:
+    db = use_db(monkeypatch, ProfileDb(token_row(), client=client_row(stored)))
+    grant = await mcp_auth._verify_oauth2_token(TOKEN, host_profile="default")
+    assert grant is not None
+    assert (grant.client_scope, grant.client_scope_unavailable) == (None, False)
+    assert db.shapes == ["SELECT oauth_tokens", "SELECT oauth_grant_settings"]

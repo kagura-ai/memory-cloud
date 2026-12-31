@@ -96,7 +96,16 @@ class _SpyDb:
         if "FROM oauth_tokens" in sql:
             return _Result(self.token)
         if "FROM oauth_clients" in sql:
-            return _Result("memory:read")
+            return _Result(
+                SimpleNamespace(
+                    client_id="client-1",
+                    provider="custom",
+                    owner_id=None,
+                    workspace_id=None,
+                    host_profile=None,
+                    scope="memory:read",
+                )
+            )
         if "FROM oauth_grant_settings" in sql:
             return _Result(_DEFAULT_CONTEXT)
         raise AssertionError(f"unexpected statement: {sql}")

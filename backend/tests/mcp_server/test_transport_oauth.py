@@ -592,7 +592,18 @@ async def test_the_client_scope_is_read_only_when_the_token_names_no_memory_scop
     class _Db:
         async def execute(self, stmt):
             queries.append(stmt)
-            return _ScalarResult("memory:read")
+            if "FROM oauth_clients" not in str(stmt):
+                return _ScalarResult(None)
+            return _ScalarResult(
+                SimpleNamespace(
+                    client_id="client-1",
+                    provider="custom",
+                    owner_id=None,
+                    workspace_id=None,
+                    host_profile=None,
+                    scope="memory:read",
+                )
+            )
 
     async def get_db():
         yield _Db()
