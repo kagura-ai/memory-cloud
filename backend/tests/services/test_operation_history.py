@@ -1,5 +1,7 @@
 """Mutation evidence is allowlisted, attributed and transaction-local (#2739)."""
 
+import base64
+import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
@@ -172,11 +174,15 @@ def test_invalid_cursor_is_a_validation_error(cursor):
         decode_cursor(cursor)
 
 
+@pytest.mark.parametrize("at", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+def test_a_cursor_time_outside_the_calendar_in_utc_is_rejected(at):
+    cursor = base64.urlsafe_b64encode(json.dumps([at, str(uuid4())]).encode()).decode()
+    with pytest.raises(ValidationError):
+        decode_cursor(cursor)
+
+
 @pytest.mark.parametrize("value", [2, None, {}, [], True])
 def test_cursor_with_valid_date_and_non_string_id_is_rejected(value):
-    import base64
-    import json
-
     cursor = base64.urlsafe_b64encode(json.dumps(["2026-11-09T00:00:00Z", value]).encode()).decode()
     with pytest.raises(ValidationError):
         decode_cursor(cursor)

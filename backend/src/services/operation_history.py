@@ -38,7 +38,7 @@ def decode_cursor(value: str) -> tuple[datetime, UUID]:
         if timestamp.tzinfo is None:
             raise ValueError("timezone")
         return timestamp.astimezone(UTC), UUID(event_id)
-    except (ValueError, TypeError, binascii.Error, UnicodeError) as exc:
+    except (ValueError, TypeError, OverflowError, binascii.Error, UnicodeError) as exc:
         raise ValidationError("Invalid operation history cursor", field="cursor") from exc
 
 
