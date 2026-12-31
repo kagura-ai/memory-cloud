@@ -221,7 +221,7 @@ def replace_stores(monkeypatch: pytest.MonkeyPatch, endpoint: Endpoint) -> None:
         endpoint.lookups.append(("api_key", token))
         return (ACCOUNT, None, None) if endpoint.key_known else None
 
-    async def verify_oauth2_token(token: str) -> OAuthGrant | None:
+    async def verify_oauth2_token(token: str, *, host_profile: str) -> OAuthGrant | None:
         endpoint.lookups.append(("oauth", token))
         return OAuthGrant(ACCOUNT, "memory:read", None) if endpoint.token_known else None
 

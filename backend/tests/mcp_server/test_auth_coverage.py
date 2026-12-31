@@ -187,7 +187,7 @@ class TestBearerTokenRouting:
             result = await authenticate_mcp_request(f"Bearer {_OAUTH_TOKEN}")
         assert result == ("oauth-user", None, None)
         api_key.assert_not_awaited()
-        oauth.assert_awaited_once_with(_OAUTH_TOKEN)
+        oauth.assert_awaited_once_with(_OAUTH_TOKEN, host_profile="default")
 
     async def test_an_unknown_oauth_token_is_401_without_an_api_key_lookup(self):
         api_key = AsyncMock(return_value=("key-user", None, None))
@@ -199,7 +199,7 @@ class TestBearerTokenRouting:
             with pytest.raises(InvalidTokenError, match="Invalid or expired Bearer token"):
                 await authenticate_mcp_request(f"Bearer {_OAUTH_TOKEN}")
         api_key.assert_not_awaited()
-        oauth.assert_awaited_once_with(_OAUTH_TOKEN)
+        oauth.assert_awaited_once_with(_OAUTH_TOKEN, host_profile="default")
 
     async def test_a_kagura_key_never_reaches_the_oauth_store(self):
         from mcp_server.auth import get_mcp_connector_credential
@@ -259,7 +259,7 @@ class TestBearerTokenRouting:
             with pytest.raises(InvalidTokenError) as oauth_miss:
                 await authenticate_mcp_request(f"Bearer {_OAUTH_TOKEN}")
         api_key.assert_awaited_once_with(_KAGURA_KEY)
-        oauth.assert_awaited_once_with(_OAUTH_TOKEN)
+        oauth.assert_awaited_once_with(_OAUTH_TOKEN, host_profile="default")
         assert type(key_miss.value) is type(oauth_miss.value)
         assert str(key_miss.value) == str(oauth_miss.value)
         assert key_miss.value.error_code == oauth_miss.value.error_code
@@ -351,7 +351,11 @@ class TestVerifyOauth2Token:
         # #2129: the grant's default-context lookup finds no settings row.
         db.execute.return_value = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
         row = MagicMock(
-            user_id="oauth-uid", scope="memory:read", resource="https://x/mcp", client_id="client-1"
+            user_id="oauth-uid",
+            scope="memory:read",
+            resource="https://x/mcp",
+            client_id="client-1",
+            grant_id=None,
         )
         with (
             patch("db.base.get_db", new=_mock_get_db(db)),
@@ -360,7 +364,7 @@ class TestVerifyOauth2Token:
                 new=AsyncMock(return_value=row),
             ),
         ):
-            assert await _verify_oauth2_token("tok") == OAuthGrant(
+            assert await _verify_oauth2_token("tok", host_profile="default") == OAuthGrant(
                 "oauth-uid", "memory:read", "https://x/mcp", client_id="client-1"
             )
 
@@ -374,7 +378,7 @@ class TestVerifyOauth2Token:
                 new=AsyncMock(return_value=None),
             ),
         ):
-            assert await _verify_oauth2_token("tok") is None
+            assert await _verify_oauth2_token("tok", host_profile="default") is None
 
     async def test_empty_db_generator_returns_none(self):
         """If get_db yields nothing, the function returns None (fallthrough)."""
@@ -384,7 +388,7 @@ class TestVerifyOauth2Token:
                 yield None
 
         with patch("db.base.get_db", new=_empty):
-            assert await _verify_oauth2_token("tok") is None
+            assert await _verify_oauth2_token("tok", host_profile="default") is None
 
 
 class TestVerifySessionCookie:

@@ -692,8 +692,11 @@ async def test_memory_credential_with_same_client_id_never_becomes_an_identity(s
         await db.commit()
     try:
         async with store.factory() as db:
-            assert await find_active_oauth_token(legacy, db) is not None
-            assert await find_active_oauth_token(store.tokens["owner"], db) is None
+            assert await find_active_oauth_token(legacy, db, host_profile="default") is not None
+            assert (
+                await find_active_oauth_token(store.tokens["owner"], db, host_profile="default")
+                is None
+            )
         store.tokens["legacy"] = legacy
         assert_private(await request(store, "legacy"), 401)
         assert_private(await request(store, "owner"), 200)

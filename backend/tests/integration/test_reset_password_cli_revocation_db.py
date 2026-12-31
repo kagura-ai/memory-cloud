@@ -227,7 +227,10 @@ async def _state(db: AsyncSession, account: _Account) -> _State:
     state = _State(
         password_is_new=verify_password(NEW, user.password_hash),
         totp_enabled=bool(user.totp_enabled),
-        live_token_active=await find_active_oauth_token(account.live_token, db) is not None,
+        live_token_active=await find_active_oauth_token(
+            account.live_token, db, host_profile="default"
+        )
+        is not None,
         tokens_unrevoked=await _count(
             db,
             OAuth2Token,

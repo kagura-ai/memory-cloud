@@ -96,10 +96,6 @@ VERSION = "2026-09"
 HERE = "https://second.example.org"
 DEFAULT = "https://app.example.com"
 STEP = {"success": True, "mfa_required": False, "profile_start_required": True}
-OTHER_RESOURCE = (
-    b'{"error": "invalid_token", "error_description": "The access token was issued for a '
-    b'different resource. Re-authorize this server to get a token for it."}'
-)
 INVALID_KEY = "Invalid or expired API key"
 
 
@@ -409,10 +405,11 @@ async def test_the_mcp_endpoint_of_the_profile_takes_no_credential(
         assert not [name for _c, name in journey.world.recording.commands if sid in str(name)]
         assert "mcp-session-id" not in answer.headers
 
+    # The token belongs to the default profile: it is an unknown one here (#3408).
     refused, ran = await send(HERE, token)
-    assert (refused.status_code, refused.content) == (401, OTHER_RESOURCE)
+    assert (refused.status_code, refused.content) == (401, UNKNOWN_BEARER)
     assert 'error="invalid_token"' in refused.headers["www-authenticate"]
-    assert ran[0] == "SELECT oauth_tokens"
+    assert ran == ["SELECT oauth_tokens"]
 
     # The key is no credential of the REST API there either.
     async with journey.client(HERE) as client:

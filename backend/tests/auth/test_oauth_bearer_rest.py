@@ -295,13 +295,17 @@ class TestMCPOAuth2TokenShim:
         from mcp_server.auth import OAuthGrant, _verify_oauth2_token
 
         row = MagicMock(
-            user_id="user-mcp-xyz", scope="memory:read", resource=None, client_id="client-1"
+            user_id="user-mcp-xyz",
+            scope="memory:read",
+            resource=None,
+            client_id="client-1",
+            grant_id=None,
         )
         with patch(
             "auth.oauth2_bearer.find_active_oauth_token",
             new=AsyncMock(return_value=row),
         ):
-            result = await _verify_oauth2_token("randomtok")
+            result = await _verify_oauth2_token("randomtok", host_profile="default")
             assert result == OAuthGrant("user-mcp-xyz", "memory:read", None, client_id="client-1")
 
     @pytest.mark.asyncio
@@ -312,7 +316,7 @@ class TestMCPOAuth2TokenShim:
             "auth.oauth2_bearer.find_active_oauth_token",
             new=AsyncMock(return_value=None),
         ):
-            result = await _verify_oauth2_token("randomtok")
+            result = await _verify_oauth2_token("randomtok", host_profile="default")
             assert result is None
 
 
@@ -339,7 +343,10 @@ class TestSharedLookup:
         from auth.oauth2_bearer import find_active_oauth_token, verify_oauth_bearer_token
 
         row = self._row()
-        assert await find_active_oauth_token("tok", self._db_returning(row)) is row
+        assert (
+            await find_active_oauth_token("tok", self._db_returning(row), host_profile="default")
+            is row
+        )
         assert await verify_oauth_bearer_token("tok", self._db_returning(row)) == (
             "u-1",
             "memory:read",
@@ -351,7 +358,10 @@ class TestSharedLookup:
         from auth.oauth2_bearer import find_active_oauth_token, verify_oauth_bearer_token
 
         row = self._row(**state)
-        assert await find_active_oauth_token("tok", self._db_returning(row)) is None
+        assert (
+            await find_active_oauth_token("tok", self._db_returning(row), host_profile="default")
+            is None
+        )
         assert await verify_oauth_bearer_token("tok", self._db_returning(row)) is None
 
 

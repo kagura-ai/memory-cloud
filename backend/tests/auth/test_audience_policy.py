@@ -233,7 +233,7 @@ async def _mcp_bearer_check(
     async def _unreachable(token: str) -> None:
         raise AssertionError("an OAuth token was looked up as an API key")
 
-    async def _grant(token: str) -> OAuthGrant:
+    async def _grant(token: str, *, host_profile: str) -> OAuthGrant:
         return OAuthGrant("user-1", "memory:read", resource)
 
     monkeypatch.setattr(mcp_auth, "_verify_api_key", _unreachable)

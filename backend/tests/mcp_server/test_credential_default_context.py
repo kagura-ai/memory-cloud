@@ -182,7 +182,9 @@ async def test_the_grant_lookup_reads_the_settings_row_of_this_user_and_client(m
     import auth.oauth2_bearer as bearer
     import db.base
 
-    row = SimpleNamespace(user_id="user-1", scope="memory:read", resource=None, client_id="c-1")
+    row = SimpleNamespace(
+        user_id="user-1", scope="memory:read", resource=None, client_id="c-1", grant_id=None
+    )
     statements: list = []
 
     class _Db:
@@ -196,7 +198,7 @@ async def test_the_grant_lookup_reads_the_settings_row_of_this_user_and_client(m
     monkeypatch.setattr(db.base, "get_db", get_db)
     monkeypatch.setattr(bearer, "find_active_oauth_token", AsyncMock(return_value=row))
 
-    grant = await mcp_auth._verify_oauth2_token("tok")
+    grant = await mcp_auth._verify_oauth2_token("tok", host_profile="default")
 
     assert grant is not None and grant.default_context_id == CREDENTIAL
     (stmt,) = statements
@@ -211,7 +213,9 @@ async def test_a_failed_grant_lookup_is_no_default(monkeypatch):
     import auth.oauth2_bearer as bearer
     import db.base
 
-    row = SimpleNamespace(user_id="user-1", scope="memory:read", resource=None, client_id="c-1")
+    row = SimpleNamespace(
+        user_id="user-1", scope="memory:read", resource=None, client_id="c-1", grant_id=None
+    )
 
     class _Db:
         async def execute(self, _stmt):
@@ -223,7 +227,7 @@ async def test_a_failed_grant_lookup_is_no_default(monkeypatch):
     monkeypatch.setattr(db.base, "get_db", get_db)
     monkeypatch.setattr(bearer, "find_active_oauth_token", AsyncMock(return_value=row))
 
-    grant = await mcp_auth._verify_oauth2_token("tok")
+    grant = await mcp_auth._verify_oauth2_token("tok", host_profile="default")
 
     assert grant is not None and grant.default_context_id is None
 

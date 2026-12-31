@@ -71,6 +71,10 @@ class OAuthGrant:
     # #2129: the grant's MCP default context (``oauth_grant_settings``).
     default_context_id: "UUID | None" = None
     client_id: str | None = None
+    # #3408: the host profile the token was found within, and the approval
+    # the token descends from (None for one made before the column existed).
+    host_profile: str = DEFAULT_PROFILE_ID
+    grant_id: "UUID | None" = None
 
 
 # The OAuth scopes of the current request's access token; ``None`` when the
@@ -339,7 +343,7 @@ async def authenticate_mcp_request(
         # Retain diagnostic events without writing any credential characters.
         logger.debug("MCP auth attempt: method=oauth2")
         # OAuth2 access token (Issue #33)
-        grant = await _verify_oauth2_token(token)
+        grant = await _verify_oauth2_token(token, host_profile=host_profile)
         if grant:
             # #1686: RFC 8707 audience — any form of this server's MCP resource
             # (``/mcp``, ``/mcp/w/<id>``, default port, host case; query ignored).
@@ -485,7 +489,7 @@ async def _verify_api_key(api_key: str) -> tuple[str, "UUID | None", "UUID | Non
     return None
 
 
-async def _verify_oauth2_token(access_token: str) -> OAuthGrant | None:
+async def _verify_oauth2_token(access_token: str, *, host_profile: str) -> OAuthGrant | None:
     """Verify an OAuth2 access token and return what it grants.
 
     Uses the verifier REST shares (``auth.oauth2_bearer``), reading the
@@ -494,7 +498,8 @@ async def _verify_oauth2_token(access_token: str) -> OAuthGrant | None:
     called for a token without the ``kagura_`` prefix (#1994). MCP's
     transport entry point has no FastAPI-injected session, so this shim opens
     its own short-lived async session — symmetric with ``_verify_api_key``
-    above, which also calls a session-managing wrapper.
+    above, which also calls a session-managing wrapper. The token is looked up
+    within ``host_profile``, the host profile of the request (#3408).
     """
     from auth.oauth2_bearer import find_active_oauth_token
     from db.base import get_db
@@ -505,7 +510,7 @@ async def _verify_oauth2_token(access_token: str) -> OAuthGrant | None:
     async with contextlib.aclosing(get_db()) as sessions:
         async for db in sessions:
             # #1742: a failed lookup raises (→ 503), never "no such token".
-            token = await find_active_oauth_token(access_token, db)
+            token = await find_active_oauth_token(access_token, db, host_profile=host_profile)
             if token is None:
                 return None
             client_scope = None
@@ -524,6 +529,8 @@ async def _verify_oauth2_token(access_token: str) -> OAuthGrant | None:
                 client_scope_unavailable=client_scope_unavailable,
                 default_context_id=await _grant_default_context(token.user_id, token.client_id, db),
                 client_id=token.client_id,
+                host_profile=host_profile,
+                grant_id=token.grant_id,
             )
     return None
 

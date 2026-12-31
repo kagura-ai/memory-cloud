@@ -66,6 +66,7 @@ def _token(
         scope=scope,
         resource=resource,
         client_id=client_id,
+        grant_id=None,
         is_revoked=lambda: revoked,
         is_expired=lambda: expired,
     )
@@ -250,7 +251,7 @@ async def test_counted_under_the_tokens_client_audience_and_scope(monkeypatch):
     ]
     for grant in grants:
 
-        async def verify(_token, grant=grant):
+        async def verify(_token, *, host_profile: str, grant=grant):
             return grant
 
         monkeypatch.setattr(mcp_auth, "_verify_oauth2_token", verify)
@@ -308,7 +309,7 @@ def wire(monkeypatch):
     """``mcp_asgi_app`` with the real authentication over a stubbed token lookup."""
     state = SimpleNamespace(grant=OAuthGrant("user-1", "memory:read memory:write", _MCP))
 
-    async def verify_oauth2_token(_token):
+    async def verify_oauth2_token(_token, *, host_profile: str):
         return state.grant
 
     async def verify_api_key(_token):
