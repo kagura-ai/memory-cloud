@@ -218,6 +218,7 @@ async def test_an_approval(second: Second) -> None:
         "SET",
         "SELECT users FOR KEY SHARE",
         "SET",
+        "SELECT oauth_clients",
         "SELECT oauth_tokens",
         "INSERT oauth_authorization_codes",
     ]

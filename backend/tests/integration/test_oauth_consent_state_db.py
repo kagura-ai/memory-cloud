@@ -21,14 +21,14 @@ from uuid import uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import update
+from sqlalchemy import delete, select, update
 
 from api.routes import auth as auth_routes
 from api.routes.password import _session_revoker
 from auth import oauth2_server
 from auth.password import hash_password
 from auth.session import get_session_manager
-from models.auth import OAuth2AuthorizationCode, OAuth2Token, User
+from models.auth import OAuth2AuthorizationCode, OAuth2Client, OAuth2Token, User
 from services.oauth_grant_revocation import (
     revoke_grant,
     revoke_grant_sync,
@@ -453,6 +453,30 @@ def test_an_approval_that_waited_for_a_revocation_is_refused(
         holder.commit()
         answer = approval.result(timeout=30)
     assert _handed_on(answer) == REFUSED
+    assert oauth.all(OAuth2AuthorizationCode) == []
+
+
+@pytest.mark.parametrize("change", ["renamed", "deleted"])
+def test_an_approval_that_waited_while_the_client_changed(
+    oauth: OAuthRows, consent: tuple[datetime, str], change: str
+) -> None:
+    with oauth.factory() as holder, ThreadPoolExecutor(max_workers=1) as executor:
+        holder.execute(select(User.user_id).where(User.user_id == USER_ID).with_for_update())
+        approval = executor.submit(oauth.approve, "second", consent=consent)
+        _wait_for_lock_waiters(oauth, 1)
+        with oauth.factory() as other:
+            this_client = OAuth2Client.client_id == WEB
+            if change == "renamed":
+                other.execute(update(OAuth2Client).where(this_client).values(client_name="Another"))
+            else:
+                other.execute(delete(OAuth2Client).where(this_client))
+            other.commit()
+        holder.rollback()
+        answer = approval.result(timeout=30)
+    assert _handed_on(answer) == REFUSED
+    assert oauth.log.named("authorization_code_refused") == [
+        {"client_id": WEB, "user_id": USER_ID, "reason": "client_changed"}
+    ]
     assert oauth.all(OAuth2AuthorizationCode) == []
 
 

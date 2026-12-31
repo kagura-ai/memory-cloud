@@ -59,6 +59,7 @@ from authlib.oauth2.rfc7636.challenge import (
 )
 from authlib.oauth2.rfc8628 import DeviceCodeGrant as _DeviceCodeGrant
 from sqlalchemy import func, text
+from sqlalchemy.exc import InvalidRequestError as RowNotLoadedError
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
@@ -721,6 +722,15 @@ def query_client(session: Session, client_id: str, *, host_profile: str) -> OAut
     return client
 
 
+def _read_again(session: Session, client: OAuth2Client) -> bool:
+    """Load the present columns of ``client``; False when its row is gone."""
+    try:
+        session.refresh(client)
+    except RowNotLoadedError:
+        return False
+    return True
+
+
 def _refuse_stale_consent(
     session: Session, user: Any, client: OAuth2Client, host_profile: str, redirect_uri: Any
 ) -> None:
@@ -730,8 +740,9 @@ def _refuse_stale_consent(
     (``share_lock_owner``) and has written nothing: a revocation it waited for is
     committed, and the statement below sees it.
 
-    The route compared the client state when it accepted the page; it is
-    compared once more here, with the client this transaction read.
+    The route compared the client state when it accepted the page. It is
+    compared once more here with the client read again: the row ``client`` holds
+    was loaded before the caller waited for the owner's row.
 
     Raises:
         AccessDeniedError: The approval has no consent state, the client changed,
@@ -740,16 +751,17 @@ def _refuse_stale_consent(
     """
     if host_profile == DEFAULT_PROFILE_ID:
         return
+    client_id = client.client_id
     opened_at = getattr(user, "consent_opened_at", None)
     shown = getattr(user, "consent_client_state", None)
     if not opened_at or not shown:
         reason = "no_consent_state"
-    elif client_state_digest(client) != shown:
+    elif not _read_again(session, client) or client_state_digest(client) != shown:
         reason = "client_changed"
     elif grant_revoked_since_sync(
         session,
         user_id=user.user_id,
-        client_id=client.client_id,
+        client_id=client_id,
         row_profile=stored_profile(host_profile),
         since=opened_at,
     ):
@@ -758,7 +770,7 @@ def _refuse_stale_consent(
         return
     logger.warning(
         "authorization_code_refused",
-        client_id=client.client_id,
+        client_id=client_id,
         user_id=user.user_id,
         reason=reason,
     )
