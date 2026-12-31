@@ -23,6 +23,9 @@ from urllib.parse import urlencode
 
 import pytest
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from httpx import Response
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -34,6 +37,7 @@ from auth.mcp_resource import profile_mcp_resource_identifier
 from auth.oauth2_server import _OAuthUser, create_authorization_server
 from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN
 from auth.oauth_token_storage import hash_oauth_token
+from auth.profile_surfaces import require_default_profile
 from config.settings import get_settings
 from models.account_host_profile import AccountHostProfile
 from models.auth import (
@@ -345,6 +349,24 @@ class OAuthRows:
         user = _OAuthUser(user_id=USER_ID, email="user@example.test", session_id=SESSION_ID)
         return self._run(
             profile, lambda server: server.create_authorization_response(request, grant_user=user)
+        )
+
+    # --- the revocation endpoint ------------------------------------------------------
+
+    def revoke(self, profile: str, token: str, client: str | None = None, **form: str) -> Response:
+        """The answer of ``/revoke`` on the host of ``profile``.
+
+        The route reads ``oauth_routes.get_sync_session``. It is not served on
+        an additional profile; there the dependency that closes it is replaced.
+        """
+        app = FastAPI()
+        app.include_router(oauth_routes.router, prefix="/api/v1")
+        if profile != "default":
+            app.dependency_overrides[require_default_profile] = lambda: None
+        self.log.clear()
+        return TestClient(app, base_url=f"https://{HOSTS[profile]}").post(
+            "/api/v1/oauth/revoke",
+            data={"client_id": client or client_id_of("web", profile), "token": token, **form},
         )
 
 
