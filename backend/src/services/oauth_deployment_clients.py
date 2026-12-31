@@ -18,7 +18,9 @@ and instances starting together run one after the other:
   transaction rolls back and the process does not start.
 
 Rows of clients no longer configured are left as they are; they fail every
-check from then on. With nothing configured no session is opened.
+check from then on. With nothing configured no session is opened. The host
+profile of an entry is written like any other field; the row of an entry that
+is no longer configured keeps the one it has.
 """
 
 from __future__ import annotations
@@ -35,6 +37,7 @@ from auth.deployment_clients import (
     DEPLOYMENT_SECRET_PLACEHOLDER,
     is_deployment_system_row,
 )
+from auth.host_profile import stored_profile
 from config.oauth_deployment_clients import (
     DEPLOYMENT_GRANT_TYPES,
     DEPLOYMENT_RESPONSE_TYPES,
@@ -65,7 +68,8 @@ class DeploymentClientSync:
 
 
 def _desired(entry: DeploymentClient) -> dict[str, Any]:
-    """The row's columns for ``entry`` (no owner, no workspace, no secret)."""
+    """The row's columns for ``entry`` (no owner, no workspace, no secret; the host
+    profile as the row stores it, #3406)."""
     return {
         "client_name": entry.client_name,
         "redirect_uris": list(entry.redirect_uris),
@@ -77,6 +81,7 @@ def _desired(entry: DeploymentClient) -> dict[str, Any]:
         "hidden_at": None,
         "visibility_expires_at": None,
         "plaintext_secret_encrypted": None,
+        "host_profile": stored_profile(entry.host_profile),
     }
 
 

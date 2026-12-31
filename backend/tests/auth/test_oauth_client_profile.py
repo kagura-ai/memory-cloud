@@ -9,7 +9,6 @@ a registered scope runs on a stand-in session that keeps its statement.
 from __future__ import annotations
 
 import inspect
-import json
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -24,7 +23,7 @@ from sqlalchemy.pool import StaticPool
 import auth.oauth_client_profile as loader
 from auth.deployment_clients import DEPLOYMENT_PROVIDER
 from auth.oauth_client_profile import client_profile, load_client_sync, load_registered_scope
-from config.oauth_deployment_clients import DeploymentClient, parse_deployment_clients
+from config.oauth_deployment_clients import DeploymentClient
 from models.auth import OAuth2Client
 
 CALLBACK = "https://client.example.test/callback"
@@ -274,15 +273,3 @@ def test_the_module_has_three_functions() -> None:
 
 def test_an_entry_belongs_to_the_default_profile_by_default() -> None:
     assert _entry().host_profile == "default"
-
-
-def test_the_parser_does_not_know_the_key() -> None:
-    entry = {
-        "client_id": CONFIGURED,
-        "client_name": "Example Connector",
-        "redirect_uris": [CALLBACK],
-        "client_secret_sha256": DIGEST,
-        "host_profile": "default",
-    }
-    with pytest.raises(ValueError, match=r"has unknown key\(s\): host_profile"):
-        parse_deployment_clients(json.dumps([entry]))
