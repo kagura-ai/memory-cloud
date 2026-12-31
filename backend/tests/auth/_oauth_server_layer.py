@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import pytest
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
@@ -33,6 +33,12 @@ from starlette.requests import Request
 
 from api.routes import oauth as oauth_routes
 from auth import oauth2_server
+from auth.consent_csrf import (
+    ConsentState,
+    consent_page_time,
+    consent_state_token,
+    request_parameters_digest,
+)
 from auth.mcp_resource import profile_mcp_resource_identifier
 from auth.oauth2_server import _OAuthUser, create_authorization_server
 from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN
@@ -49,6 +55,7 @@ from models.auth import (
     User,
     Workspace,
 )
+from services.oauth_client_state import client_state_digest
 from utils.datetime import utcnow
 
 ORIGIN = "https://memory.example.test"
@@ -364,8 +371,24 @@ class OAuthRows:
             },
         )
 
-    def approve(self, profile: str, **query: str) -> Any:
-        """The answer to an approved authorization request; its ``location`` has the code."""
+    def client_state(self, client_id: str) -> str:
+        """The digest a page of the client carries; any text for a client without a row."""
+        with self.factory() as db:
+            client = db.scalar(select(OAuth2Client).where(OAuth2Client.client_id == client_id))
+            return "no-such-client" if client is None else client_state_digest(client)
+
+    def approve(
+        self,
+        profile: str,
+        *,
+        consent: tuple[datetime | None, str | None] | None = None,
+        **query: str,
+    ) -> Any:
+        """The answer to an approved authorization request; its ``location`` has the code.
+
+        ``consent``: when the page was opened and the client state it showed. Without
+        it an additional profile gets a page opened a second ago (#3413).
+        """
         parameters = {
             "response_type": "code",
             "client_id": client_id_of("web", profile),
@@ -378,6 +401,13 @@ class OAuthRows:
         }
         request = self._request(profile, "/api/v1/oauth/authorize", parameters, {})
         user = _OAuthUser(user_id=USER_ID, email="user@example.test", session_id=SESSION_ID)
+        if consent is None and profile != "default":
+            consent = (
+                utcnow().replace(microsecond=0) - timedelta(seconds=1),
+                self.client_state(parameters["client_id"]),
+            )
+        if consent is not None:
+            user.consent_opened_at, user.consent_client_state = consent
         return self._run(
             profile, lambda server: server.create_authorization_response(request, grant_user=user)
         )
@@ -397,6 +427,33 @@ class OAuthRows:
             "/api/v1/oauth/revoke",
             data={"client_id": client or client_id_of("web", profile), "token": token, **form},
         )
+
+
+def page_token(
+    client: OAuth2Client,
+    url: str,
+    *,
+    session_id: str,
+    user_id: str,
+    profile: str = "second",
+    opened_at: int | None = None,
+) -> str:
+    """The token of a consent page of an additional profile, for an answer sent to ``url``.
+
+    For an answer that no page was opened for, or whose page is of no interest.
+    ``opened_at``: seconds since the epoch, else now.
+    """
+    state = ConsentState(
+        session_id=session_id,
+        user_id=user_id,
+        host_profile=profile,
+        client_id=client.client_id,
+        client_state=client_state_digest(client),
+        parameters=request_parameters_digest(parse_qsl(urlsplit(url).query, True)),
+    )
+    return consent_state_token(
+        state, opened_at=consent_page_time() if opened_at is None else opened_at
+    )
 
 
 def own_resource(profile: str) -> str | None:

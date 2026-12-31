@@ -39,6 +39,7 @@ from tests.auth._host_profiles import (
     use_profiles,
 )
 from tests.auth._mfa_policy import no_policy_db, set_policy
+from tests.auth._oauth_server_layer import page_token
 from tests.auth.test_oauth_surface_table import SPLIT
 
 PATH = "/api/v1/oauth/authorize"
@@ -78,32 +79,42 @@ class Site:
     def session(self, host_profile: str = "second", **kwargs: Any) -> str:
         return self.sessions.create_session(GATED, amr="pwd", host_profile=host_profile, **kwargs)
 
+    def client(self) -> OAuth2Client:
+        return OAuth2Client(
+            client_id=CLIENT,
+            client_name=CLIENT_NAME,
+            client_secret_hash="x",
+            redirect_uris=[self.registered],
+            scope="memory:read memory:write",
+            token_endpoint_auth_method="none",
+            grant_types=["authorization_code"],
+            response_types=["code"],
+            host_profile=self.client_profile,
+        )
+
     def open(self) -> Any:
         """The stand-in of ``get_sync_session``: the client's row and the account's."""
         self.opened += 1
 
         def query(model: Any) -> Any:
             found = MagicMock()
-            row = (
-                OAuth2Client(
-                    client_id=CLIENT,
-                    client_name=CLIENT_NAME,
-                    client_secret_hash="x",
-                    redirect_uris=[self.registered],
-                    scope="memory:read memory:write",
-                    token_endpoint_auth_method="none",
-                    grant_types=["authorization_code"],
-                    response_types=["code"],
-                    host_profile=self.client_profile,
-                )
-                if model is OAuth2Client
-                else MagicMock(locale=self.locale)
-            )
+            row = self.client() if model is OAuth2Client else MagicMock(locale=self.locale)
             assert model in (OAuth2Client, User)
             found.filter_by.return_value.first.return_value = row
             return found
 
         return MagicMock(query=query)
+
+    def url(self, params: dict[str, Any] | None = None) -> str:
+        query = {
+            "response_type": "code",
+            "client_id": CLIENT,
+            "redirect_uri": self.registered,
+            "state": "s",
+            **NOTHING_ELSE,
+            **(params or {}),
+        }
+        return f"{PATH}?{urlencode(query, doseq=True)}"
 
     def ask(
         self,
@@ -116,20 +127,12 @@ class Site:
         url: str | None = None,
         **kwargs: Any,
     ) -> Any:
-        query = {
-            "response_type": "code",
-            "client_id": CLIENT,
-            "redirect_uri": self.registered,
-            "state": "s",
-            **NOTHING_ELSE,
-            **(params or {}),
-        }
         client = TestClient(app, base_url=BASE, raise_server_exceptions=False)
         if sid is not None:
             client.cookies.set(SESSION_COOKIE_NAME, sid)
         return client.request(
             method,
-            url or f"{PATH}?{urlencode(query, doseq=True)}",
+            url or self.url(params),
             headers={"host": host, **(headers or {})},
             follow_redirects=False,
             **kwargs,
@@ -139,7 +142,18 @@ class Site:
         return self.ask("GET", sid, **kwargs)
 
     def post(self, sid: str | None, confirm: str = "yes", **kwargs: Any) -> Any:
-        token = kwargs.pop("csrf", consent_csrf_token(sid) if sid else "x")
+        if sid is None:
+            token = "x"
+        elif kwargs.get("host", HOST) == HOST:
+            token = page_token(
+                self.client(),
+                self.url(kwargs.get("params")),
+                session_id=sid,
+                user_id=str(GATED["user_id"]),
+            )
+        else:
+            token = consent_csrf_token(sid)
+        token = kwargs.pop("csrf", token)
         form = {"confirm": confirm, "csrf_token": token, **kwargs.pop("form", {})}
         return self.ask("POST", sid, data=form, **kwargs)
 

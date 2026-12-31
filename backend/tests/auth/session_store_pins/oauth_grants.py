@@ -74,6 +74,9 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
         "schedule_security_notification",
         "_notice_kwargs",
     ): 1,
+    # --- the token of a consent page (#3413)
+    ("api/routes/oauth.py", "_consent_state", "ConsentState"): 1,
+    ("api/routes/oauth.py", "oauth_authorize_post._pre_check", "load_client_sync"): 1,
     # --- the Bearer check (#3408)
     ("auth/oauth2_bearer.py", "verify_oauth_bearer_token", "find_active_oauth_token"): 1,
 }

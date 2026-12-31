@@ -21,13 +21,13 @@ import pytest_asyncio
 from sqlalchemy import delete, select
 
 from api.routes import oauth as oauth_routes
-from auth.consent_csrf import consent_csrf_token
 from auth.session import SESSION_COOKIE_NAME, get_session_manager
 from db.redis import increment_counter
 from models.account_host_profile import AccountHostProfile
 from models.auth import OAuth2AuthorizationCode, OAuth2Client, OAuth2Token
 from services import request_limits
 from tests.auth._host_profiles import use_profiles
+from tests.auth._oauth_server_layer import page_token
 from tests.auth.test_oauth_surface_table import SPLIT
 from tests.integration._oauth_profile_pins import (
     CALLBACK,
@@ -74,15 +74,26 @@ class Second:
         url = self.world.authorize_url(client_id, **params)
         return await self.world.record("GET", url, headers=self.cookie)
 
+    async def form(self, client_id: str, url: str, confirm: str = "yes") -> dict[str, str]:
+        """The form of a page for ``url``, also of one that is not shown."""
+        async with self.world.maker() as session:
+            found = await session.execute(
+                select(OAuth2Client).where(OAuth2Client.client_id == client_id)
+            )
+            token = page_token(
+                found.scalar_one(), url, session_id=self.sid, user_id=self.world.user_id
+            )
+        return {"confirm": confirm, "csrf_token": token}
+
     async def answer(self, client_id: str, confirm: str = "yes", **params: str) -> Recorded:
-        form = {"confirm": confirm, "csrf_token": consent_csrf_token(self.sid)}
         url = self.world.authorize_url(client_id, **params)
+        form = await self.form(client_id, url, confirm)
         return await self.world.record("POST", url, headers=self.cookie, data=form)
 
     async def code(self, client_id: str) -> str:
         """The code of one approval, as the client receives it."""
-        form = {"confirm": "yes", "csrf_token": consent_csrf_token(self.sid)}
         url = self.world.authorize_url(client_id)
+        form = await self.form(client_id, url)
         answer = await self.world.request("POST", url, headers=self.cookie, data=form)
         assert answer.status_code == 303, answer.text
         address = urlsplit(answer.headers["location"])
@@ -169,7 +180,7 @@ async def second(world: World, monkeypatch) -> AsyncIterator[Second]:  # noqa: F
             )
         )
         await session.commit()
-    world.names.update({sid: "<sid>", consent_csrf_token(sid): "<csrf>"})
+    world.names[sid] = "<sid>"
     world.names.update({client_id: f"<{role}>" for role, client_id in ids.items()})
     built = Second(world, sid, **ids, created=list(ids.values()))
     try:
@@ -203,9 +214,11 @@ async def test_an_approval(second: Second) -> None:
         ACCESS,
         "SELECT oauth_clients",
         "SELECT oauth_clients",
+        "SELECT oauth_clients",
         "SET",
         "SELECT users FOR KEY SHARE",
         "SET",
+        "SELECT oauth_tokens",
         "INSERT oauth_authorization_codes",
     ]
     assert (answer.store, answer.redis) == ([SESSION_READ, *RENEWING_READ, SESSION_READ], [])
@@ -217,7 +230,7 @@ async def test_an_approval(second: Second) -> None:
 async def test_a_denial(second: Second) -> None:
     answer = await second.answer(second.web, confirm="no")
     assert answer.headers == {"location": f"{CALLBACK}?error=access_denied&state=client-state"}
-    assert answer.statements == [ACCESS, "SELECT oauth_clients"]
+    assert answer.statements == [ACCESS, "SELECT oauth_clients", "SELECT oauth_clients"]
     assert (answer.store, answer.redis) == ([SESSION_READ, *RENEWING_READ], [])
     assert await second.rows(OAuth2AuthorizationCode, second.web) == []
 

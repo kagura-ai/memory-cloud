@@ -29,10 +29,10 @@ import json
 import re
 import secrets
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
@@ -68,7 +68,15 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
 
-from auth.consent_csrf import consent_csrf_token, consent_csrf_valid
+from auth.consent_csrf import (
+    ConsentState,
+    consent_csrf_token,
+    consent_csrf_valid,
+    consent_page_time,
+    consent_state_opened_at,
+    consent_state_token,
+    request_parameters_digest,
+)
 from auth.dependencies import SessionUser, require_admin
 from auth.deployment_clients import DEPLOYMENT_PROVIDER, deployment_check
 from auth.google_connected_apps import (
@@ -118,6 +126,7 @@ from models.api_base import TZAwareBaseModel
 from models.auth import OAuth2Client, OAuth2DeviceCode, OAuth2Token, User, generate_user_code
 from models.schemas import TokenIntrospectionResponse
 from services import sign_in_records
+from services.oauth_client_state import client_state_digest
 from services.security_notification_service import (
     SecurityEvent,
     is_new_client_authorization,
@@ -2383,6 +2392,8 @@ def _render_authorization_request_error(
     request: Request,
     locale: str,
     error: OAuth2Error,
+    *,
+    body_key: str | None = None,
 ) -> HTMLResponse:
     """Render the error page for an authorization request refused before consent.
 
@@ -2394,11 +2405,15 @@ def _render_authorization_request_error(
         request: FastAPI request, used by Starlette's ``TemplateResponse``.
         locale: Resolved locale code (``"en"``/``"ja"``).
         error: The OAuth error the request failed with.
+        body_key: The message shown instead of ``error_request_body`` (#3413).
 
     Returns:
         ``HTMLResponse`` with ``status_code=400``.
     """
     template, texts = _page_and_texts(request, "oauth_authorize_error.html", locale)
+    if body_key is not None:
+        messages = texts["messages"]
+        texts = {**texts, "messages": {**messages, "error_request_body": messages[body_key]}}
     return templates.TemplateResponse(
         request,
         template,
@@ -2609,6 +2624,30 @@ _CONSENT_PAGE_HEADERS = {
 }
 
 
+def _consent_state(
+    request: Request,
+    user: _OAuthUser,
+    client: OAuth2Client,
+    pairs: Iterable[tuple[str, str]],
+) -> ConsentState:
+    """What a consent page of an additional host profile rests on (#3413).
+
+    Args:
+        request: The ``GET`` or consent ``POST /authorize`` request.
+        user: The signed-in account and its browser session.
+        client: The client as it is now.
+        pairs: The parameters the form sends back, or the ones it sent.
+    """
+    return ConsentState(
+        session_id=user.session_id or "",
+        user_id=user.user_id,
+        host_profile=request_profile_id(request),
+        client_id=client.client_id,
+        client_state=client_state_digest(client),
+        parameters=request_parameters_digest(pairs),
+    )
+
+
 @router.get("/authorize", response_class=HTMLResponse)
 async def oauth_authorize_get(
     request: Request,
@@ -2635,8 +2674,13 @@ async def oauth_authorize_get(
     Every parameter travels to the consent POST in its query string, and the
     POST validates them again through the grant. Both forms carry the
     session's CSRF token (#2199); a session without an id goes back to the
-    sign-in page like no session.
+    sign-in page like no session. On an additional host profile the token is also
+    bound to the account, the client's state, the parameters and the time the page
+    was opened (#3413).
     """
+    # Before the first read: what is revoked while the page is built is revoked
+    # after it was opened.
+    opened_at = consent_page_time()
     logger.info(
         "oauth_authorize_get",
         client_id=client_id,
@@ -2747,12 +2791,20 @@ async def oauth_authorize_get(
                 query_params["code_challenge_method"] = code_challenge_method  # PKCE (RFC 7636)
 
             query_string = urlencode(query_params)
+            page_token = csrf_token
+            if request_profile_id(request) != DEFAULT_PROFILE_ID:
+                # #3413: over the parameters the form sends back, not those of the
+                # request: a blank value and an unknown name are left out above.
+                page_token = consent_state_token(
+                    _consent_state(request, user, client, query_params.items()),
+                    opened_at=opened_at,
+                )
 
             return {
                 "client_name": client.client_name,
                 "user_email": user.email,
                 "query_string": query_string,
-                "csrf_token": csrf_token,
+                "csrf_token": page_token,
                 "locale": locale,
                 **texts,
                 "permission_keys": _consent_permission_keys(granted_scope),
@@ -3060,7 +3112,10 @@ async def oauth_authorize_post(
     The consent page's CSRF token, derived from the browser session
     (``auth.consent_csrf``), is required for both answers. A missing or
     wrong token gets the error page (400): no redirect, nothing stored. The
-    #218 redirect_uri pre-check runs first.
+    #218 redirect_uri pre-check runs first. On an additional host profile the
+    token stands for the whole page (#3413): an answer to a page that is too old,
+    or whose account, client or parameters are no longer those it showed, gets
+    the same error page.
 
     Issue #1752: the user is emailed a security notice once the
     authorization code is stored, when the consent grants the client
@@ -3103,8 +3158,13 @@ async def oauth_authorize_post(
     # Checked after the #218 pre-check, inside it, so an unregistered
     # redirect_uri keeps its own page.
     presented_csrf = form_data.get("csrf_token")
+    host_profile = request_profile_id(request)
     csrf_rejection: str | None = None
-    if not consent_csrf_valid(user.session_id, presented_csrf):
+    # #3413: the token of an additional host profile is checked with the client's
+    # row, in the pre-check.
+    if host_profile == DEFAULT_PROFILE_ID and not consent_csrf_valid(
+        user.session_id, presented_csrf
+    ):
         if not isinstance(user.session_id, str) or not user.session_id:
             csrf_rejection = "no_session_id"
         elif not presented_csrf:
@@ -3139,9 +3199,15 @@ async def oauth_authorize_post(
                 return _render_authorization_request_error(
                     request, locale, _repeated_parameter_error(repeated)
                 )
-            if not _validate_authorize_redirect_uri(
+            accepted = _validate_authorize_redirect_uri(
                 pre_check_session, client_id, redirect_uri, host_profile=request_profile_id(request)
-            ):
+            )
+            client = None
+            if accepted and client_id and host_profile != DEFAULT_PROFILE_ID:
+                client = load_client_sync(pre_check_session, client_id, host_profile=host_profile)
+                # Removed between the two reads.
+                accepted = client is not None
+            if not accepted:
                 logger.warning(
                     "oauth_authorize_post_rejected_redirect_uri: "
                     f"client_id={client_id!r}, "
@@ -3149,16 +3215,31 @@ async def oauth_authorize_post(
                 )
                 locale = _resolve_oauth_locale(request, pre_check_session, user.email)
                 return _render_invalid_redirect_uri_error(request, locale, redirect_uri)
-            if csrf_rejection is not None:
+            rejection, body_key = csrf_rejection, None
+            if client is not None:
+                present = _consent_state(request, user, client, request.query_params.multi_items())
+                opened_at = consent_state_opened_at(present, presented_csrf)
+                if isinstance(opened_at, str):
+                    rejection, body_key = opened_at, "error_consent_stale_body"
+                else:
+                    # ``save_authorization_code`` asks again, under the owner's lock.
+                    user.consent_opened_at = datetime.fromtimestamp(opened_at, UTC).replace(
+                        tzinfo=None
+                    )
+                    user.consent_client_state = present.client_state
+            if rejection is not None:
                 # Never the token itself.
                 logger.warning(
                     "oauth_authorize_post_rejected_csrf",
                     client_id=client_id,
-                    reason=csrf_rejection,
+                    reason=rejection,
                 )
                 locale = _resolve_oauth_locale(request, pre_check_session, user.email)
                 return _render_authorization_request_error(
-                    request, locale, InvalidRequestError(description=_CONSENT_CSRF_DESCRIPTION)
+                    request,
+                    locale,
+                    InvalidRequestError(description=_CONSENT_CSRF_DESCRIPTION),
+                    body_key=body_key,
                 )
             return None
         finally:

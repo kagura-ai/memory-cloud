@@ -36,7 +36,7 @@ import binascii
 import logging
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Final, cast
 from urllib.parse import unquote_plus
 
@@ -91,7 +91,8 @@ from models.auth import (
     Workspace,
 )
 from services import sign_in_records
-from services.oauth_grant_revocation import revoke_grant_sync
+from services.oauth_client_state import client_state_digest
+from services.oauth_grant_revocation import grant_revoked_since_sync, revoke_grant_sync
 from utils.datetime import utcnow
 from utils.logger import get_logger
 
@@ -591,12 +592,22 @@ class _OAuthUser:
     ``get_user_id()`` method (used by ``DeviceCodeGrant.query_user_grant``).
     ``session_id`` is the browser session the consent was given in;
     ``save_authorization_code`` re-checks it under the owner lock (#1770).
+
+    ``consent_opened_at`` (naive UTC, whole seconds) and ``consent_client_state``
+    say when the consent page was opened and which client state it showed
+    (#3413). The authorize route of an additional host profile sets them once it
+    has accepted the page's token; on the default profile they stay ``None``.
     """
+
+    consent_opened_at: datetime | None
+    consent_client_state: str | None
 
     def __init__(self, user_id: str = "", email: str | None = None, session_id: str | None = None):
         self.user_id = user_id
         self.email = email
         self.session_id = session_id
+        self.consent_opened_at = None
+        self.consent_client_state = None
 
     def get_user_id(self) -> str:
         return self.user_id
@@ -708,6 +719,52 @@ def query_client(session: Session, client_id: str, *, host_profile: str) -> OAut
     logger.info(f"query_client: client_id={known_id}, found={client is not None}")
 
     return client
+
+
+def _refuse_stale_consent(
+    session: Session, user: Any, client: OAuth2Client, host_profile: str, redirect_uri: Any
+) -> None:
+    """Refuse an approval whose consent page is no longer valid (#3413).
+
+    Nothing is asked on the default profile. The caller holds the owner's row
+    (``share_lock_owner``) and has written nothing: a revocation it waited for is
+    committed, and the statement below sees it.
+
+    The route compared the client state when it accepted the page; it is
+    compared once more here, with the client this transaction read.
+
+    Raises:
+        AccessDeniedError: The approval has no consent state, the client changed,
+            or a connection of the account to the client was revoked since the
+            page was opened.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return
+    opened_at = getattr(user, "consent_opened_at", None)
+    shown = getattr(user, "consent_client_state", None)
+    if not opened_at or not shown:
+        reason = "no_consent_state"
+    elif client_state_digest(client) != shown:
+        reason = "client_changed"
+    elif grant_revoked_since_sync(
+        session,
+        user_id=user.user_id,
+        client_id=client.client_id,
+        row_profile=stored_profile(host_profile),
+        since=opened_at,
+    ):
+        reason = "revoked_since_consent"
+    else:
+        return
+    logger.warning(
+        "authorization_code_refused",
+        client_id=client.client_id,
+        user_id=user.user_id,
+        reason=reason,
+    )
+    raise AccessDeniedError(
+        description="The consent page is no longer valid.", redirect_uri=redirect_uri
+    )
 
 
 def _add_issuance_row(
@@ -1071,6 +1128,9 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
             raise AccessDeniedError(
                 description="The session is no longer valid.", redirect_uri=redirect_uri
             )
+        _refuse_stale_consent(
+            self.server.db_session, request.user, client, self.server.host_profile, redirect_uri
+        )
 
         # Create authorization code record (expires in 10 minutes)
         auth_code = OAuth2AuthorizationCode(
@@ -1105,6 +1165,19 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         (``SELECT ... FOR UPDATE``) until the exchange commits, so a concurrent
         exchange of the same code waits for it and then finds no code.
 
+        On an additional host profile a code approved before the client row
+        changed is refused like an unknown one, and its row stays until it
+        expires (#3413). Whole seconds are compared: the two times come from two
+        clocks. What that comparison does and does not cover:
+
+        - ``updated_at`` is the start of the transaction that wrote the row, so a
+          code approved while that transaction runs is not caught;
+        - a changed secret alone writes no row and refuses no code. The client is
+          authenticated before the code is read, so the exchange needs the new
+          secret;
+        - any other write of the row refuses the pending codes, which live for at
+          most ten minutes.
+
         Args:
             code: Authorization code
             client: OAuth2Client instance
@@ -1128,6 +1201,15 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         # Check expiration
         if auth_code and auth_code.is_expired():
             logger.warning("oauth_authorization_code_expired", client_id=client.client_id)
+            return None
+
+        if (
+            auth_code
+            and self.server.host_profile != DEFAULT_PROFILE_ID
+            and client.updated_at is not None
+            and client.updated_at >= auth_code.auth_time.replace(microsecond=0)
+        ):
+            logger.warning("oauth_authorization_code_client_changed", client_id=client.client_id)
             return None
 
         return auth_code

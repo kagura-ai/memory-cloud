@@ -45,6 +45,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Result, delete, func, or_, select, update
@@ -267,6 +268,48 @@ def revoke_grant_sync(db: Session, user_id: str, *, host_profile: str, grant_id:
     for statement in grant_end_statements(user_id, host_profile=host_profile, grant_id=grant_id):
         tokens = _rowcount(db.execute(statement))
     return tokens
+
+
+def grant_revoked_since_sync(
+    db: Session, *, user_id: str, client_id: str, row_profile: str | None, since: datetime
+) -> bool:
+    """Whether a connection of the account to the client was revoked at ``since`` or later.
+
+    For an approval on an additional host profile (#3413): the page it answers
+    was opened at ``since``. A revocation is ``revoked`` with a stamp; a rotation
+    leaves ``revoked`` false and does not count. Both stamps are read, because a
+    revocation keeps the older one of a pair that was half ended.
+
+    One SELECT without a lock. The caller holds the owner's row, so a revocation
+    it waited for is seen.
+
+    Args:
+        db: The session of the approval.
+        user_id: The approving account.
+        client_id: The client that is approved.
+        row_profile: The profile as the rows store it.
+        since: Naive UTC, whole seconds: a revocation in that second counts.
+
+    Returns:
+        True when there is such a row.
+    """
+    return (
+        db.execute(
+            select(OAuth2Token.id)
+            .where(
+                OAuth2Token.user_id == user_id,
+                OAuth2Token.client_id == client_id,
+                OAuth2Token.host_profile.is_not_distinct_from(row_profile),
+                OAuth2Token.revoked.is_(True),
+                or_(
+                    OAuth2Token.access_token_revoked_at >= since,
+                    OAuth2Token.refresh_token_revoked_at >= since,
+                ),
+            )
+            .limit(1)
+        ).first()
+        is not None
+    )
 
 
 async def revoke_client_grants(db: AsyncSession, client_id: str) -> RevokedGrants:

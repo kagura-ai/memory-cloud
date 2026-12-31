@@ -15,6 +15,7 @@ import ast
 import json
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -582,6 +583,8 @@ def test_a_refused_row_still_works_once_at_its_own_server(
         with rows.factory() as db:
             client = db.query(OAuth2Client).filter_by(client_id=web).one()
             client.host_profile = None if server == "default" else server
+            # The move is older than the code, which would be refused otherwise (#3413).
+            client.updated_at = utcnow() - timedelta(hours=1)
             db.commit()
         ask = rows.exchange if kind == "code" else rows.refresh
         return ask(server, seeded.value, web)

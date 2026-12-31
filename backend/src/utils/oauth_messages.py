@@ -75,6 +75,11 @@ OAUTH_MESSAGES: dict[str, dict[str, str | dict[str, str]]] = {
             "app sent. The consent screen was not shown and nothing was shared "
             "with the app."
         ),
+        "error_consent_stale_body": (
+            "This consent page can no longer be used. It was open for too long, "
+            "or your sign-in or the app has changed since it was shown. Nothing "
+            "was shared with the app."
+        ),
         "error_request_what_to_do": (
             "Go back to the app and connect again. If this keeps happening, "
             "send the app's developer the error below."
@@ -159,6 +164,11 @@ OAUTH_MESSAGES: dict[str, dict[str, str | dict[str, str]]] = {
             "このアプリから送られた認可リクエストを Kagura Memory Cloud は"
             "受け付けられません。認可画面は表示されず、アプリには何も共有"
             "されていません。"
+        ),
+        "error_consent_stale_body": (
+            "この認可画面はもう使用できません。開いたまま時間が経ちすぎたか、"
+            "表示後にサインインの状態またはアプリの設定が変わりました。"
+            "アプリには何も共有されていません。"
         ),
         "error_request_what_to_do": (
             "アプリに戻って、もう一度接続してください。繰り返し発生する場合は、"
