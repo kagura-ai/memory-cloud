@@ -3983,7 +3983,11 @@ The rules for the rows of an additional profile:
   answer, an approval or a denial, gets an error page (`400`): the client is not
   informed and the authorization has to be started again from the app. After a
   connection of the account to the client was revoked, a page opened before that
-  gives no code; the client receives `access_denied`.
+  gives no code; the client receives `access_denied`. The two times are compared
+  by whole seconds, and a page opened in the second of the revocation counts as
+  opened before it. An app that revokes a connection and starts a new
+  authorization at once can therefore receive `access_denied`; an authorization
+  started a second later is not affected.
 - A code that was not exchanged before a change of the client's name, redirect
   URIs, scope or authentication method is `400 invalid_grant`. A rotated client
   secret alone does not refuse it; the exchange needs the new secret. Existing
