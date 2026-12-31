@@ -593,6 +593,9 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://kagura:kagura_dev_password@localhost:5432/kagura_test
       REDIS_URL: redis://localhost:6379
       CORS_ORIGINS: http://localhost:3000
+      # The specs walk many pages as one account within a minute: count the
+      # request limits and refuse nothing.
+      REQUEST_LIMITS_MODE: report
       E2E_ADMIN_LOGIN_ID: e2e-admin
       # #2918: the workspace management spec signs in as a second, separate
       # user whose allowance dropped to one of its three Free workspaces.
@@ -746,6 +749,9 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://kagura:kagura_dev_password@localhost:5432/kagura_test
       REDIS_URL: redis://localhost:6379
       CORS_ORIGINS: http://localhost:3000
+      # The specs walk many pages as one account within a minute: count the
+      # request limits and refuse nothing.
+      REQUEST_LIMITS_MODE: report
       # The link callback redirects to {FRONTEND_URL}/profile?linked=1 — pin it to
       # the Playwright next-dev origin so the round-trip lands on the frontend (not
       # the API origin) and passes _safe_redirect_url's same-origin check.
