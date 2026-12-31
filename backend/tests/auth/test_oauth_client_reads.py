@@ -47,6 +47,8 @@ REMAINING: dict[Site, tuple[int, str]] = {
     # The client names in an account's list of grants.
     ("services/credential_default_context.py", "list_grants"): (1, OWNER),
     ("services/memory_source.py", "delete_orphaned_sources"): (1, ERASURE),
+    # The client names in an account's list of connections.
+    ("services/oauth_connections.py", "list_connections"): (1, DISPLAY),
     # The start-up sync writes the rows of every profile.
     ("services/oauth_deployment_clients.py", "sync_deployment_clients"): (1, MAINTENANCE),
     ("services/security_notification_service.py", "_client_name"): (1, DISPLAY),

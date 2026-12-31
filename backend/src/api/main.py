@@ -1127,6 +1127,7 @@ from api.routes import (  # noqa: E402
     operation_history,
     passkeys,
     password,  # Issue #1678: self-service password endpoints
+    profile_oauth_connections,  # #3414: connections of a host profile; registered as profile_start
     profile_start,  # #3401: start of a host profile; registered only while HOST_PROFILES lists an entry
     provider_link_confirm,  # Issue #2786: connect a provider after an email confirmation
     public_mcp_domains,  # #2809: verified custom domains of a public MCP endpoint
@@ -1182,6 +1183,9 @@ app.include_router(me_oauth.router, prefix="/api/v1")
 
 # Authorized OAuth apps and their MCP default context (Issue #2129)
 app.include_router(me_oauth_grants.router, prefix="/api/v1")
+# The caller's connections on an additional host profile (#3414). Registered
+# only while HOST_PROFILES lists an entry; 404 on the default host profile.
+profile_oauth_connections.register_profile_oauth_connection_routes(app, settings)
 
 # The caller's own recent sign-ins (Issue #3164)
 app.include_router(me_sign_ins.router, prefix="/api/v1")

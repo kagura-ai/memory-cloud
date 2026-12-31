@@ -19,6 +19,7 @@ from api.middleware.session import SessionMiddleware
 from auth.profile_route_scope import PROFILE_SESSION_ROUTES
 from auth.session import SESSION_COOKIE_NAME, SessionManager
 from auth.session_grant import handed_on_access
+from tests.api._profile_connection_routes import CONNECTIONS
 from tests.api.test_session_mfa_gate import (
     AGED_TTL,
     GATED,
@@ -37,8 +38,10 @@ from tests.auth._host_profiles import (
 from tests.auth._mfa_policy import patch_state, set_policy, state
 
 SECOND_NAME = "second.example.org"
+GRANT_ID = "5f0c0f5e-7d2e-4b1a-9d0e-3c3f5b0f6a11"
 ME = ("GET", "/api/v1/auth/me")
 LIST = ("GET", "/api/v1/auth/accounts")
+END_CONNECTION = ("DELETE", f"{CONNECTIONS}/{GRANT_ID}")
 PROBE = ("GET", "/probe")
 OUTSIDE = [
     PROBE,
@@ -46,6 +49,9 @@ OUTSIDE = [
     ("GET", "/api/v1/memories"),
     ("GET", "/api/v1/auth/logout"),
     ("POST", "/api/v1/auth/me"),
+    # An id that is not in its canonical form.
+    ("DELETE", f"{CONNECTIONS}/{GRANT_ID.upper()}"),
+    ("DELETE", f"{CONNECTIONS}/{GRANT_ID}0"),
 ]
 #: What the probe sees of a request without a session.
 NO_SESSION = {
@@ -82,7 +88,7 @@ class Probe:
             )
             return {}
 
-        for method, path in {*OUTSIDE, *PROFILE_SESSION_ROUTES}:
+        for method, path in {*OUTSIDE, *PROFILE_SESSION_ROUTES, END_CONNECTION}:
             app.add_api_route(path, _probe, methods=[method])
         app.add_middleware(SessionMiddleware, session_manager=self.manager)
         self.client = TestClient(app)
@@ -151,7 +157,7 @@ def test_outside_the_scope_one_debug_line_and_no_held_line(probe, access, caplog
     ]
 
 
-@pytest.mark.parametrize("route", sorted(PROFILE_SESSION_ROUTES))
+@pytest.mark.parametrize("route", [*sorted(PROFILE_SESSION_ROUTES), END_CONNECTION])
 def test_inside_the_scope_the_session_is_admitted_and_renewed(probe, access, route):
     sid = probe.session()
 
