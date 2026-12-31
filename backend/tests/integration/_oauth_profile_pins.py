@@ -51,6 +51,7 @@ from config.database import to_sync_database_url
 from config.settings import get_settings
 from mcp_server.session import MCPSessionManager
 from models.auth import AuditLog, OAuth2AuthorizationCode, OAuth2Client, OAuth2Token, User
+from tests._request_limits import leave_out_request_limit_io
 from tests.api.test_session_mfa_gate import RENEWAL_TTL, RecordingRedis
 from tests.auth._host_profiles import LISTED
 from tests.auth._mfa_policy import no_policy_db, set_policy
@@ -470,6 +471,8 @@ async def oauth_world(async_engine: Any, monkeypatch: pytest.MonkeyPatch) -> Asy
         amr="pwd",
     )
 
+    # What a request runs beside its route: the count of the request limits.
+    leave_out_request_limit_io(monkeypatch)
     # What leaves the request.
     monkeypatch.setattr(oauth_routes, "schedule_security_notification", MagicMock())
     monkeypatch.setattr("api.middleware.request_logger.log_usage", AsyncMock())

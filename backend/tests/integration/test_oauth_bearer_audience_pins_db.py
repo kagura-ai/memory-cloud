@@ -35,6 +35,7 @@ from auth.mcp_resource import SURFACE_RESOURCE_PATH
 from auth.oauth_token_storage import hash_oauth_token
 from auth.oauth_usage_observation import OAuthUsageObserver
 from models.auth import OAuth2Token
+from tests._request_limits import leave_out_request_limit_io
 from tests.auth._host_profiles import LISTED, use_profiles
 from tests.integration._sign_in_pins import commands, shapes
 from tests.integration._slot_world import StatementRecorder
@@ -195,6 +196,7 @@ class Bearers:
 async def bearers(async_engine, world, monkeypatch, caplog) -> Bearers:
     monkeypatch.setenv("FRONTEND_URL", ORIGIN)
     monkeypatch.delenv("MCP_BASE_PATH", raising=False)
+    leave_out_request_limit_io(monkeypatch)
     app = FastAPI()
 
     @app.get("/_t/read")
