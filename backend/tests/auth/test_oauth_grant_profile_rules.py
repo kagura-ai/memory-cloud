@@ -2,24 +2,34 @@
 
 The first part is about the audience: the default profile answers as before,
 and a grant of an additional profile is bound to that profile's own MCP
-resource. The settings parser enables no additional profile, so one is put in
-place with ``use_profiles``.
+resource. The second part is about what a row records: its host profile and
+the grant id of the approval it descends from. The settings parser enables no
+additional profile, so one is put in place with ``use_profiles``.
 """
 
 from __future__ import annotations
 
 import ast
+import json
+import uuid
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from authlib.oauth2.rfc6749.requests import BasicOAuth2Payload
+from fastapi.testclient import TestClient
+from sqlalchemy import event
 
+from api.main import app
+from api.routes import oauth as oauth_routes
 from auth import oauth2_server
 from auth.mcp_resource import SURFACE_RESOURCE_PATH, profile_mcp_resource_identifier
 from auth.oauth2_server import (
     InvalidTargetError,
+    create_authorization_server,
     default_surface_audience,
     requested_resource,
     settle_audience,
@@ -27,9 +37,19 @@ from auth.oauth2_server import (
 )
 from config.host_profiles import HostProfile
 from config.settings import get_settings
-from models.auth import OAuth2Client
+from models.auth import OAuth2AuthorizationCode, OAuth2Client, OAuth2DeviceCode, OAuth2Token
 from tests.auth._host_profiles import LISTED, SECOND, THIRD, use_profiles
-from tests.auth._oauth_server_layer import ORIGIN, configure
+from tests.auth._oauth_server_layer import (
+    ORIGIN,
+    SESSION_ID,
+    USER_ID,
+    OAuthRows,
+    Seeded,
+    client_id_of,
+    configure,
+    own_resource,
+    rows,  # noqa: F401 - a fixture
+)
 
 SRC = Path(oauth2_server.__file__).parents[1]
 
@@ -248,3 +268,193 @@ def test_the_grants_hand_on_the_profile_of_their_server() -> None:
         ("oauth2_server.py", "requested_resource(payload, host_profile)")
     ]
     assert len(elsewhere) == len(in_grants) + 1
+
+
+# --- what a row records ---------------------------------------------------------------
+
+
+def _code_of(answer: Any) -> str:
+    return parse_qs(urlparse(answer.location).query)["code"][0]
+
+
+def _tokens(answer: Any) -> dict[str, Any]:
+    assert answer.status_code == 200, answer.body
+    return answer.body if isinstance(answer.body, dict) else json.loads(answer.body)
+
+
+def test_a_code_of_the_default_profile_stores_null_and_a_new_grant_id(
+    rows: OAuthRows,  # noqa: F811
+) -> None:
+    for _ in range(2):
+        assert _code_of(rows.approve("default"))
+
+    codes = rows.all(OAuth2AuthorizationCode)
+    assert [code.host_profile for code in codes] == [None, None]
+    ids = [code.grant_id for code in codes]
+    assert all(isinstance(grant_id, uuid.UUID) for grant_id in ids)
+    assert ids[0] != ids[1]
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["with_resource", "without_resource"])
+@pytest.mark.parametrize("profile", ["default", "second"])
+def test_the_grant_id_follows_code_token_refresh_refresh(
+    rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+    named: bool,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    own = {"default": MCP, "second": SECOND_MCP}[profile]
+    resource = {"resource": own} if named else {}
+
+    value = _code_of(rows.approve(profile, **resource))
+    (code,) = rows.all(OAuth2AuthorizationCode)
+    answer = _tokens(rows.exchange(profile, value, **resource))
+    for _ in range(2):
+        answer = _tokens(rows.refresh(profile, answer["refresh_token"], **resource))
+
+    tokens = rows.all(OAuth2Token)
+    assert len(tokens) == 3
+    stored = None if profile == "default" else profile
+    audience = own if named or profile == "second" else None
+    for row in (code, *tokens):
+        assert (row.host_profile, row.grant_id) == (stored, code.grant_id)
+        assert row.resource == audience
+    assert isinstance(code.grant_id, uuid.UUID)
+    # The rotated rows are revoked and keep what they recorded.
+    assert [row.refresh_token_revoked_at is None for row in tokens] == [False, False, True]
+
+
+@pytest.mark.parametrize("profile", ["default", "second"])
+def test_a_refresh_of_a_row_without_a_grant_id_keeps_none(
+    rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    seeded = _seed_token(rows, profile, grant_id=None)
+    _tokens(rows.refresh(profile, seeded.value))
+    assert [row.grant_id for row in rows.all(OAuth2Token)] == [None, None]
+
+
+def _seed_token(oauth: OAuthRows, profile: str, role: str = "web", **columns: Any) -> Seeded:
+    """A live token of ``profile``, of the client ``role`` of that profile."""
+    return oauth.token(
+        client=client_id_of(role, profile),
+        profile=None if profile == "default" else profile,
+        resource=own_resource(profile),
+        **columns,
+    )
+
+
+@pytest.mark.parametrize("profile", ["default", "second"])
+def test_the_kept_refresh_token_path_writes_neither_column(
+    rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    seeded = _seed_token(rows, profile, "kept", grant_id=uuid.uuid4())
+    before = rows.columns(seeded)
+    statements: list[str] = []
+
+    @event.listens_for(rows.engine, "before_cursor_execute")
+    def _record(conn, cursor, statement, parameters, context, executemany) -> None:
+        statements.append(" ".join(statement.split()))
+
+    _tokens(rows.refresh(profile, seeded.value, client_id_of("kept", profile)))
+
+    after = rows.columns(seeded)
+    assert before is not None and after is not None
+    assert rows.counts()["oauth_tokens"] == 1
+    assert after["access_token"] != before["access_token"]
+    for column in ("host_profile", "grant_id", "refresh_token"):
+        assert after[column] == before[column]
+    (update,) = [s for s in statements if s.startswith("UPDATE oauth_tokens")]
+    assignments = update.split(" SET ")[1].split(" WHERE ")[0].split(", ")
+    assert {assignment.split("=")[0] for assignment in assignments} == {
+        "access_token",
+        "access_token_revoked_at",
+        "issued_at",
+        "expires_in",
+        "token_type",
+        "scope",
+        "resource",
+    }
+
+
+def test_a_device_approval_makes_the_grant_id_and_the_token_carries_it(
+    rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _not_limited(*_args: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(oauth_routes, "_device_flow_rate_limited", _not_limited)
+    started = TestClient(app, base_url="https://testserver").post(
+        "/api/v1/oauth/device/authorize", data={"client_id": client_id_of("device")}
+    )
+    assert started.status_code == 200, started.text
+    (written,) = rows.all(OAuth2DeviceCode)
+    assert (written.host_profile, written.grant_id) == (None, None)
+
+    def decide(user_code: str, approve: bool) -> None:
+        oauth_routes._confirm_device_sync(
+            user_id=USER_ID, session_id=SESSION_ID, user_code=user_code, approve=approve
+        )
+
+    denied = rows.device()
+    decide(denied.other, False)
+    after = rows.columns(denied)
+    assert after is not None and after["denied_at"] is not None
+    assert after["grant_id"] is None
+
+    decide(started.json()["user_code"], True)
+    approved = rows.columns(Seeded(OAuth2DeviceCode, written.id, written.device_code))
+    assert approved is not None
+    assert isinstance(approved["grant_id"], uuid.UUID)
+    assert approved["user_id"] == USER_ID
+    assert approved["authorized_at"] is not None
+
+    _tokens(rows.poll(written.device_code))
+    (token,) = rows.all(OAuth2Token)
+    assert (token.host_profile, token.grant_id) == (None, approved["grant_id"])
+
+
+@pytest.mark.parametrize("profile", ["default", "second"])
+def test_the_fallback_writer_stores_the_profile_of_the_server(
+    rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    profile: str,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    request = SimpleNamespace(
+        client=SimpleNamespace(client_id=client_id_of("web", profile)),
+        user=SimpleNamespace(user_id=USER_ID),
+        grant_type="authorization_code",
+    )
+    with rows.factory() as db:
+        server = create_authorization_server(db, host_profile=profile).server
+        server.save_token({"access_token": "a", "refresh_token": "r"}, request)
+
+    (token,) = rows.all(OAuth2Token)
+    assert token.host_profile == (None if profile == "default" else profile)
+    assert token.grant_id is None
+
+
+def test_no_token_writer_passes_the_profile_as_a_keyword() -> None:
+    names = {
+        "save_token",
+        "filter_by",
+        "OAuth2AuthorizationCode",
+        "OAuth2DeviceCode",
+        "OAuth2Token",
+    }
+    seen = set()
+    for path in sorted(SRC.rglob("*.py")):
+        for call in _calls(ast.parse(path.read_text(encoding="utf-8"))):
+            name = ast.unparse(call.func).rsplit(".", 1)[-1]
+            if name in names:
+                seen.add(name)
+                assert "host_profile" not in {keyword.arg for keyword in call.keywords}, path
+    assert seen == names

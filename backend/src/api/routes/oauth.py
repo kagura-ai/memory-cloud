@@ -44,7 +44,7 @@ from urllib.parse import (
     urlsplit,
     urlunsplit,
 )
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from authlib.oauth2.rfc6749.errors import InvalidRequestError, OAuth2Error
 from fastapi import (
@@ -75,7 +75,7 @@ from auth.google_connected_apps import (
     is_google_connected_apps_redirect_uri,
     keeps_refresh_token,
 )
-from auth.host_profile import request_profile_id
+from auth.host_profile import request_profile_id, stored_profile
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE
 from auth.oauth2_server import (
     AUTHORIZATION_REQUEST_SINGLE_VALUED,
@@ -3695,6 +3695,9 @@ async def device_authorize(request: Request) -> DeviceAuthorizationResponse | JS
                 scope=scope,
                 expires_at=expires_at_val,
             )
+            # #3407: the profile the device code was started on; None is the
+            # default profile.
+            device.host_profile = stored_profile(request_profile_id(request))
             db_session.add(device)
             db_session.commit()
 
@@ -3946,6 +3949,8 @@ def _confirm_device_sync(
             # user_id is set here: an approval without one was refused above.
             device.user_id = user_id
             device.authorized_at = utcnow()
+            # #3407: the id of this approval; the token of the code carries it.
+            device.grant_id = uuid4()
             status_str = "approved"
         else:
             device.denied_at = utcnow()

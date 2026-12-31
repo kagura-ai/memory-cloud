@@ -35,6 +35,7 @@ import base64
 import binascii
 import logging
 import secrets
+import uuid
 from datetime import timedelta
 from typing import Any, Final, cast
 from urllib.parse import unquote_plus
@@ -64,6 +65,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from auth.deployment_clients import deployment_check
 from auth.google_connected_apps import keeps_refresh_token
+from auth.host_profile import stored_profile
 from auth.mcp_resource import (
     assignable_surface_audience,
     is_profile_mcp_resource,
@@ -693,6 +695,8 @@ def save_token(
     session: Session,
     resource: str | None = None,
     grant_type: str | None = None,
+    grant_id: uuid.UUID | None = None,
+    row_profile: str | None = None,
 ) -> None:
     """Save access token to database.
 
@@ -705,6 +709,11 @@ def save_token(
         resource: The token's audience (RFC 8707), as settled by the grant
             while it validated the token request; ``None`` for no audience.
         grant_type: The grant that issues the token, for its audit row (#3164).
+        grant_id: The id of the approval the token descends from (#3407);
+            ``None`` for a token whose code, device code or refreshed token has
+            none.
+        row_profile: What the row stores for the host profile of the server
+            (#3407): ``None`` for the default profile.
     """
     # Extract client and user from request. Authlib types request.client as
     # ClientMixin; the runtime object is our OAuth2Client.
@@ -741,6 +750,10 @@ def save_token(
         resource=resource,  # RFC 8707 audience (Issue #157, #1686)
         revoked=False,
     )
+    # #3407: the host profile the token was issued on (None is the default
+    # profile) and the approval it descends from.
+    oauth_token.host_profile = row_profile
+    oauth_token.grant_id = grant_id
 
     session.add(oauth_token)
     _add_issuance_row(
@@ -808,6 +821,10 @@ class _ResourceBoundGrant:
     #: (:func:`deployment_scope_cap`); ``None`` keeps the grant's.
     token_scope: str | None = None
 
+    #: #3407: the grant id of the code, device code or token being exchanged;
+    #: the issued token carries it. ``None`` when that row has none.
+    token_grant_id: uuid.UUID | None = None
+
     def save_token(self, token: dict[str, Any]) -> None:
         grant = cast(Any, self)
         save_token(
@@ -816,6 +833,8 @@ class _ResourceBoundGrant:
             grant.server.db_session,
             resource=self.token_resource,
             grant_type=getattr(grant, "GRANT_TYPE", None),
+            grant_id=self.token_grant_id,
+            row_profile=stored_profile(grant.server.host_profile),
         )
 
 
@@ -906,6 +925,7 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
             code.resource,
             self.server.host_profile,
         )
+        self.token_grant_id = code.grant_id
         self.token_scope = deployment_scope_cap(
             cast(OAuth2Client, self.request.client), code.get_scope(), requested=False
         )
@@ -1018,6 +1038,9 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
             auth_time=utcnow(),
             expires_at=utcnow() + timedelta(seconds=600),  # 10 min
         )
+        # #3407: the profile the code was issued on, and the id of this approval.
+        auth_code.host_profile = stored_profile(self.server.host_profile)
+        auth_code.grant_id = uuid.uuid4()
 
         self.server.db_session.add(auth_code)
         self.server.db_session.commit()
@@ -1176,6 +1199,7 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         ):
             audience = default_surface_audience(client, self.server.host_profile)
         self.token_resource = audience
+        self.token_grant_id = credential.grant_id
         self.keep_refresh_token = keeps_refresh_token(self.request.client)
         requested = self.request.payload.scope
         self.token_scope = deployment_scope_cap(
@@ -1350,7 +1374,8 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         database clock as the INSERT default), lifetime, scope and audience
         are rewritten. The previous access token of the row stops working at
         once, as its digest is replaced; that is accepted (the client was
-        asking for a new one).
+        asking for a new one). The row keeps its host profile and its grant id
+        (#3407): neither is rewritten.
 
         The row is still locked ``FOR UPDATE`` by
         :meth:`authenticate_refresh_token` (after the owner's ``users`` row),
@@ -1447,6 +1472,7 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
         # Checked first so a polling client learns of it before approval.
         resource = requested_resource(self.request.payload, self.server.host_profile)
         super().validate_token_request()
+        self.token_grant_id = cast(OAuth2DeviceCode, self.request.credential).grant_id
         self.token_resource = resource or default_surface_audience(
             self.request.client, self.server.host_profile
         )
@@ -1715,7 +1741,7 @@ class OAuth2AuthorizationServer:
 
         # Create save_token function
         def save_token_func(token: dict, request: OAuth2Request) -> None:
-            save_token(token, request, session)
+            save_token(token, request, session, row_profile=stored_profile(host_profile))
 
         # Create Authlib server using custom subclass
         self.server = CustomAuthorizationServer()
