@@ -4,15 +4,22 @@ Implements RFC 8414 OAuth 2.0 Authorization Server Metadata
 and OpenAI Apps SDK requirements.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from fastapi.responses import PlainTextResponse
+from typing import Any
 
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse, PlainTextResponse
+
+from auth.host_profile import request_profile_id
 from auth.mcp_resource import mcp_resource_identifier
 from auth.mcp_scopes import ALL_ADVERTISED_SCOPES
-from auth.profile_surfaces import require_default_profile
+from auth.oauth_profile import OAuthProfile, oauth_profile
+from auth.profile_surfaces import require_oauth_surface
+from config.host_profiles import DEFAULT_PROFILE_ID
+from config.oauth_deployment_clients import DEPLOYMENT_AUTH_METHODS
 from config.settings import get_settings
 from models.sync_contract import SyncConfigurationV1
 from services.sync_contract import sync_configuration
+from utils.exceptions import SurfaceSwitchedOffError
 from utils.public_base_url import frontend_base_url
 
 router = APIRouter(tags=["well-known"])
@@ -25,9 +32,61 @@ async def sync_configuration_document(response: Response) -> SyncConfigurationV1
     return sync_configuration(get_settings())
 
 
-# #3405: the four OAuth discovery documents belong to the default host profile; on
-# another one each answers like a path that does not exist.
-@router.get("/oauth-protected-resource/mcp", dependencies=[Depends(require_default_profile)])
+def _additional_profile(request: Request) -> OAuthProfile | None:
+    """The OAuth settings of the request's additional host profile; None on the default one."""
+    host_profile = request_profile_id(request)
+    if host_profile == DEFAULT_PROFILE_ID:
+        return None
+    profile = oauth_profile(host_profile)
+    if profile is None:
+        raise SurfaceSwitchedOffError()
+    return profile
+
+
+def _profile_document(document: dict[str, Any]) -> JSONResponse:
+    """The answer depends on the host, so a shared cache must tell the hosts apart."""
+    return JSONResponse(document, headers={"Vary": "Host"})
+
+
+def _profile_protected_resource(profile: OAuthProfile) -> dict[str, Any]:
+    """The protected resource metadata of an additional host profile (RFC 9728)."""
+    return {
+        "resource": profile.mcp_resource,
+        "authorization_servers": [profile.issuer],
+        "scopes_supported": list(ALL_ADVERTISED_SCOPES),
+        "bearer_methods_supported": ["header"],
+        "mcp_endpoint": profile.mcp_resource,
+    }
+
+
+def _profile_authorization_server(profile: OAuthProfile) -> dict[str, Any]:
+    """The authorization server metadata of an additional host profile (RFC 8414).
+
+    Names what the profile offers and nothing else: no registration and no device
+    flow. Its clients are defined in the settings, and each has a secret.
+    """
+    issuer = profile.issuer
+    auth_methods = list(DEPLOYMENT_AUTH_METHODS)
+    return {
+        "issuer": issuer,
+        "authorization_endpoint": f"{profile.authorization_origin}/api/v1/oauth/authorize",
+        "token_endpoint": f"{issuer}/api/v1/oauth/token",
+        "revocation_endpoint": f"{issuer}/api/v1/oauth/revoke",
+        "introspection_endpoint": f"{issuer}/api/v1/oauth/introspect",
+        "scopes_supported": list(ALL_ADVERTISED_SCOPES),
+        "response_types_supported": ["code"],
+        "grant_types_supported": list(profile.grant_types),
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": auth_methods,
+        "revocation_endpoint_auth_methods_supported": auth_methods,
+        "introspection_endpoint_auth_methods_supported": auth_methods,
+    }
+
+
+# #3405, #3411: the default host profile and the issuer host of an additional one serve
+# the four OAuth discovery routes; on another host of the profile each answers like a path
+# that does not exist. An additional profile has documents of its own.
+@router.get("/oauth-protected-resource/mcp", dependencies=[Depends(require_oauth_surface)])
 async def oauth_protected_resource_mcp():
     """OAuth 2.0 Protected Resource Metadata for /mcp endpoint.
 
@@ -39,8 +98,8 @@ async def oauth_protected_resource_mcp():
     return RedirectResponse(url="/.well-known/oauth-protected-resource", status_code=301)
 
 
-@router.get("/oauth-protected-resource", dependencies=[Depends(require_default_profile)])
-async def oauth_protected_resource():
+@router.get("/oauth-protected-resource", dependencies=[Depends(require_oauth_surface)])
+async def oauth_protected_resource(request: Request):
     """OAuth 2.0 Protected Resource Metadata.
 
     Required by OpenAI Apps SDK for ChatGPT integration.
@@ -51,6 +110,10 @@ async def oauth_protected_resource():
     Returns:
         Protected resource metadata
     """
+    profile = _additional_profile(request)
+    if profile is not None:
+        return _profile_document(_profile_protected_resource(profile))
+
     # Get configuration from environment
     base_url = frontend_base_url(strip_trailing_slash=True)
     # MCP server canonical URL: FRONTEND_URL + MCP_BASE_PATH. The authorization
@@ -78,7 +141,7 @@ async def oauth_protected_resource():
     }
 
 
-@router.get("/openid-configuration", dependencies=[Depends(require_default_profile)])
+@router.get("/openid-configuration", dependencies=[Depends(require_oauth_surface)])
 async def openid_configuration(request: Request):
     """OpenID Connect Discovery 1.0 Metadata.
 
@@ -103,6 +166,16 @@ async def openid_configuration(request: Request):
         CRITICAL: code_challenge_methods_supported MUST be present, or MCP clients
         will refuse to proceed (MCP spec requirement).
     """
+    profile = _additional_profile(request)
+    if profile is not None:
+        return _profile_document(
+            {
+                **_profile_authorization_server(profile),
+                "response_modes_supported": ["query"],
+                "subject_types_supported": ["public"],
+            }
+        )
+
     # Get base URL from environment (required for reverse proxy setups)
     # Using request.base_url would give http:// behind Caddy reverse proxy
     base_url = frontend_base_url(strip_trailing_slash=True)
@@ -154,7 +227,7 @@ async def openid_configuration(request: Request):
     }
 
 
-@router.get("/oauth-authorization-server", dependencies=[Depends(require_default_profile)])
+@router.get("/oauth-authorization-server", dependencies=[Depends(require_oauth_surface)])
 async def oauth_authorization_server(request: Request):
     """OAuth 2.0 Authorization Server Metadata.
 
@@ -169,6 +242,10 @@ async def oauth_authorization_server(request: Request):
     Returns:
         Authorization server metadata
     """
+    profile = _additional_profile(request)
+    if profile is not None:
+        return _profile_document(_profile_authorization_server(profile))
+
     # Get base URL from environment (required for reverse proxy setups)
     # Using request.base_url would give http:// behind Caddy reverse proxy
     base_url = frontend_base_url(strip_trailing_slash=True)

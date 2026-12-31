@@ -57,6 +57,10 @@ SERVED: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/oauth/token"): "issuer",
     ("POST", "/api/v1/oauth/revoke"): "issuer",
     ("POST", "/api/v1/oauth/introspect"): "issuer",
+    ("GET", "/.well-known/oauth-protected-resource/mcp"): "issuer",
+    ("GET", "/.well-known/oauth-protected-resource"): "issuer",
+    ("GET", "/.well-known/openid-configuration"): "issuer",
+    ("GET", "/.well-known/oauth-authorization-server"): "issuer",
 }
 #: Every route that belongs to the default host profile: method, path of the application.
 CLOSED: frozenset[tuple[str, str]] = frozenset(
@@ -84,10 +88,6 @@ CLOSED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/oidc/token"),
         ("GET", "/oidc/userinfo"),
         ("POST", "/oidc/revoke"),
-        ("GET", "/.well-known/oauth-protected-resource/mcp"),
-        ("GET", "/.well-known/oauth-protected-resource"),
-        ("GET", "/.well-known/openid-configuration"),
-        ("GET", "/.well-known/oauth-authorization-server"),
     }
 )
 #: The documents of the discovery router that are served on every host profile.
@@ -186,17 +186,15 @@ def test_every_route_of_the_three_modules_is_placed() -> None:
 
 
 def test_each_route_has_the_dependency_of_its_module() -> None:
-    documents = {pair for pair in CLOSED | set(SERVED) if pair[1].startswith("/.well-known/")}
     for pair, route, extra in _placed():
         calls = route_dependency_calls(route, extra)
         found = [c for c in (require_oauth_surface, require_default_profile) if c in calls]
         if pair in OPEN_DOCUMENTS:
             assert found == [], pair
-        elif route.endpoint.__module__ == "api.routes.oauth":
-            assert found == [require_oauth_surface], pair
-        else:
-            assert route.endpoint.__module__ == "api.routes.oidc" or pair in documents
+        elif route.endpoint.__module__ == "api.routes.oidc":
             assert found == [require_default_profile], pair
+        else:
+            assert found == [require_oauth_surface], pair
 
 
 @pytest.mark.parametrize("host", [SECOND_HOST, ALIAS_HOST])

@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -235,7 +236,7 @@ def _modern(method: str, request_id: int = 1, **params) -> tuple[dict, dict[byte
 async def test_the_mcp_resource_is_what_the_well_known_document_publishes():
     from api.routes.well_known import oauth_protected_resource
 
-    published = (await oauth_protected_resource())["resource"]
+    published = (await oauth_protected_resource(MagicMock()))["resource"]
     assert mcp_resource_identifier() == published == f"{ORIGIN}/mcp"
 
 

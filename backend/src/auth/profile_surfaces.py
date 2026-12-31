@@ -32,6 +32,10 @@ OAUTH_SURFACE: Final[Mapping[tuple[str, str], OAuthOrigin]] = MappingProxyType(
         ("POST", "/api/v1/oauth/token"): "issuer",
         ("POST", "/api/v1/oauth/revoke"): "issuer",
         ("POST", "/api/v1/oauth/introspect"): "issuer",
+        ("GET", "/.well-known/oauth-protected-resource/mcp"): "issuer",
+        ("GET", "/.well-known/oauth-protected-resource"): "issuer",
+        ("GET", "/.well-known/openid-configuration"): "issuer",
+        ("GET", "/.well-known/oauth-authorization-server"): "issuer",
     }
 )
 
