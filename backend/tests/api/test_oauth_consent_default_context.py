@@ -137,7 +137,7 @@ def _post_response(
     collects the payload and form Authlib reads."""
     fake_user = MagicMock(email="test@example.com", user_id="user-1", session_id="sid-x")
     form = {"csrf_token": consent_csrf_token("sid-x"), **form}
-    fake_client = MagicMock(client_name="App", scope="memory:read")
+    fake_client = MagicMock(client_name="App", scope="memory:read", host_profile=None)
     fake_client.check_redirect_uri = MagicMock(return_value=True)
     save = save or AsyncMock()
     redirect = SimpleNamespace(location=location)
@@ -308,7 +308,7 @@ def test_a_refused_request_stores_nothing():
 
 def test_the_picker_is_not_read_for_a_request_that_fails_validation():
     fake_user = MagicMock(email="test@example.com", user_id="user-1", session_id="sid-x")
-    fake_client = MagicMock(client_name="App", scope="memory:read")
+    fake_client = MagicMock(client_name="App", scope="memory:read", host_profile=None)
     fake_client.check_redirect_uri = MagicMock(return_value=False)
     choices = AsyncMock(return_value=([], ""))
     with (
@@ -478,7 +478,7 @@ def test_the_loopback_interstitial_path_stores_the_choice_too():
     from fastapi.responses import HTMLResponse
 
     fake_user = MagicMock(email="test@example.com", user_id="user-1", session_id="sid-x")
-    fake_client = MagicMock(client_name="CLI", scope="memory:read")
+    fake_client = MagicMock(client_name="CLI", scope="memory:read", host_profile=None)
     fake_client.check_redirect_uri = MagicMock(return_value=True)
     save = AsyncMock()
     redirect = SimpleNamespace(location="http://127.0.0.1:8765/cb?code=abc&state=s")

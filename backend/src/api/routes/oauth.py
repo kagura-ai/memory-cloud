@@ -89,6 +89,7 @@ from auth.oauth2_server import (
     share_lock_owner,
     validate_authorization_parameters,
 )
+from auth.oauth_client_profile import load_client_sync
 from auth.oauth_registration_clients import (
     OPERATOR_REGISTERED_PROVIDER,
     enabled_registration_redirect_uris,
@@ -2166,6 +2167,8 @@ def _validate_authorize_redirect_uri(
     db_session,
     client_id: str | None,
     redirect_uri: str | None,
+    *,
+    host_profile: str,
 ) -> bool:
     """Return ``True`` iff the client exists and accepts ``redirect_uri``.
 
@@ -2179,6 +2182,8 @@ def _validate_authorize_redirect_uri(
         db_session: Synchronous SQLAlchemy session.
         client_id: ``client_id`` from the request, or ``None``.
         redirect_uri: Incoming ``redirect_uri`` from the request, or ``None``.
+        host_profile: The profile of the request; a client of another profile
+            is no client (#3406).
 
     Returns:
         ``True`` if the client is registered and the redirect_uri matches at
@@ -2186,7 +2191,7 @@ def _validate_authorize_redirect_uri(
     """
     if not client_id or not redirect_uri:
         return False
-    client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+    client = load_client_sync(db_session, client_id, host_profile=host_profile)
     if not client:
         return False
     return client.check_redirect_uri(redirect_uri)
@@ -2565,7 +2570,9 @@ async def oauth_authorize_get(
                     request, locale, _repeated_parameter_error(repeated)
                 )
 
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
             if not client:
                 raise HTTPException(status_code=404, detail="Client not found")
 
@@ -2832,7 +2839,9 @@ def _render_loopback_interstitial(
     """
     db_session = get_sync_session()
     try:
-        client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+        client = load_client_sync(
+            db_session, client_id or "", host_profile=request_profile_id(request)
+        )
         if client is None:
             return None
         locale = _resolve_oauth_locale(request, db_session, user_email)
@@ -3003,7 +3012,9 @@ async def oauth_authorize_post(
                 return _render_authorization_request_error(
                     request, locale, _repeated_parameter_error(repeated)
                 )
-            if not _validate_authorize_redirect_uri(pre_check_session, client_id, redirect_uri):
+            if not _validate_authorize_redirect_uri(
+                pre_check_session, client_id, redirect_uri, host_profile=request_profile_id(request)
+            ):
                 logger.warning(
                     "oauth_authorize_post_rejected_redirect_uri: "
                     f"client_id={client_id!r}, "
@@ -3623,7 +3634,9 @@ async def device_authorize(request: Request) -> DeviceAuthorizationResponse | JS
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=body.client_id).first()
+            client = load_client_sync(
+                db_session, body.client_id, host_profile=request_profile_id(request)
+            )
             if not client:
                 # RFC 8628 §3.2 answers with RFC 6749 §5.2 errors, which name an
                 # unknown client ``invalid_client``.
@@ -3736,7 +3749,9 @@ async def device_verify(request: Request, body: DeviceVerifyRequest) -> DeviceVe
                     detail="Invalid user code",
                 )
 
-            client = db_session.query(OAuth2Client).filter_by(client_id=device.client_id).first()
+            client = load_client_sync(
+                db_session, device.client_id, host_profile=request_profile_id(request)
+            )
             client_name = client.client_name if client else "Unknown"
 
             is_expired = device.is_expired()
@@ -4069,7 +4084,7 @@ def _authenticate_endpoint_client(
     if not client_id:
         return _invalid_client_response("Client authentication is required.")
 
-    client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+    client = load_client_sync(db_session, client_id, host_profile=request_profile_id(request))
     if client is None:
         return _invalid_client_response("Client authentication failed.")
     if client.is_public_client():

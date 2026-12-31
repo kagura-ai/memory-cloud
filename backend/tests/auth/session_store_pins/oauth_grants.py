@@ -40,6 +40,17 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
         "OAuth2AuthorizationServer.__init__.query_client_func",
         "query_client",
     ): 1,
+    ("api/routes/oauth.py", "_validate_authorize_redirect_uri", "load_client_sync"): 1,
+    (
+        "api/routes/oauth.py",
+        "oauth_authorize_post._pre_check",
+        "_validate_authorize_redirect_uri",
+    ): 1,
+    ("api/routes/oauth.py", "oauth_authorize_get._sync", "load_client_sync"): 1,
+    ("api/routes/oauth.py", "_render_loopback_interstitial", "load_client_sync"): 1,
+    ("api/routes/oauth.py", "device_authorize._sync", "load_client_sync"): 1,
+    ("api/routes/oauth.py", "device_verify._sync", "load_client_sync"): 1,
+    ("api/routes/oauth.py", "_authenticate_endpoint_client", "load_client_sync"): 1,
     # --- the Bearer check (#3408)
 }
 

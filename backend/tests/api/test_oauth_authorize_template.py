@@ -202,6 +202,7 @@ class TestOAuthAuthorizeTemplate:
             client_name="Test Client",
             scope="memory:read memory:write",
             token_endpoint_auth_method="none",
+            host_profile=None,
         )
         fake_db_user = MagicMock(locale="en")
 

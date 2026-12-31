@@ -73,6 +73,7 @@ def _make_fake_client(*, accepts: bool, client_name: str = "Test Client"):
         client_name=client_name,
         scope="memory:read memory:write",
         token_endpoint_auth_method="client_secret_post",
+        host_profile=None,
     )
     fake_client.check_redirect_uri = MagicMock(return_value=accepts)
     return fake_client
