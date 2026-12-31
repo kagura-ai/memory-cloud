@@ -70,6 +70,7 @@ from auth.mcp_resource import (
     is_surface_resource,
     mcp_resource_identifier,
 )
+from auth.oauth_client_profile import load_client_sync
 from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN, oauth_profile
 from auth.oauth_scope import client_registered_scope, granted_scope
 from auth.oauth_token_storage import hash_oauth_token, issuance_storage_mode, token_lookup_values
@@ -587,7 +588,7 @@ def authenticate_client_secret_basic(query_client: Any, request: Any) -> Any:
     return None
 
 
-def query_client(session: Session, client_id: str) -> OAuth2Client | None:
+def query_client(session: Session, client_id: str, *, host_profile: str) -> OAuth2Client | None:
     """Query OAuth2 client by client_id.
 
     Required by Authlib.
@@ -595,6 +596,8 @@ def query_client(session: Session, client_id: str) -> OAuth2Client | None:
     Args:
         session: SQLAlchemy session
         client_id: Client identifier
+        host_profile: The profile the server was created for; a client of another
+            profile is None and is logged as an unknown id (#3406).
 
     Returns:
         OAuth2Client or None (also for a ``client_id`` holding a NUL, which no
@@ -602,7 +605,7 @@ def query_client(session: Session, client_id: str) -> OAuth2Client | None:
     """
     if "\x00" in client_id:
         return None
-    client = session.query(OAuth2Client).filter_by(client_id=client_id).first()
+    client = load_client_sync(session, client_id, host_profile=host_profile)
     # An unmatched ``client_id`` is client free text, so it is not logged (#3208).
     known_id = client.client_id if client is not None else "<unknown>"
     logger.info(f"query_client: client_id={known_id}, found={client is not None}")
@@ -1654,7 +1657,7 @@ class OAuth2AuthorizationServer:
         # Base × Authlib mixin metaclass conflict). Returning `Any` keeps the
         # assignment to AuthorizationServer.query_client well-typed.
         def query_client_func(client_id: str) -> Any:
-            return query_client(session, client_id)
+            return query_client(session, client_id, host_profile=host_profile)
 
         # Create save_token function
         def save_token_func(token: dict, request: OAuth2Request) -> None:

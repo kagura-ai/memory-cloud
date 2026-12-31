@@ -177,7 +177,7 @@ class TestQueryClient:
         client = _make_client()
         session.query.return_value.filter_by.return_value.first.return_value = client
 
-        result = query_client(session, "oauth_test123")
+        result = query_client(session, "oauth_test123", host_profile="default")
 
         assert result is client
         session.query.return_value.filter_by.assert_called_once_with(client_id="oauth_test123")
@@ -186,7 +186,7 @@ class TestQueryClient:
         session = MagicMock()
         session.query.return_value.filter_by.return_value.first.return_value = None
 
-        assert query_client(session, "nope") is None
+        assert query_client(session, "nope", host_profile="default") is None
 
 
 # ===========================================================================

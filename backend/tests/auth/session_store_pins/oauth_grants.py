@@ -34,6 +34,12 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/oauth.py", "_run_oauth_sync", "create_authorization_server"): 1,
     ("auth/oauth2_server.py", "create_authorization_server", "OAuth2AuthorizationServer"): 1,
     # --- the client loader (#3406)
+    ("auth/oauth2_server.py", "query_client", "load_client_sync"): 1,
+    (
+        "auth/oauth2_server.py",
+        "OAuth2AuthorizationServer.__init__.query_client_func",
+        "query_client",
+    ): 1,
     # --- the Bearer check (#3408)
 }
 
