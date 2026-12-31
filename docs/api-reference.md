@@ -38,7 +38,7 @@ While Turnstile is on (both keys set and `TURNSTILE_ENABLED` not `false`; #3243;
 
 While `HOST_PROFILES` lists a host profile (#3388, #3389, #3390, #3391; [deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)), a sign-in whose account may not use the profile of the request answers `403 AUTH-315` ("This sign-in is not available here.") once its credential was accepted: `POST /api/v1/auth/login`, `POST /api/v1/auth/mfa/verify`, the passkey sign-in and second step, `POST /api/v1/auth/link-confirm/complete` and `POST /api/v1/auth/signup/email/complete` (the last two answer their existing `503` when the refusal comes after the provider was connected or the account was created). An account that may start the profile by itself gets a confirmation step instead of the refusal at the first two ([Starting a host profile](#starting-a-host-profile)). On the default host profile `POST /api/v1/auth/accounts/switch` answers it for an account of the session that may not use the profile (another id is still `404`), and `POST /api/v1/invitations/accept` for an account that may not use the default profile. `POST /api/v1/auth/signup/email/request` carries no credential: on a host profile that does not offer sign-up it answers `403 AUTH-315` by the host's settings alone, whatever the address. A Google or GitHub callback redirects to `/login?error=profile_not_allowed` instead. A web session whose active account may not use the profile is answered as no session (`401`), except on `GET /api/v1/auth/accounts` and, on the default host profile, `POST /api/v1/auth/accounts/switch`, which are reached and answer as before; no request with such a session renews it, on these two routes either (a switch that succeeds writes the session with its full lifetime). On an additional host profile the routes under `/api/v1/auth/passkeys`, `GET /api/v1/auth/google/login`, `GET /api/v1/auth/google/callback`, `GET /api/v1/auth/github/login`, `GET /api/v1/auth/github/callback` and "add another account" answer `404 HTTP-404` (a body that is not valid JSON is still `422` or `400`), the two provider starts of a signed-in session, `POST /api/v1/me/account/link-provider` and `POST /api/v1/me/refresh-oauth`, answer `401` because a web session does not reach them, and `GET /api/v1/auth/config` returns `google_oauth_enabled` and `github_oauth_enabled` as `false`. No profile can be enabled in this release, so every account is admitted and none of these refusals is given. With `HOST_PROFILES` empty no request is answered differently and nothing more is read. With an entry listed, every sign-in and every request with a live web session (outside the public paths, such as `/health`) reads the account's rows in `account_host_profiles`; when that read fails the answer is `503 AUTH-304` (a Google or GitHub callback: `/login?error=oauth_failed`; the MCP endpoint does not accept the session cookie; the completion of an e-mail sign-up, and a link confirmation once the provider is connected: their existing `503`).
 
-On an additional host profile (#3402; [deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)) a web session is a credential on `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts` and `POST /api/v1/me/terms-acceptance` only; every other route answers such a request as one without a session. There `GET /api/v1/auth/me` returns an opaque account id as `user.id` (32 hexadecimal characters, the same for one account on one profile, never the account id), an empty `user.linked_user_ids`, the workspace of the profile as `user.current_workspace_id`, and `user.terms_acceptance_required` and `user.terms_version` for the profile's own terms document, which `POST /api/v1/me/terms-acceptance` records for; `GET /api/v1/auth/accounts` and a sign-out with `scope=current` return the same opaque id. An API key is answered `401` on an additional profile by every route that takes its credential through the REST API's key and session dependencies (the public search routes check a key themselves and are unchanged), the MCP endpoint takes neither a web session nor an API key there, and `GET /api/v1/auth/providers` lists no provider there. On every profile `POST /api/v1/auth/logout` ends only a session of the host profile the request came in on. No profile can be enabled in this release, so none of this is reached. With `HOST_PROFILES` empty nothing changes; with an entry listed, the callback of a provider link and `GET` and `POST /api/v1/me/account/identity-links` read the rows of the other account in `account_host_profiles`.
+On an additional host profile (#3402; [deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)) a web session is a credential on `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts`, `POST /api/v1/me/terms-acceptance`, `GET` and `POST /api/v1/oauth/authorize` and the two routes under [Connections of a host profile](#connections-of-a-host-profile) only; every other route answers such a request as one without a session. There `GET /api/v1/auth/me` returns an opaque account id as `user.id` (32 hexadecimal characters, the same for one account on one profile, never the account id), an empty `user.linked_user_ids`, the workspace of the profile as `user.current_workspace_id`, and `user.terms_acceptance_required` and `user.terms_version` for the profile's own terms document, which `POST /api/v1/me/terms-acceptance` records for; `GET /api/v1/auth/accounts` and a sign-out with `scope=current` return the same opaque id. An API key is answered `401` on an additional profile by every route that takes its credential through the REST API's key and session dependencies (the public search routes check a key themselves and are unchanged), the MCP endpoint takes neither a web session nor an API key there, and `GET /api/v1/auth/providers` lists no provider there. On every profile `POST /api/v1/auth/logout` ends only a session of the host profile the request came in on. No profile can be enabled in this release, so none of this is reached. With `HOST_PROFILES` empty nothing changes; with an entry listed, the callback of a provider link and `GET` and `POST /api/v1/me/account/identity-links` read the rows of the other account in `account_host_profiles`.
 
 Successful recovery-code sign-ins consume one code, append a `recovery_code_used` audit entry and notify the account owner. A failed sign-in releases its reservation. If a worker stops mid-sign-in, the reservation expires after five minutes. Code regeneration also writes an audit entry and notifies the owner. Creating an admin with MFA or re-enabling MFA in the operator CLI displays a new recovery set after the change commits.
 
@@ -2470,7 +2470,7 @@ An OAuth grant can carry an MCP default context: a context-scoped tool called ov
 
 #### GET /api/v1/me/oauth/grants
 
-The OAuth clients the caller holds a live token for (an access token or a refresh token not revoked), plus any with a stored setting, newest issuance first.
+The OAuth clients the caller holds a live token for (an access token or a refresh token not revoked), plus any with a stored setting, newest issuance first. Only tokens of the default host profile count; those of an additional one are listed as [connections](#connections-of-a-host-profile) there.
 
 ```json
 [
@@ -2522,7 +2522,58 @@ Clears the grant's default. `204 No Content`.
 
 #### DELETE /api/v1/me/oauth/grants/{client_id}
 
-Disconnects the app from the caller's account ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)): the caller's access and refresh tokens for the client, the caller's pending authorization codes and approved device codes for it and the grant's setting (its default context) are deleted, so a code exchange or device poll that comes later gets no token. Other users' grants of the same app, the caller's grants of other apps and the client itself are unchanged; connecting again needs a new consent, which counts as a new authorization (the new-authorization email is sent again). Works for every client the caller holds a grant for, a deployment-defined client included, and for an app the caller approved that has not collected its token yet (a pending authorization code or an approved device code, which the list above does not show). It works in every `state`. `204 No Content`; `404` when the caller holds no grant, pending code or approved device code for `client_id`.
+Disconnects the app from the caller's account ([#3262](https://github.com/kagura-ai/memory-cloud/issues/3262)): the caller's access and refresh tokens for the client, the caller's pending authorization codes and approved device codes for it and the grant's setting (its default context) are deleted, so a code exchange or device poll that comes later gets no token. Other users' grants of the same app, the caller's grants of other apps and the client itself are unchanged; connecting again needs a new consent, which counts as a new authorization (the new-authorization email is sent again). Works for every client the caller holds a grant for, a deployment-defined client included, and for an app the caller approved that has not collected its token yet (a pending authorization code or an approved device code, which the list above does not show). It works in every `state`. `204 No Content`; `404` when the caller holds no grant, pending code or approved device code for `client_id` on the default host profile.
+
+### Connections of a host profile
+
+On an [additional host profile](deployment.md#oauth-codes-and-tokens-of-a-host-profile-issue-3407) an account lists and ends its OAuth connections one by one (#3414). A connection is one approval of an app, with every token issued from it: two approvals of the same app are two connections, and a refresh keeps the connection and its id. Session auth only, with a session of that profile; only the caller's own connections on the profile of the request are visible. The routes exist only while `HOST_PROFILES` lists an entry, and answer `404` like an unknown path on the default host profile. No profile can be enabled in this release, so neither is reached yet.
+
+#### GET /api/v1/me/oauth/connections
+
+The connections that still work: those with a token that is not revoked and has an unexpired access token or a usable refresh token. Newest issue first.
+
+| Query parameter | Default | Meaning |
+|-----------------|---------|---------|
+| `limit` | `50` | The most connections of a page, 1 to 100 |
+| `cursor` | none | `next_cursor` of the page before |
+
+```json
+{
+  "connections": [
+    {
+      "grant_id": "5f0c0f5e-7d2e-4b1a-9d0e-3c3f5b0f6a11",
+      "client_name": "Example Connector",
+      "scopes": ["memory:read"],
+      "first_issued_at": "2026-10-20T09:00:00Z",
+      "last_issued_at": "2026-10-21T09:00:00Z",
+      "sources": [
+        {
+          "workspace_id": "0f0e3a52-6c0b-4a3e-9a53-0d5f1f8f2b11",
+          "source_ref": "msrc_4fGh7KpQ2sTvWxYz1aBcDe"
+        }
+      ],
+      "sources_available": true
+    }
+  ],
+  "next_cursor": null
+}
+```
+
+`client_name` is the stored name of the client and `scopes` are the scopes of the usable tokens. `first_issued_at` is when the first token of the connection was issued, `last_issued_at` when the newest one was; neither is the time of the app's last request. `sources` and `sources_available` mean what they mean in the list above, but only the workspace of the host profile is looked at. A source belongs to the client registration, not to one connection, so two connections of one client show the same.
+
+`next_cursor` is `null` on the last page. A connection that is refreshed between two pages moves to the front of the list and is not on a later page; read the first page again to see it.
+
+#### DELETE /api/v1/me/oauth/connections/{grant_id}
+
+Ends one connection: its pending authorization code is deleted and its access and refresh tokens are revoked at once. The caller's other connections, also those of the same app, go on. A connection that is no longer listed because its token expired can still be ended. `204 No Content`.
+
+| Status | Error | When |
+|--------|-------|------|
+| `400` | `cursor_invalid` | `cursor` is not one of this list |
+| `401` | | No session of the host profile, or the account may not use the profile. Also when `grant_id` is not a UUID in its canonical form in lower case: the session is not read for such a path |
+| `404` | `RES-001` | `grant_id` is unknown, of another account, of another host profile, or already ended: one answer for all of them |
+| `422` | | `limit` or the length of `cursor` is out of its bounds |
+| `503` | `AUTH-304` | Whether the account may use the profile could not be read |
 
 ---
 

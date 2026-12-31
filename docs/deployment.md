@@ -3406,9 +3406,12 @@ profile and every account is admitted. What the release costs depends on
 
   Removing the entries and restarting brings the empty behaviour back.
 
-Listing an entry also registers two routes, which answer `404` on the default
-profile ("Starting a profile" below). No new setting; one alembic revision
-(Issue #3401, described there too).
+Listing an entry also registers four routes, which answer `404` on the default
+profile: two for the start of a profile ("Starting a profile" below; no new
+setting, one alembic revision, Issue #3401, described there too) and two for the
+OAuth connections of an account on a profile
+([Connections](#oauth-codes-and-tokens-of-a-host-profile-issue-3407), Issue
+#3414).
 
 The rest of this section describes what the code does once an account can be
 refused. Only tests exercise it.
@@ -3558,12 +3561,16 @@ takes that outcome (on an additional profile the endpoint reads no cookie).
 - API keys and OAuth access tokens are not part of this decision.
 
 **Routes a session of an additional profile reaches.** On an additional
-profile a web session is a credential on six routes only:
+profile a web session is a credential on eight routes only:
 `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts`,
-`POST /api/v1/me/terms-acceptance`, and `GET` and `POST /api/v1/oauth/authorize`
-(Issue #3412), each compared exactly with the method and
-the path of the request as the server hands them over (a root path the server
-is started with is not taken off, so none of the six is reached under one). On every other route of that host the session cookie
+`POST /api/v1/me/terms-acceptance`, `GET` and `POST /api/v1/oauth/authorize`
+(Issue #3412), `GET /api/v1/me/oauth/connections` and
+`DELETE /api/v1/me/oauth/connections/{grant_id}` (Issue #3414). Each is compared
+exactly with the method and the path of the request as the server hands them
+over (a root path the server is started with is not taken off, so none of the
+eight is reached under one). `{grant_id}` is a UUID in its canonical form in
+lower case; with any other spelling of the id, a trailing slash or a further
+segment the request is outside the eight. On every other route of that host the session cookie
 is not read: the request is handled as one without a session (each route's own
 `401`; a route with an optional user sees none), nothing is read from the
 session store, the session is not renewed and no access decision is asked. The
@@ -3710,10 +3717,11 @@ a client whose entry in `OAUTH_DEPLOYMENT_CLIENTS` names a listed profile: see
 **Not in this release.** Enabling a profile; ending or re-opening a row of
 `account_host_profiles`, and any operator command for rows; provider settings
 and passkeys per profile; routes that read or write memories, contexts or
-workspaces for a session of an additional profile; OAuth and OIDC token
-issuance per profile, so any credential for its MCP endpoint; pages of the
-bundled web UI for an additional profile (the confirmation of a start
-included).
+workspaces for a session of an additional profile; the identity provider
+(`/oidc/...`) per profile; the MCP endpoint of an additional profile, which
+accepts no credential yet, a token issued on that profile included; pages of the
+bundled web UI for an additional profile (the confirmation of a start and the
+list of its OAuth connections included).
 
 Removing a profile from the setting does not remove the rows of its accounts:
 see "Removing a profile from the setting" in
@@ -3927,6 +3935,27 @@ codes, approvals and the tokens issued from them carry a grant id. No profile
 can be enabled in this release; which OAuth routes an additional profile serves
 is described under "OAuth on an additional profile" in
 [Additional public host names](#additional-public-host-names-issue-3355).
+
+**Connections (Issue #3414).** On an additional profile a connection is one
+approval of a client by an account: the tokens that carry one grant id. Two
+approvals of the same client are two connections. The account lists its
+connections with `GET /api/v1/me/oauth/connections` and ends one with
+`DELETE /api/v1/me/oauth/connections/{grant_id}`
+([API reference](api-reference.md#connections-of-a-host-profile)); there is no
+page for it. The list of the default profile (`GET /api/v1/me/oauth/grants`)
+stays per application and counts the codes and tokens of the default profile
+only.
+
+- Ending a connection deletes its pending code and revokes its tokens. The token
+  rows stay with their time stamps; a time stamp that was set before is kept.
+- An account that loses the access to the profile keeps its connections, but
+  their refreshes are refused, and the account can neither list nor end them
+  there. Both work again once the access is back.
+- A password reset, the set-up of a first password and the recovery command
+  revoke the connections of the account on every host profile; an erasure
+  deletes them.
+- A client that is moved to another profile keeps the connections it was given
+  on the old one, and the account can still list and end them there.
 
 The rules for the rows of an additional profile:
 
