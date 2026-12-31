@@ -1518,7 +1518,8 @@ class OAuth2DeviceCode(Base):
 
     #: #3405: the host profile the row belongs to; NULL is the default profile.
     host_profile: Mapped[str | None] = mapped_column("host_profile_id", String(64), nullable=True)
-    #: #3405: the approval the row descends from; NULL for one made before the column existed.
+    #: #3405: the approval of this device code; NULL while it is not approved, and for an
+    #: approval made before the column existed.
     grant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(

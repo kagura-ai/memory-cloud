@@ -3376,7 +3376,7 @@ refused. Only tests exercise it.
 
 **Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, and how and when the identity was proven; no address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The Google, GitHub and passkey routes answer `404` on an additional profile and the account switch answers `401` there, whichever account asks. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. No profile can be enabled in this release, so no deployment issues a ticket or confirms a start.
 
-The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK (the validation commits on its own): run the downgrade again, or stamp the revision before this one and upgrade. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
+The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK and without the columns of `g03_3405_oauth_host_profile`, whose downgrade ran first (the step commits around its validation): run the downgrade again, or stamp the revision before this one and upgrade before this release serves again. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
 
 The refusal names no account and no profile and does not say whether an
 account exists. A sign-in gives it only after the credential of its path was
@@ -3650,8 +3650,10 @@ and `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply. The
 `WWW-Authenticate` challenge names no `resource_metadata` there, and the OAuth
 discovery documents are not served on such a host (Issue #3405). With
 `HOST_PROFILES` empty, and with an entry that is not enabled, the endpoint
-resolves every request to the default profile: the same answers, database
-statements and Redis commands as before (Issue #3403). One answer differs for
+resolves every request to the default profile: the same answers, the same
+number of database statements and the same Redis commands as before (Issue
+#3403); the statements that read an OAuth token or its client name the
+columns Issue #3405 adds. One answer differs for
 a client whose entry in `OAUTH_DEPLOYMENT_CLIENTS` names a listed profile: see
 "Changing the host profile" in
 [Deployment-defined OAuth clients](#deployment-defined-oauth-clients-issue-3262).
@@ -9248,9 +9250,10 @@ the new objects and keeps working on the migrated schema.
   index, no constraint, a short `ACCESS EXCLUSIVE` lock on one table at a time,
   bounded by the [migration lock timeout](#migration-lock-timeout--issue-2300).
   `NULL` in `host_profile_id` is the default profile and every existing row
-  stays `NULL`; `NULL` in `grant_id` is an approval made before the column
-  existed. Nothing is backfilled. An interrupted upgrade is finished by running
-  it again.
+  stays `NULL`; `NULL` in `grant_id` is an approval recorded before the column
+  existed or by an instance of the previous release, or a device code that is
+  not approved. Nothing is backfilled. An interrupted upgrade is finished by
+  running it again.
 - Three optional keys of a `HOST_PROFILES` entry are accepted (`self_signup`,
   `self_start`, `terms_version`).
 - No profile can be enabled: sign-in, sign-up and the terms prompt answer as
@@ -9269,8 +9272,10 @@ the new objects and keeps working on the migrated schema.
   `self_signup`, `self_start`, `terms_version`, `workspace_plan` and
   `initial_context_name`. It refuses each of them as an unknown key at startup,
   so remove them first. `alembic downgrade f99_3378_workspace_kind` first runs
-  the downgrade of the next revision, which commits (see "Starting a
-  profile"), and then drops the table and the two columns in one transaction.
+  the downgrades of the two later revisions: `g03_3405_oauth_host_profile`
+  (its rollback is described below) and `g01_3401_terms_source_start`, which
+  commits both (see "Starting a profile"). It then drops the table and the two
+  columns in one transaction.
   It refuses, before changing
   anything, while `account_host_profiles` has a row or a `terms_acceptances`
   row has a `host_profile`: without them such an account would read as one
@@ -9280,25 +9285,33 @@ the new objects and keeps working on the migrated schema.
   `email_signup_requests.host_profile` is dropped with the column (those
   requests expire within the sign-up link lifetime).
 
-  The downgrade takes `ACCESS EXCLUSIVE` on `users` first, then on
+  The command first takes `ACCESS EXCLUSIVE` on the four OAuth tables, then on
+  `terms_acceptances`, and releases them when the downgrade of
+  `g01_3401_terms_source_start` commits. This revision's own step takes
+  `ACCESS EXCLUSIVE` on `users` first, then on
   `account_host_profiles`, `terms_acceptances` and `email_signup_requests`, and
   holds them until the command ends: requests that read an account wait that
   long. With a target below `f99_3378_workspace_kind` the same transaction
   then waits for `workspaces` while it holds `users`, and a request that read
   `workspaces` and next reads `users` closes a lock cycle. Run such a downgrade
-  in a quiet window or with the API stopped: it can stop with
-  `deadlock detected`. The table, the columns and the rows of this revision are
-  unchanged then, but the downgrade of the next revision has already put the
-  previous CHECK on `terms_acceptances.source` back. Run the command again; to
-  keep the new release instead, stamp `g00_3385_host_profile_access` and
-  upgrade.
+  in a quiet window or with the API stopped: it can stop at the lock timeout or
+  with `deadlock detected`. When it stops in this revision's step or a later
+  one, the table, the columns and the rows of this revision are unchanged, but
+  the downgrades of the two later revisions are committed: the database is
+  stamped `g01_3401_terms_source_start`, the previous CHECK on
+  `terms_acceptances.source` is back, and the seven columns of
+  `g03_3405_oauth_host_profile` are dropped, with every grant id. This release
+  cannot read or issue an OAuth client, code or token in that state. Run the
+  command again; to keep the new release instead, stamp
+  `g00_3385_host_profile_access` and upgrade before it serves again: the
+  columns come back empty.
 - **Rollback of `g03_3405_oauth_host_profile`.**
 
   **Order.** Apply the revision before starting this release. This release
-  names the two new columns in every statement on `oauth_clients`,
-  `oauth_authorization_codes`, `oauth_device_codes` and `oauth_tokens`; the
-  previous release names neither, so the revision can be applied while the
-  previous release serves.
+  names the new columns of a table whenever it loads or inserts a row of
+  `oauth_clients`, `oauth_authorization_codes`, `oauth_device_codes` or
+  `oauth_tokens`; the previous release names none of them, so the revision can
+  be applied while the previous release serves.
 
   **While both releases serve.** An instance of the previous release writes
   authorization codes, device approvals and tokens without a grant id, and a
@@ -9330,7 +9343,9 @@ the new objects and keeps working on the migrated schema.
   locks them together until it ends; while it holds the lock, every request
   that reads or writes an OAuth client, code or token waits. Run it in a quiet
   window or with the API stopped, and run it again if it stops at a lock or
-  with "deadlock detected": it has changed nothing of this revision then.
+  with "deadlock detected": when it stops in this revision's own step it has
+  changed nothing. With a target below `g01_3401_terms_source_start` a later
+  step can stop after this one is committed: see the rollback above.
 
 ## Workspace kind — Issue #3378
 

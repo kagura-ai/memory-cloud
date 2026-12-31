@@ -5,8 +5,9 @@
   host profile the row belongs to. NULL is the default profile; every existing
   row stays NULL.
 - ``grant_id`` UUID NULL on the three row tables (not on ``oauth_clients``): the
-  approval a code, a device code or a token descends from. NULL for one made
-  before the column existed.
+  approval a code, a device code or a token descends from. NULL for one recorded
+  before the column existed or by the previous release, and for a device code that
+  is not approved.
 
 No default, no backfill, no index and no constraint; nothing in this revision's
 change reads or writes a value.
@@ -19,9 +20,9 @@ first, and commits after each table, so it holds one of the four at a time. A lo
 wait past the timeout fails the upgrade with the tables before it changed and this
 revision not stamped; the rerun starts at this revision and skips what exists.
 
-Order: run this migration BEFORE starting the new code, which names both columns
-in every statement on the four tables. The previous release names neither and
-keeps working on the migrated schema.
+Order: run this migration BEFORE starting the new code, which names the new columns
+of a table whenever it loads or inserts a row. The previous release names none of
+them and keeps working on the migrated schema.
 
 Re-runnable (``IF NOT EXISTS`` on every step).
 
@@ -39,8 +40,9 @@ the command ends or a lower revision commits. A request that reads a token and t
 its client takes them the other way round and can close a cycle with the downgrade;
 with a lower target the same transaction goes on to wait for the tables of the
 revisions below while it holds these four. Run the downgrade in a quiet window or
-with the API stopped: it can stop with "deadlock detected" or at the lock timeout,
-has changed nothing of this revision then, and is run again. There is no commit
+with the API stopped: it can stop with "deadlock detected" or at the lock timeout
+and is run again. Until a lower revision commits, a stop leaves this revision
+unchanged; after that commit its columns are gone. There is no commit
 point after the drops: if a lower revision then refused, the database would be
 stamped at this revision without its columns.
 
