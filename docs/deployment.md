@@ -3197,15 +3197,34 @@ it. A release before this one refuses it as an unknown key: remove it before
 starting an older release. See
 [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
 
-**OAuth on an additional profile (Issue #3405).** The OAuth routes
-(`/api/v1/oauth/...`), the OAuth discovery documents
-(`/.well-known/oauth-protected-resource`,
-`/.well-known/oauth-protected-resource/mcp`,
-`/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`)
-and the identity provider (`/oidc/...`) belong to the default host profile. On
-the host of an additional profile each answers `404` with the body of an
-unknown path, before anything is read; a route that takes a JSON body answers
-`422` to a body that is not JSON first. The `401` challenge of the MCP endpoint
+**OAuth on an additional profile (Issues #3405, #3411).** An additional
+profile serves seven OAuth routes, on its issuer host only, which is the host of
+`oauth_issuer`, else of `base_url` (the port is not compared):
+
+| Route | On the issuer host |
+|-------|--------------------|
+| `POST /api/v1/oauth/token` | issues and refreshes the tokens of the profile |
+| `POST /api/v1/oauth/revoke` | revokes a token of the profile |
+| `POST /api/v1/oauth/introspect` | describes a token of the profile |
+| `GET /.well-known/oauth-authorization-server` | the metadata of the profile's issuer |
+| `GET /.well-known/openid-configuration` | the same metadata in the OpenID Connect form |
+| `GET /.well-known/oauth-protected-resource` | the metadata of the profile's MCP resource |
+| `GET /.well-known/oauth-protected-resource/mcp` | the redirect to the document above |
+
+The documents name the origins of the profile: the authorization endpoint is on
+`base_url`, every other endpoint and the MCP resource on the issuer. What a
+profile does not offer is left out: the registration endpoint, the device
+authorization endpoint and the device grant type, the documentation link, and
+the client authentication method `none`, because every client of an additional
+profile is defined in `OAUTH_DEPLOYMENT_CLIENTS` and has a secret. The three
+documents carry `Vary: Host` there.
+
+Every other OAuth route (`/api/v1/oauth/...`) and the identity provider
+(`/oidc/...`) belong to the default host profile. On a host of an additional
+profile each of them answers `404` with the body of an unknown path, before
+anything is read, and so do the seven routes on a host of the profile that is
+not its issuer host; a route that takes a JSON body answers `422` to a body that
+is not JSON first. The `401` challenge of the MCP endpoint
 names no `resource_metadata` there. The other documents under `/.well-known/`
 are served as on the default profile. No profile can be enabled in this
 release, so no deployment serves such a host, and these routes and documents
@@ -3647,8 +3666,9 @@ rejected key. Because an additional profile accepts no OAuth access token yet
 all in this release. A request that carries an `Origin` header is served there
 only for the origin of the profile's `base_url`; `CORS_ORIGINS`, `FRONTEND_URL`
 and `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply. The
-`WWW-Authenticate` challenge names no `resource_metadata` there, and the OAuth
-discovery documents are not served on such a host (Issue #3405). With
+`WWW-Authenticate` challenge names no `resource_metadata` there, because the
+endpoint accepts no token yet; the profile's issuer host serves the OAuth
+discovery documents all the same (Issues #3405, #3411). With
 `HOST_PROFILES` empty, and with an entry that is not enabled, the endpoint
 resolves every request to the default profile: the same answers, the same
 number of database statements and the same Redis commands as before (Issue
@@ -3875,8 +3895,9 @@ with the revision `g04_3410_oauth_grant_id_index` (Issue #3410).
 
 With `HOST_PROFILES` empty, and with entries listed, this changes no answer; new
 codes, approvals and the tokens issued from them carry a grant id. No profile
-can be enabled in this release, and the OAuth routes are not served on an
-additional profile.
+can be enabled in this release; which OAuth routes an additional profile serves
+is described under "OAuth on an additional profile" in
+[Additional public host names](#additional-public-host-names-issue-3355).
 
 The rules for the rows of an additional profile:
 
