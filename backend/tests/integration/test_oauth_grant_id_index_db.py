@@ -5,7 +5,8 @@
   upgrade again;
 - downgrade drops it; the round trip is repeatable;
 - a downgrade below g03 that the floor of g03 refuses is refused before the
-  index is dropped; a downgrade to g03 itself is not refused.
+  index is dropped; a downgrade to g03 itself is not refused;
+- one that stops at a lock below g04 leaves g04 stamped without its index.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import DBAPIError
 
 from alembic import command
 from models.auth import OAuth2Token
@@ -27,6 +29,7 @@ from tests.integration.test_alembic_migrations import (
     _reset_alembic_state,
     _sync_engine,
 )
+from tests.integration.test_f70_3055_commit_point_lock_db import _lock_timeout
 
 _MIGRATION_PATH = (
     Path(__file__).resolve().parents[2]
@@ -177,6 +180,27 @@ def test_a_downgrade_to_the_revision_before_is_not_refused(engine: Engine) -> No
     with engine.begin() as conn:
         assert _index(conn) is None
         assert _version(conn) == PRIOR_REV
+
+
+def test_a_stop_below_leaves_the_revision_without_its_index(engine: Engine) -> None:
+    """The drop is committed; stamping the revision before and upgrading builds it again."""
+    _upgrade(G04_REV)
+    with engine.connect() as blocker:
+        blocker.execute(text("LOCK TABLE oauth_clients IN ACCESS SHARE MODE"))
+        try:
+            with pytest.raises(DBAPIError) as excinfo, _lock_timeout("300ms"):
+                _downgrade(_G02_REV)
+        finally:
+            blocker.rollback()
+    assert getattr(excinfo.value.orig, "sqlstate", None) == "55P03"
+    with engine.begin() as conn:
+        assert _index(conn) is None
+        assert _version(conn) == G04_REV
+
+    with _alembic_at_test_db():
+        command.stamp(_get_alembic_config(), PRIOR_REV)
+    _upgrade(G04_REV)
+    _assert_as_upgraded(engine)
 
 
 def test_the_model_mirrors_the_index() -> None:
