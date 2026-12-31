@@ -609,6 +609,21 @@ async def test_password_emails_carry_the_link_but_never_log_it(
 
 
 @pytest.mark.asyncio
+async def test_setup_email_names_what_the_setup_ends() -> None:
+    svc = ResendEmailService(api_key="re_test", from_email="noreply@example.com")
+    with patch.object(resend_module.resend.Emails, "send", return_value={"id": "re_msg_pw"}) as m:
+        await svc.send_password_setup(
+            to_email="user@example.com",
+            setup_url=f"https://app.example.test/password/setup?token={_PW_TOKEN}",
+            expires_in_minutes=30,
+        )
+    text = " ".join(m.call_args.args[0]["text"].split())
+    assert "signs you out of every other browser session" in text
+    assert "disconnects every app and MCP client connected to your account" in text
+    assert "passkeys" not in text
+
+
+@pytest.mark.asyncio
 async def test_reset_email_names_what_the_reset_revokes() -> None:
     """#1738: a reset signs out browsers and disconnects apps; API keys stay."""
     svc = ResendEmailService(api_key="re_test", from_email="noreply@example.com")

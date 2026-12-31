@@ -5728,11 +5728,11 @@
     },
     "setup": {
       "title": "Set a password",
-      "description": "After this you can also sign in with your email address and this password.",
+      "description": "After this you can also sign in with your email address and this password. Setting your password signs you out of every other browser session and disconnects every connected app and MCP client.",
       "submit": "Set password",
       "submitting": "Saving…",
       "successTitle": "Password set",
-      "successBody": "You can now sign in with your email address and this password.",
+      "successBody": "You can now sign in with your email address and this password. Every other browser session was signed out, and every connected app or MCP client was disconnected.",
       "continue": "Go to your settings",
       "invalidTitle": "This link can't be used",
       "invalidBody": "The link is invalid, was already used, or has expired. Request a new one from your settings."

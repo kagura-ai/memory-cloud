@@ -537,7 +537,9 @@ class ResendEmailService:
             "\n"
             f"The link expires in {expires_in_minutes} minutes and works once.\n"
             "After that you can also sign in with this email address and the\n"
-            "password.\n"
+            "password. Setting your password signs you out of every other\n"
+            "browser session and disconnects every app and MCP client connected\n"
+            "to your account (they will ask you to sign in again).\n"
             "\n"
             "If you did not ask for this, ignore this email — nothing changes.\n"
         )

@@ -11,7 +11,8 @@
  * path, so it does not linger in the address bar or the history; it is sent
  * once to the backend and never logged or stored. A reset signs out every
  * browser session of the account, so success points at /login; a set-up
- * keeps this browser's session, so success points at the profile.
+ * keeps this browser's session, so success points at the profile. Both end
+ * the account's app connections, and the texts of both say what they end.
  */
 
 import Link from "next/link";
