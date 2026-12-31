@@ -3426,7 +3426,7 @@ refused. Only tests exercise it.
 
 **Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, and how and when the identity was proven; no address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The Google, GitHub and passkey routes answer `404` on an additional profile and the account switch answers `401` there, whichever account asks. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. No profile can be enabled in this release, so no deployment issues a ticket or confirms a start.
 
-The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK and without the index of `g04_3410_oauth_grant_id_index`, the columns of `g03_3405_oauth_host_profile` and the table of `g02_3393_reranker_key_notice`, whose downgrades ran first (the step commits around its validation): run the downgrade again, or stamp the revision before this one and upgrade before this release serves again. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
+The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK and without the column `caller_scope` of `g05_3416_receipt_caller_scope` and its place in the key of `memory_write_receipts`, the index of `g04_3410_oauth_grant_id_index`, the columns of `g03_3405_oauth_host_profile` and the table of `g02_3393_reranker_key_notice`, whose downgrades ran first (the step commits around its validation): run the downgrade again, or stamp the revision before this one and upgrade before this release serves again. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
 
 The refusal names no account and no profile and does not say whether an
 account exists. A sign-in gives it only after the credential of its path was
@@ -9310,6 +9310,44 @@ neither the column nor the new table and keeps working on the migrated schema.
   The downgrade reads the database, so it does not run offline
   (`alembic downgrade --sql`).
 
+### Write receipts per calling client (Issue #3416)
+
+Migration `g05_3416_receipt_caller_scope` (after
+`g04_3410_oauth_grant_id_index`) must run before the new code starts: every
+combined write names the new column. The previous release does not name it and
+keeps working on the migrated schema.
+
+- It adds `memory_write_receipts.caller_scope` (`VARCHAR(96)`, not null, default
+  `''`): which client of the account wrote under the idempotency key, as an
+  opaque value. Every existing receipt and every receipt of `remember` has `''`.
+- The primary key becomes `(context_id, user_id, caller_scope, idempotency_key)`,
+  so two clients of one account can use the same key.
+- Locks, all on `memory_write_receipts`: a brief `ACCESS EXCLUSIVE` for the column
+  (no rewrite), `SHARE UPDATE EXCLUSIVE` while the new index is built with
+  `CREATE INDEX CONCURRENTLY` (combined writes go on; the build waits for open
+  transactions), and a second brief `ACCESS EXCLUSIVE` to replace the key in one
+  statement. Both `ACCESS EXCLUSIVE` waits are bounded by the
+  [migration lock timeout](#migration-lock-timeout--issue-2300).
+- An interrupted upgrade is finished by running it again. After a timeout at the
+  last step the finished index is kept and only the key is replaced.
+- **Rollback.** Once a receipt with a caller scope exists, a release older than
+  the one that brings this revision must not serve the database: it finds and
+  updates a receipt without the scope, so it can answer one client with the
+  receipt of another. The database cannot refuse a rollback of the code alone, so
+  this is a rule for the operator, for a rolling update too: stop the previous
+  release's API and workers before such receipts are possible. While every
+  receipt has `''` the previous release can serve.
+
+  `alembic downgrade` to `g04_3410_oauth_grant_id_index` or a lower target
+  refuses, before any revision changes anything, while such a receipt exists.
+  To go below on purpose, stop the API and the workers and delete those receipts:
+  `DELETE FROM memory_write_receipts WHERE caller_scope <> ''`. The memories and
+  their observations stay; a later retry of one of those writes stores a second
+  memory. Without such a receipt the downgrade puts the old key back and drops the
+  column in one transaction, under `ACCESS EXCLUSIVE` on the table, and keeps every
+  receipt. It reads the database, so it does not run offline
+  (`alembic downgrade --sql`).
+
 ## Creation source of memories — Issue #3346
 
 Migration `f98_3346_memory_source` (after `f97_3345_measurement_memory_link`)
@@ -9408,8 +9446,12 @@ the new objects and keeps working on the migrated schema.
   `self_signup`, `self_start`, `terms_version`, `workspace_plan` and
   `initial_context_name`. It refuses each of them as an unknown key at startup,
   so remove them first. `alembic downgrade f99_3378_workspace_kind` first runs
-  the downgrades of the four later revisions: `g04_3410_oauth_grant_id_index`
-  (which drops its index and commits that at once), `g03_3405_oauth_host_profile`
+  the downgrades of the five later revisions: `g05_3416_receipt_caller_scope`
+  (which puts the old key of `memory_write_receipts` back and drops
+  `caller_scope`; see
+  [Write receipts per calling client](#write-receipts-per-calling-client-issue-3416)),
+  `g04_3410_oauth_grant_id_index` (which commits that, drops its index and
+  commits that too), `g03_3405_oauth_host_profile`
   (its rollback is described below), `g02_3393_reranker_key_notice` (which
   drops `reranker_key_notices`) and `g01_3401_terms_source_start`, which
   commits the last three (see "Starting a profile"). It then drops the table and
@@ -9423,8 +9465,10 @@ the new objects and keeps working on the migrated schema.
   `email_signup_requests.host_profile` is dropped with the column (those
   requests expire within the sign-up link lifetime).
 
-  The command first takes `SHARE UPDATE EXCLUSIVE` on `oauth_tokens` to drop the
-  index, and releases it. It then takes `ACCESS EXCLUSIVE` on the four OAuth
+  The command first takes `ACCESS EXCLUSIVE` on `memory_write_receipts`, and
+  releases it when the downgrade of `g04_3410_oauth_grant_id_index` commits. It
+  takes `SHARE UPDATE EXCLUSIVE` on `oauth_tokens` to drop the index, and releases
+  it. It then takes `ACCESS EXCLUSIVE` on the four OAuth
   tables, then on `users`, `workspaces` and `reranker_key_notices`, then on
   `terms_acceptances`, and releases them when the downgrade of
   `g01_3401_terms_source_start` commits. This revision's own step takes
@@ -9442,13 +9486,16 @@ the new objects and keeps working on the migrated schema.
   `g01_3401_terms_source_start`, the previous CHECK on
   `terms_acceptances.source` is back (not yet validated in the last case), and
   the seven columns of
-  `g03_3405_oauth_host_profile`, the index of `g04_3410_oauth_grant_id_index`
-  and the table `reranker_key_notices` are dropped, with every grant id and every
+  `g03_3405_oauth_host_profile`, the index of `g04_3410_oauth_grant_id_index`,
+  the column of `g05_3416_receipt_caller_scope` with its place in the key and
+  the table `reranker_key_notices` are dropped, with every grant id and every
   recorded acknowledgement. This release
-  cannot read or issue an OAuth client, code or token in that state. Run the
+  cannot read or issue an OAuth client, code or token in that state, and it
+  cannot store a memory with observations. Run the
   command again; to keep the new release instead, stamp
   `g00_3385_host_profile_access` and upgrade before it serves again: the
-  columns and the table come back empty and the index is built again.
+  columns and the table come back empty (`caller_scope` as `''`), and the index
+  and the key are built again.
 - **Rollback of `g03_3405_oauth_host_profile`.**
 
   **Order.** Apply the revision before starting this release. This release
