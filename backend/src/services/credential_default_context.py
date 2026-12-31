@@ -25,6 +25,8 @@ from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.deployment_clients import is_deployment_system_row
+from auth.host_profile import stored_profile
+from config.host_profiles import DEFAULT_PROFILE_ID
 from models.auth import (
     APIKey,
     Context,
@@ -314,7 +316,12 @@ def usable_token() -> ColumnElement[bool]:
 async def list_grants(
     db: AsyncSession, *, user_id: str, client_id: str | None = None
 ) -> list[GrantSummary]:
-    """The user's OAuth grants: clients with a live token, plus settings rows.
+    """The user's OAuth grants on the default host profile: clients with a live
+    token, plus settings rows.
+
+    Tokens of an additional host profile are not counted; they are listed per
+    connection (``services.oauth_connections``, #3414). A settings row belongs
+    to the default profile.
 
     A live token is not ``revoked``, and either its access token is not
     revoked or it carries a refresh token that is not (refresh rotation and
@@ -340,6 +347,7 @@ async def list_grants(
     """
     live_filter = [
         OAuth2Token.user_id == user_id,
+        OAuth2Token.host_profile.is_not_distinct_from(stored_profile(DEFAULT_PROFILE_ID)),
         OAuth2Token.revoked.is_(False),
         or_(
             OAuth2Token.access_token_revoked_at.is_(None),

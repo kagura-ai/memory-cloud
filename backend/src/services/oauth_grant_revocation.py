@@ -54,6 +54,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.expression import Executable
 
 from auth.host_profile import stored_profile
+from config.host_profiles import DEFAULT_PROFILE_ID
 from models.auth import (
     OAuth2AuthorizationCode,
     OAuth2DeviceCode,
@@ -385,7 +386,8 @@ class DisconnectedGrant:
 
 
 async def has_pending_approval(db: AsyncSession, user_id: str, client_id: str) -> bool:
-    """Whether the user approved the app and it has not collected its token yet.
+    """Whether the user approved the app on the default host profile and it has
+    not collected its token yet.
 
     True for an unexpired authorization code of the pair (consented, not yet
     exchanged) or an unexpired device code the user approved (not yet
@@ -393,11 +395,13 @@ async def has_pending_approval(db: AsyncSession, user_id: str, client_id: str) -
     settings rows only, yet both are ended by :func:`revoke_user_client_grants`.
     """
     now = utcnow()
+    default = stored_profile(DEFAULT_PROFILE_ID)
     code = (
         select(OAuth2AuthorizationCode.id)
         .where(
             OAuth2AuthorizationCode.user_id == user_id,
             OAuth2AuthorizationCode.client_id == client_id,
+            OAuth2AuthorizationCode.host_profile.is_not_distinct_from(default),
             OAuth2AuthorizationCode.expires_at > now,
         )
         .exists()
@@ -407,6 +411,7 @@ async def has_pending_approval(db: AsyncSession, user_id: str, client_id: str) -
         .where(
             OAuth2DeviceCode.user_id == user_id,
             OAuth2DeviceCode.client_id == client_id,
+            OAuth2DeviceCode.host_profile.is_not_distinct_from(default),
             OAuth2DeviceCode.authorized_at.is_not(None),
             OAuth2DeviceCode.expires_at > now,
         )

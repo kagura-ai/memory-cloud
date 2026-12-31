@@ -44,7 +44,6 @@ from services.account_erasure_service import AccountErasureService
 from services.member_credentials_service import MemberCredentialsService
 from services.oauth_grant_revocation import (
     grant_revocation_statements,
-    has_pending_approval,
     revoke_client_grants,
     revoke_oauth_grants,
     revoke_oauth_grants_sync,
@@ -276,7 +275,6 @@ async def test_the_revocation_statements_name_no_profile_and_no_grant_id() -> No
         revoke_oauth_grants,
         revoke_oauth_grants_sync,
         revoke_client_grants,
-        has_pending_approval,
         revoke_user_client_grants,
     ):
         source = inspect.getsource(function)
