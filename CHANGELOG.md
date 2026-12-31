@@ -4,6 +4,31 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.235.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.235.0) — 2026-12-31
+
+A workspace of a host profile stays what it is meant to be: one owner, private contexts, a plan that does not change. Seventeen operations answer a typed refusal there and three context settings have a fixed value. Nothing creates such a workspace yet, so no deployment has one and a standard workspace answers as before, with one exception: the MCP context tools now refuse a flag that is not a boolean (see Fixed). No migration, no new setting.
+
+### Added
+- **Two error codes for rules by workspace kind** ([#3394](https://github.com/kagura-ai/memory-cloud/issues/3394)): 409 `WS-KIND-001` ("This operation is not available in a workspace of a host profile.", `details.reason` = `workspace_kind`, `details.action`) and 409 `WS-KIND-002` ("This setting has a fixed value in a workspace of a host profile and cannot be changed.", `details.reason` = `fixed_setting`, `details.setting`, `details.settings`). MCP tools answer both as `conflict` with the same message and details. Both are listed in `docs/api-surface-1.0/error-responses.md`.
+
+### Changed
+- **Operator and billing entries are refused for a workspace of a host profile** ([#3394](https://github.com/kagura-ai/memory-cloud/issues/3394)): the admin plan change, integration eligibility switch, add-on grant and spend cap, the plan push and the entitlement push or snapshot from the billing service, the billing handoff token and the feed set-up handoff and authorization answer 409 `WS-KIND-001`, after the existing authentication, authorization and not-found answers and before any write. At a memory or context limit of its plan such a workspace refuses only the addition; reading, searching and listing keep answering.
+- **Membership, ownership, deletion and sharing are refused there** ([#3396](https://github.com/kagura-ai/memory-cloud/issues/3396)): adding a member, creating or accepting an invitation, changing a role, transferring ownership (by the owner, by an administrator, or as part of a user deletion), deleting the workspace on its own, and creating a share key, a resource token, a connector or an agent answer 409 `WS-KIND-001`; MCP `register_agent` and `setup_connector` answer `conflict`. An account erasure never hands such a workspace to another member. Removing a member is not refused.
+- **Three context settings have a fixed value there** ([#3395](https://github.com/kagura-ai/memory-cloud/issues/3395)): a context stays private (`is_private` = `true`), not public (`is_public` = `false`) and without a `resource_id`. A request that names another value is refused as a whole, before anything is written: REST context creation and update answer 409 `WS-KIND-002`; MCP `create_context`, `update_context` and `setup_resource` answer `conflict` with `reason` `fixed_setting`. Sending the fixed value again, or changing other settings, passes.
+- **What a standard workspace pays** ([#3394](https://github.com/kagura-ai/memory-cloud/issues/3394), [#3395](https://github.com/kagura-ai/memory-cloud/issues/3395), [#3396](https://github.com/kagura-ai/memory-cloud/issues/3396)): one single-column read of the workspace's kind by primary key, without a lock and at most once per request, on the billing handoff mint, share key creation, resource token mint, agent registration, MCP `setup_resource`, and on a context update that names a non-fixed value for one of the three settings. Every other path reads a row it already holds. No answer changes apart from the flag validation below.
+
+### Fixed
+- **MCP `update_context` and `create_context` refuse a flag that is not a boolean** ([#3395](https://github.com/kagura-ai/memory-cloud/issues/3395)): `update_context` answers `invalid_argument` for an `is_public` or `is_locked` that is neither a boolean nor a string that spells one, `null` included, and `create_context` for such an `is_private`. These calls failed with an internal error or a wrong `resource_id_conflict`, and the number 1 published a context past the stored-turns check. The numbers 0 and 1 are no longer accepted. `create_context` reads `is_private: null` as left out, so the call follows the rules of a private context on every plan.
+- **Return targets after sign-in are compared by origin**: a return target is kept when it is a path of this service or an absolute `http`/`https` URL whose origin is one of the configured ones; anything else ends at the dashboard. An absolute `http://` URL for a host that is configured with `https://` now ends at the dashboard as well.
+
+### Internal
+- **Structure tests for the kind rules** ([#3394](https://github.com/kagura-ai/memory-cloud/issues/3394), [#3395](https://github.com/kagura-ai/memory-cloud/issues/3395)): every read of the kind column, every call of the restricted-operation checks, every place that builds one of the two errors and every writer of a fixed context setting under `backend/src` is pinned per file and function; a new one fails a test until it is classified.
+
+### Notes
+- No migration and no new environment variable. The previous release runs on the same schema; rollback is a redeploy.
+- Nothing creates a workspace of a host profile in this release, and no profile can be enabled.
+- Operator text: "Workspaces of a host profile: refused operations and fixed settings" in `docs/deployment.md`.
+
 ## [v0.234.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.234.0) — 2026-12-30
 
 Every place that opens or serves a web session now asks whether the account may use the host profile of the request: each sign-in route, every request with a session cookie (REST and MCP), invitation acceptance and e-mail sign-up. No profile can be enabled, so every account is still admitted. With `HOST_PROFILES` empty nothing is read and nothing changes; a deployment that lists an entry pays one read per decision (see Changed). No migration, no new setting.
