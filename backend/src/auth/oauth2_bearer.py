@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from auth import audience_policy
 from auth.api_keys import API_KEY_PREFIX
 from auth.host_profile import stored_profile
-from auth.mcp_resource import audience_class
+from auth.mcp_resource import request_audience_class
 from auth.oauth_token_storage import token_lookup_values
 from auth.oauth_usage_observation import note_accepted_oauth_token
 from config.host_profiles import DEFAULT_PROFILE_ID
@@ -103,8 +103,9 @@ async def verify_oauth_bearer_token(
     §3.3 string and may be ``None`` for tokens issued without scope
     (legacy / non-CLI clients) — or ``None`` otherwise. ``None`` is also the
     answer for an active token whose audience the REST API does not accept on
-    the request's host profile (``auth.audience_policy``, #3379); that never
-    happens on the default profile.
+    the request's host profile (``auth.audience_policy``, #3379); on the
+    default profile that is an audience that names a host of a configured
+    host profile entry (#3408).
 
     Args:
         access_token: The Bearer token.
@@ -116,13 +117,14 @@ async def verify_oauth_bearer_token(
     if token is None:
         return None
     # #3379: the audience table of the REST API for the request's host
-    # profile. The default profile accepts every class. ``resource`` is read
-    # with getattr, like the counters below.
+    # profile. The default profile accepts every class but one that names
+    # another configured host profile (#3408). ``resource`` is read with
+    # getattr, like the counters below.
     if (
         audience_policy.verdict(
             "rest",
             audience_policy.profile_kind(host_profile),
-            audience_class(getattr(token, "resource", None)),
+            request_audience_class(getattr(token, "resource", None), host_profile),
         )
         != audience_policy.ACCEPT
     ):

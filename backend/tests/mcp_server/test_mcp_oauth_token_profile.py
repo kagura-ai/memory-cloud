@@ -16,6 +16,7 @@ from uuid import UUID
 import pytest
 
 import mcp_server.auth as mcp_auth
+from auth import audience_policy
 from auth.deployment_clients import DEPLOYMENT_PROVIDER
 from auth.history_principal import get_history_principal
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE
@@ -312,3 +313,62 @@ async def test_a_token_that_names_a_memory_scope_reads_no_client(
     assert grant is not None
     assert (grant.client_scope, grant.client_scope_unavailable) == (None, False)
     assert db.shapes == ["SELECT oauth_tokens", "SELECT oauth_grant_settings"]
+
+
+# ------------------------------------------------------------------ the audience
+
+
+async def test_an_audience_on_a_listed_host_is_refused_as_another_resource(
+    monkeypatch, caplog, rejected
+) -> None:
+    use_profiles(monkeypatch, LISTED)
+    observer = _install(monkeypatch, "on")
+    assert observer is not None
+    answers = []
+    for resource in ("https://other.example/api", "https://listed.example.org/aud"):
+        caplog.clear()
+        observer._refusals.clear()
+        db = use_db(monkeypatch, ProfileDb(token_row(resource=resource)))
+        message = await refused("default")
+        answers.append((message, module_lines(caplog), db.shapes, dict(observer._refusals)))
+    assert answers[0] == answers[1]
+    message, lines, _shapes, refusals = answers[1]
+    assert "different resource" in message
+    assert lines == [MISMATCH_LINE]
+    assert refusals == {("mcp", "audience_mismatch", "client-1"): 1}
+    assert observer._counts == {}
+    assert rejected == []
+
+
+@pytest.mark.parametrize(
+    ("asked", "stored", "resource", "judged"),
+    [
+        (
+            "second",
+            "second",
+            "https://second.example.org/mcp",
+            ("mcp", "additional", "profile_mcp"),
+        ),
+        ("second", "second", f"{ORIGIN}/mcp", ("mcp", "additional", "mcp")),
+        ("default", None, "https://second.example.org/mcp", ("mcp", "default", "other_profile")),
+        ("default", None, f"{ORIGIN}/mcp", ("mcp", "default", "mcp")),
+    ],
+)
+async def test_the_verdict_is_asked_for_the_profile_of_the_request(
+    monkeypatch, asked: str, stored: str | None, resource: str, judged: tuple[str, str, str]
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    real = audience_policy.verdict
+    calls: list[tuple[str, str, str]] = []
+
+    def verdict(*args: str) -> str:
+        calls.append(args)  # type: ignore[arg-type]
+        return real(*args)
+
+    monkeypatch.setattr(audience_policy, "verdict", verdict)
+    use_db(monkeypatch, ProfileDb(token_row(host_profile=stored, resource=resource)))
+    if judged[1:] == ("default", "mcp"):
+        assert await authenticate_mcp_request(f"Bearer {TOKEN}") == ("user-1", None, None)
+    else:
+        assert "different resource" in await refused(asked)
+    assert calls == [judged]

@@ -14,9 +14,9 @@ Authentication is always required. No anonymous access is allowed.
 OAuth2 access tokens (#1686): a token bound to an RFC 8707 resource must be
 bound to this server's MCP resource or to the surface value that names the REST
 API and the MCP endpoint together. ``auth.audience_policy`` holds the table and
-``auth.mcp_resource.audience_class`` classifies the stored value. The token's
-granted scopes are recorded per request for the ``tools/call`` scope check
-(``mcp_server.tools._scopes``).
+``auth.mcp_resource.request_audience_class`` classifies the stored value. The
+token's granted scopes are recorded per request for the ``tools/call`` scope
+check (``mcp_server.tools._scopes``).
 
 Adapted from v4.4.0 mcp_auth.py for memory-cloud architecture.
 """
@@ -31,7 +31,7 @@ from uuid import UUID
 
 # In this form for the type checker: here ``from auth import ...`` names this file.
 import auth.audience_policy as audience_policy
-from auth.mcp_resource import audience_class
+from auth.mcp_resource import request_audience_class
 from auth.oauth_usage_observation import (
     observe_oauth_accept,
     observe_oauth_refusal,
@@ -357,7 +357,7 @@ async def authenticate_mcp_request(
                 audience_policy.verdict(
                     "mcp",
                     audience_policy.profile_kind(host_profile),
-                    audience_class(grant.resource),
+                    request_audience_class(grant.resource, host_profile),
                 )
                 != audience_policy.ACCEPT
             ):

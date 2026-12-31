@@ -369,7 +369,8 @@ def _verdict_form(call: ast.Call) -> str:
     """The route literal of a ``verdict`` call in the pinned form.
 
     The form is ``audience_policy.verdict("<route>",
-    audience_policy.profile_kind(host_profile), audience_class(...))``.
+    audience_policy.profile_kind(host_profile),
+    request_audience_class(<stored value>, host_profile))``.
     """
     if len(call.args) != 3 or call.keywords:
         return _NOT_THE_FORM
@@ -383,7 +384,12 @@ def _verdict_form(call: ast.Call) -> str:
         and not kind.keywords
         and isinstance(kind.args[0], ast.Name)
         and kind.args[0].id == "host_profile"
-        and _is_call_of(audience, "audience_class")
+        and isinstance(audience, ast.Call)
+        and _is_call_of(audience, "request_audience_class")
+        and len(audience.args) == 2
+        and not audience.keywords
+        and isinstance(audience.args[1], ast.Name)
+        and audience.args[1].id == "host_profile"
     ):
         return route.value
     return _NOT_THE_FORM
@@ -467,7 +473,19 @@ class TestTheTwoRoutesAskIt:
         sample = (
             "def good(host_profile, value):\n"
             "    return audience_policy.verdict(\n"
+            "        'mcp',\n"
+            "        audience_policy.profile_kind(host_profile),\n"
+            "        request_audience_class(value, host_profile),\n"
+            "    )\n"
+            "def four_classes(host_profile, value):\n"
+            "    return audience_policy.verdict(\n"
             "        'mcp', audience_policy.profile_kind(host_profile), audience_class(value)\n"
+            "    )\n"
+            "def literal_profile(host_profile, value):\n"
+            "    return audience_policy.verdict(\n"
+            "        'mcp',\n"
+            "        audience_policy.profile_kind(host_profile),\n"
+            "        request_audience_class(value, 'default'),\n"
             "    )\n"
             "def literal_kind(value):\n"
             "    return audience_policy.verdict('mcp', 'default', audience_class(value))\n"
@@ -479,6 +497,8 @@ class TestTheTwoRoutesAskIt:
         )
         assert _verdict_calls(ast.parse(sample), "sample.py") == [
             ("sample.py", "good", "mcp"),
+            ("sample.py", "four_classes", _NOT_THE_FORM),
+            ("sample.py", "literal_profile", _NOT_THE_FORM),
             ("sample.py", "literal_kind", _NOT_THE_FORM),
             ("sample.py", "computed_class", _NOT_THE_FORM),
         ]

@@ -22,12 +22,12 @@ from tests.integration.test_oauth_bearer_audience_pins_db import (  # noqa: F401
 pytestmark = [pytest.mark.asyncio(loop_scope="session"), pytest.mark.timeout(60)]
 
 LISTED_HOST_AUDIENCE: dict[str, Any] = {
-    "status": 200,
-    "body": b'{"user_id":"<account>","scope":"memory:read memory:write"}',
-    "statements": ["SELECT oauth_tokens", "SELECT users"],
+    "status": 401,
+    "body": b'{"detail":"Invalid or expired Bearer token"}',
+    "statements": ["SELECT oauth_tokens"],
     "redis": ([], []),
-    "events": [],
-    "counted": {("rest", "<client>", "other", "memory"): 1},
+    "events": ["oauth_bearer_audience_refused", "invalid_oauth_bearer_attempt"],
+    "counted": {},
     "refused": {},
 }
 

@@ -20,7 +20,8 @@ from structlog.testing import capture_logs
 
 import auth.oauth2_bearer as bearer
 from auth.oauth2_bearer import find_active_oauth_token
-from tests.auth._host_profiles import SECOND, use_profiles
+from tests.auth._host_profiles import LISTED, SECOND, use_profiles
+from tests.auth.test_audience_policy import REST_STORED
 from tests.auth.test_oauth_usage_rest_hook import _BEARER, _WORKSPACE, _app, _install
 from tests.integration._sign_in_pins import shapes
 
@@ -257,3 +258,65 @@ def test_a_token_of_the_requests_own_additional_profile_is_refused(monkeypatch, 
     assert read(db, SECOND_HOST) == (INVALID, INVALID_LINE)
     assert lines == [REFUSED]
     assert db.shapes == ["SELECT oauth_tokens"]
+
+
+# ------------------------------- the audience names a host of a configured entry
+
+ON_AN_ENTRY = [
+    pytest.param(LISTED, "https://listed.example.org/aud", id="listed"),
+    pytest.param(LISTED, "https://LISTED.example.org.:8443/x", id="listed-another-form"),
+    pytest.param(SECOND, "https://second.example.org/mcp", id="second-mcp"),
+    pytest.param(SECOND, "https://www.second.example.org/x", id="second-other-host"),
+]
+#: What the default profile accepts beside a configured entry.
+STILL_ACCEPTED = [
+    *REST_STORED,
+    "https://x.listed.example.org/",
+    "https://x.second.example.org/mcp",
+]
+
+
+@pytest.fixture
+def rejected(monkeypatch) -> list[tuple[tuple, dict[str, Any]]]:
+    """Every call for the record of a rejected credential."""
+    calls: list[tuple[tuple, dict[str, Any]]] = []
+
+    async def record(*args: Any, **kwargs: Any) -> None:
+        calls.append((args, kwargs))
+
+    monkeypatch.setattr("services.sign_in_records.record_rejected_credential", record)
+    return calls
+
+
+@pytest.mark.parametrize(("entry", "resource"), ON_AN_ENTRY)
+def test_the_default_profile_refuses_an_audience_on_a_host_of_the_entry(
+    monkeypatch, rejected, entry, resource: str
+) -> None:
+    use_profiles(monkeypatch, entry)
+    observer = _install(monkeypatch, "on")
+    assert observer is not None
+    db = ProfileDb(token_row(resource=resource))
+    assert read(db) == (INVALID, ["oauth_bearer_audience_refused", *INVALID_LINE])
+    assert db.shapes == ["SELECT oauth_tokens"]
+    assert (observer._counts, observer._refusals) == ({}, {})
+    # Recorded like every invalid Bearer token.
+    ((args, kwargs),) = rejected
+    assert len(args) == 1
+    assert kwargs == {"kind": "oauth_bearer", "credential": TOKEN, "surface": "rest"}
+
+
+@pytest.mark.parametrize("entry", [LISTED, SECOND], ids=["listed", "second"])
+def test_the_default_profile_accepts_every_other_audience(monkeypatch, rejected, entry) -> None:
+    use_profiles(monkeypatch, entry)
+    for resource in STILL_ACCEPTED:
+        db = ProfileDb(token_row(resource=resource))
+        (status, _body, _challenge), events = read(db)
+        assert (status, events) == (200, []), resource
+        assert db.shapes == ["SELECT oauth_tokens", "SELECT users"]
+    assert rejected == []
+
+
+def test_without_a_configured_profile_every_audience_is_accepted(monkeypatch) -> None:
+    use_profiles(monkeypatch)
+    for resource in (*STILL_ACCEPTED, *(param.values[1] for param in ON_AN_ENTRY)):
+        assert read(ProfileDb(token_row(resource=resource)))[0][0] == 200, resource

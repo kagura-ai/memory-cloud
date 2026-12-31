@@ -113,3 +113,18 @@ async def test_a_token_of_the_default_profile_on_the_default_host(bearers: Beare
     assert (await bearers.rest(token)).answer == REST_ACCEPTED
     for era_name in ("session", "stateless"):
         assert (await bearers.mcp(token, era_name)).answer == MCP_ACCEPTED
+
+
+async def test_the_default_host_and_an_audience_on_a_host_of_second(bearers: Bearers) -> None:
+    token = await bearers.seed("https://second.example.org/mcp")
+    before = await bearers.stored(token)
+    rest = await bearers.rest(token)
+    unknown = await bearers.rest(UNKNOWN)
+    assert (rest.answer, rest.headers) == (unknown.answer, unknown.headers)
+    assert rest.events == ["oauth_bearer_audience_refused", "invalid_oauth_bearer_attempt"]
+    assert (rest.counted, rest.refused) == ({}, {})
+    for era_name in ("session", "stateless"):
+        seen = await bearers.mcp(token, era_name)
+        assert seen.answer == MCP_OTHER_RESOURCE
+        assert seen.refused == {("mcp", "audience_mismatch", "<client>"): 1}
+    assert await bearers.stored(token) == before
