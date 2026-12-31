@@ -16,7 +16,7 @@ from mcp.types import TextContent
 
 from mcp_server.auth import get_mcp_profile_credential
 from mcp_server.tools._scopes import READ_SCOPE, WRITE_SCOPE
-from mcp_server.tools.restricted import _models
+from mcp_server.tools.restricted import _handlers, _models
 
 Handler = Callable[[Any, str], Awaitable[list[TextContent]]]
 
@@ -93,6 +93,7 @@ RESTRICTED_TOOLS: dict[str, RestrictedTool] = {
             takes_context=True,
             model=_models.SearchArguments,
             schema=_models.SEARCH_SCHEMA,
+            handler=_handlers.search_memories,
         ),
         RestrictedTool(
             name="list_memories",
@@ -106,6 +107,7 @@ RESTRICTED_TOOLS: dict[str, RestrictedTool] = {
             takes_context=True,
             model=_models.ListArguments,
             schema=_models.LIST_SCHEMA,
+            handler=_handlers.list_memories,
         ),
         RestrictedTool(
             name="read_memory",
@@ -119,6 +121,7 @@ RESTRICTED_TOOLS: dict[str, RestrictedTool] = {
             takes_context=False,
             model=_models.ReadArguments,
             schema=_models.READ_SCHEMA,
+            handler=_handlers.read_memory,
         ),
         RestrictedTool(
             name="list_memory_tags",
@@ -132,6 +135,7 @@ RESTRICTED_TOOLS: dict[str, RestrictedTool] = {
             takes_context=True,
             model=_models.TagsArguments,
             schema=_models.TAGS_SCHEMA,
+            handler=_handlers.list_memory_tags,
         ),
         RestrictedTool(
             name="set_memory_pin",

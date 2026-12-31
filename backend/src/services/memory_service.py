@@ -8519,6 +8519,7 @@ class MemoryService:
         user_facts_lane: bool = False,
         stamp_delivery: bool = True,
         topic_bundles: bool = False,
+        record_access: bool = True,
     ) -> RecallResponse:
         """Search memories with Hybrid Search + Neural Memory.
 
@@ -8594,6 +8595,10 @@ class MemoryService:
                 and each only for the person's own credential (never an
                 agent-bound, delegated or connector key, which
                 ``bundle_applies`` refuses as well).
+            record_access: #3417 False leaves out the access bookkeeping of
+                the returned rows altogether: no access statistics, delivery
+                stamp or promotion. With ``learning=False`` the call changes no
+                memory. The audit events are written either way.
 
         Returns:
             RecallResponse with search results
@@ -9105,7 +9110,9 @@ class MemoryService:
         # so the raw request.filters reading is the effective one (#2257).
         client = request.filters.get("client", "api") if request.filters else "api"
         with timings.stage("post_commit"):
-            if learning:
+            if not record_access:
+                pass
+            elif learning:
                 await self._recall_record_access(
                     responses, memories, client=client, stamp_delivery=stamp_delivery
                 )

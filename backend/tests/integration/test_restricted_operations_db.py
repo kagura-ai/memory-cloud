@@ -1,0 +1,395 @@
+"""The operations of the fixed tool set on PostgreSQL (#3417).
+
+Every call goes through ``execute_tool_call`` with the credential of an
+additional host profile, confined to one workspace, over the real services and
+rows. Replaced: the embedding pipeline, the vector search (the candidates in a
+given order) and the daily call limit (Redis).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator, Iterator
+from datetime import datetime, timedelta
+from typing import Any
+from unittest.mock import AsyncMock, patch
+from uuid import UUID, uuid4
+
+import pytest
+import pytest_asyncio
+from sqlalchemy import delete, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+import mcp_server.tools as tools_mod
+from mcp_server.tools import execute_tool_call
+from mcp_server.tools._capacity_gate import invalidate_capacity_candidate_cache
+from models.auth import UsageStats
+from models.measurement import Measurement
+from models.memory import NeuralMemoryEdge
+from services.search_service import SearchService
+from tests.integration._turn_world import TurnWorld
+from tests.mcp_server.test_restricted_tool_set import assert_own_words, restricted
+
+pytestmark = pytest.mark.asyncio(loop_scope="session")
+
+CLIENT = "client-of-an-example-app"
+NOT_FOUND = "Not found."
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def world(async_engine, monkeypatch) -> AsyncIterator[TurnWorld]:
+    maker = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+    monkeypatch.setattr("db.base.async_session_factory", maker)
+    w = TurnWorld(maker)
+    try:
+        yield w
+    finally:
+        async with maker() as db:
+            await db.execute(delete(UsageStats).where(UsageStats.user_id.in_(w.users)))
+            await db.commit()
+        await w.cleanup()
+
+
+@pytest.fixture(autouse=True)
+def candidates() -> Iterator[list[UUID]]:
+    """What the vector search finds, in order; the other outside services are off."""
+    found: list[UUID] = []
+
+    async def search(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        return [{"id": str(m), "score": 0.9 - n / 100} for n, m in enumerate(found)]
+
+    invalidate_capacity_candidate_cache()
+    with (
+        patch.object(SearchService, "hybrid_search", new=AsyncMock(side_effect=search)),
+        patch("services.memory_service.process_pending_embedding", new=AsyncMock()),
+        patch.object(tools_mod, "_check_rate_limit", new=AsyncMock(return_value=(True, 1, 1000))),
+    ):
+        yield found
+
+
+async def _setup(world: TurnWorld, **context: Any) -> tuple[str, UUID, UUID]:
+    owner = await world.user("fixed")
+    ws = await world.workspace(owner)
+    return owner, ws, await world.context(ws, owner, **context)
+
+
+async def _call(
+    user: str,
+    ws: UUID,
+    name: str,
+    *,
+    client: str = CLIENT,
+    default: UUID | None = None,
+    **args: Any,
+) -> dict[str, Any]:
+    with restricted(workspace=ws, default=default, client=client):
+        result = await execute_tool_call(name, args, user, None)
+    answer = json.loads(result[0].text)
+    assert (answer["status"] == "error") is (getattr(result, "is_error", False) is True)
+    # The stored texts of these tests are neutral, so the whole answer is ours.
+    assert_own_words(result[0].text)
+    return answer
+
+
+async def _rows(world: TurnWorld, ws: UUID, user: str) -> dict[str, list[Any]]:
+    """Every column of the rows a read could change."""
+    queries = {
+        "memories": "SELECT to_jsonb(t) FROM memories t WHERE workspace_id = :ws ORDER BY id",
+        "contexts": "SELECT to_jsonb(t) FROM contexts t WHERE workspace_id = :ws ORDER BY id",
+        "edges": "SELECT to_jsonb(t) FROM neural_memory_edges t WHERE workspace_id = :ws "
+        "ORDER BY id",
+        "graphs": "SELECT to_jsonb(t) FROM graph_memory t WHERE user_id = :user",
+        "revisions": "SELECT to_jsonb(t) FROM memory_revisions t WHERE context_id IN "
+        "(SELECT id FROM contexts WHERE workspace_id = :ws) ORDER BY 1",
+    }
+    async with world.maker() as db:
+        return {
+            name: list(
+                await db.scalars(text(query), {"user": user} if name == "graphs" else {"ws": ws})
+            )
+            for name, query in queries.items()
+        }
+
+
+async def _usage(world: TurnWorld, user: str) -> list[tuple[Any, ...]]:
+    async with world.maker() as db:
+        rows = await db.execute(
+            select(
+                UsageStats.endpoint,
+                UsageStats.status_code,
+                UsageStats.workspace_id,
+                UsageStats.context_id,
+            )
+            .where(UsageStats.user_id == user)
+            .order_by(UsageStats.id)
+        )
+        return [tuple(row) for row in rows]
+
+
+async def _measure(world: TurnWorld, ctx: UUID, memory: UUID, n: int) -> None:
+    async with world.maker() as db:
+        for number in range(n):
+            db.add(
+                Measurement(
+                    id=uuid4(),
+                    context_id=ctx,
+                    memory_id=memory,
+                    metric="weight",
+                    value=float(number),
+                    measured_at=datetime(2026, 1, 1),
+                )
+            )
+        await db.commit()
+
+
+# ---------------------------------------------------------------------- reads
+
+
+async def test_search_answers_the_named_fields_only(world: TurnWorld, candidates) -> None:
+    owner, ws, ctx = await _setup(world)
+    first = await world.memory(
+        ctx,
+        summary="Blue door key",
+        content="The key of the blue door hangs in the hall.",
+        tags=["home"],
+        details={"observed_at": "2026-03-01"},
+        delivery_mode="always",
+        scope="persistent",
+    )
+    second = await world.memory(ctx, summary="Garden gate")
+    await _measure(world, ctx, first, 2)
+    candidates[:] = [first, second]
+
+    answer = await _call(owner, ws, "search_memories", query="key", context_id=str(ctx))
+    results = answer.pop("results")
+    assert answer.pop("confidence") in ("high", "medium", "low", "none")
+    assert answer == {"status": "success", "count": 2}
+    assert all(row.pop("created_at").endswith("Z") for row in results)
+    assert results == [
+        {
+            "memory_id": str(first),
+            "summary": "Blue door key",
+            "tags": ["home"],
+            "observed_at": "2026-03-01",
+            "pinned": True,
+            "measurement_count": 2,
+        },
+        {"memory_id": str(second), "summary": "Garden gate", "tags": [], "pinned": False},
+    ]
+
+
+async def test_search_passes_k_and_the_tags(world: TurnWorld, candidates) -> None:
+    owner, ws, ctx = await _setup(world)
+    ids = [await world.memory(ctx, summary=f"note number {n}", tags=["a"]) for n in range(3)]
+    candidates[:] = ids
+    answer = await _call(owner, ws, "search_memories", default=ctx, query="n", k=2, tags=["a"])
+    assert [row["memory_id"] for row in answer["results"]] == [str(m) for m in ids[:2]]
+    search = SearchService.hybrid_search
+    assert "a" in repr(search.await_args)  # type: ignore[attr-defined]
+
+
+async def test_a_long_search_reply_is_cut_and_says_so(world: TurnWorld, candidates) -> None:
+    owner, ws, ctx = await _setup(world)
+    candidates[:] = [
+        await world.memory(ctx, summary=f"{n:02d} " + "s" * 490, tags=["t" * 100] * 3)
+        for n in range(50)
+    ]
+    with restricted(workspace=ws, default=ctx):
+        result = await execute_tool_call("search_memories", {"query": "s", "k": 50}, owner, None)
+    answer = json.loads(result[0].text)
+    assert len(result[0].text) <= 20_000
+    assert answer["truncated"] is True
+    assert 0 < answer["count"] == len(answer["results"]) < 50
+    shown = [row["summary"][:2] for row in answer["results"]]
+    assert shown == [f"{n:02d}" for n in range(len(shown))]
+
+
+async def test_the_reads_change_no_row_and_leave_one_usage_row(
+    world: TurnWorld, candidates
+) -> None:
+    owner, ws, ctx = await _setup(world)
+    # Old, used often and by two clients: what a counted read would promote.
+    values = {
+        "scope": "working",
+        "created_at": datetime.utcnow() - timedelta(days=30),
+        "access_count": 9,
+        "accessed_by_clients": ["a", "b"],
+        "importance": 0.9,
+    }
+    one, two = [await world.memory(ctx, tags=["home"], **values) for _ in range(2)]
+    async with world.maker() as db:
+        db.add(
+            NeuralMemoryEdge(
+                user_id=owner,
+                src_id=one,
+                dst_id=two,
+                workspace_id=ws,
+                context_id=ctx,
+                weight=0.5,
+            )
+        )
+        await db.commit()
+    candidates[:] = [one, two]
+    before = await _rows(world, ws, owner)
+    assert len(before["memories"]) == 2 and len(before["edges"]) == 1
+
+    calls: list[tuple[str, dict[str, Any]]] = [
+        ("search_memories", {"query": "summary"}),
+        ("list_memories", {}),
+        ("read_memory", {"memory_id": str(one)}),
+        ("list_memory_tags", {}),
+    ]
+    for name, args in calls:
+        assert (await _call(owner, ws, name, default=ctx, **args))["status"] == "success"
+    assert await _rows(world, ws, owner) == before
+    assert await _usage(world, owner) == [(f"mcp:{name}", 200, ws, None) for name, _args in calls]
+
+
+async def test_a_long_text_is_read_page_by_page(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    content = "".join(f'{n} 行目の"記録"\n' for n in range(6000))
+    memory = await world.memory(ctx, content=content, tags=["long"])
+    offset, pages = 0, []
+    while True:
+        with restricted(workspace=ws):
+            result = await execute_tool_call(
+                "read_memory", {"memory_id": str(memory), "content_offset": offset}, owner, None
+            )
+        assert len(result[0].text) <= 20_000
+        page = json.loads(result[0].text)["memory"]
+        assert set(page) - {"content_next_offset"} == {
+            "memory_id",
+            "summary",
+            "content",
+            "tags",
+            "created_at",
+            "updated_at",
+            "pinned",
+        }
+        pages.append(page["content"])
+        if "content_next_offset" not in page:
+            break
+        assert page["content_next_offset"] == offset + len(page["content"])
+        offset = page["content_next_offset"]
+    assert len(pages) > 2
+    assert "".join(pages) == content
+
+    end = await _call(owner, ws, "read_memory", memory_id=str(memory), content_offset=len(content))
+    assert end["memory"]["content"] == ""
+    past = await _call(
+        owner, ws, "read_memory", memory_id=str(memory), content_offset=len(content) + 1
+    )
+    assert past == {
+        "status": "error",
+        "error": "invalid_argument",
+        "message": f"content_offset is past the end of content ({len(content)} characters).",
+    }
+
+
+async def test_the_pages_of_the_listing_have_no_gap_and_no_repeat(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    start = datetime(2026, 1, 1)
+    ids = [
+        await world.memory(
+            ctx,
+            summary=f"note number {n}",
+            created_at=start + timedelta(days=n),
+            delivery_mode="always" if n in (1, 5) else "on_recall",
+            tags=["even" if n % 2 == 0 else "odd"],
+        )
+        for n in range(7)
+    ]
+    await world.memory(ctx, turn=True)  # a stored conversation turn is not listed
+    newest_first = [str(m) for m in reversed(ids)]
+
+    seen: list[str] = []
+    cursor: dict[str, str] = {}
+    while True:
+        page = await _call(owner, ws, "list_memories", default=ctx, limit=3, **cursor)
+        assert (page["total"], page["count"]) == (7, len(page["memories"]))
+        seen += [row["memory_id"] for row in page["memories"]]
+        if len(seen) == 3:
+            # A row of a later page is changed between two pages.
+            await world.execute(
+                text(
+                    "UPDATE memories SET delivery_mode = 'always', updated_at = now() WHERE id = :m"
+                ),
+                {"m": ids[0]},
+            )
+        if not page["has_more"]:
+            assert page["next_cursor"] is None
+            break
+        cursor = {"cursor": page["next_cursor"]}
+    assert seen == newest_first
+
+    async def shown(**args: Any) -> list[str]:
+        page = await _call(owner, ws, "list_memories", default=ctx, **args)
+        assert page["total"] == len(page["memories"])
+        return [row["memory_id"] for row in page["memories"]]
+
+    pinned = [str(ids[n]) for n in (5, 1, 0)]
+    assert await shown(pinned=True) == pinned
+    assert await shown(pinned=False) == [m for m in newest_first if m not in pinned]
+    assert await shown(tags=["odd"]) == [str(ids[n]) for n in (5, 3, 1)]
+    assert await shown(tags=[]) == newest_first
+
+
+async def test_a_page_that_is_too_long_goes_on_with_the_first_row_cut(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    for n in range(60):
+        await world.memory(
+            ctx,
+            summary=f"{n:02d} " + "s" * 490,
+            created_at=datetime(2026, 1, 1) + timedelta(days=n),
+        )
+    seen: list[str] = []
+    cursor: dict[str, str] = {}
+    while True:
+        page = await _call(owner, ws, "list_memories", default=ctx, limit=100, **cursor)
+        assert "truncated" not in page and "details_omitted" not in page
+        seen += [row["summary"][:2] for row in page["memories"]]
+        if not page["has_more"]:
+            break
+        cursor = {"cursor": page["next_cursor"]}
+    assert seen == [f"{n:02d}" for n in reversed(range(60))]
+
+
+async def test_the_fields_of_a_listed_memory(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    memory = await world.memory(ctx, details={"observed_at": "2026-03-01", "private": "x"})
+    await _measure(world, ctx, memory, 1)
+    page = await _call(owner, ws, "list_memories", default=ctx)
+    assert set(page) == {"status", "memories", "count", "total", "has_more", "next_cursor"}
+    (row,) = page["memories"]
+    assert set(row) == {
+        "memory_id",
+        "summary",
+        "tags",
+        "created_at",
+        "updated_at",
+        "observed_at",
+        "pinned",
+        "measurement_count",
+    }
+    read = await _call(owner, ws, "read_memory", memory_id=str(memory))
+    assert set(read["memory"]) == set(row) | {"content"}
+    assert {key: read["memory"][key] for key in row} == row
+
+
+async def test_the_tags(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    assert await _call(owner, ws, "list_memory_tags", default=ctx) == {
+        "status": "success",
+        "tags": [],
+        "total": 0,
+        "has_more": False,
+    }
+    await world.memory(ctx, tags=["home", "garden"])
+    await world.memory(ctx, tags=["home"])
+    answer = await _call(owner, ws, "list_memory_tags", default=ctx)
+    assert answer["tags"] == [{"tag": "home", "count": 2}, {"tag": "garden", "count": 1}]
+    assert (answer["total"], answer["has_more"]) == (2, False)
+    for n in range(4):
+        await world.memory(ctx, tags=[f"t{n}-{i}" for i in range(50)])
+    answer = await _call(owner, ws, "list_memory_tags", default=ctx)
+    assert (len(answer["tags"]), answer["total"], answer["has_more"]) == (200, 200, True)
