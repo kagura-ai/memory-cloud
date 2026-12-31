@@ -197,6 +197,7 @@ def test_the_module_imports_no_store_and_no_settings_of_its_own():
         "dataclasses",
         "typing",
         "sqlalchemy.ext.asyncio",
+        "sqlalchemy.orm",
         "auth.host_profile",
         "auth.host_profile_access",
         "utils.exceptions",
