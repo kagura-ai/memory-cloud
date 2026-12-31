@@ -7240,6 +7240,17 @@ working without a row; the acknowledgement is asked for at its next change.
 `external_reranker_provider`: the provider its recalls send to now, or `null`. It
 never carries key material.
 
+**In the web UI.** Workspace > Integrations > External API Keys offers the providers
+whose kinds the deployment accepts. For a Voyage AI or Cohere key it shows what is
+sent to that provider and stores, replaces or enables the key only after the owner
+confirms it. The page opens for the workspace owner only. The reranker card of a
+context's search settings is shown while `features.reranking` or
+`features.reranker_keys` is true, so an owner can choose a key-based provider on a
+deployment without its own reranker. The settings tab names the external reranker in
+use to everyone who may read the context's search config (the editor role). The
+plan table and the card describe the feature as working with the workspace's own
+API key unless `features.platform_reranker` is true.
+
 **How to turn it off.** The owner disables or deletes the key (no acknowledgement
 needed), or `use_rerank` is turned off in a context. The operator removes
 `reranker` from `BYOK_KEY_KINDS`, which stops the use of every stored reranker key

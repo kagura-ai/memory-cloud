@@ -42,6 +42,7 @@ import { MemoriesTabPanel } from "@/components/contexts/MemoriesTabPanel";
 import { ConnectionsTabPanel } from "@/components/contexts/ConnectionsTabPanel";
 import { SettingsTabPanel } from "@/components/contexts/SettingsTabPanel";
 import { SearchSettingsSection } from "@/components/contexts/SearchSettingsSection";
+import { ExternalRerankerIndicator } from "@/components/contexts/ExternalRerankerNotice";
 import { ContextMembersTabPanel } from "@/components/contexts/ContextMembersTabPanel";
 import { ProtectionSection } from "@/components/contexts/ProtectionSection";
 import {
@@ -443,8 +444,13 @@ function ScopedContextDetail() {
           </>
         ) : (
           ADMIN_CONTEXT_TABS.filter((value) => value !== "overview").map((value) => (
-            <TabsContent key={value} value={value}>
+            <TabsContent key={value} value={value} className="space-y-4">
               <RoleGuidance required={WorkspaceRole.Admin} />
+              {/* #3393: a member is told where their recalls send to, also
+                  without the settings themselves. */}
+              {value === "settings" && (
+                <ExternalRerankerIndicator contextId={contextId} />
+              )}
             </TabsContent>
           ))
         )}
