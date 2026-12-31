@@ -400,6 +400,23 @@ async def handle_stateless_post(
 
     elif method == "tools/list":
         from mcp_server.tools._profiles import ToolProfileError, select_tool_definitions
+        from mcp_server.tools.restricted import restricted_definitions, restricted_mode_active
+
+        # #3417: the fixed tool set, whatever the URL selects. It depends on
+        # the credential, so no shared cache may hold it.
+        if restricted_mode_active():
+            await _send_result(
+                send,
+                request_id,
+                _complete(
+                    {
+                        "tools": restricted_definitions(),
+                        "ttlMs": TOOLS_LIST_TTL_MS,
+                        "cacheScope": "private",
+                    }
+                ),
+            )
+            return
 
         # #1601: the endpoint URL (``?profile=`` / ``?tools=`` / ``?add_tools=``)
         # picks what is listed. A view, not an authorization boundary: ``tools/call`` below

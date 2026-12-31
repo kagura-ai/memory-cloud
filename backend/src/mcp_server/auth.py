@@ -140,6 +140,33 @@ def set_mcp_connector_scope(value: ConnectorScopedCredential | None) -> None:
     _mcp_connector_scope.set(value)
 
 
+@dataclass(frozen=True)
+class ProfileCredential:
+    """The credential of this request was issued on an additional host profile (#3417)."""
+
+    host_profile: str
+    client_id: str
+
+
+# #3417: set once per request by ``authenticate_mcp_request`` from the verified
+# grant, ``None`` for every other credential. Such a credential has the fixed
+# tool set of ``mcp_server.tools.restricted`` and no other tool, whatever the
+# URL or the session says.
+_mcp_profile_credential: ContextVar[ProfileCredential | None] = ContextVar(
+    "mcp_profile_credential", default=None
+)
+
+
+def get_mcp_profile_credential() -> ProfileCredential | None:
+    """The request's credential of an additional host profile, or ``None`` for any other."""
+    return _mcp_profile_credential.get()
+
+
+def set_mcp_profile_credential(value: ProfileCredential | None) -> None:
+    """Record the request's profile credential (tests and the auth seam only)."""
+    _mcp_profile_credential.set(value)
+
+
 # #2762: whether the current request's credential speaks for the person who
 # reads the session, so a service notice they opted into may be delivered to
 # it. A positive allow: ``False`` by default (a direct handler call, any
@@ -290,6 +317,7 @@ async def authenticate_mcp_request(
     _mcp_oauth_scopes.set(None)
     _mcp_connector_credential.set(False)
     _mcp_connector_scope.set(None)
+    _mcp_profile_credential.set(None)
     _mcp_notice_eligible.set(False)
     # #2129: only a user API key or an OAuth grant carries one (set below).
     set_mcp_credential_default_context(None)
@@ -366,6 +394,15 @@ async def authenticate_mcp_request(
                 raise InvalidTokenError(
                     "The access token was issued for a different resource. "
                     "Re-authorize this server to get a token for it."
+                )
+            if grant.host_profile != DEFAULT_PROFILE_ID:
+                # #3417: such a credential has the fixed tool set, whose writes
+                # are kept apart per client.
+                if not grant.client_id:
+                    logger.warning("MCP auth failed: method=oauth2, reason=no_client")
+                    raise InvalidTokenError("Invalid or expired Bearer token")
+                _mcp_profile_credential.set(
+                    ProfileCredential(host_profile=grant.host_profile, client_id=grant.client_id)
                 )
             _mcp_oauth_scopes.set(
                 granted_scopes(

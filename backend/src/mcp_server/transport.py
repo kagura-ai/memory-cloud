@@ -776,6 +776,10 @@ async def build_instructions(
     before; ``USER_FACTS_TYPING`` follows it only when the whole string still
     fits, else ``USER_FACTS_TYPING_SENTENCE`` alone (#3088).
 
+    #3417: a credential issued on an additional host profile gets the one
+    fixed text of its tool set, ahead of everything above: no settings, no I/O,
+    whatever the URL asks for.
+
     #3107: on the write view (``?profile=write`` without ``tools=``) the head is
     ``WRITE_INSTRUCTIONS_HOWTO`` (or its default-context variant), which names
     only the four tools that view lists; the rest is as on the core view.
@@ -787,12 +791,16 @@ async def build_instructions(
     from mcp_server.tools._google_profile import GOOGLE_INSTRUCTIONS_BASE
     from mcp_server.tools._helpers import get_mcp_credential_default_context
     from mcp_server.tools._profiles import is_google_view, is_write_view
+    from mcp_server.tools.restricted import RESTRICTED_INSTRUCTIONS, restricted_mode_active
     from services.guardrail_digest import (
         GuardrailSelection,
         render_instructions,
         select_guardrail_context,
         tool_view_names,
     )
+
+    if restricted_mode_active():
+        return RESTRICTED_INSTRUCTIONS, True
 
     if connector_key_narrowed():
         # Pure parses, no I/O: the answer is public only when the URL selects
@@ -1052,16 +1060,24 @@ async def _reject_insufficient_scope(
     if granted is None:
         return False
     from mcp_server.tools._scopes import challenge_scope, required_scope_for_tool
+    from mcp_server.tools.restricted import restricted_mode_active, restricted_tool
+
+    # #3417: a name outside the credential's fixed tool set is refused by the
+    # dispatcher; more scope would not change that.
+    restricted = restricted_mode_active()
+    if restricted and restricted_tool(tool_name) is None:
+        return False
 
     required = required_scope_for_tool(tool_name)
     if required in granted:
         return False
 
     # #3363: on a strict URL that does not list the tool, the dispatcher refuses
-    # the call as a tool result; more scope would not change that.
+    # the call as a tool result; more scope would not change that. The fixed
+    # tool set has no strict view: its dispatcher would run the call.
     from mcp_server.tools._call_gate import strict_view_excludes
 
-    if strict_view_excludes(tool_name):
+    if not restricted and strict_view_excludes(tool_name):
         return False
 
     from mcp_server.tools._errors import insufficient_scope_failure
@@ -1683,6 +1699,14 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
         logger.debug(f"MCP tools/list (Streamable HTTP): session={session.session_id}")
 
         from mcp_server.tools._profiles import ToolProfileError, select_tool_definitions
+        from mcp_server.tools.restricted import restricted_definitions, restricted_mode_active
+
+        # #3417: the fixed tool set, whatever the URL selects.
+        if restricted_mode_active():
+            await _send_jsonrpc_result(
+                send, session, request_id, {"tools": restricted_definitions()}
+            )
+            return
 
         # #1601 / #1849 / #2354: the endpoint URL (``?profile=`` / ``?tools=`` /
         # ``?add_tools=``) picks what is listed; without either this is the core profile. It is a
