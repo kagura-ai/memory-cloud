@@ -2685,7 +2685,7 @@ A Voyage AI (`voyage`) or Cohere (`cohere`) key makes recalls that rerank send t
 
 The search-config response of a context (`GET` / `PUT /api/v1/contexts/{context_id}/search-config` and its reset) has two read-only fields about such keys, without key material:
 
-- `external_reranker_provider`: `"voyage"`, `"cohere"` or `null`. The provider that recalls of this context which rerank send to now. `null` when they send to none, or when it could not be read. A recall over several contexts (`context_ids`) follows the first one for the memories of all of them. `GET /api/v1/contexts/{context_id}` answers it too, for every reader of the context.
+- `external_reranker_provider`: `"voyage"`, `"cohere"` or `null`. The provider that recalls of this context which rerank send to now. `null` when they send to none, or when it could not be read. A recall over several contexts (`context_ids`) is sent only when reranking with the key is on in all of them. `GET /api/v1/contexts/{context_id}` answers it too, for every reader of the context.
 - `reranker_key_provider`: `"voyage"`, `"cohere"` or `null`. The provider of the stored key this context can use, whether or not it reranks now.
 
 ### Protected keys (`is_protected`, Issue #1613)

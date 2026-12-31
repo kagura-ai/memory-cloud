@@ -2250,8 +2250,8 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
             "The external provider that recalls of this context which rerank send the search "
             "query and the text of the candidate memories to now; null when they send to none "
             "(reranking off, not in the plan, self-hosted, or no usable key), or when it could "
-            "not be read. A recall over several contexts follows the first one for the memories "
-            "of all of them"
+            "not be read. A recall over several contexts is sent only when reranking with "
+            "the key is on in all of them"
         ),
     )
     reranker_key_provider: Literal["voyage", "cohere"] | None = Field(

@@ -29,6 +29,7 @@ import asyncio
 import math
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -1361,6 +1362,7 @@ class RerankerService:
         user_id: str,
         context_id: str | None = None,
         workspace_id: str | None = None,  # NEW: Workspace ID (Issue #146)
+        context_ids: Sequence[str] | None = None,
     ) -> RerankerProvider | None:
         """Get the active reranker provider for the current workspace context.
 
@@ -1381,9 +1383,14 @@ class RerankerService:
             user_id: Caller's user ID — logged for audit, NOT used as a filter (#385).
             context_id: Optional context UUID (context-scoped keys take priority).
             workspace_id: Workspace UUID; when omitted returns None.
+            context_ids: Every context of a recall over several, ``context_id``
+                first. A key-based provider is then returned only when each of
+                them reranks with one (:meth:`_key_serves_every_context`,
+                #3393). The self-hosted reranker follows ``context_id`` alone.
 
         Returns:
-            RerankerProvider instance, or None if no reranker key configured.
+            RerankerProvider instance, or None if no reranker key configured
+            or the key does not serve every context of ``context_ids``.
         """
         from uuid import UUID
 
@@ -1487,10 +1494,25 @@ class RerankerService:
             logger.debug("no_reranker_configured", user_id=user_id, context_id=context_id)
             return None
 
+        provider_name = str(api_key_entry.provider)
+        if (
+            context_ids
+            and len(context_ids) > 1
+            and not await self._key_serves_every_context(
+                provider_name, [UUID(str(cid)) for cid in context_ids], api_key_entry.workspace_id
+            )
+        ):
+            logger.debug(
+                "no_reranker_configured",
+                user_id=user_id,
+                context_id=context_id,
+                reason="not_every_context_reranks_with_a_key",
+            )
+            return None
+
         # Decrypt API key
         encryptor = get_encryptor()
         api_key = encryptor.decrypt(str(api_key_entry.encrypted_value))
-        provider_name = str(api_key_entry.provider)
 
         # Load project search config for model selection (Issue #130)
         model_name = await self._get_reranker_model(context_id, provider_name)
@@ -1506,6 +1528,37 @@ class RerankerService:
         logger.warning("unknown_reranker_provider", provider=provider_name)
         return None
 
+    async def _key_serves_every_context(
+        self, provider: str, context_ids: Sequence[UUID], workspace_id: UUID
+    ) -> bool:
+        """Whether each context would send its own recalls to ``provider`` (#3393).
+
+        That is: its stored settings have reranking on and not with the
+        self-hosted reranker, and the key it can use is one of ``provider``. A
+        context without stored settings does not count as reranking.
+        """
+        from models.config import ContextSearchConfig
+
+        wanted = set(context_ids)
+        reranking = (
+            await self.db.execute(
+                select(ContextSearchConfig.context_id).where(
+                    ContextSearchConfig.context_id.in_(wanted),
+                    ContextSearchConfig.use_rerank.is_(True),
+                    ContextSearchConfig.reranker_provider.is_distinct_from("self_hosted"),
+                )
+            )
+        ).scalars()
+        if set(reranking) != wanted:
+            return False
+        for context_id in wanted:
+            usable = await self.db.execute(
+                _reranker_key_query(ExternalAPIKey.provider, workspace_id, context_id)
+            )
+            if usable.scalar_one_or_none() != provider:
+                return False
+        return True
+
     async def rerank(
         self,
         query: str,
@@ -1515,6 +1568,7 @@ class RerankerService:
         context_id: str | None = None,
         workspace_id: str | None = None,  # NEW: Workspace ID (Issue #146)
         outcome: dict[str, Any] | None = None,
+        context_ids: Sequence[str] | None = None,
     ) -> list[dict]:
         """Rerank search results using active provider.
 
@@ -1530,6 +1584,8 @@ class RerankerService:
                 a provider actually scored the candidates (#1989). ``False``
                 when there was nothing to score or no active provider, in
                 which case the candidates come back untouched.
+            context_ids: Every context the candidates come from, for a recall
+                over several (see :meth:`get_active_provider`).
 
         Returns:
             Reranked results or original candidates if no reranker available
@@ -1539,7 +1595,9 @@ class RerankerService:
         if not candidates:
             return candidates
 
-        provider = await self.get_active_provider(user_id, context_id, workspace_id)
+        provider = await self.get_active_provider(
+            user_id, context_id, workspace_id, context_ids=context_ids
+        )
 
         if not provider:
             return candidates

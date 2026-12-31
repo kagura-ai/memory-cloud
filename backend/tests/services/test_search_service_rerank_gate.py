@@ -111,7 +111,14 @@ _SEMANTIC = [
 
 
 async def _search(
-    service, *, use_rerank, config, plan_allows=True, workspace_id=_WS, semantic=_SEMANTIC
+    service,
+    *,
+    use_rerank,
+    config,
+    plan_allows=True,
+    workspace_id=_WS,
+    semantic=_SEMANTIC,
+    context_id=_CTX,
 ):
     service._get_search_config = AsyncMock(return_value=config)
     ctx_svc = MagicMock()
@@ -132,7 +139,7 @@ async def _search(
             query="q",
             user_id="u",
             workspace_id=workspace_id,
-            context_id=_CTX,
+            context_id=context_id,
             k=5,
             use_rerank=use_rerank,
         )
@@ -167,6 +174,30 @@ class TestEffectiveFlag:
         await _search(service, use_rerank=None, config=_config(True))
         kwargs = service.reranker_service.rerank.await_args.kwargs
         assert kwargs["context_id"] == _CTX and kwargs["workspace_id"] == _WS
+        assert kwargs["context_ids"] is None
+
+    async def test_reranker_gets_every_listed_context(self, service, settings):
+        """#3393: a recall over several contexts names them all to the
+        reranker service, which decides on them whether a key is used."""
+        ids = [_CTX, "00000000-0000-0000-0000-000000000003"]
+        await _search(service, use_rerank=None, config=_config(True), context_id=ids)
+        kwargs = service.reranker_service.rerank.await_args.kwargs
+        assert kwargs["context_id"] == _CTX and kwargs["context_ids"] == ids
+
+    async def test_results_stay_in_search_order_when_no_provider_is_used(self, service, settings):
+        """#3393: a list of contexts the key does not serve is answered un-reranked."""
+        service.reranker_service = RerankerService(MagicMock())
+        service.reranker_service.get_active_provider = AsyncMock(return_value=None)
+        with structlog.testing.capture_logs() as logs:
+            results = await _search(
+                service,
+                use_rerank=None,
+                config=_config(True, "voyage"),
+                context_id=[_CTX, "00000000-0000-0000-0000-000000000003"],
+            )
+        assert [r["id"] for r in results] == ["m1", "m2"]
+        assert not any("rerank_score" in r for r in results)
+        assert not [e for e in logs if e["event"] == "rerank_failed_open"]
 
 
 class TestDeploymentAndPlanGates:

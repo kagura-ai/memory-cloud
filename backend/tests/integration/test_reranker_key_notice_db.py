@@ -371,6 +371,107 @@ async def test_the_search_config_names_the_external_reranker(
         assert await shown() == (None, None)
 
 
+async def test_a_recall_over_several_contexts_sends_only_when_each_one_does(
+    world: _World, reranking_context: ContextSearchConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A key-based reranker is used for a list of contexts only when every one
+    of them reranks with a key it can use, whatever the first one says."""
+    first = reranking_context.context_id
+    other_context = make_context(workspace_id=world.ws_id, created_by=world.owner_id)
+    world.db.add(other_context)
+    await world.db.flush()
+    other = ContextSearchConfig(
+        context_id=other_context.id,
+        use_rerank=True,
+        reranker_provider="cohere",
+        reranker_model="rerank-multilingual-v3.0",
+    )
+    world.db.add(other)
+    bare = make_context(workspace_id=world.ws_id, created_by=world.owner_id)
+    world.db.add(bare)
+    await world.db.commit()
+    await world.store("voyage", enabled=True)
+    service = RerankerService(world.db)
+    sent = AsyncMock(return_value=[{"index": 0, "relevance_score": 0.9}])
+    monkeypatch.setattr("services.reranker_service.VoyageReranker.rerank", sent)
+
+    async def reranked(*context_ids: UUID) -> bool:
+        sent.reset_mock()
+        outcome: dict[str, Any] = {}
+        candidates = [{"id": "m", "score": 0.5, "payload": {"summary": "text"}}]
+        ids = [str(cid) for cid in context_ids]
+        rows = await service.rerank(
+            "q",
+            candidates,
+            "u",
+            5,
+            context_id=ids[0],
+            workspace_id=str(world.ws_id),
+            outcome=outcome,
+            context_ids=ids,
+        )
+        assert outcome["scored"] is bool(sent.await_count)
+        assert [row["id"] for row in rows] == ["m"]
+        return outcome["scored"]
+
+    # The stored provider name does not matter: the workspace's key serves both.
+    assert await reranked(first, other.context_id)
+    assert await reranked(other.context_id, first)
+    # A context without stored settings does not have reranking on.
+    assert not await reranked(first, bare.id)
+
+    other.use_rerank = False
+    await world.db.commit()
+    assert not await reranked(first, other.context_id)
+    assert await reranked(first)
+
+    other.use_rerank, other.reranker_provider = True, "self_hosted"
+    await world.db.commit()
+    assert not await reranked(first, other.context_id)
+    # The deployment's own reranker follows the first context.
+    local = await service.get_active_provider(
+        "u",
+        str(other.context_id),
+        str(world.ws_id),
+        context_ids=[str(other.context_id), str(first)],
+    )
+    assert local is not None and local.provider_name in ("self_hosted", "vllm")
+
+
+async def test_a_key_scoped_to_one_context_does_not_serve_the_others(
+    world: _World, reranking_context: ContextSearchConfig
+) -> None:
+    first = reranking_context.context_id
+    other_context = make_context(workspace_id=world.ws_id, created_by=world.owner_id)
+    world.db.add(other_context)
+    await world.db.flush()
+    world.db.add(
+        ContextSearchConfig(
+            context_id=other_context.id, use_rerank=True, reranker_provider="voyage"
+        )
+    )
+    await world.db.commit()
+    await world.store("voyage", enabled=True)
+    await world.db.execute(
+        update(ExternalAPIKey)
+        .where(ExternalAPIKey.workspace_id == world.ws_id)
+        .values(context_id=first)
+    )
+    await world.db.commit()
+    service = RerankerService(world.db)
+
+    async def provider(*context_ids: UUID) -> Any:
+        ids = [str(cid) for cid in context_ids]
+        return await service.get_active_provider("u", ids[0], str(world.ws_id), context_ids=ids)
+
+    assert await provider(first) is not None
+    assert await provider(first, other_context.id) is None
+    # Another provider's key for the other context does not make it usable there.
+    await world.store("cohere", enabled=True)
+    assert (await provider(other_context.id)).provider_name == "cohere"
+    assert await provider(first, other_context.id) is None
+
+
 async def test_the_response_carries_the_provider_and_no_key(
     world: _World, reranking_context: ContextSearchConfig
 ) -> None:

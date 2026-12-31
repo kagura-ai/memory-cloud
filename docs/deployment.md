@@ -7223,10 +7223,12 @@ content. A recall reranks when the context has `use_rerank` on and does not use
 `self_hosted`, the plan has `reranking` and `ENABLE_RERANKING` is on. Without a
 usable key nothing is sent to an external reranker.
 
-A recall over several contexts (`context_ids`) follows the first one: its
-`use_rerank`, its provider and the key it can use. When that recall reranks with a
-key, the text of the candidate memories of every listed context is sent, also of a
-context that has `use_rerank` off or uses `self_hosted`.
+A recall over several contexts (`context_ids`) is sent to an external reranker only
+when every listed context has `use_rerank` on, does not use `self_hosted` and can use
+a key of the same provider (a key scoped to one context serves that context only).
+Otherwise nothing is sent and the results come back un-reranked. When the first
+listed context uses `self_hosted`, the recall reranks with the deployment's own
+reranker, whatever the other contexts have.
 
 **Who can turn it on.** Only the workspace owner can store, replace, enable,
 disable or delete a key. Turning `use_rerank` on in a context takes the editor
@@ -7258,8 +7260,7 @@ API key unless `features.platform_reranker` is true.
 
 **How to turn it off.** The owner disables or deletes the key (no acknowledgement
 needed), which stops it for every recall of the workspace. Turning `use_rerank` off in
-a context stops it for recalls of that context alone and for recalls that list it
-first. The operator removes
+a context stops it for every recall that lists it. The operator removes
 `reranker` from `BYOK_KEY_KINDS`, which stops the use of every stored reranker key
 and refuses new ones, or sets `ENABLE_RERANKING=false`, which stops all reranking.
 
