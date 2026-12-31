@@ -2674,10 +2674,12 @@ async def oauth_authorize_get(
     Every parameter travels to the consent POST in its query string, and the
     POST validates them again through the grant. Both forms carry the
     session's CSRF token (#2199); a session without an id goes back to the
-    sign-in page like no session. On an additional host profile the token is also
-    bound to the account, the client's state, the parameters and the time the page
-    was opened (#3413).
+    sign-in page like no session.
     """
+    # On an additional host profile the token is also bound to the account, the
+    # client's state, the parameters and the time the page was opened (#3413). A
+    # comment, since the docstring is the operation's published description.
+    #
     # Before the first read: what is revoked while the page is built is revoked
     # after it was opened.
     opened_at = consent_page_time()
@@ -3112,10 +3114,7 @@ async def oauth_authorize_post(
     The consent page's CSRF token, derived from the browser session
     (``auth.consent_csrf``), is required for both answers. A missing or
     wrong token gets the error page (400): no redirect, nothing stored. The
-    #218 redirect_uri pre-check runs first. On an additional host profile the
-    token stands for the whole page (#3413): an answer to a page that is too old,
-    or whose account, client or parameters are no longer those it showed, gets
-    the same error page.
+    #218 redirect_uri pre-check runs first.
 
     Issue #1752: the user is emailed a security notice once the
     authorization code is stored, when the consent grants the client
@@ -3160,8 +3159,10 @@ async def oauth_authorize_post(
     presented_csrf = form_data.get("csrf_token")
     host_profile = request_profile_id(request)
     csrf_rejection: str | None = None
-    # #3413: the token of an additional host profile is checked with the client's
-    # row, in the pre-check.
+    # #3413: the token of an additional host profile stands for the whole page and is
+    # checked with the client's row, in the pre-check: an answer to a page that is too
+    # old, or whose account, client or parameters are no longer those it showed, gets
+    # the same error page.
     if host_profile == DEFAULT_PROFILE_ID and not consent_csrf_valid(
         user.session_id, presented_csrf
     ):

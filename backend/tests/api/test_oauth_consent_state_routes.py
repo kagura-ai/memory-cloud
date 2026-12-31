@@ -144,6 +144,16 @@ def site(rows: OAuthRows, monkeypatch: pytest.MonkeyPatch) -> Browser:  # noqa: 
 # --- the default profile ----------------------------------------------------------------
 
 
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_the_published_description_is_that_of_the_default_profile(method: str) -> None:
+    """A docstring is the description of its operation; notes on host profiles are comments."""
+    app = FastAPI()
+    app.include_router(oauth_routes.router, prefix="/api/v1")
+    description = app.openapi()["paths"][PATH][method]["description"]
+    assert description
+    assert "host profile" not in description
+
+
 @pytest.mark.parametrize("profiles", STATES)
 def test_the_default_page_carries_the_token_of_the_session(
     site: Browser, monkeypatch: pytest.MonkeyPatch, profiles: Any
