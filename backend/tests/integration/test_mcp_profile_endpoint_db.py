@@ -15,6 +15,7 @@ import json
 import re
 import secrets
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -136,6 +137,13 @@ class Served:
 @pytest_asyncio.fixture(loop_scope="session")
 async def served(second: Second, monkeypatch) -> AsyncIterator[Served]:  # noqa: F811
     use_profiles(monkeypatch, SPLIT, THIRD)
+    async with serve(second, monkeypatch) as built:
+        yield built
+
+
+@asynccontextmanager
+async def serve(second: Second, monkeypatch) -> AsyncIterator[Served]:  # noqa: F811
+    """The endpoint of ``second``, a profile that is in place already."""
     monkeypatch.setattr(transport, "handle_streamable_http_post", HANDLE_POST)
     monkeypatch.setattr(transport_stateless, "handle_stateless_post", HANDLE_STATELESS)
     maker, user_id = second.world.maker, second.world.user_id
@@ -235,7 +243,11 @@ def challenge(answer: httpx.Response | Recorded) -> dict[str, str]:
 async def test_from_the_first_refusal_to_the_end_of_the_connection(
     served: Served, era: str
 ) -> None:
-    """Every address is taken from the answer before."""
+    await walk(served, era)
+
+
+async def walk(served: Served, era: str) -> None:
+    """A client from its first request on. Every address is taken from the answer before."""
     second, world = served.second, served.second.world  # noqa: F811
     client = Client(served, era)
 

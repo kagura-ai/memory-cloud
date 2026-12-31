@@ -10,6 +10,7 @@ Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...`
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import MagicMock
@@ -161,6 +162,13 @@ class Second:
 @pytest_asyncio.fixture(loop_scope="session")
 async def second(world: World, monkeypatch) -> AsyncIterator[Second]:  # noqa: F811
     use_profiles(monkeypatch, SPLIT)
+    async with account_of_second(world) as built:
+        yield built
+
+
+@asynccontextmanager
+async def account_of_second(world: World) -> AsyncIterator[Second]:  # noqa: F811
+    """The rows and the session on ``second``, a profile that is in place already."""
     tag = uuid4().hex[:12]
     ids = {role: f"{role}-second-{tag}" for role in ("web", "secret")}
     manager = get_session_manager()
