@@ -3060,8 +3060,8 @@
     },
     "rerankerNotice": {
       "title": "What is sent to {provider}",
-      "voyage": "While this key is enabled, every recall that reranks sends the search query and the content of the candidate memories to Voyage AI, under your own Voyage AI account. This applies to every context of this workspace that has reranking on with an API key. To stop it, disable or delete the key.",
-      "cohere": "While this key is enabled, every recall that reranks sends the search query and the content of the candidate memories to Cohere, under your own Cohere account. This applies to every context of this workspace that has reranking on with an API key. To stop it, disable or delete the key.",
+      "voyage": "While this key is enabled, every recall that reranks sends the search query and the content of the candidate memories to Voyage AI, under your own Voyage AI account. This applies to every context of this workspace that has reranking on with an API key. A recall over several contexts follows the first one and sends the candidate memories of all of them. To stop it, disable or delete the key.",
+      "cohere": "While this key is enabled, every recall that reranks sends the search query and the content of the candidate memories to Cohere, under your own Cohere account. This applies to every context of this workspace that has reranking on with an API key. A recall over several contexts follows the first one and sends the candidate memories of all of them. To stop it, disable or delete the key.",
       "recorded": "Your confirmation is recorded with your account, this workspace, the provider and the time.",
       "acknowledge": "I understand that search queries and the content of memories are sent to {provider}."
     },

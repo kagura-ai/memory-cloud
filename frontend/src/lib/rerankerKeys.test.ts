@@ -85,6 +85,13 @@ describe("reranker key providers (#3393)", () => {
       expect(ja.externalKeys.rerankerNotice[provider]).toMatch(
         /検索クエリと候補メモリの本文/,
       );
+      // A recall over several contexts follows the first one's settings.
+      expect(en.externalKeys.rerankerNotice[provider]).toMatch(
+        /over several contexts/,
+      );
+      expect(ja.externalKeys.rerankerNotice[provider]).toMatch(
+        /複数のコンテキスト/,
+      );
     }
   });
 
