@@ -21,7 +21,9 @@ from auth.oauth_registration_clients import OPERATOR_REGISTERED_PROVIDER
 from models.auth import (
     APIKey,
     Context,
+    OAuth2AuthorizationCode,
     OAuth2Client,
+    OAuth2DeviceCode,
     OAuth2Token,
     OAuthGrantSetting,
     Workspace,
@@ -37,8 +39,9 @@ from services.credential_default_context import (
     readable_context_options,
     set_grant_default_context,
 )
-from services.memory_source import ClientSource
-from services.oauth_grant_revocation import revoke_user_client_grants
+from services.memory_source import ClientSource, own_oauth_client_sources
+from services.oauth_grant_revocation import has_pending_approval, revoke_user_client_grants
+from tests.integration._sign_in_pins import shapes
 from tests.integration._slot_world import StatementRecorder
 from utils.datetime import utcnow
 from utils.public_id import PublicIdPrefix, new_public_id
@@ -669,3 +672,90 @@ async def test_api_key_default_is_cleared_when_its_context_is_deleted(db_session
     ).scalar_one()
     assert key_default is None
     assert grant_default is None
+
+
+# --- what the list and the pending approval run (#3414) --------------------
+
+#: The memberships of the reach rule, then the sources.
+_SOURCES_READ = ["SELECT workspace_members", "SELECT memory_sources"]
+
+
+def _code(client_id: str, user: str, *, minutes: int = 10) -> OAuth2AuthorizationCode:
+    return OAuth2AuthorizationCode(
+        code=uuid4().hex,
+        client_id=client_id,
+        user_id=user,
+        redirect_uri="http://127.0.0.1/cb",
+        scope="memory:read",
+        auth_time=utcnow(),
+        expires_at=utcnow() + timedelta(minutes=minutes),
+    )
+
+
+def _device(client_id: str, user: str, *, minutes: int = 10, approved: bool = True):
+    return OAuth2DeviceCode(
+        device_code=uuid4().hex,
+        user_code=uuid4().hex[:8].upper(),
+        client_id=client_id,
+        scope="memory:read",
+        user_id=user,
+        authorized_at=utcnow() if approved else None,
+        expires_at=utcnow() + timedelta(minutes=minutes),
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_statements_of_the_list(db_session):
+    user = f"u-{uuid4().hex[:8]}"
+    ws_a, _ws_b, ctx = await _seed(db_session, user)
+    client_id = await _client(db_session)
+    newest = _token(client_id, user, "memory:write", age_minutes=1)
+    db_session.add_all(
+        [_token(client_id, user, "memory:read", refresh=True, age_minutes=9), newest]
+    )
+    ref = await _written_by(db_session, user, client_id, ctx["a1"])
+
+    with StatementRecorder(db_session.bind) as recorder:
+        (grant,) = await list_grants(db_session, user_id=user)
+
+    assert shapes(recorder.statements) == [
+        "SELECT oauth_tokens",
+        "SELECT oauth_grant_settings",
+        "SELECT oauth_clients",
+        "SAVEPOINT",
+        *_SOURCES_READ,
+        "RELEASE SAVEPOINT",
+    ]
+    assert (grant.client_id, grant.client_name, grant.state) == (client_id, "Desktop App", "active")
+    assert grant.scopes == ["memory:read", "memory:write"]
+    assert grant.last_issued_at == newest.issued_at
+    assert grant.sources == [ClientSource(workspace_id=ws_a.id, source_ref=ref)]
+
+    with StatementRecorder(db_session.bind) as recorder:
+        sources = await own_oauth_client_sources(db_session, user_id=user, client_ids=[client_id])
+    assert shapes(recorder.statements) == _SOURCES_READ
+    assert sources == {client_id: grant.sources}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pending", "expected"),
+    [
+        pytest.param([], False, id="nothing"),
+        pytest.param([_code], True, id="code"),
+        pytest.param([_device], True, id="approved-device-code"),
+        pytest.param([lambda *a: _code(*a, minutes=-1)], False, id="expired-code"),
+        pytest.param([lambda *a: _device(*a, minutes=-1)], False, id="expired-device-code"),
+        pytest.param([lambda *a: _device(*a, approved=False)], False, id="undecided-device-code"),
+    ],
+)
+async def test_the_statement_of_a_pending_approval(db_session, pending, expected):
+    user = f"u-{uuid4().hex[:8]}"
+    client_id = await _client(db_session)
+    db_session.add_all([build(client_id, user) for build in pending])
+    await db_session.flush()
+
+    with StatementRecorder(db_session.bind) as recorder:
+        assert await has_pending_approval(db_session, user, client_id) is expected
+
+    assert shapes(recorder.statements) == ["SELECT oauth_authorization_codes"]
