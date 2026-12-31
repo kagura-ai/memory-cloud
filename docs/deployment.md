@@ -3902,9 +3902,9 @@ The rules for the rows of an additional profile:
 |----------|---------|--------|
 | `OAUTH_REFRESH_PROFILE_ACCESS_CHECK` | `true` | When a token issued on an additional host profile is refreshed, the server asks whether the token's account may still use that profile (`account_host_profiles`). Any answer but "allowed" refuses the refresh with `invalid_grant` (`temporarily_unavailable` when the rows cannot be read); the token is neither rotated nor revoked and works again once the account may use the profile. `false` skips the question. Never asked on the default host profile. |
 
-A password reset, the erasure of an account, the recovery command, the deletion
-of a client and the removal of a member's credentials act on the grants of every
-host profile alike.
+A password reset, the set-up of a first password, the erasure of an account, the
+recovery command, the deletion of a client and the removal of a member's
+credentials act on the grants of every host profile alike.
 
 No migration of its own. Restart every API process after a change of the
 setting.
@@ -9244,8 +9244,9 @@ the new objects and keeps working on the migrated schema.
   [Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391),
   which has its locks and its rollback.
 - A later revision, `g03_3405_oauth_host_profile` (Issue #3405; after
-  `g02_3393_reranker_key_notice`), adds `host_profile_id` (`VARCHAR(64)`, nullable) to `oauth_clients`,
-  `oauth_authorization_codes`, `oauth_device_codes` and `oauth_tokens`, and
+  `g02_3393_reranker_key_notice`), adds `host_profile_id` (`VARCHAR(64)`,
+  nullable) to `oauth_clients`, `oauth_authorization_codes`,
+  `oauth_device_codes` and `oauth_tokens`, and
   `grant_id` (`UUID`, nullable) to the last three: no default, no rewrite, no
   index, no constraint, a short `ACCESS EXCLUSIVE` lock on one table at a time,
   bounded by the [migration lock timeout](#migration-lock-timeout--issue-2300).
