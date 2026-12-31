@@ -3949,6 +3949,18 @@ The rules for the rows of an additional profile:
   resource of that profile, also when the request names no `resource`. Any other
   `resource` is `400 invalid_target`, and `OAUTH_SURFACE_AUDIENCE_CLIENTS`
   assigns nothing there.
+- A consent page can be answered for 30 minutes, and only while the session, the
+  account, the client's settings and the request are those it showed. Any other
+  answer, an approval or a denial, gets an error page (`400`): the client is not
+  informed and the authorization has to be started again from the app. After a
+  connection of the account to the client was revoked, a page opened before that
+  gives no code; the client receives `access_denied`.
+- A code that was not exchanged before a change of the client's name, redirect
+  URIs, scope or authentication method is `400 invalid_grant`. A rotated client
+  secret alone does not refuse it; the exchange needs the new secret. Existing
+  connections go on, with the client's present scope at the next refresh.
+- A page opened on one instance is answered by another, so all instances need the
+  same `AUDIT_HMAC_KEY` and the same client settings.
 - A refresh token that was already rotated and is presented again by its client
   ends the whole grant: its pending code is deleted and all its tokens are
   revoked. The answer is `400 invalid_grant`. There is no grace period, so a
