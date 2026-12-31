@@ -9741,14 +9741,28 @@ A counted answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
 |----------|---------|---------|
 | `REQUEST_LIMITS_MODE` | `enforce` | `enforce` answers `429` over a limit. `report` moves the same counters and writes one `request_limit_would_refuse` warning per request that `enforce` would refuse; it refuses nothing and adds no `X-RateLimit-*` header. Any other value stops startup. |
 
-**Choosing the plan of a workspace.** `report` shows what the limits mean for a
-deployment: run it for a few days and read the warnings. Each has `quota`
-(`per_minute`, `daily_mcp`, `daily_rest`), `count`, `limit`, `caller` (`session`,
-`api_key`, `oauth_bearer`), `plan`, `user_id`, `workspace_id` and `path`.
+**Report first, then enforce.** To see what the limits mean for a deployment before
+any request is refused:
+
+1. Set `REQUEST_LIMITS_MODE=report` in the environment of the API before it starts.
+   The default is `enforce`.
+2. Let it run for a few days of normal use, a working week for example.
+3. Read the `request_limit_would_refuse` warnings in the API log, by `workspace_id`
+   and `quota`, and change the plan or add-ons of a workspace that needs more.
+4. Set `REQUEST_LIMITS_MODE=enforce`, or remove the variable, and restart the API
+   (with Docker Compose `up -d`, as `restart` does not read the env file again).
+
+The setting is read at startup only, and every API process needs the same value.
+Going back to `report` works the same way. Both modes use the same counters: a
+workspace that is over a daily number at the switch is refused until midnight UTC.
+
+**Reading the warnings.** Each has `quota` (`per_minute`, `daily_mcp`,
+`daily_rest`), `count`, `limit`, `caller` (`session`, `api_key`, `oauth_bearer`),
+`plan`, `user_id`, `workspace_id` and `path`.
 `quota=daily_rest` is an API key or access token on a route other than memory, for
 example an SDK or CLI call; a workspace that needs more of those calls a day takes
-another plan. With `enforce` the lines are
-`rate_limit_exceeded` and `daily_quota_exceeded`, with the same fields.
+another plan. With `enforce` the lines are `rate_limit_exceeded` and
+`daily_quota_exceeded`, with the same fields.
 
 ## Redis Connection Pool (rate limits and daily quotas) — Issue #1556
 
