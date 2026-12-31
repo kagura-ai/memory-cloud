@@ -3027,6 +3027,53 @@ class MemoryService:
             key_workspace_id=key_workspace_id,
         )
 
+    async def set_pinned(
+        self,
+        memory_id: UUID,
+        pinned: bool,
+        user_id: str,
+        *,
+        key_workspace_id: UUID | None = None,
+    ) -> bool:
+        """Pin a memory (``delivery_mode`` ``always``) or unpin it (#3417).
+
+        The mode is compared under the row lock, so of two equal calls at the
+        same time one changes the row. A memory that already is as asked is not
+        written: an unpin leaves the mode ``on_trigger`` alone. A change is the
+        in-place update of ``delivery_mode``; the version does not move.
+
+        Args:
+            memory_id: The memory.
+            pinned: What it is to be.
+            user_id: The account that changes it.
+            key_workspace_id: The workspace the credential is limited to.
+
+        Returns:
+            Whether the row changed.
+
+        Raises:
+            NotFoundException: No such memory, or the account may not write it.
+        """
+        memory = await self._update_load_authorized(
+            memory_id, user_id, key_workspace_id=key_workspace_id
+        )
+        # After the access check, so the lock is no existence oracle.
+        await self._ensure_capacity(
+            user_id, workspace_id=memory.workspace_id, write_context_id=memory.context_id
+        )
+        memory = await self._lock_for_edit(memory.id)
+        if memory.is_pinned == pinned:
+            await self.db.commit()  # nothing is written; it gives the lock back
+            return False
+        await self._update_in_place(
+            UpdateMemoryRequest.model_validate(
+                {"memory_id": memory_id, "delivery_mode": "always" if pinned else "on_recall"}
+            ),
+            user_id,
+            key_workspace_id=key_workspace_id,
+        )
+        return True
+
     async def _update_in_place(
         self,
         request: UpdateMemoryRequest,

@@ -8,16 +8,18 @@ given order) and the daily call limit (Redis).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import ANY, AsyncMock, patch
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import mcp_server.tools as tools_mod
@@ -26,8 +28,9 @@ from mcp_server.tools._capacity_gate import invalidate_capacity_candidate_cache
 from models.auth import UsageStats
 from models.measurement import Measurement
 from models.memory import NeuralMemoryEdge
+from services.memory_service import MemoryService
 from services.search_service import SearchService
-from tests.integration._turn_world import TurnWorld
+from tests.integration._turn_world import TurnWorld, backend_pid, wait_blocked
 from tests.mcp_server.test_restricted_tool_set import assert_own_words, restricted
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -393,3 +396,101 @@ async def test_the_tags(world: TurnWorld) -> None:
         await world.memory(ctx, tags=[f"t{n}-{i}" for i in range(50)])
     answer = await _call(owner, ws, "list_memory_tags", default=ctx)
     assert (len(answer["tags"]), answer["total"], answer["has_more"]) == (200, 200, True)
+
+
+# ------------------------------------------------------------------------ pin
+
+
+@contextmanager
+def _statements(engine: Any) -> Iterator[list[str]]:
+    """Every statement of every transaction of the call."""
+    seen: list[str] = []
+
+    def add(_conn: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        seen.append(" ".join(statement.split()))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", add)
+    try:
+        yield seen
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", add)
+
+
+async def _row(world: TurnWorld, memory: UUID) -> dict[str, Any]:
+    async with world.maker() as db:
+        return await db.scalar(
+            text("SELECT to_jsonb(m) FROM memories m WHERE id = :m"), {"m": memory}
+        )
+
+
+async def test_pin_and_unpin_write_only_a_change(world: TurnWorld, async_engine) -> None:
+    owner, ws, ctx = await _setup(world)
+    memory = await world.memory(ctx, updated_at=datetime(2026, 1, 1))
+    start = await _row(world, memory)
+    assert (start["delivery_mode"], start["scope"]) == ("on_recall", "working")
+
+    async def pin(value: bool) -> tuple[bool, dict[str, Any], list[str]]:
+        with _statements(async_engine) as statements:
+            answer = await _call(owner, ws, "set_memory_pin", memory_id=str(memory), pinned=value)
+        changed = answer.pop("changed")
+        assert answer == {"status": "success", "memory_id": str(memory), "pinned": value}
+        return changed, await _row(world, memory), statements
+
+    changed, same, statements = await pin(False)
+    assert (changed, same) == (False, start)
+    assert not [s for s in statements if s.startswith("UPDATE")]
+    assert (
+        len([s for s in statements if s.endswith("FOR NO KEY UPDATE") and "FROM memories" in s])
+        == 1
+    )
+
+    changed, on, statements = await pin(True)
+    assert changed is True
+    assert (on["delivery_mode"], on["scope"]) == ("always", "persistent")
+    assert on["updated_at"] > start["updated_at"]
+    assert len([s for s in statements if s.startswith("UPDATE memories")]) == 1
+    assert not [s for s in statements if "INSERT INTO memory_revisions" in s]
+
+    changed, again, _ = await pin(True)
+    assert (changed, again) == (False, on)
+
+    changed, off, _ = await pin(False)
+    assert changed is True
+    assert (off["delivery_mode"], off["scope"]) == ("on_recall", "persistent")
+    assert await pin(False) == (False, off, ANY)
+    for row in (on, off):
+        moved = {key for key in row if row[key] != start[key]}
+        assert moved <= {"delivery_mode", "scope", "promoted_at", "updated_at"}
+    assert await _usage(world, owner) == [("mcp:set_memory_pin", 200, ws, None)] * 5
+
+
+async def test_an_unpin_leaves_a_memory_with_a_trigger_alone(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    memory = await world.memory(ctx, delivery_mode="on_trigger", scope="persistent")
+    before = await _row(world, memory)
+    answer = await _call(owner, ws, "set_memory_pin", memory_id=str(memory), pinned=False)
+    assert answer["changed"] is False
+    assert await _row(world, memory) == before
+    answer = await _call(owner, ws, "set_memory_pin", memory_id=str(memory), pinned=True)
+    assert answer["changed"] is True
+    assert (await _row(world, memory))["delivery_mode"] == "always"
+
+
+async def test_of_two_equal_pins_at_once_one_changes_the_row(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    memory = await world.memory(ctx)
+
+    async def pin(service_db: AsyncSession) -> bool:
+        return await MemoryService(service_db).set_pinned(memory, True, owner, key_workspace_id=ws)
+
+    async with world.maker() as holder, world.maker() as one, world.maker() as two:
+        await holder.execute(
+            text("SELECT id FROM memories WHERE id = :m FOR UPDATE"), {"m": memory}
+        )
+        pids = [await backend_pid(db) for db in (one, two)]
+        calls = [asyncio.create_task(pin(db)) for db in (one, two)]
+        for pid in pids:
+            await wait_blocked(world.maker, pid)
+        await holder.commit()
+        assert sorted(await asyncio.gather(*calls)) == [False, True]
+    assert (await _row(world, memory))["delivery_mode"] == "always"

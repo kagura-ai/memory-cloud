@@ -31,6 +31,7 @@ from mcp_server.tools._helpers import (
 from mcp_server.tools.restricted._models import (
     ArgumentError,
     ListArguments,
+    PinArguments,
     ReadArguments,
     SearchArguments,
     TagsArguments,
@@ -297,3 +298,17 @@ async def list_memory_tags(args: TagsArguments, user_id: str) -> list[TextConten
     rows = found["rows"]
     tags = [{"tag": row["tag"], "count": row["count"]} for row in rows[:TAGS_MAX]]
     return _reply(tags=tags, total=len(tags), has_more=len(rows) > TAGS_MAX)
+
+
+async def set_memory_pin(args: PinArguments, user_id: str) -> list[TextContent]:
+    """Pin or unpin one memory; ``changed`` is false when it already was as asked."""
+    from services.memory_service import MemoryService
+
+    async with _operation("set_memory_pin", user_id) as db:
+        changed = await execute_with_timeout(
+            MemoryService(db).set_pinned(
+                args.memory_id, args.pinned, user_id, key_workspace_id=_workspace()
+            ),
+            operation_name="update_memory",
+        )
+    return _reply(memory_id=str(args.memory_id), pinned=args.pinned, changed=changed)

@@ -149,6 +149,7 @@ RESTRICTED_TOOLS: dict[str, RestrictedTool] = {
             takes_context=False,
             model=_models.PinArguments,
             schema=_models.PIN_SCHEMA,
+            handler=_handlers.set_memory_pin,
             destructive=True,
         ),
     )
