@@ -861,13 +861,13 @@ def test_the_oauth_host_profile_floor_is_what_the_revision_refuses_with() -> Non
     assert G03 in migration_helpers.OAUTH_HOST_PROFILE_DOWNGRADE_REFUSAL
     assert migration_helpers.DOWNGRADE_FLOOR_REVISIONS[:2] == (G03, G01)
     probe = migration_helpers._OAUTH_HOST_PROFILE_ROW_EXISTS
-    for table in _g02_module()._TABLES:
+    for table in _g03_module()._TABLES:
         assert f"FROM {table} WHERE host_profile_id IS NOT NULL" in probe
     # A grant id does not hold the downgrade.
     assert "grant_id" not in probe
 
 
-def _g02_module() -> ModuleType:
+def _g03_module() -> ModuleType:
     spec = importlib.util.spec_from_file_location("_oauth_host_profile_migration", G03_PATH)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -877,7 +877,7 @@ def _g02_module() -> ModuleType:
 
 def test_the_oauth_profile_revision_upgrades_one_table_at_a_time(monkeypatch) -> None:
     """A commit point first and after each table: one table is locked at a time."""
-    module = _g02_module()
+    module = _g03_module()
     steps = MagicMock()
     for name in ("op", "commit_point"):
         monkeypatch.setattr(module, name, getattr(steps, name))
@@ -923,7 +923,7 @@ def test_the_oauth_profile_revision_upgrades_offline() -> None:
     expected = [*commit, f"ALTER TABLE oauth_clients {profile}", *commit]
     for table in ("oauth_authorization_codes", "oauth_device_codes", "oauth_tokens"):
         expected += [f"ALTER TABLE {table} {profile}", f"ALTER TABLE {table} {grant}", *commit]
-    assert _offline(_g02_module().upgrade) == expected
+    assert _offline(_g03_module().upgrade) == expected
 
 
 @pytest.mark.parametrize("found_under_the_lock", [False, True])
@@ -931,7 +931,7 @@ def test_the_oauth_profile_revision_downgrades_in_one_transaction(
     monkeypatch, found_under_the_lock
 ) -> None:
     """The second probe runs under the table locks, before anything is dropped."""
-    module = _g02_module()
+    module = _g03_module()
     steps = MagicMock()
     steps.oauth_host_profile_rows_exist.return_value = found_under_the_lock
     for name in ("op", "check_downgrade_floors", "oauth_host_profile_rows_exist", "commit_point"):
