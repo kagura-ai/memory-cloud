@@ -37,8 +37,8 @@ class RestrictedTool:
     takes_context: bool
     model: type[_models.Arguments]
     schema: dict[str, Any]
+    handler: Handler
     destructive: bool = False
-    handler: Handler | None = None
 
     @property
     def annotations(self) -> dict[str, Any]:
@@ -80,6 +80,7 @@ RESTRICTED_TOOLS: dict[str, RestrictedTool] = {
             takes_context=True,
             model=_models.AppendArguments,
             schema=_models.APPEND_SCHEMA,
+            handler=_handlers.append_memory,
         ),
         RestrictedTool(
             name="search_memories",

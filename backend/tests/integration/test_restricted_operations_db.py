@@ -23,14 +23,21 @@ from sqlalchemy import delete, event, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 import mcp_server.tools as tools_mod
+from config.constants import MAX_CONTENT_SIZE
 from mcp_server.tools import execute_tool_call
 from mcp_server.tools._capacity_gate import invalidate_capacity_candidate_cache
+from mcp_server.tools.restricted._handlers import derived_summary
+from mcp_server.tools.restricted._models import AppendRequest
 from models.auth import UsageStats
 from models.measurement import Measurement
 from models.memory import NeuralMemoryEdge
+from models.memory_write_receipt import MemoryWriteReceipt
+from models.schemas import RememberRequest
+from services.guardrail_digest import select_last_used_context
 from services.memory_service import MemoryService
 from services.search_service import SearchService
 from tests.integration._turn_world import TurnWorld, backend_pid, wait_blocked
+from tests.integration.test_remember_observations_db import _stored
 from tests.mcp_server.test_restricted_tool_set import assert_own_words, restricted
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
@@ -494,3 +501,225 @@ async def test_of_two_equal_pins_at_once_one_changes_the_row(world: TurnWorld) -
         await holder.commit()
         assert sorted(await asyncio.gather(*calls)) == [False, True]
     assert (await _row(world, memory))["delivery_mode"] == "always"
+
+
+# --------------------------------------------------------------------- append
+
+
+async def _append(
+    world: TurnWorld, user: str, ws: UUID, ctx: UUID, content: str = "Buy milk", **args: Any
+) -> dict[str, Any]:
+    values = {"content": content, "idempotency_key": "k-1", **args}
+    return await _call(user, ws, "append_memory", default=ctx, **values)
+
+
+@pytest.mark.parametrize("observations", [None, [], 1, 50], ids=["absent", "empty", "1", "50"])
+async def test_an_append_with_and_without_observations(world: TurnWorld, observations) -> None:
+    owner, ws, ctx = await _setup(world)
+    args: dict[str, Any] = {"tags": ["home"], "observed_at": "2026-03-01"}
+    count = observations if isinstance(observations, int) else 0
+    if count:
+        args["observations"] = [{"metric": "weight", "value": n} for n in range(count)]
+    elif observations is not None:
+        args["observations"] = observations
+    answer = await _append(world, owner, ws, ctx, **args)
+    measured = answer.pop("measurement_ids", None)
+    assert (measured is None) is (count == 0)
+    assert len(measured or []) == count
+    memory = UUID(answer.pop("memory_id"))
+    assert answer == {"status": "success", "replayed": False, "observed_at": "2026-03-01"}
+
+    row = await _row(world, memory)
+    assert (row["summary"], row["content"]) == ("Buy milk", "Buy milk")
+    assert (row["type"], row["delivery_mode"], row["importance"]) == ("note", "on_recall", 0.5)
+    assert (row["tags"], row["client"], row["user_id"]) == (["home"], "mcp", owner)
+    assert (row["workspace_id"], row["context_id"]) == (str(ws), str(ctx))
+    assert (await _stored(world, ctx))["observations"] == count
+    assert await _usage(world, owner) == [("mcp:append_memory", 200, ws, None)]
+
+
+async def test_a_repeat_answers_with_the_first_memory(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    args: dict[str, Any] = {"observations": [{"metric": "weight", "value": 70.5}]}
+    first = await _append(world, owner, ws, ctx, **args)
+    again = await _append(world, owner, ws, ctx, **args)
+    assert again == {**first, "replayed": True}
+    refused = await _append(world, owner, ws, ctx, content="Buy bread", **args)
+    assert refused == {
+        "status": "error",
+        "error": "idempotency_key_reused",
+        "message": (
+            "The key was already used with other content. Nothing was written; send a new key."
+        ),
+    }
+    assert await _stored(world, ctx) == {
+        "memories": 1,
+        "revisions": 1,
+        "observations": 1,
+        "receipts": 1,
+    }
+
+
+async def test_two_clients_do_not_meet_under_one_key(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    first = await _append(world, owner, ws, ctx)
+    second = await _append(world, owner, ws, ctx, client="another-client")
+    assert second["replayed"] is False
+    assert first["memory_id"] != second["memory_id"]
+    async with world.maker() as db:
+        scopes = set(
+            await db.scalars(
+                select(MemoryWriteReceipt.caller_scope).where(MemoryWriteReceipt.context_id == ctx)
+            )
+        )
+    assert len(scopes) == 2
+    for scope in scopes:
+        assert scope.startswith("oc:") and len(scope) == 35
+        assert CLIENT not in scope and "another-client" not in scope
+
+
+async def test_two_equal_appends_at_once_store_one_memory(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+
+    async def one() -> dict[str, Any]:
+        return await _append(world, owner, ws, ctx)
+
+    answers = await asyncio.gather(*(asyncio.create_task(one()) for _ in range(3)))
+    assert (await _stored(world, ctx))["memories"] == 1
+    written = [answer for answer in answers if answer["status"] == "success"]
+    assert [answer["replayed"] for answer in written].count(False) == 1
+    assert len({answer["memory_id"] for answer in written}) == 1
+    for answer in answers:
+        if answer["status"] == "error":
+            assert answer["message"] == "The service is busy. Send the same call again."
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["x", "x" * 9, "x" * 10, "One sentence of the text. " * 200, " 青い鍵。\n" * 300, "  lead"],
+    ids=["1", "9", "10", "5200", "japanese", "blanks"],
+)
+async def test_the_content_is_stored_as_sent(world: TurnWorld, content: str) -> None:
+    owner, ws, ctx = await _setup(world)
+    answer = await _append(world, owner, ws, ctx, content=content)
+    row = await _row(world, UUID(answer["memory_id"]))
+    assert row["content"] == content
+    assert row["summary"] == derived_summary(content)
+    assert (await _append(world, owner, ws, ctx, content=content))["replayed"] is True
+
+
+async def test_a_summary_of_the_caller_is_kept(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    answer = await _append(world, owner, ws, ctx, summary="Milk")
+    assert (await _row(world, UUID(answer["memory_id"])))["summary"] == "Milk"
+
+
+async def test_the_class_of_the_request_is_not_part_of_the_digest(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    values: dict[str, Any] = {
+        "summary": "A summary long enough for both",
+        "content": "c",
+        "type": "note",
+        "idempotency_key": "k-1",
+    }
+    answers = []
+    for request in (AppendRequest(**values), RememberRequest(**values)):
+        async with world.maker() as db:
+            answers.append(
+                await MemoryService(db).append_memory(
+                    request, owner, caller_scope="oc:x", current_context_id=ctx
+                )
+            )
+    assert [answer.replayed for answer in answers] == [False, True]
+
+
+async def test_a_text_over_the_limit(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    answer = await _append(world, owner, ws, ctx, content="x" * (MAX_CONTENT_SIZE + 1))
+    assert answer == {
+        "status": "error",
+        "error": "payload_too_large",
+        "message": "The content is too large.",
+    }
+    assert await _usage(world, owner) == [("mcp:append_memory", 413, ws, None)]
+
+
+# --------------------------------------------------------- who reaches what
+
+
+async def test_another_workspace_of_the_same_user_is_not_found(
+    world: TurnWorld, candidates
+) -> None:
+    owner, ws, _ctx = await _setup(world)
+    other = await world.workspace(owner)
+    foreign_ctx = await world.context(other, owner)
+    foreign = await world.memory(foreign_ctx, tags=["home"])
+    candidates[:] = [foreign]
+    before = await _rows(world, other, owner)
+    for context, memory in ((foreign_ctx, foreign), (uuid4(), uuid4())):
+        for name, args in (
+            ("append_memory", {"content": "c", "idempotency_key": "k", "context_id": context}),
+            ("search_memories", {"query": "q", "context_id": context}),
+            ("list_memories", {"context_id": context}),
+            ("list_memory_tags", {"context_id": context}),
+            ("read_memory", {"memory_id": memory}),
+            ("set_memory_pin", {"memory_id": memory, "pinned": True}),
+        ):
+            sent = {k: str(v) if isinstance(v, UUID) else v for k, v in args.items()}
+            answer = await _call(owner, ws, name, **sent)
+            code = "context_not_found" if "context_id" in args else "not_found"
+            assert answer == {"status": "error", "error": code, "message": NOT_FOUND}, name
+    assert await _rows(world, other, owner) == before
+    assert [row[1:] for row in await _usage(world, owner)] == [(404, ws, None)] * 12
+
+
+async def test_a_member_who_may_only_read(world: TurnWorld, candidates) -> None:
+    owner, ws, ctx = await _setup(world, is_private=False)
+    reader = await world.user("reader")
+    await world.member(ws, reader, "viewer")
+    memory = await world.memory(ctx)
+    candidates[:] = [memory]
+    before = await _row(world, memory)
+
+    refused = await _append(world, reader, ws, ctx)
+    assert (refused["error"], refused["message"]) == (
+        "permission_denied",
+        "This is not allowed with this credential.",
+    )
+    pin = await _call(reader, ws, "set_memory_pin", memory_id=str(memory), pinned=True)
+    assert pin["status"] == "error"
+    assert pin["message"] in (NOT_FOUND, "This is not allowed with this credential.")
+    assert await _row(world, memory) == before
+    assert (await _stored(world, ctx))["memories"] == 1
+    for name, args in (
+        ("search_memories", {"query": "q"}),
+        ("list_memories", {}),
+        ("list_memory_tags", {}),
+        ("read_memory", {"memory_id": str(memory)}),
+    ):
+        assert (await _call(reader, ws, name, default=ctx, **args))["status"] == "success", name
+
+
+async def test_the_calls_do_not_pick_the_context_of_other_connections(
+    world: TurnWorld, candidates
+) -> None:
+    owner, ws, ctx = await _setup(world)
+    used = await world.context(ws, owner)
+    memory = await world.memory(ctx)
+    candidates[:] = [memory]
+    with_context = {"context_id": str(used)}
+    await execute_tool_call("list", with_context, owner, ws)
+
+    async def picked() -> UUID | None:
+        async with world.maker() as db:
+            return await select_last_used_context(db, user_id=owner, key_workspace_id=None)
+
+    assert await picked() == used
+    await _append(world, owner, ws, ctx)
+    await _call(owner, ws, "search_memories", default=ctx, query="q")
+    await _call(owner, ws, "list_memories", default=ctx)
+    await _call(owner, ws, "list_memory_tags", default=ctx)
+    await _call(owner, ws, "read_memory", memory_id=str(memory))
+    await _call(owner, ws, "set_memory_pin", memory_id=str(memory), pinned=True)
+    assert len(await _usage(world, owner)) == 7
+    assert await picked() == used

@@ -7,6 +7,7 @@ an exception; ``_dispatch`` turns it into the answer.
 
 from __future__ import annotations
 
+import hashlib
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager
@@ -14,30 +15,37 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from mcp.types import TextContent
+from pydantic import ValidationError
 from sqlalchemy import select
 
+from mcp_server.auth import get_mcp_profile_credential
 from mcp_server.tools._constants import REFERENCE_DEFAULT_MAX_CHARS
 from mcp_server.tools._errors import is_caller_value_error
 from mcp_server.tools._helpers import (
     _ContextNotFoundError,
     _dumps,
     _log_tool_usage,
+    _resolve_context,
     _resolve_context_for_read,
+    _touch_context_last_used,
     _WriteRoleRefusedError,
     execute_with_timeout,
     get_mcp_key_workspace_scope,
     lane_row,
 )
 from mcp_server.tools.restricted._models import (
+    AppendArguments,
+    AppendRequest,
     ArgumentError,
     ListArguments,
     PinArguments,
     ReadArguments,
     SearchArguments,
     TagsArguments,
+    describe_problems,
 )
 from utils.datetime import to_utc_iso
-from utils.exceptions import MemoryCloudException
+from utils.exceptions import ContentSizeExceededError, MemoryCloudException
 from utils.observed_at import observed_at_from_details
 from utils.response_budget import DEFAULT_MAX_CHARS, json_chars, parse_offset_cursor
 
@@ -59,6 +67,8 @@ def _workspace() -> UUID:
 
 def _status_code(exc: Exception) -> int:
     """The status the usage row of a failed call carries."""
+    if isinstance(exc, ContentSizeExceededError):
+        return 413  # a limit of one request, not of the plan
     if isinstance(exc, MemoryCloudException):
         return exc.status_code
     if isinstance(exc, _WriteRoleRefusedError):
@@ -118,6 +128,69 @@ async def _pinned_ids(db: AsyncSession, ids: Sequence[UUID]) -> set[UUID]:
         return set()
     rows = await db.execute(select(Memory.id, Memory.delivery_mode).where(Memory.id.in_(ids)))
     return {memory_id for memory_id, mode in rows if mode == "always"}
+
+
+def caller_scope_of(client_id: str) -> str:
+    """The client as the caller scope of its appends: a digest, not the id itself."""
+    return "oc:" + hashlib.sha256(client_id.encode()).hexdigest()[:32]
+
+
+def derived_summary(content: str) -> str:
+    """The summary of an append that names none: the start of its content.
+
+    The results must stay as they are. The summary is part of what tells a
+    repeated append from another one, so with a different result the repeat of
+    an earlier append would be refused as a reused key.
+    """
+    from mcp_server.tools.memory import fit_summary
+
+    return fit_summary({"summary": content, "content": content})[0]["summary"].strip()
+
+
+def _append_request(args: AppendArguments) -> AppendRequest:
+    try:
+        return AppendRequest(
+            type="note",
+            summary=derived_summary(args.content) if args.summary is None else args.summary,
+            content=args.content,
+            tags=args.tags,
+            observed_at=args.observed_at,
+            observations=args.observations or None,
+            idempotency_key=args.idempotency_key,
+        )
+    except ValidationError as exc:
+        raise ArgumentError(describe_problems(exc)) from None
+
+
+async def append_memory(args: AppendArguments, user_id: str) -> list[TextContent]:
+    """Store one memory under the caller's key; a repeat answers with the first write."""
+    from services.memory_service import MemoryService
+
+    credential = get_mcp_profile_credential()
+    assert credential is not None and args.context_id is not None  # the dispatch saw to both
+    async with _operation("append_memory", user_id) as db:
+        request = _append_request(args)
+        context = await _resolve_context(
+            db, user_id, args.context_id, operation="remember", write_role="create memories"
+        )
+        stored = await execute_with_timeout(
+            MemoryService(db).append_memory(
+                request,
+                user_id,
+                caller_scope=caller_scope_of(credential.client_id),
+                client="mcp",
+                current_context_id=args.context_id,
+                current_workspace_id=_workspace(),
+                key_workspace_id=_workspace(),
+            ),
+            operation_name="remember",
+        )
+        await _touch_context_last_used(db, context)
+        await db.commit()
+    fields: dict[str, Any] = {"memory_id": str(stored.memory_id), "replayed": stored.replayed}
+    if stored.measurement_ids:
+        fields["measurement_ids"] = [str(measurement) for measurement in stored.measurement_ids]
+    return _reply(**fields, **_observed(stored.observed_at))
 
 
 async def search_memories(args: SearchArguments, user_id: str) -> list[TextContent]:

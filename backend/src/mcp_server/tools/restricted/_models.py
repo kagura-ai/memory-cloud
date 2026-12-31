@@ -19,6 +19,7 @@ from models.schemas import (
     MEMORY_TAGS_MAX_COUNT,
     SUMMARY_MAX_LENGTH,
     ObservationItem,
+    RememberRequest,
 )
 from services.measurement_service import validate_observation
 from services.memory_listing import DEFAULT_LIMIT, MAX_LIMIT
@@ -99,6 +100,15 @@ class AppendArguments(Arguments):
             except ValueError as exc:
                 raise ValueError(f"item {index}: {exc}") from None
         return value
+
+
+class AppendRequest(RememberRequest):
+    """The write request of an append: a summary may be shorter than elsewhere.
+
+    A short text ("Buy milk") is its own summary.
+    """
+
+    summary: str = Field(min_length=1, max_length=SUMMARY_MAX_LENGTH)
 
 
 class SearchArguments(Arguments):
@@ -309,7 +319,7 @@ _PROBLEM_TEXTS = {
 }
 
 
-def _problems(exc: ValidationError) -> str:
+def describe_problems(exc: ValidationError) -> str:
     """The first problems as ``field: rule``, without a type name of the implementation."""
     parts = []
     for error in exc.errors(include_url=False, include_input=False)[:_MAX_PROBLEMS]:
@@ -351,4 +361,4 @@ def parse_arguments(model: type[Arguments], arguments: Any) -> Arguments:
         first = errors[0]
         if len(errors) == 1 and first["type"].startswith("uuid"):
             raise ArgumentError(INVALID_ID, code=_ID_CODES[str(first["loc"][0])]) from None
-        raise ArgumentError(_problems(exc)) from None
+        raise ArgumentError(describe_problems(exc)) from None

@@ -40,9 +40,11 @@ from mcp_server.tools._helpers import (
 )
 from mcp_server.tools.restricted import RESTRICTED_INSTRUCTIONS, RESTRICTED_TOOLS
 from mcp_server.tools.restricted._answers import MESSAGES
+from mcp_server.tools.restricted._handlers import caller_scope_of, derived_summary
+from mcp_server.tools.restricted._models import AppendRequest
 from mcp_server.transport import build_instructions, handle_streamable_http_post
 from mcp_server.transport_stateless import handle_stateless_post
-from models.schemas import ObservationItem
+from models.schemas import ObservationItem, RememberRequest
 from utils.exceptions import (
     AuthorizationError,
     CapacityLockedError,
@@ -954,3 +956,48 @@ async def test_the_error_line_names_the_tool_and_nothing_of_the_call(
     for text in (lines, caplog.text, printed.out, printed.err):
         assert QUERY not in text
         assert CLIENT not in text
+
+
+# ---------------------------------------------------------------------------
+# What an append is made of
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("content", "summary"),
+    [
+        ("Buy milk", "Buy milk"),
+        ("鍵", "鍵"),
+        ("  \n Buy milk \n", "Buy milk"),
+        ("x" * 500, "x" * 500),
+        ("x" * 501, "x" * 499 + "…"),
+        # Cut after the last sentence that fits.
+        ("The key hangs in the hall. " * 30, ("The key hangs in the hall. " * 18).strip()),
+        ("青い扉の鍵は玄関に掛かっています。" * 40, "青い扉の鍵は玄関に掛かっています。" * 29),
+        # No sentence end: cut after the last word that fits.
+        ("alpha beta gamma " * 40, "alpha beta gamma " * 28 + "alpha beta gamma…"),
+        ("鍵" * 600, "鍵" * 499 + "…"),
+    ],
+)
+def test_the_summary_made_from_the_content(content, summary) -> None:
+    """Recorded results. They must not change: see ``derived_summary``."""
+    assert derived_summary(content) == summary
+    assert 1 <= len(summary) <= 500
+
+
+def test_the_caller_scope_of_a_client() -> None:
+    """Recorded: another value would separate a client from its earlier keys."""
+    assert caller_scope_of("client-1") == "oc:5704de18fc6045e4d08c3a2611627956"
+
+
+def test_the_append_request_differs_in_the_shortest_summary_only() -> None:
+    fields = {"content": "c", "type": "note"}
+    assert AppendRequest(summary="s", **fields).summary == "s"
+    with pytest.raises(ValueError):
+        RememberRequest(summary="s", **fields)
+    with pytest.raises(ValueError):
+        AppendRequest(summary="", **fields)
+    ours, theirs = AppendRequest.model_json_schema(), RememberRequest.model_json_schema()
+    assert ours["required"] == theirs["required"]
+    changed = {k for k, v in ours["properties"].items() if v != theirs["properties"][k]}
+    assert (set(ours["properties"]), changed) == (set(theirs["properties"]), {"summary"})

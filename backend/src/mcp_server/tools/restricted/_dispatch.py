@@ -102,7 +102,7 @@ async def _run(tool: RestrictedTool, arguments: Any, user_id: str) -> list[TextC
     from mcp_server.tools import _capacity_gate, _slot_gate
 
     workspace_id = get_mcp_key_workspace_scope()
-    if tool.handler is None or workspace_id is None:
+    if workspace_id is None:
         return _refused()
     args = parse_arguments(tool.model, arguments)
     # What the shared steps read of a call: the context or the memory it names.
