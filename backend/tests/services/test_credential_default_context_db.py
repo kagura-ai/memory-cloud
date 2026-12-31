@@ -822,8 +822,7 @@ async def _rows_left(db, client_id: str) -> int:
 
 @pytest.mark.asyncio
 async def test_a_disconnect_of_a_client_with_rows_of_another_profile(db_session):
-    """Alone they name no grant here; beside a grant of the default profile they
-    are deleted with it."""
+    """The answer follows from the grants of the default profile alone."""
     user = f"u-{uuid4().hex[:8]}"
     client_id = await _client(db_session)
     db_session.add_all(
