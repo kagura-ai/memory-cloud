@@ -3979,7 +3979,8 @@ All errors follow this format:
 - `401 Unauthorized` - Missing or invalid authentication
 - `403 Forbidden` - Insufficient permissions
 - `404 Not Found` - Resource not found
-- `429 Too Many Requests` - Rate limit exceeded
+- `429 Too Many Requests` - Rate limit or daily quota exceeded; wait `Retry-After` seconds
+  ([Request limits of the REST API](deployment.md#request-limits-of-the-rest-api))
 - `500 Internal Server Error` - Server error
 
 ### Gate refusals

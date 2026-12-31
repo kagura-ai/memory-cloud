@@ -9595,9 +9595,56 @@ session, and alert on:
 - an LLM lane whose `probe.consecutive_failures` grows, or whose
   `credential_present` is `false`.
 
+## Request limits of the REST API
+
+Every account has a per-minute limit, and every workspace daily quotas, on the
+REST API. The numbers come from the plan of the workspace the request acts in:
+the account's current workspace, or the workspace an API key is scoped to. An
+account without a workspace has the Free numbers.
+
+| Plan | Requests/minute per account | Memory requests/day per workspace | Other REST requests/day per workspace |
+|------|------|------|------|
+| S (Free) | 100 | 1,000 | 0 (not included) |
+| M (Basic) | 300 | 10,000 | 1,000 |
+| L (Pro) | 1,000 | 50,000 | 5,000 |
+| XL (Pro Max) | 5,000 | 250,000 | 25,000 |
+
+- **Per minute** (clock minute): all callers of one account share the counter:
+  web sessions, API keys and OAuth access tokens. Some route groups have a
+  smaller limit on every plan and a counter of their own: `/api/v1/contexts*` 50;
+  `/api/v1/config/api-keys*`, `/api/v1/oauth/token`, `/oauth/authorize`,
+  `/oauth/introspect`, `/oauth/clients*` and writes under `/api/v1/auth/` 10 each.
+- **Memory requests/day** (`/api/v1/memory/*`): every caller. The number is the
+  plan's MCP calls per day (`PLAN_<KEY>_MCP_CALLS_PER_DAY` and add-ons apply). MCP
+  tool calls have a count of their own against the same number.
+- **Other REST requests/day**: API keys and OAuth access tokens only, add-ons
+  included. Requests of a web session are the web UI and are not counted here.
+- **Not counted**: requests without an accepted credential, `/health`, `/docs`,
+  `/static`, the MCP endpoints (`/mcp*`) and the public API (`/api/v1/public/*`),
+  which have limits of their own; resource tokens, share keys and service
+  credentials; a web session of a system admin (`SYSTEM_ADMIN_MODE=session`).
+
+A counted answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+`X-RateLimit-Reset`. Over a limit the answer is `429`: `RATE-001` with
+`Retry-After: 60`, or `QUOTA-001` (`details.quota_type` `api_mcp_daily` or
+`api_rest_daily`) with `Retry-After: 86400`. The day ends at midnight UTC.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `REQUEST_LIMITS_MODE` | `enforce` | `enforce` answers `429` over a limit. `report` moves the same counters and writes one `request_limit_would_refuse` warning per request that `enforce` would refuse; it refuses nothing and adds no `X-RateLimit-*` header. Any other value stops startup. |
+
+**Choosing the plan of a workspace.** `report` shows what the limits mean for a
+deployment: run it for a few days and read the warnings. Each has `quota`
+(`per_minute`, `daily_mcp`, `daily_rest`), `count`, `limit`, `caller` (`session`,
+`api_key`, `oauth_bearer`), `plan`, `user_id`, `workspace_id` and `path`.
+`quota=daily_rest` with `limit=0` is an API key or access token of a Free
+workspace on a route other than memory, for example an SDK or CLI call; a
+workspace that needs those calls takes another plan. With `enforce` the lines are
+`rate_limit_exceeded` and `daily_quota_exceeded`, with the same fields.
+
 ## Redis Connection Pool (rate limits and daily quotas) — Issue #1556
 
-Per-minute rate limits and the daily MCP / REST / Public API quotas above are counters in Redis, incremented by `RateLimitMiddleware` on every authenticated request. The singleton client (`backend/src/db/redis.py`) uses a `BlockingConnectionPool`: when all pooled connections are checked out, a request waits up to `REDIS_POOL_TIMEOUT_SECONDS` (default `2.0`) for one to free up instead of failing immediately. Size the pool with `REDIS_MAX_CONNECTIONS` (default `50`, per API worker process). Quota checks are **fail-open** by design — if Redis is down, or the pool wait times out, the request is allowed and the counter update is lost (or, if Redis fails between the `INCR` and the `EXPIRE` that follows it, only partially applied). Each such miss logs exactly one `quota_check_failed_open` warning with `quota` (`per_minute`, `daily_mcp`, `daily_public`, `daily_rest`), `key_prefix` and `error_class` fields. Alert on that event: a sustained stream of it means quotas are not being enforced and either Redis or the pool size needs attention.
+Per-minute rate limits and daily quotas (see [Request limits of the REST API](#request-limits-of-the-rest-api)) are counters in Redis, incremented on every counted request. The singleton client (`backend/src/db/redis.py`) uses a `BlockingConnectionPool`: when all pooled connections are checked out, a request waits up to `REDIS_POOL_TIMEOUT_SECONDS` (default `2.0`) for one to free up instead of failing immediately. Size the pool with `REDIS_MAX_CONNECTIONS` (default `50`, per API worker process). Quota checks are **fail-open** by design — if Redis is down, or the pool wait times out, the request is allowed and the counter update is lost (or, if Redis fails between the `INCR` and the `EXPIRE` that follows it, only partially applied). Each such miss logs exactly one `quota_check_failed_open` warning with `quota` (`per_minute`, `daily_mcp`, `daily_rest`), `key_prefix` and `error_class` fields. Alert on that event: a sustained stream of it means quotas are not being enforced and either Redis or the pool size needs attention.
 
 ## Redis Password (single-server compose) — Issue #1794
 
