@@ -397,12 +397,13 @@ async def authenticate_mcp_request(
                 )
             if grant.host_profile != DEFAULT_PROFILE_ID:
                 # #3417: such a credential has the fixed tool set, whose writes
-                # are kept apart per client.
+                # are kept apart per client. The grant was read within the
+                # request's profile, so the two are the same.
                 if not grant.client_id:
                     logger.warning("MCP auth failed: method=oauth2, reason=no_client")
                     raise InvalidTokenError("Invalid or expired Bearer token")
                 _mcp_profile_credential.set(
-                    ProfileCredential(host_profile=grant.host_profile, client_id=grant.client_id)
+                    ProfileCredential(host_profile=host_profile, client_id=grant.client_id)
                 )
             _mcp_oauth_scopes.set(
                 granted_scopes(
