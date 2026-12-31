@@ -1195,13 +1195,13 @@ class TestSetup:
         await service.request_setup(user_id=uid)
         token = _token_from(email.send_password_setup.await_args.kwargs["setup_url"])
         # Asking for the link ends nothing; following it does.
-        assert await find_active_oauth_token(access, db_session) is not None
+        assert await find_active_oauth_token(access, db_session, host_profile="default") is not None
 
         with structlog.testing.capture_logs() as logs:
             await service.complete_setup(raw_token=token, new_password=NEW)
 
         db_session.expire_all()
-        assert await find_active_oauth_token(access, db_session) is None
+        assert await find_active_oauth_token(access, db_session, host_profile="default") is None
         ended = (
             await db_session.execute(select(OAuth2Token).where(OAuth2Token.access_token == access))
         ).scalar_one()
@@ -1210,7 +1210,7 @@ class TestSetup:
         assert not ended.is_refresh_token_active()
         assert await _pending_grants(db_session, uid) == (0, 0)
         # Another account's grants are untouched.
-        assert await find_active_oauth_token(theirs, db_session) is not None
+        assert await find_active_oauth_token(theirs, db_session, host_profile="default") is not None
         assert await _pending_grants(db_session, other_uid) == (1, 1)
         (completed,) = [e for e in logs if e["event"] == "password_setup_completed"]
         assert completed["user_id"] == uid
@@ -1234,7 +1234,7 @@ class TestSetup:
             await service.complete_setup(raw_token=token, new_password=NEW, revoke_sessions=fail)
 
         db_session.expire_all()
-        assert await find_active_oauth_token(access, db_session) is not None
+        assert await find_active_oauth_token(access, db_session, host_profile="default") is not None
         assert await _pending_grants(db_session, uid) == (1, 1)
 
     async def test_a_consent_racing_the_set_up_is_deleted(
