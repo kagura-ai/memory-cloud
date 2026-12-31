@@ -4008,11 +4008,13 @@ The rules for the rows of an additional profile:
   not be ended within the lock wait of five seconds or because of a database
   error. Nothing was changed and the request can be repeated.
 
-Two log events tell about the end of a grant. Neither names an account, a grant
-id or a token.
+Three log events tell about the end of a grant. None of them holds a token. The
+first names the account and the grant id, since the account ended the connection
+itself; the other two name neither.
 
 | event | level | fields | meaning |
 |---|---|---|---|
+| `oauth_connection_ended` | INFO | `user_id`, `host_profile`, `grant_id`, `tokens` | the account ended one of its connections with `DELETE /api/v1/me/oauth/connections/{grant_id}`; `tokens` is the number of token rows this revoked |
 | `oauth_grant_reuse_revoked` | WARNING | `client_id`, `profile`, `seconds_since_rotation`, `tokens` | a rotated refresh token was presented again and its grant was ended; `tokens` is the number of token rows this revoked, `0` when the grant was already ended |
 | `oauth_grant_revocation_failed` | ERROR | `profile`, `reason` (`lock_timeout` or `database_error`), `error_type` | a grant could not be ended and nothing was changed |
 
