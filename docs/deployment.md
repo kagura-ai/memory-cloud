@@ -3131,9 +3131,11 @@ refusals: [API reference](api-reference.md#oauth-registration-clients).
 A deployment has one public base URL, `FRONTEND_URL`: every link, redirect and
 discovery document is built from it. `HOST_PROFILES` lists further host names
 the deployment is reachable under. **No listed host can be enabled in this
-release.** Listing a host does two things. The API answers every request for it
+release.** Listing a host does three things. The API answers every request for it
 with a constant `404`, so such a request is never handled as a request for the
-default host. And the decision whether an account may use a host profile is in
+default host. The REST API refuses an OAuth access token whose audience names a
+listed host ([Tokens and host profiles](#oauth-bearer-usage-counters-issue-3356),
+Issue #3408). And the decision whether an account may use a host profile is in
 force: every sign-in and every request with a web session reads the account's
 rows in `account_host_profiles`, and is refused when that read fails (`503
 AUTH-304` on the REST API); every account is still admitted
@@ -3203,8 +3205,9 @@ unknown path, before anything is read; a route that takes a JSON body answers
 `422` to a body that is not JSON first. The `401` challenge of the MCP endpoint
 names no `resource_metadata` there. The other documents under `/.well-known/`
 are served as on the default profile. No profile can be enabled in this
-release, so no deployment serves such a host: with `HOST_PROFILES` empty, and
-with entries listed, every request is answered as before.
+release, so no deployment serves such a host, and these routes and documents
+stay open on the default profile, whether `HOST_PROFILES` is empty or lists
+entries.
 
 The setting holds no secret. Startup also fails when a listed host is equal to
 or under a name the deployment already uses: the host of `FRONTEND_URL`,
@@ -3282,13 +3285,14 @@ working.
 
 **OAuth access tokens (Issue #3379).** Which token audiences a route accepts
 is one table (`auth.audience_policy`), asked by the REST API and by the MCP
-endpoint with the host profile the request resolves to. For the default profile
-the table is what both did before: the REST API accepts a token whatever its
-audience, the MCP endpoint accepts a token without an audience, one bound to
-its MCP resource and one bound to the API and MCP audience. An additional
-profile accepts no OAuth access token. Because no profile can be enabled in
-this release, no request is answered differently. API keys and web sessions are
-not part of the table.
+endpoint with the host profile the request resolves to. On the default profile
+the REST API accepts a token whatever its audience, except one whose audience
+names a host of a configured entry (Issue #3408), and the MCP endpoint accepts
+a token without an audience, one bound to its MCP resource and one bound to the
+API and MCP audience. An additional profile accepts no OAuth access token.
+Because no profile can be enabled in this release, every request resolves to
+the default profile; with `HOST_PROFILES` empty no token is refused for the
+host its audience names. API keys and web sessions are not part of the table.
 
 No migration. Removing an entry and restarting removes its effect.
 
@@ -3644,7 +3648,10 @@ and `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply. The
 discovery documents are not served on such a host (Issue #3405). With
 `HOST_PROFILES` empty, and with an entry that is not enabled, the endpoint
 resolves every request to the default profile: the same answers, database
-statements and Redis commands as before (Issue #3403).
+statements and Redis commands as before (Issue #3403). One answer differs for
+a client whose entry in `OAUTH_DEPLOYMENT_CLIENTS` names a listed profile: see
+"Changing the host profile" in
+[Deployment-defined OAuth clients](#deployment-defined-oauth-clients-issue-3262).
 
 **Not in this release.** Enabling a profile; ending or re-opening a row of
 `account_host_profiles`, and any operator command for rows; provider settings
@@ -3859,7 +3866,7 @@ approval and to every token a refresh writes. A token approved before the
 upgrade has none, and its refreshes keep none. The columns come with the
 revision `g03_3405_oauth_host_profile` (Issue #3405); this change adds none.
 
-With `HOST_PROFILES` empty, and with entries listed, no answer changes; new
+With `HOST_PROFILES` empty, and with entries listed, this changes no answer; new
 codes, approvals and the tokens issued from them carry a grant id. No profile
 can be enabled in this release, and the OAuth routes are not served on an
 additional profile.

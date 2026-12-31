@@ -2,9 +2,8 @@
 
 A read of a client by id that decides a protocol answer goes through
 ``auth/oauth_client_profile.py``. The walk of this file finds every other one
-and compares the result with ``REMAINING`` and ``TRANSITIONAL``, so a new
-direct read fails here until it goes through that module or is listed with its
-reason.
+and compares the result with ``REMAINING``, so a new direct read fails here
+until it goes through that module or is listed with its reason.
 
 The walk knows three forms:
 
@@ -54,15 +53,7 @@ REMAINING: dict[Site, tuple[int, str]] = {
     # Whether the notice of a new authorization is sent.
     ("services/security_notification_service.py", "is_new_client_authorization"): (1, DISPLAY),
 }
-# Moved onto the loader by the change that hands the request's profile to the
-# MCP token check; this row goes when that change is in the tree.
-TRANSITIONAL: dict[Site, tuple[int, str]] = {
-    ("mcp_server/auth.py", "_registered_client_scope"): (
-        1,
-        "the registered scope of a token's client",
-    ),
-}
-LISTED = {site: reads for site, (reads, _) in (REMAINING | TRANSITIONAL).items()}
+LISTED = {site: reads for site, (reads, _) in REMAINING.items()}
 
 
 def _is_model(node: ast.AST) -> bool:
