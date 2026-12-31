@@ -1595,7 +1595,7 @@ minute) is unchanged, and `POST /api/v1/auth/passkeys/mfa/options` shares it.
 | `POST /api/v1/auth/password/reset-request` `{email}` | public | Always `202` with the same body. Emails a reset link only to an account with that verified email and a password. 10 per client address and 3 per address per 15 minutes (the per-address limit is silent). |
 | `POST /api/v1/auth/password/reset` `{token, new_password}` | the link | Sets the password, **signs out every browser session**, **revokes every OAuth / MCP grant**, **removes every passkey** and **unlinks every Google / GitHub identity** of the account (see below); the person then signs in. |
 | `POST /api/v1/me/password/setup-request` | browser session | For an account without a password: emails a set-a-password link to the account's address (`409` if it has one, `400` for `@local`). |
-| `POST /api/v1/auth/password/setup` `{token, new_password}` | the link | Sets the first password, marks the email verified, signs out the account's other browser sessions. |
+| `POST /api/v1/auth/password/setup` `{token, new_password}` | the link | Sets the first password, marks the email verified, ends the account's other browser sessions and app connections (OAuth / MCP grants). |
 | `POST /api/v1/me/password/change` `{current_password, new_password}` | browser session | Signs out the account's other browser sessions. |
 | `DELETE /api/v1/me/password` `{current_password}` | browser session | Refused (`409`) while no Google / GitHub identity is linked — the last sign-in method can never be removed. |
 
@@ -1629,7 +1629,14 @@ authentication time under the default proof policy). The reset keeps TOTP, so an
 whose only working sign-in was a passkey still needs the authenticator or a
 recovery code afterwards; for that lockout, run
 `python -m src.cli.reset_password` and choose the reset that also disables
-MFA. A set-up, change or removal signs out browser sessions only.
+MFA.
+
+A **set-up** ends the account's app connections in the same way: the access
+and refresh tokens, unexchanged authorization codes and device-flow codes
+issued before it stop working, in the same transaction as the new password, so
+connected clients sign in again. The browser that completes the set-up keeps
+its session, and the passkeys and linked Google / GitHub identities stay. A
+change or removal signs out browser sessions only.
 
 API keys, OAuth client secrets, share keys and resource tokens are **not**
 revoked by any password flow: they are integration credentials, and revoking
