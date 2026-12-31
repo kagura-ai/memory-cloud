@@ -812,6 +812,7 @@ G03_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{G03
     ("destination", "rows", "refusal", "probes"),
     [
         # Below g03: is the column there, and does a row have a value.
+        ("g02_3393_reranker_key_notice", [(1,), (1,)], "cannot go below g03_", 2),
         (G01, [(1,), (1,)], "cannot go below g03_", 2),
         (G01, [(1,), None], None, 2),
         # g03's own downgrade dropped the columns already: the rows are not read.

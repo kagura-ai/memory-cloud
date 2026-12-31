@@ -434,7 +434,7 @@ def test_the_upgrade_holds_no_other_table_while_it_waits(seed: _Seed, table: str
 
 
 def test_the_revision_before_is_committed_while_the_upgrade_waits() -> None:
-    """An upgrade of both revisions waits for a table with the first one applied."""
+    """An upgrade of several revisions waits for a table with those below applied."""
     _reset_alembic_state()
     engine = _sync_engine()
     running = _Running(lambda: _upgrade(G03_REV))
