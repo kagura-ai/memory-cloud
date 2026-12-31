@@ -37,7 +37,6 @@ from auth.mcp_resource import profile_mcp_resource_identifier
 from auth.oauth2_server import _OAuthUser, create_authorization_server
 from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN
 from auth.oauth_token_storage import hash_oauth_token
-from auth.profile_surfaces import require_default_profile
 from config.settings import get_settings
 from models.account_host_profile import AccountHostProfile
 from models.auth import (
@@ -388,13 +387,11 @@ class OAuthRows:
     def revoke(self, profile: str, token: str, client: str | None = None, **form: str) -> Response:
         """The answer of ``/revoke`` on the host of ``profile``.
 
-        The route reads ``oauth_routes.get_sync_session``. It is not served on
-        an additional profile; there the dependency that closes it is replaced.
+        The route reads ``oauth_routes.get_sync_session``. ``HOSTS`` names the
+        issuer host of an additional profile, the one that serves it (#3411).
         """
         app = FastAPI()
         app.include_router(oauth_routes.router, prefix="/api/v1")
-        if profile != "default":
-            app.dependency_overrides[require_default_profile] = lambda: None
         self.log.clear()
         return TestClient(app, base_url=f"https://{HOSTS[profile]}").post(
             "/api/v1/oauth/revoke",
