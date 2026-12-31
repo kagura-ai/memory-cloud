@@ -14,8 +14,9 @@ It is assigned by the server (to the clients the deployment lists, #3360),
 never requested by a client, and matches by exact path only. This module
 defines and recognises it; a grant takes the value from
 ``assignable_surface_audience``. ``audience_class`` is the one classifier of a
-stored audience. ``audience_host`` gives the host a stored audience names, for
-the audience report; it decides nothing.
+stored audience. ``request_audience_class`` is its form for a request of a host
+profile (#3408). ``audience_host`` gives the host a stored audience names, for
+that form and for the audience report.
 
 A host profile (``config.host_profiles``) has an MCP resource of its own: its
 issuer origin followed by ``MCP_BASE_PATH``. ``profile_mcp_resource_identifier``
@@ -28,7 +29,7 @@ from __future__ import annotations
 import os
 from urllib.parse import SplitResult, unquote, urlsplit
 
-from auth.host_profile import profile_entry
+from auth.host_profile import configured_profiles, profile_entry
 from config.host_profiles import DEFAULT_PROFILE_ID
 from utils.public_base_url import frontend_base_url
 
@@ -281,3 +282,35 @@ def audience_host(value: object) -> str | None:
         return _normalise_host(host) if host else None
     except ValueError:  # a malformed URL or an invalid IDNA name
         return None
+
+
+#: Classes that exist only beside a configured host profile (#3408).
+PROFILE_AUDIENCE_CLASSES = ("profile_mcp", "other_profile")
+
+
+def request_audience_class(value: str | None, host_profile: str) -> str:
+    """The audience class of ``value`` for a request of ``host_profile``.
+
+    With no host profile configured this is exactly :func:`audience_class`.
+    Beside a configured one, two more classes exist: ``profile_mcp`` for the
+    MCP resource of the request's own additional profile, and
+    ``other_profile`` for a value that names a host of a configured entry,
+    enabled or not, that is not the request's profile. ``none``, ``mcp`` and
+    ``surface`` mean the default profile's values on every profile.
+
+    Returns:
+        One of ``AUDIENCE_CLASSES`` or ``PROFILE_AUDIENCE_CLASSES``. Never raises.
+    """
+    known = audience_class(value)
+    profiles = configured_profiles()
+    if not profiles or not value or not isinstance(value, str):
+        return known
+    if host_profile == DEFAULT_PROFILE_ID:
+        if known != "other":
+            return known
+    elif is_profile_mcp_resource(value, host_profile):
+        return "profile_mcp"
+    host = audience_host(value)
+    if any(host in entry.hosts for entry in profiles if entry.id != host_profile):
+        return "other_profile"
+    return known

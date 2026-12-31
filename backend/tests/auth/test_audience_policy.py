@@ -61,6 +61,8 @@ def _origin(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # (route, profile, audience, verdict). Rows 1 to 8: today. Rows 9 to 16: declared.
+# Rows 17 to 24: the two classes that exist only beside a configured host
+# profile (#3408); no route accepts them.
 TABLE: list[tuple[str, str, str, str]] = [
     ("rest", "default", "none", ACCEPT),
     ("rest", "default", "mcp", ACCEPT),
@@ -78,6 +80,14 @@ TABLE: list[tuple[str, str, str, str]] = [
     ("mcp", "additional", "mcp", REFUSE),
     ("mcp", "additional", "surface", REFUSE),
     ("mcp", "additional", "other", REFUSE),
+    ("rest", "default", "profile_mcp", REFUSE),
+    ("rest", "default", "other_profile", REFUSE),
+    ("mcp", "default", "profile_mcp", REFUSE),
+    ("mcp", "default", "other_profile", REFUSE),
+    ("rest", "additional", "profile_mcp", REFUSE),
+    ("rest", "additional", "other_profile", REFUSE),
+    ("mcp", "additional", "profile_mcp", REFUSE),
+    ("mcp", "additional", "other_profile", REFUSE),
 ]
 
 # Stored audiences: the accepted and the refused values of
@@ -149,17 +159,28 @@ class TestTheTable:
     def test_the_values_of_each_argument(self) -> None:
         assert ROUTES == ("rest", "mcp")
         assert PROFILE_KINDS == ("default", "additional")
-        assert AUDIENCE_CLASSES == ("none", "mcp", "surface", "other")
+        assert AUDIENCE_CLASSES == (
+            "none",
+            "mcp",
+            "surface",
+            "other",
+            "profile_mcp",
+            "other_profile",
+        )
         assert (ACCEPT, REFUSE) == ("accept", "refuse")
 
     def test_the_values_are_the_ones_the_code_already_uses(self) -> None:
         assert ROUTES == oauth_usage_observation.ROUTE_FAMILIES
-        assert AUDIENCE_CLASSES == mcp_resource.AUDIENCE_CLASSES
+        assert mcp_resource.AUDIENCE_CLASSES == ("none", "mcp", "surface", "other")
+        assert (
+            AUDIENCE_CLASSES
+            == mcp_resource.AUDIENCE_CLASSES + mcp_resource.PROFILE_AUDIENCE_CLASSES
+        )
         assert PROFILE_KINDS[0] == DEFAULT_PROFILE_ID
 
     def test_the_table_has_every_combination_once(self) -> None:
         rows = [row[:3] for row in TABLE]
-        assert len(rows) == len(set(rows)) == 16
+        assert len(rows) == len(set(rows)) == 24
         assert set(rows) == set(itertools.product(ROUTES, PROFILE_KINDS, AUDIENCE_CLASSES))
 
     @pytest.mark.parametrize(("route", "profile", "audience", "expected"), TABLE)
@@ -252,7 +273,7 @@ async def _mcp_bearer_check(
 
 class TestTheDefaultProfileIsTodaysMcpCheck:
     def test_the_stored_values_cover_every_class(self) -> None:
-        assert {audience_class(value) for value in STORED} == set(AUDIENCE_CLASSES)
+        assert {audience_class(value) for value in STORED} == set(mcp_resource.AUDIENCE_CLASSES)
         assert len(MCP_ACCEPTED_TODAY) == 11
         assert set(MCP_ACCEPTED_TODAY) < set(STORED)
 
@@ -289,7 +310,9 @@ class TestTheDefaultProfileIsTodaysMcpCheck:
 
 class TestTheDefaultProfileIsTodaysRestApi:
     def test_the_stored_values_cover_every_class(self) -> None:
-        assert {audience_class(value) for value in REST_STORED} == set(AUDIENCE_CLASSES)
+        assert {audience_class(value) for value in REST_STORED} == set(
+            mcp_resource.AUDIENCE_CLASSES
+        )
 
     @pytest.mark.parametrize("resource", REST_STORED, ids=repr)
     def test_the_rest_api_accepts_every_class(self, resource: str | None) -> None:
