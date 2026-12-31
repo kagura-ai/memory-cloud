@@ -812,14 +812,17 @@ Notes:
 - `provider: str` — required
 - `value: str` — required
 - `enabled: bool` — optional (default `True`)
+- `acknowledged_notice_version: str | None` — optional (default `None`; #3393, additive: required to store or enable a `voyage` or `cohere` key, else 422 `BYOK-002`)
 
 ### ExternalKeyUpdate (BaseModel, L55) (request model)
 > Update external API key request.
 - `value: str` — required
+- `acknowledged_notice_version: str | None` — optional (default `None`; #3393, additive: required to store or enable a `voyage` or `cohere` key, else 422 `BYOK-002`)
 
 ### ExternalKeyToggle (BaseModel, L61) (request model)
 > Toggle enabled/disabled state (Issue #105).
 - `enabled: bool` — required
+- `acknowledged_notice_version: str | None` — optional (default `None`; #3393, additive: required to store or enable a `voyage` or `cohere` key, else 422 `BYOK-002`)
 
 ### ExternalKeyResponse (BaseModel, L92)
 > External API key response (masked).
@@ -837,6 +840,8 @@ Notes:
 > External API keys list response.
 - `keys: list[ExternalKeyResponse]` — required
 - `total: int` — required
+- `accepted_key_kinds: list["llm" | "embedding" | "reranker"]` — required (#3393, additive: the kinds of keys that can be stored now)
+- `reranker_notices: dict[str, str]` — required (#3393, additive: provider → current notice version to send as `acknowledged_notice_version`)
 
 ## feedback.py
 

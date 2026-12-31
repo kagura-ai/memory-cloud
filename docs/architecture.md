@@ -149,7 +149,7 @@ Results A       Results B
 - **BM25 Full-text**: 40% (better for exact keywords) — a Qdrant sparse vector with IDF (`bm25_weight`); the document side carries the BM25 term saturation and length normalisation per field, with per-context average lengths (`backend/src/utils/sparse_vector.py`, `backend/src/services/keyword_stats.py`, #2984)
 - **Fusion**: each lane's scores are normalised by its maximum, then summed with the weights, unless the context's `fusion` setting (`auto` follows `HYBRID_FUSION` while the weights are the defaults) picks reciprocal rank fusion or the keyword floor (`resolve_fusion` in `backend/src/services/search_service.py`)
 - **Modes**: `search_mode` = `hybrid` (default), `semantic` or `keyword`; a context can opt into the deterministic query router (`routing_mode`)
-- **Reranking**: off by default (`use_rerank`); when on, Voyage `rerank-2` by default, or Cohere or a self-hosted reranker (`backend/src/services/reranker_service.py`); plan-gated
+- **Reranking**: off by default (`use_rerank`); when on, Voyage `rerank-3` by default, or Cohere or a self-hosted reranker (`backend/src/services/reranker_service.py`); plan-gated
 - **Embedding**: OpenAI by default; Cohere, Hugging Face and self-hosted (Ollama / vLLM) providers are supported (`EMBEDDING_PROVIDER`)
 
 ## Neural Memory Engine
@@ -331,6 +331,7 @@ Tables are grouped by domain. The authoritative list lives in `backend/src/model
 - **users** — User accounts
 - **api_keys** — API key management (SHA256 hashed); optional `agent_id` binds an owner-provisioned member key to a registered agent; optional `default_context_id` is the key's MCP default context (#2129)
 - **external_api_keys** — OpenAI/Cohere keys (Fernet encrypted)
+- **reranker_key_notices** — Acknowledged notices of the reranker key providers (account, workspace, provider, notice version, time); append-only, kept when the key is deleted (#3393)
 - **oauth_clients** / **oauth_authorization_codes** / **oauth_tokens** — OAuth2 server; access and refresh token columns hold SHA-256 digests after the staged storage migration is finalized (#2399)
 - **oauth_token_storage** — Singleton OAuth token storage mode (`bridge` / `hashed`), read on every issuance; see [OAuth token storage rollout](ops/oauth-token-hash-rollout.md)
 - **oauth_grant_settings** — Per-user, per-client grant settings (the app's MCP default context, #2129)

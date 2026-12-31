@@ -2654,10 +2654,10 @@ Workspace-level provider credentials (OpenAI, Anthropic, Cohere, Voyage, …), s
 
 | Endpoint | With `ENABLE_BYOK=false` | Purpose |
 |---|---|---|
-| `GET /api/v1/external-keys` | open | List the stored keys (`{"keys": [...], "total": n}`) |
-| `POST /api/v1/external-keys` | `404` | Store a key (`key_name`, `provider`, `value`, optional `enabled`) |
-| `PUT /api/v1/external-keys/{key_name}` | `404` | Replace a key's value |
-| `PATCH /api/v1/external-keys/{key_name}/toggle` | open | Enable / disable a key (`{"enabled": bool}`) |
+| `GET /api/v1/external-keys` | open | List the stored keys (`{"keys": [...], "total": n, "accepted_key_kinds": [...], "reranker_notices": {...}}`) |
+| `POST /api/v1/external-keys` | `404` | Store a key (`key_name`, `provider`, `value`, optional `enabled`, `acknowledged_notice_version` for a reranker key) |
+| `PUT /api/v1/external-keys/{key_name}` | `404` | Replace a key's value (`value`, `acknowledged_notice_version` for a reranker key) |
+| `PATCH /api/v1/external-keys/{key_name}/toggle` | open | Enable / disable a key (`{"enabled": bool}`, `acknowledged_notice_version` to enable a reranker key) |
 | `DELETE /api/v1/external-keys/{key_name}` | open | Remove a key |
 
 The `404` on the two write routes is answered before authentication, so every caller sees the same response. List, toggle and delete stay open so an owner can always see and withdraw a credential that was stored before provisioning was turned off.
@@ -2676,6 +2676,17 @@ A key object:
   "updated_at": "2026-01-10T09:00:00Z"
 }
 ```
+
+### Accepted kinds and the reranker notice (Issue #3393)
+
+`accepted_key_kinds` of the list lists the kinds of keys the deployment accepts now: `llm`, `embedding`, `reranker` (`BYOK_KEY_KINDS`; empty with `ENABLE_BYOK=false`). Storing, replacing or enabling a key of a provider that serves none of them answers `403 BYOK-001` with `details` `{"gate": "deployment", "provider", "accepted_kinds"}`. Listing, disabling and deleting stay open.
+
+A Voyage AI (`voyage`) or Cohere (`cohere`) key makes recalls that rerank send the search query and the text of the candidate memories to that provider. `POST`, `PUT` and `PATCH …/toggle` with `{"enabled": true}` therefore need `acknowledged_notice_version`, equal to the provider's current entry in `reranker_notices` (`{"voyage": "<version>", "cohere": "<version>"}`), also when a key is stored disabled. Otherwise they answer `422 BYOK-002` with `details` `{"reason": "missing" | "outdated", "provider", "notice_version"}` and change nothing. Send the version only after the owner has seen and confirmed the notice; the server records the account, the workspace, the provider, the version and the time. The field is ignored for other providers and when a key is disabled. See [Key-based reranking](deployment.md#key-based-reranking--issue-3393).
+
+The search-config response of a context (`GET` / `PUT /api/v1/contexts/{context_id}/search-config` and its reset) has two read-only fields about such keys, without key material:
+
+- `external_reranker_provider`: `"voyage"`, `"cohere"` or `null`. The provider that recalls of this context which rerank send to now. `null` when they send to none, or when it could not be read.
+- `reranker_key_provider`: `"voyage"`, `"cohere"` or `null`. The provider of the stored key this context can use, whether or not it reranks now.
 
 ### Protected keys (`is_protected`, Issue #1613)
 
@@ -2881,7 +2892,7 @@ System information. Public (no authentication): the version plus non-sensitive d
   "search_defaults": {
     "use_rerank": false,
     "reranker_provider": "voyage",
-    "reranker_model": "rerank-2",
+    "reranker_model": "rerank-3",
     "content_chunks_enabled": false
   },
   "features": {
@@ -2900,7 +2911,10 @@ System information. Public (no authentication): the version plus non-sensitive d
     "provider_link_confirmation": false,
     "public_mcp_domains": false,
     "require_mfa_for_password": false,
-    "reranking": true
+    "reranking": true,
+    "platform_reranker": false,
+    "reranker_keys": true,
+    "byok_key_kinds": ["llm", "embedding", "reranker"]
   }
 }
 ```
@@ -2914,6 +2928,8 @@ System information. Public (no authentication): the version plus non-sensitive d
 `features.password_login` is `PASSWORD_LOGIN_ENABLED` (default `true`, [#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)). Read it as `password_login !== false`: an older backend does not send it. While it is `false`, `features.email_signup` is `false` too.
 
 `features.sleep_experimental_jobs` is `SLEEP_EXPERIMENTAL_JOBS_ENABLED` (default `false`, [#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)): while it is `false` no experimental Sleep job runs, whatever a context's switches say — see [Experimental Sleep jobs](sleep-maintenance.md#experimental-sleep-jobs-3245).
+
+`features.platform_reranker` and `features.reranker_keys` ([#3393](https://github.com/kagura-ai/memory-cloud/issues/3393)) are the two ways to rerank: the first is true when the deployment has its own reranker endpoint, the second when a workspace owner can store a Voyage AI or Cohere key; both are `false` with `ENABLE_RERANKING=false`. `features.reranking` keeps its meaning and is `false` on a deployment whose default provider is `self_hosted` without an endpoint, also while `features.reranker_keys` is `true`. `features.byok_key_kinds` lists the kinds of keys that can be stored (`[]` with `ENABLE_BYOK=false`).
 
 `features.public_mcp_domains` is `MCP_PUBLIC_DOMAINS_ENABLED`: when true, owners may bind verified custom domains to their public MCP endpoints ([#2809](https://github.com/kagura-ai/memory-cloud/issues/2809), [Custom domains of a public MCP endpoint](#custom-domains-of-a-public-mcp-endpoint)). It says nothing about the deployment's hosts.
 

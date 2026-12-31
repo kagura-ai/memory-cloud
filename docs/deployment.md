@@ -7171,7 +7171,9 @@ or the `update_search_config` MCP tool) and gated three ways at recall time:
 
 Providers: `voyage` and `cohere` are **BYOK** (a workspace-scoped external API
 key resolved at recall time — there is no platform-key tier); `self_hosted` is
-**keyless** and talks to an endpoint you run.
+**keyless** and talks to an endpoint you run. See
+[Key-based reranking](#key-based-reranking--issue-3393) for what such a key sends
+out and for a deployment that accepts no other key.
 
 ### Environment variables
 
@@ -7181,7 +7183,7 @@ key resolved at recall time — there is no platform-key tier); `self_hosted` is
 | `HYBRID_FUSION` | `weighted` | How a hybrid recall fuses its semantic and keyword legs: the deployment default, which a context's `fusion` setting `auto` follows while the context's weights are 0.6 / 0.4: `weighted` \| `rrf` \| `keyword_floor` (case-insensitive; empty ⇒ `weighted`; any other value refuses start-up). See [Hybrid fusion](#hybrid-fusion--issue-2958). |
 | `DEFAULT_RERANKER_PROVIDER` | `voyage` | `voyage` \| `cohere` \| `self_hosted`. Written to **new** context search configs. |
 | `DEFAULT_USE_RERANK` | `false` | `use_rerank` written to new context search configs. `true` with `self_hosted` requires `RERANK_BASE_URL` or `SELF_HOSTED_BASE_URL`, else the API refuses to start. |
-| `DEFAULT_RERANKER_MODEL` | — | Model written to new configs. Empty ⇒ the provider's default (`rerank-2`, `rerank-multilingual-v3.0`, or for `self_hosted` `RERANK_MODEL` when `RERANK_BASE_URL` is set, else `SELF_HOSTED_RERANK_MODEL`). For voyage/cohere it must be a model the UI offers. |
+| `DEFAULT_RERANKER_MODEL` | — | Model written to new configs. Empty ⇒ the provider's default (`rerank-3`, `rerank-v5.0-pro`, or for `self_hosted` `RERANK_MODEL` when `RERANK_BASE_URL` is set, else `SELF_HOSTED_RERANK_MODEL`). For voyage/cohere it must be a model the UI offers. |
 | `RERANK_BASE_URL` | — | OpenAI/Jina-style `/v1/rerank` endpoint (vLLM `--runner pooling`, TEI, Infinity). When set, `self_hosted` makes **one batched** `POST {RERANK_BASE_URL}/v1/rerank` per recall. |
 | `RERANK_MODEL` | `qwen3-reranker-0.6b` | Served model name on that endpoint (vLLM `--served-model-name`). |
 | `RERANK_API_KEY` | — | Bearer token when the `/v1/rerank` endpoint is behind auth. |
@@ -7191,12 +7193,84 @@ key resolved at recall time — there is no platform-key tier); `self_hosted` is
 
 The `DEFAULT_*` values apply to contexts created from now on; **existing rows
 are never rewritten by a migration** (#1207 decision) — see the recipe below.
-Unset, they reproduce the previous behaviour (`false` / `voyage` / `rerank-2`).
+Unset, they are `false` / `voyage` / `rerank-3`.
+
+**Models of the API-key providers.** A context can name `rerank-3` (the default),
+`rerank-3-lite`, `rerank-2.5`, `rerank-2.5-lite`, `rerank-2` or `rerank-2-lite`
+for Voyage AI, and `rerank-v5.0-pro` (the default), `rerank-v5.0-fast`,
+`rerank-multilingual-v3.0` or `rerank-english-v3.0` for Cohere. Before
+[#3393](https://github.com/kagura-ai/memory-cloud/issues/3393) the defaults were
+`rerank-2` and `rerank-multilingual-v3.0`; a context keeps the model it stores.
+The stored key decides the provider: when a context names a model of the other
+provider, the default of the key's provider is used.
 
 `GET /api/v1/system/info` (public) exposes `features.reranking`
 (`ENABLE_RERANKING` and, for a `self_hosted` default, an endpoint is configured)
 and `search_defaults: {use_rerank, reranker_provider, reranker_model,
-content_chunks_enabled}` — names only, never URLs or keys.
+content_chunks_enabled}` — names only, never URLs or keys. Three more flags tell
+the ways to rerank apart: `features.platform_reranker` (`ENABLE_RERANKING`, and
+`RERANK_BASE_URL` or `SELF_HOSTED_BASE_URL` is set), `features.reranker_keys`
+(`ENABLE_RERANKING`, and an owner can store a Voyage AI or Cohere key) and
+`features.byok_key_kinds` (the kinds of keys that can be stored).
+
+### Key-based reranking — Issue #3393
+
+**What is sent.** While a workspace has an enabled Voyage AI or Cohere key, every
+recall that reranks sends the search query and the text of the candidate memories
+to that provider, under the workspace's own account there. For a context with
+content chunk vectors the text includes the matched passage of a memory's
+content. A recall reranks when the context has `use_rerank` on and does not use
+`self_hosted`, the plan has `reranking` and `ENABLE_RERANKING` is on. Without a
+usable key nothing is sent to an external reranker.
+
+**Who can turn it on.** Only the workspace owner can store, replace, enable,
+disable or delete a key. Turning `use_rerank` on in a context takes the editor
+role there, as for the other search settings.
+
+**The acknowledgement.** A request that stores, replaces or enables a Voyage AI or
+Cohere key must carry `acknowledged_notice_version`, the current version of that
+provider's notice (`reranker_notices` of `GET /api/v1/external-keys`); otherwise it
+answers `422 BYOK-002` and changes nothing. The table `reranker_key_notices` keeps
+one row per accepted request: account, workspace, context of a scoped key,
+provider, notice version and time. The row stays when the key is deleted. It goes
+with the workspace and with the account. A key stored before this release keeps
+working without a row; the acknowledgement is asked for at its next change.
+
+**What members see.** The search-config response of a context has
+`external_reranker_provider`: the provider its recalls send to now, or `null`. It
+never carries key material.
+
+**How to turn it off.** The owner disables or deletes the key (no acknowledgement
+needed), or `use_rerank` is turned off in a context. The operator removes
+`reranker` from `BYOK_KEY_KINDS`, which stops the use of every stored reranker key
+and refuses new ones, or sets `ENABLE_RERANKING=false`, which stops all reranking.
+
+**A deployment that accepts reranker keys only and runs no reranker itself:**
+
+```bash
+ENABLE_BYOK=true                  # default
+RESOLVE_STORED_BYOK_KEYS=true     # default
+BYOK_KEY_KINDS=reranker           # no language-model or embedding keys
+ENABLE_RERANKING=true             # default
+DEFAULT_RERANKER_PROVIDER=voyage  # default; or cohere. Not self_hosted
+DEFAULT_USE_RERANK=false          # default
+# RERANK_BASE_URL stays unset
+# ENABLE_COST_DISPLAY=false       # ENABLE_BYOK=true also opens the workspace cost dashboard
+```
+
+Language-model and embedding keys that are already stored are then ignored (the
+platform credential is used) and can still be disabled and deleted. A context
+whose stored provider is `self_hosted` does not use the key until another provider
+is chosen in its search settings.
+
+**Migration.** `g02_3393_reranker_key_notice` (after
+`g01_3401_terms_source_start`) must run before the new code starts, which writes
+the table when a reranker key is stored or enabled. It creates one empty table; its
+two foreign keys take a brief `SHARE ROW EXCLUSIVE` lock on `users` and
+`workspaces`, after the revisions before it in the same upgrade are committed. The
+previous release runs on the migrated schema. `alembic downgrade
+g01_3401_terms_source_start` drops the table: the recorded acknowledgements are
+lost, the keys stay stored and in use.
 
 ### Hybrid fusion — Issue #2958
 
@@ -7548,8 +7622,8 @@ python -m src.cli.apply_rerank_defaults --all --apply --yes  # write; --workspac
 The report goes to stdout; diagnostics go to stderr at `--log-level` (default `INFO`).
 
 Only rows still carrying the **code default** (`use_rerank=false`,
-`reranker_provider=voyage`, `reranker_model` `rerank-2` or `rerank-2-lite`) are
-converted; any other value is treated as an explicit choice and left alone. An
+`reranker_provider=voyage`, `reranker_model` `rerank-3`, or the earlier defaults
+`rerank-2` and `rerank-2-lite`) are converted; any other value is treated as an explicit choice and left alone. An
 owner who explicitly picked the old default is indistinguishable and is
 converted too. Re-running after `--apply` changes 0 rows.
 
@@ -8792,6 +8866,16 @@ credential comes from is decided per feature:
   `/workspace/integrations/external-keys` is then a delete-only list of those
   keys (an enabled key can still be disabled; nothing can be added, edited or
   enabled), and with no key stored it answers that the feature is unavailable.
+- **`BYOK_KEY_KINDS`** (default `llm,embedding,reranker`,
+  [#3393](https://github.com/kagura-ai/memory-cloud/issues/3393)) names the kinds
+  of keys that can be stored and are used, comma-separated. OpenAI keys are `llm`
+  and `embedding`; Anthropic, Gemini, self-hosted and Ollama Cloud keys are `llm`;
+  Voyage AI and Cohere keys are `reranker`. Storing, replacing or enabling a key
+  of another kind answers `403 BYOK-001`, and stored keys of that kind are ignored
+  as with `RESOLVE_STORED_BYOK_KEYS=false`: the platform credential is used. A key
+  that serves two kinds is accepted when one of them is listed and used for the
+  listed kind only. An unknown name stops startup, and so does a shorter list with
+  `ENABLE_BYOK=false`. An empty value is the default.
 - **Memory Analysis** was strict-BYOK: an enabled workspace OpenAI key had to
   exist, and the labelling calls refused the platform credential. Since
   #1569 the run resolves a *lane* instead (table below).
