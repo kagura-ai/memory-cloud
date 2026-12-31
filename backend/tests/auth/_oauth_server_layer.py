@@ -116,6 +116,19 @@ class Seeded:
     other: str = ""
 
 
+@dataclass(frozen=True)
+class Grant:
+    """The token rows of one grant in the order of issue: all but the last are rotated."""
+
+    rotated: tuple[Seeded, ...]
+    live: Seeded
+    grant_id: uuid.UUID | None
+
+    @property
+    def tokens(self) -> tuple[Seeded, ...]:
+        return (*self.rotated, self.live)
+
+
 class ModuleLog:
     """The lines two modules log at ``info`` and above, client ids by their role."""
 
@@ -239,6 +252,25 @@ class OAuthRows:
         row.host_profile = profile
         row.grant_id = grant_id
         return Seeded(OAuth2DeviceCode, self._add(row), value, user_code)
+
+    def grant(self, profile: str, *, with_id: bool = True) -> Grant:
+        """A grant of the client ``web`` of ``profile`` after two refreshes."""
+        grant_id = uuid.uuid4() if with_id else None
+        columns: dict[str, Any] = {
+            "client": client_id_of("web", profile),
+            "profile": None if profile == "default" else profile,
+            "resource": own_resource(profile),
+            "grant_id": grant_id,
+        }
+        rotated = tuple(
+            self.token(**columns, revoked_at=utcnow() - timedelta(minutes=minutes))
+            for minutes in (20, 10)
+        )
+        return Grant(rotated, self.token(**columns), grant_id)
+
+    def grant_state(self, grant: Grant) -> list[dict[str, Any] | None]:
+        """Every column of the token rows of ``grant``."""
+        return [self.columns(row) for row in grant.tokens]
 
     def columns(self, seeded: Seeded) -> dict[str, Any] | None:
         """Every column of the row as a session of its own reads it; None when it is gone."""

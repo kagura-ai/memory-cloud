@@ -80,11 +80,13 @@ from auth.mcp_scopes import DCR_DEFAULT_SCOPE
 from auth.oauth2_server import (
     AUTHORIZATION_REQUEST_SINGLE_VALUED,
     TOKEN_REQUEST_SINGLE_VALUED,
+    GrantNotEnded,
     OwnerLockTimeout,
     _OAuthUser,
     browser_session_is_live,
     create_authorization_server,
     decode_basic_client_credentials,
+    end_grant,
     repeated_parameter,
     share_lock_owner,
     validate_authorization_parameters,
@@ -105,6 +107,7 @@ from config.google_connected_apps import (
     GEMINI_CUSTOM_MCP_PATH_PREFIX,
     GOOGLE_OAUTH_REDIRECTOR_HOSTS,
 )
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from db.base import get_sync_session
 from db.redis import increment_counter
@@ -4080,6 +4083,17 @@ def _invalid_client_response(description: str) -> JSONResponse:
     return response
 
 
+def _grant_not_ended_response() -> JSONResponse:
+    """503 ``temporarily_unavailable``: the token was not revoked, try again (RFC 7009 §2.2.1)."""
+    response = rfc6749_error_response(
+        error="temporarily_unavailable",
+        description="The token could not be revoked; please try again.",
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+    response.headers["Retry-After"] = "5"
+    return response
+
+
 def _authenticate_endpoint_client(
     request: Request,
     db_session: Session,
@@ -4475,21 +4489,41 @@ async def oauth_revoke(request: Request) -> dict[str, str] | JSONResponse:
                     caller_client_id=caller.client_id,
                 )
             elif oauth_token is not None:
-                columns = _revoked_columns(
-                    by_access=token_matches(token, oauth_token.access_token),
-                    by_refresh=token_matches(token, oauth_token.refresh_token),
-                    keeps_refresh=keeps_refresh_token(caller),
-                )
-                if columns:
-                    now = utcnow()
-                    db_session.query(OAuth2Token).filter(OAuth2Token.id == oauth_token.id).update(
-                        {
-                            column: func.coalesce(column, literal(now, type_=column.type))
-                            for column in columns
-                        },
-                        synchronize_session=False,
+                if (
+                    request_profile_id(request) != DEFAULT_PROFILE_ID
+                    and oauth_token.grant_id is not None
+                    and token_matches(token, oauth_token.refresh_token)
+                ):
+                    # #3410: on an additional host profile a refresh token stands
+                    # for its grant (RFC 7009 §2.1). The read above took no row lock,
+                    # so the grant is ended in the same transaction.
+                    try:
+                        end_grant(
+                            db_session,
+                            oauth_token.user_id,
+                            host_profile=request_profile_id(request),
+                            grant_id=oauth_token.grant_id,
+                        )
+                    except GrantNotEnded:
+                        return _grant_not_ended_response()
+                else:
+                    columns = _revoked_columns(
+                        by_access=token_matches(token, oauth_token.access_token),
+                        by_refresh=token_matches(token, oauth_token.refresh_token),
+                        keeps_refresh=keeps_refresh_token(caller),
                     )
-                db_session.commit()
+                    if columns:
+                        now = utcnow()
+                        db_session.query(OAuth2Token).filter(
+                            OAuth2Token.id == oauth_token.id
+                        ).update(
+                            {
+                                column: func.coalesce(column, literal(now, type_=column.type))
+                                for column in columns
+                            },
+                            synchronize_session=False,
+                        )
+                    db_session.commit()
                 logger.info(
                     "oauth_token_revoked",
                     caller_client_id=caller.client_id,

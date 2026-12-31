@@ -16,6 +16,7 @@ FILES: frozenset[str] = frozenset(
         "auth/oauth2_bearer.py",
         "auth/oauth_profile.py",
         "auth/oauth_client_profile.py",
+        "services/oauth_grant_revocation.py",
     }
 )
 
@@ -58,6 +59,12 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/oauth.py", "hide_oauth2_client_secret._sync", "load_client_sync"): 1,
     ("api/routes/oauth.py", "regenerate_oauth2_client_secret._sync", "load_client_sync"): 1,
     ("api/routes/oauth.py", "delete_oauth2_client._sync", "load_client_sync"): 1,
+    # --- the end of one grant (#3410)
+    ("auth/oauth2_server.py", "end_grant", "revoke_grant_sync"): 1,
+    ("auth/oauth2_server.py", "_end_reused_grant", "end_grant"): 1,
+    ("api/routes/oauth.py", "oauth_revoke._sync", "end_grant"): 1,
+    ("services/oauth_grant_revocation.py", "revoke_grant", "grant_end_statements"): 1,
+    ("services/oauth_grant_revocation.py", "revoke_grant_sync", "grant_end_statements"): 1,
     # --- the Bearer check (#3408)
     ("auth/oauth2_bearer.py", "verify_oauth_bearer_token", "find_active_oauth_token"): 1,
 }
