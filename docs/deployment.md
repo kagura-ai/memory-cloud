@@ -7227,8 +7227,8 @@ A recall over several contexts (`context_ids`) is sent to an external reranker o
 when every listed context has `use_rerank` on, does not use `self_hosted` and can use
 a key of the same provider (a key scoped to one context serves that context only).
 Otherwise nothing is sent and the results come back un-reranked. When the first
-listed context uses `self_hosted`, the recall reranks with the deployment's own
-reranker, whatever the other contexts have.
+listed context has `use_rerank` on and uses `self_hosted`, the recall reranks with
+the deployment's own reranker, whatever the other contexts have.
 
 **Who can turn it on.** Only the workspace owner can store, replace, enable,
 disable or delete a key. Turning `use_rerank` on in a context takes the editor
