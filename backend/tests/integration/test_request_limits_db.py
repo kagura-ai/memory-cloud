@@ -34,6 +34,7 @@ from db.base import get_db
 from db.redis import get_redis_client
 from models.auth import APIKey, OAuth2Client, OAuth2Token, Workspace
 from services import request_limits
+from tests.auth._host_profiles import SECOND, use_profiles
 from utils.datetime import utcnow
 from utils.exceptions import RedisError
 
@@ -251,6 +252,32 @@ async def test_a_bearer_caller_is_refused_after_its_per_minute_limit(limits, sma
     assert answers[-1].json()["details"]["limit"] == 2
     # The refused request spent nothing of the day.
     assert await limits.day("rest") == 2
+
+
+@pytest.mark.parametrize(
+    ("profile", "host"),
+    [
+        pytest.param("second", "testserver", id="second-on-the-default-host"),
+        pytest.param(None, "second.example.org", id="default-on-the-host-of-second"),
+        pytest.param("second", "second.example.org", id="second-on-its-own-host"),
+    ],
+)
+async def test_a_refused_access_token_counts_for_no_account(limits, monkeypatch, profile, host):
+    """A token that is not accepted on the request's host profile (#3408)."""
+    use_profiles(monkeypatch, SECOND)
+    async with limits.world.maker() as s:
+        await s.execute(
+            update(OAuth2Token)
+            .where(OAuth2Token.user_id == limits.user)
+            .values(host_profile=profile)
+        )
+        await s.commit()
+    for url in (GENERAL, MEMORY):
+        answer = await limits.get(url, {**limits.oauth, "Host": host})
+        assert answer.status_code == 401
+        assert not [name for name in answer.headers if name.startswith("x-ratelimit")]
+    assert await limits.minutes() == {}
+    assert (await limits.day("rest"), await limits.day("mcp")) == (0, 0)
 
 
 async def test_the_callers_of_one_account_share_one_counter(limits, small):
