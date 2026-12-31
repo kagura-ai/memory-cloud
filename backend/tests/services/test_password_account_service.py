@@ -1035,7 +1035,11 @@ class TestGrantWritersRacingTheReset:
             monkeypatch.setattr("api.routes.oauth.get_sync_session", lambda: sync)
             try:
                 status_str, _, _ = _confirm_device_sync(
-                    user_id=uid, session_id="sid-1", user_code=user_code, approve=True
+                    user_id=uid,
+                    session_id="sid-1",
+                    user_code=user_code,
+                    approve=True,
+                    host_profile="default",
                 )
                 return status_str
             except HTTPException as exc:

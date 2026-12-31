@@ -1065,9 +1065,15 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         Returns:
             OAuth2AuthorizationCode or None
         """
+        # #3407: a row of another host profile is not found.
         auth_code = (
             self.server.db_session.query(OAuth2AuthorizationCode)
             .filter_by(code=code, client_id=client.client_id)
+            .filter(
+                OAuth2AuthorizationCode.host_profile.is_not_distinct_from(
+                    stored_profile(self.server.host_profile)
+                )
+            )
             .with_for_update()
             .first()
         )
@@ -1255,6 +1261,10 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         reset, and account erasure before it sweeps the tokens), so none of
         them can deadlock with this one.
 
+        Only a token of the server's host profile is found (#3407); one of
+        another profile is answered as an unknown token, with no lock and no
+        log line.
+
         Args:
             refresh_token: Refresh token value
 
@@ -1265,9 +1275,13 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         candidates = token_lookup_values(refresh_token)
         if not candidates:
             return None
+        # #3407: a row of another host profile is not found.
+        within = OAuth2Token.host_profile.is_not_distinct_from(
+            stored_profile(self.server.host_profile)
+        )
         owner = (
             session.query(OAuth2Token.user_id)
-            .filter(OAuth2Token.refresh_token.in_(candidates))
+            .filter(OAuth2Token.refresh_token.in_(candidates), within)
             .scalar()
         )
         if owner is not None:
@@ -1276,7 +1290,7 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
             ).first()
         token = (
             session.query(OAuth2Token)
-            .filter(OAuth2Token.refresh_token.in_(candidates))
+            .filter(OAuth2Token.refresh_token.in_(candidates), within)
             .with_for_update()
             .first()
         )
@@ -1559,16 +1573,30 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
         transaction ends, so a concurrent poll of the same code waits for it
         and, once a token was issued, finds no code.
         """
+        # #3407: a row of another host profile is not found.
         return (
             self.server.db_session.query(OAuth2DeviceCode)
             .filter_by(device_code=device_code)
+            .filter(
+                OAuth2DeviceCode.host_profile.is_not_distinct_from(
+                    stored_profile(self.server.host_profile)
+                )
+            )
             .with_for_update()
             .first()
         )
 
     def query_user_grant(self, user_code: str) -> tuple[Any, bool] | None:
+        # #3407: a row of another host profile is not found.
         device = (
-            self.server.db_session.query(OAuth2DeviceCode).filter_by(user_code=user_code).first()
+            self.server.db_session.query(OAuth2DeviceCode)
+            .filter_by(user_code=user_code)
+            .filter(
+                OAuth2DeviceCode.host_profile.is_not_distinct_from(
+                    stored_profile(self.server.host_profile)
+                )
+            )
+            .first()
         )
         if device is None or device.is_expired():
             return None

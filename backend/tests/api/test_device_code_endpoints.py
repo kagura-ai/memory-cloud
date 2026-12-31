@@ -160,7 +160,7 @@ class TestDeviceVerifyEndpoint:
             def query_side_effect(model):
                 mock_q = MagicMock()
                 if model is OAuth2DeviceCode:
-                    mock_q.filter_by().first.return_value = test_device_code
+                    mock_q.filter_by().filter().first.return_value = test_device_code
                 elif model is OAuth2Client:
                     mock_q.filter_by().first.return_value = test_oauth_client
                 return mock_q
@@ -186,7 +186,7 @@ class TestDeviceVerifyEndpoint:
         with patch("api.routes.oauth.get_sync_session") as mock_session_fn:
             mock_db = MagicMock()
             mock_q = MagicMock()
-            mock_q.filter_by().first.return_value = None
+            mock_q.filter_by().filter().first.return_value = None
             mock_db.query.return_value = mock_q
             mock_db.close.return_value = None
             mock_session_fn.return_value = mock_db
@@ -208,7 +208,7 @@ class TestDeviceVerifyEndpoint:
             def query_side_effect(model):
                 mock_q = MagicMock()
                 if model is OAuth2DeviceCode:
-                    mock_q.filter_by().first.return_value = test_device_code
+                    mock_q.filter_by().filter().first.return_value = test_device_code
                 elif model is OAuth2Client:
                     mock_q.filter_by().first.return_value = test_oauth_client
                 return mock_q
@@ -237,7 +237,7 @@ class TestDeviceVerifyEndpoint:
             def query_side_effect(model):
                 mock_q = MagicMock()
                 if model is OAuth2DeviceCode:
-                    mock_q.filter_by().first.return_value = test_device_code
+                    mock_q.filter_by().filter().first.return_value = test_device_code
                 elif model is OAuth2Client:
                     mock_q.filter_by().first.return_value = test_oauth_client
                 return mock_q
@@ -268,7 +268,7 @@ class TestDeviceConfirmEndpoint:
             with patch("api.routes.oauth.get_sync_session") as mock_session_fn:
                 mock_db = MagicMock()
                 mock_q = MagicMock()
-                mock_q.filter_by().with_for_update().first.return_value = test_device_code
+                mock_q.filter_by().filter().with_for_update().first.return_value = test_device_code
                 mock_db.query.return_value = mock_q
                 mock_db.commit.return_value = None
                 mock_db.close.return_value = None
@@ -296,7 +296,7 @@ class TestDeviceConfirmEndpoint:
             with patch("api.routes.oauth.get_sync_session") as mock_session_fn:
                 mock_db = MagicMock()
                 mock_q = MagicMock()
-                mock_q.filter_by().with_for_update().first.return_value = test_device_code
+                mock_q.filter_by().filter().with_for_update().first.return_value = test_device_code
                 mock_db.query.return_value = mock_q
                 mock_db.commit.return_value = None
                 mock_db.close.return_value = None
@@ -325,7 +325,7 @@ class TestDeviceConfirmEndpoint:
             with patch("api.routes.oauth.get_sync_session") as mock_session_fn:
                 mock_db = MagicMock()
                 mock_q = MagicMock()
-                mock_q.filter_by().with_for_update().first.return_value = test_device_code
+                mock_q.filter_by().filter().with_for_update().first.return_value = test_device_code
                 mock_db.query.return_value = mock_q
                 mock_session_fn.return_value = mock_db
 
@@ -355,6 +355,7 @@ class TestDeviceConfirmEndpoint:
 
                 def query(model):
                     q = MagicMock()
+                    q.filter_by.return_value.filter.return_value = q.filter_by.return_value
                     is_user = "user_id" in (getattr(model, "__name__", None) or str(model))
                     q.filter_by.return_value.with_for_update.return_value.first.return_value = (
                         None if is_user else test_device_code
@@ -407,6 +408,7 @@ class TestDeviceConfirmEndpoint:
 
                 def query(model):
                     q = MagicMock()
+                    q.filter_by.return_value.filter.return_value = q.filter_by.return_value
                     name = getattr(model, "__name__", None) or str(model)
                     q.filter_by.return_value.with_for_update.side_effect = lambda **kw: (
                         order.append((name, kw)) or q
@@ -436,7 +438,7 @@ class TestDeviceConfirmEndpoint:
             with patch("api.routes.oauth.get_sync_session") as mock_session_fn:
                 mock_db = MagicMock()
                 mock_q = MagicMock()
-                mock_q.filter_by().with_for_update().first.return_value = test_device_code
+                mock_q.filter_by().filter().with_for_update().first.return_value = test_device_code
                 mock_db.query.return_value = mock_q
                 mock_session_fn.return_value = mock_db
 
@@ -474,7 +476,7 @@ class TestDeviceConfirmEndpoint:
             with patch("api.routes.oauth.get_sync_session") as mock_session_fn:
                 mock_db = MagicMock()
                 mock_q = MagicMock()
-                mock_q.filter_by().with_for_update().first.return_value = test_device_code
+                mock_q.filter_by().filter().with_for_update().first.return_value = test_device_code
                 mock_db.query.return_value = mock_q
                 mock_db.close.return_value = None
                 mock_session_fn.return_value = mock_db
@@ -501,7 +503,7 @@ class TestDeviceConfirmEndpoint:
             with patch("api.routes.oauth.get_sync_session") as mock_session_fn:
                 mock_db = MagicMock()
                 mock_q = MagicMock()
-                mock_q.filter_by().with_for_update().first.return_value = test_device_code
+                mock_q.filter_by().filter().with_for_update().first.return_value = test_device_code
                 mock_db.query.return_value = mock_q
                 mock_db.close.return_value = None
                 mock_session_fn.return_value = mock_db
@@ -591,7 +593,7 @@ def _verify_session(device, oauth_client):
     def query_side_effect(model):
         mock_q = MagicMock()
         if model is OAuth2DeviceCode:
-            mock_q.filter_by().first.return_value = device
+            mock_q.filter_by().filter().first.return_value = device
         elif model is OAuth2Client:
             mock_q.filter_by().first.return_value = oauth_client
         return mock_q

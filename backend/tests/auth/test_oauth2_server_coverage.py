@@ -661,14 +661,14 @@ class TestAuthorizationCodeQueryDelete:
         # The row is read with SELECT ... FOR UPDATE (#1686).
         grant = _make_authz_grant()
         code = _make_authz_code()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = code
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = code
 
         result = grant.query_authorization_code("the-code-1234567890", _make_client())
         assert result is code
 
     def test_query_authorization_code_not_found(self) -> None:
         grant = _make_authz_grant()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = None
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = None
 
         result = grant.query_authorization_code("missing", _make_client())
         assert result is None
@@ -676,7 +676,7 @@ class TestAuthorizationCodeQueryDelete:
     def test_query_authorization_code_expired_returns_none(self) -> None:
         grant = _make_authz_grant()
         expired = _make_authz_code(expires_at=utcnow() - timedelta(seconds=1))
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = expired
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = expired
 
         result = grant.query_authorization_code("the-code-1234567890", _make_client())
         assert result is None
@@ -1183,20 +1183,20 @@ class TestDeviceAuthorizationGrant:
     def test_query_device_credential_found(self) -> None:
         grant = _make_device_grant()
         device = _make_device()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = device
 
         assert grant.query_device_credential("dev-code-abc") is device
 
     def test_query_device_credential_not_found(self) -> None:
         grant = _make_device_grant()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = None
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = None
 
         assert grant.query_device_credential("missing") is None
 
     def test_query_user_grant_authorized(self) -> None:
         grant = _make_device_grant()
         device = _make_device(authorized_at=utcnow() - timedelta(seconds=10), user_id="user-ok")
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         user, approved = grant.query_user_grant("ABCD1234")
         assert approved is True
@@ -1205,7 +1205,7 @@ class TestDeviceAuthorizationGrant:
     def test_query_user_grant_denied(self) -> None:
         grant = _make_device_grant()
         device = _make_device(denied_at=utcnow() - timedelta(seconds=5))
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         _user, approved = grant.query_user_grant("ABCD1234")
         assert approved is False
@@ -1213,20 +1213,20 @@ class TestDeviceAuthorizationGrant:
     def test_query_user_grant_pending_returns_none(self) -> None:
         grant = _make_device_grant()
         device = _make_device()  # neither authorized nor denied
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         assert grant.query_user_grant("ABCD1234") is None
 
     def test_query_user_grant_expired_returns_none(self) -> None:
         grant = _make_device_grant()
         device = _make_device(expires_at=utcnow() - timedelta(seconds=1))
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         assert grant.query_user_grant("ABCD1234") is None
 
     def test_query_user_grant_not_found(self) -> None:
         grant = _make_device_grant()
-        grant.server.db_session.query().filter_by().first.return_value = None
+        grant.server.db_session.query().filter_by().filter().first.return_value = None
 
         assert grant.query_user_grant("NONEXIST") is None
 

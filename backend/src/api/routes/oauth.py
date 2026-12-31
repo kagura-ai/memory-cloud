@@ -3760,9 +3760,15 @@ async def device_verify(request: Request, body: DeviceVerifyRequest) -> DeviceVe
         db_session = get_sync_session()
 
         try:
+            # #3407: a row of another host profile is not found.
             device = (
                 db_session.query(OAuth2DeviceCode)
                 .filter_by(user_code=body.user_code.upper())
+                .filter(
+                    OAuth2DeviceCode.host_profile.is_not_distinct_from(
+                        stored_profile(request_profile_id(request))
+                    )
+                )
                 .first()
             )
 
@@ -3867,13 +3873,21 @@ def _get_user_from_session(request: Request) -> dict | None:
 
 
 def _confirm_device_sync(
-    *, user_id: str | None, session_id: str | None, user_code: str, approve: bool
+    *,
+    user_id: str | None,
+    session_id: str | None,
+    user_code: str,
+    approve: bool,
+    host_profile: str,
 ) -> tuple[str, str | None, str]:
     """Approve or deny a device code; the sync body of ``device_confirm``.
 
     Runs in a worker thread: the owner lock below may wait on a password
     reset that is itself an ``await``-ing coroutine on the event loop, so
     blocking the loop here would hold the lock the reset needs to finish.
+
+    ``host_profile`` is the profile of the request (#3407): a device code of
+    another profile is an unknown user code.
 
     Returns ``(status, approving user id, client id)``; raises HTTPException.
     """
@@ -3914,9 +3928,13 @@ def _confirm_device_sync(
                     detail="Authentication required",
                 )
 
+        # #3407: a row of another host profile is not found.
         device = (
             db_session.query(OAuth2DeviceCode)
             .filter_by(user_code=user_code.upper())
+            .filter(
+                OAuth2DeviceCode.host_profile.is_not_distinct_from(stored_profile(host_profile))
+            )
             .with_for_update()
             .first()
         )
@@ -4008,6 +4026,7 @@ async def device_confirm(
                 session_id=user.get("session_id"),
                 user_code=body.user_code,
                 approve=body.approve,
+                host_profile=request_profile_id(request),
             )
         )
     except HTTPException as exc:
@@ -4283,9 +4302,15 @@ async def introspect_token(request: Request) -> TokenIntrospectionResponse | JSO
                 logger.info("oauth_introspect_unauthenticated", caller_ip=caller_ip)
                 return caller
 
+            # #3407: a row of another host profile is not found.
             oauth_token = (
                 db_session.query(OAuth2Token)
-                .filter(OAuth2Token.access_token.in_(token_lookup_values(token)))
+                .filter(
+                    OAuth2Token.access_token.in_(token_lookup_values(token)),
+                    OAuth2Token.host_profile.is_not_distinct_from(
+                        stored_profile(request_profile_id(request))
+                    ),
+                )
                 .first()
             )
 
@@ -4430,12 +4455,16 @@ async def oauth_revoke(request: Request) -> dict[str, str] | JSONResponse:
             # COALESCE(existing, now) on whatever the refresh committed, so
             # the revocation wins either way. No lock is taken beyond the
             # UPDATE's own row lock on oauth_tokens.
+            # A row of another host profile is not found (#3407).
             candidates = token_lookup_values(token)
             oauth_token = (
                 db_session.query(OAuth2Token)
                 .filter(
                     OAuth2Token.access_token.in_(candidates)
-                    | OAuth2Token.refresh_token.in_(candidates)
+                    | OAuth2Token.refresh_token.in_(candidates),
+                    OAuth2Token.host_profile.is_not_distinct_from(
+                        stored_profile(request_profile_id(request))
+                    ),
                 )
                 .first()
             )

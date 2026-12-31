@@ -480,7 +480,7 @@ class TestOAuthRoutes:
 
     def _device_session(self, monkeypatch, device) -> MagicMock:
         session = MagicMock()
-        query = session.query.return_value.filter_by.return_value
+        query = session.query.return_value.filter_by.return_value.filter.return_value
         query.with_for_update.return_value.first.return_value = device
         monkeypatch.setattr(oauth_routes, "get_sync_session", lambda: session)
         monkeypatch.setattr(

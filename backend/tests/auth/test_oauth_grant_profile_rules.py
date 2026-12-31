@@ -3,8 +3,10 @@
 The first part is about the audience: the default profile answers as before,
 and a grant of an additional profile is bound to that profile's own MCP
 resource. The second part is about what a row records: its host profile and
-the grant id of the approval it descends from. The settings parser enables no
-additional profile, so one is put in place with ``use_profiles``.
+the grant id of the approval it descends from. The third part is about what a
+server finds: a row of another host profile is an unknown row. The settings
+parser enables no additional profile, so one is put in place with
+``use_profiles``.
 """
 
 from __future__ import annotations
@@ -38,6 +40,7 @@ from auth.oauth2_server import (
 from config.host_profiles import HostProfile
 from config.settings import get_settings
 from models.auth import OAuth2AuthorizationCode, OAuth2Client, OAuth2DeviceCode, OAuth2Token
+from tests.api.test_oauth_unknown_row_pins import UNKNOWN_GRANT_ANSWERS, UNKNOWN_GRANT_EVENTS
 from tests.auth._host_profiles import LISTED, SECOND, THIRD, use_profiles
 from tests.auth._oauth_server_layer import (
     ORIGIN,
@@ -50,6 +53,7 @@ from tests.auth._oauth_server_layer import (
     own_resource,
     rows,  # noqa: F401 - a fixture
 )
+from utils.datetime import utcnow
 
 SRC = Path(oauth2_server.__file__).parents[1]
 
@@ -400,7 +404,11 @@ def test_a_device_approval_makes_the_grant_id_and_the_token_carries_it(
 
     def decide(user_code: str, approve: bool) -> None:
         oauth_routes._confirm_device_sync(
-            user_id=USER_ID, session_id=SESSION_ID, user_code=user_code, approve=approve
+            user_id=USER_ID,
+            session_id=SESSION_ID,
+            user_code=user_code,
+            approve=approve,
+            host_profile="default",
         )
 
     denied = rows.device()
@@ -458,3 +466,142 @@ def test_no_token_writer_passes_the_profile_as_a_keyword() -> None:
                 seen.add(name)
                 assert "host_profile" not in {keyword.arg for keyword in call.keywords}, path
     assert seen == names
+
+
+# --- what a server finds --------------------------------------------------------------
+
+
+def _seed_code(oauth: OAuthRows, profile: str, client_profile: str, **columns: Any) -> Seeded:
+    return oauth.code(
+        client=client_id_of("web", client_profile),
+        profile=None if profile == "default" else profile,
+        resource=own_resource(profile),
+        grant_id=uuid.uuid4(),
+        **columns,
+    )
+
+
+#: How a row of ``row`` is seeded for the client of ``server``, and presented there.
+SEEDS: dict[str, Callable[[OAuthRows, str, str], Seeded]] = {
+    "code": lambda oauth, row, server: _seed_code(oauth, row, server),
+    "expired_code": lambda oauth, row, server: _seed_code(oauth, row, server, expires_in=-60),
+    "refresh": lambda oauth, row, server: _token_for(oauth, row, server),
+    "revoked_refresh": lambda oauth, row, server: _token_for(
+        oauth, row, server, revoked_at=utcnow()
+    ),
+    "device_code": lambda oauth, row, server: oauth.device(
+        client=client_id_of("device", server),
+        profile=None if row == "default" else row,
+        approved=True,
+        grant_id=uuid.uuid4(),
+    ),
+}
+
+
+def _token_for(oauth: OAuthRows, row: str, server: str, **columns: Any) -> Seeded:
+    return oauth.token(
+        client=client_id_of("web", server),
+        profile=None if row == "default" else row,
+        resource=own_resource(row),
+        grant_id=uuid.uuid4(),
+        **columns,
+    )
+
+
+def _present(oauth: OAuthRows, kind: str, server: str, seeded: Seeded) -> Any:
+    if kind.endswith("refresh"):
+        return oauth.refresh(server, seeded.value)
+    if kind == "device_code":
+        return oauth.poll(seeded.value)
+    return oauth.exchange(server, seeded.value)
+
+
+@pytest.mark.parametrize(
+    ("server", "row", "kind"),
+    [
+        (server, row, kind)
+        for server, row in (("default", "second"), ("second", "default"), ("second", "third"))
+        for kind in SEEDS
+        if kind != "device_code" or server == "default"
+    ],
+)
+def test_a_row_of_another_profile_is_an_unknown_row(
+    rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    server: str,
+    row: str,
+    kind: str,
+) -> None:
+    use_profiles(monkeypatch, SECOND, THIRD)
+    seeded = SEEDS[kind](rows, row, server)
+    before, counts = rows.columns(seeded), rows.counts()
+
+    answer = _present(rows, kind, server, seeded)
+
+    pin = kind.removeprefix("expired_").removeprefix("revoked_")
+    assert (answer.status_code, answer.body) == UNKNOWN_GRANT_ANSWERS[pin]
+    assert rows.log.events() == UNKNOWN_GRANT_EVENTS[pin]
+    assert rows.columns(seeded) == before
+    assert rows.counts() == counts
+
+
+@pytest.mark.parametrize(
+    ("server", "kind"),
+    [
+        ("default", "code"),
+        ("default", "refresh"),
+        ("default", "device_code"),
+        ("second", "code"),
+        ("second", "refresh"),
+    ],
+)
+def test_a_row_of_the_servers_profile_is_found(
+    rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    server: str,
+    kind: str,
+) -> None:
+    use_profiles(monkeypatch, SECOND, THIRD)
+    seeded = SEEDS[kind](rows, server, server)
+    assert _tokens(_present(rows, kind, server, seeded))["access_token"]
+
+
+@pytest.mark.parametrize("kind", ["code", "refresh"])
+def test_a_refused_row_still_works_once_at_its_own_server(
+    rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    seeded = SEEDS[kind](rows, "second", "second")
+    web = client_id_of("web", "second")
+
+    def present(server: str) -> Any:
+        # The client is one of the server that is asked; the row is not.
+        with rows.factory() as db:
+            client = db.query(OAuth2Client).filter_by(client_id=web).one()
+            client.host_profile = None if server == "default" else server
+            db.commit()
+        ask = rows.exchange if kind == "code" else rows.refresh
+        return ask(server, seeded.value, web)
+
+    elsewhere = present("default")
+    assert (elsewhere.status_code, elsewhere.body) == UNKNOWN_GRANT_ANSWERS[kind]
+    assert _tokens(present("second"))["access_token"]
+    again = present("second")
+    assert (again.status_code, again.body) == UNKNOWN_GRANT_ANSWERS[kind]
+
+
+def test_the_user_code_of_another_profile_gives_no_user_grant(
+    rows: OAuthRows,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    found = rows.device(approved=True)
+    other = rows.device(profile="second", approved=True)
+    with rows.factory() as db:
+        server = create_authorization_server(db, host_profile="default").server
+        (grant,) = [cls for cls, _ in server._token_grants if hasattr(cls, "query_user_grant")]
+        device_grant = grant(None, server)
+        assert device_grant.query_user_grant(found.other) is not None
+        assert device_grant.query_user_grant(other.other) is None
