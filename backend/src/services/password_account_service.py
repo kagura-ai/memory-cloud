@@ -7,8 +7,8 @@ CLIs:
 - **Reset** (public): a verified-email account with a password asks for a
   link; following it sets a new password.
 - **Set up** (signed in): an account without a password asks for a link to
-  its own address; following it sets the first password and, because it
-  proves the mailbox, marks the email verified.
+  its own address; following it sets the first password, ends the account's
+  app connections and, because it proves the mailbox, marks the email verified.
 - **Change** / **remove** (signed in): both re-verify the current password;
   removing refuses when no OAuth provider would remain.
 
@@ -23,10 +23,15 @@ MCP grant of the account in the same transaction (#1738): access and refresh
 tokens, authorization codes not yet exchanged, and device codes — deletes
 the account's passkeys (#2660) and unlinks every Google / GitHub identity
 (#2676), each unlink audited as ``oauth_provider_unlinked``; the owner connects
-them again from Profile. A change or set-up (the caller proves the
-current password or the mailbox while signed in) keeps them. API keys, OAuth client secrets, share keys and resource tokens
-are integration credentials and are never revoked here; the reset page and
-email tell the user to review them.
+them again from Profile.
+
+A **set-up** revokes the same OAuth2 / MCP grants, in the same transaction
+order, and keeps the passkeys and the linked identities. A **change** or a
+**removal** (both prove the current password) keeps the grants too.
+
+API keys, OAuth client secrets, share keys and resource tokens are
+integration credentials and are never revoked here; the reset page and email
+tell the user to review them.
 
 bcrypt (``hash_password`` / ``verify_password``) runs in a worker thread: it
 is CPU-bound and would otherwise stall the event loop.
@@ -492,6 +497,10 @@ class PasswordAccountService:
     ) -> str:
         """Set the first password from a set-up link and verify the email.
 
+        Every OAuth2 / MCP grant of the account is revoked in the same
+        transaction, as in ``complete_reset``; the passkeys and the linked
+        Google / GitHub identities stay.
+
         Args:
             raw_token: The token from the link.
             new_password: The new password.
@@ -515,9 +524,14 @@ class PasswordAccountService:
         if user.email_verified_at is None:
             user.email_verified_at = utcnow()
         await self._invalidate_password_links(user.user_id)
+        tokens_revoked = await self._revoke_oauth_grants(user.user_id)
         self._audit(user.user_id, _AUDIT_ACTOR_LINK, "password_set", ip_address, user_agent)
         await self._revoke_then_commit(user.user_id, revoke_sessions)
-        logger.info("password_setup_completed", user_id=user.user_id)
+        logger.info(
+            "password_setup_completed",
+            user_id=user.user_id,
+            oauth_tokens_revoked=tokens_revoked,
+        )
         return user.user_id
 
     # ------------------------------------------------------------------
@@ -672,8 +686,8 @@ class PasswordAccountService:
     async def _revoke_oauth_grants(self, user_id: str) -> int:
         """Revoke every OAuth2 / MCP grant of the account (#1738).
 
-        Runs inside the reset's transaction, while ``_consume_for_user`` holds
-        the ``users`` row lock; the shared revoker re-takes it (a no-op) and
+        Runs inside the reset's or set-up's transaction, while
+        ``_consume_for_user`` holds the ``users`` row lock; the shared revoker re-takes it (a no-op) and
         owns the statement order that closes the races with in-flight grants
         (``services/oauth_grant_revocation.py``, #1770). Bearer checks read
         the token row on every request, so nothing else needs invalidating.

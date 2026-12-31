@@ -9,8 +9,8 @@ Public (the emailed link is the credential):
   browser session and every OAuth2 / MCP grant (tokens, pending codes) of the
   account is revoked (#1738). No automatic sign-in.
 - ``POST /auth/password/setup`` — set the first password from a set-up link;
-  also marks the email verified; the account's other browser sessions are
-  revoked.
+  also marks the email verified; the account's other browser sessions and
+  every OAuth2 / MCP grant are revoked.
 
 Signed in (browser session only — never an API key):
 
@@ -21,11 +21,11 @@ Signed in (browser session only — never an API key):
 - ``DELETE /me/password`` — remove the password (current one required),
   refused while it is the last sign-in method.
 
-None of these creates an account. A reset (the compromise-recovery path) also
-revokes the account's OAuth / MCP grants, in the password write's transaction;
-the other flows revoke browser sessions only. API keys, OAuth client secrets,
-share keys and resource tokens are never revoked here — the reset email and
-page point the user at them. Revocation runs before the password write
+None of these creates an account. A reset (the compromise-recovery path)
+and a set-up also revoke the account's OAuth / MCP grants, in the password
+write's transaction; a change and a removal revoke browser sessions only.
+API keys, OAuth client secrets, share keys and resource tokens are never
+revoked here — the reset email and page point the user at them. Revocation runs before the password write
 commits, and a failure answers 503 with the password unchanged. Every
 completed write emails the owner a security notice (#1752) after the commit.
 """
@@ -274,8 +274,9 @@ async def setup_password(
     """Set the first password from a set-up link.
 
     Following the link proves the mailbox, so the email is marked verified.
-    The account's other browser sessions are revoked; a session in this browser (the
-    one that asked for the link) is kept. The owner is emailed a security notice.
+    The account's other browser sessions and app connections (OAuth / MCP
+    grants) end; a session in this browser (the one that asked for the link)
+    is kept. The owner is emailed a security notice.
     """
     ip = auth_module._login_client_ip(request)
     if await _over_limit(f"pw_link_ip:{ip}", _LINK_ATTEMPTS_PER_IP):
