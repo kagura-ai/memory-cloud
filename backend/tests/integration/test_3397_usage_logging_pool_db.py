@@ -29,8 +29,11 @@ from api.middleware.correlation import CorrelationMiddleware
 from api.middleware.request_logger import RequestLoggingMiddleware
 from api.routes import auth as auth_routes
 from auth.session import SESSION_COOKIE_NAME
+from config import rate_limits
+from config.plan_tiers import PlanName
 from db.base import get_db
 from models.auth import UsageStats, User
+from services import request_limits
 from tests.auth._host_profiles import recording_store
 from tests.auth._mfa_policy import no_policy_db, set_policy
 from tests.conftest import TEST_DATABASE_URL
@@ -113,9 +116,8 @@ async def test_two_concurrent_requests_on_two_connections(maker: Maker, user_id:
         assert (row.workspace_id, row.context_id, row.api_key_id) == (None, None, None)
 
 
-async def test_a_burst_of_session_requests_through_the_application(
-    monkeypatch, maker: Maker, user_id: str
-) -> None:
+def _sign_in(monkeypatch, user_id: str) -> dict[str, str]:
+    """A signed-in browser of ``user_id``: the request headers."""
     set_policy(monkeypatch, "off")
     no_policy_db(monkeypatch)
     manager, _redis = recording_store(monkeypatch, 3600)
@@ -131,15 +133,34 @@ async def test_a_burst_of_session_requests_through_the_application(
         },
         amr="pwd",
     )
+    return {"cookie": f"{SESSION_COOKIE_NAME}={sid}"}
 
-    statuses, elapsed = await _gather(
-        main.app,
-        "/api/v1/auth/accounts",
-        6,
-        headers={"cookie": f"{SESSION_COOKIE_NAME}={sid}"},
-    )
+
+async def test_a_burst_of_session_requests_through_the_application(
+    monkeypatch, maker: Maker, user_id: str
+) -> None:
+    headers = _sign_in(monkeypatch, user_id)
+
+    statuses, elapsed = await _gather(main.app, "/api/v1/auth/accounts", 6, headers=headers)
 
     assert statuses == [200] * 6
     assert elapsed < POOL_TIMEOUT_S, f"a request waited on the pool for {elapsed:.1f}s"
     rows = await _rows(maker, user_id)
     assert [(r.endpoint, r.status_code) for r in rows] == [("/api/v1/auth/accounts", 200)] * 6
+
+
+async def test_a_burst_over_the_request_limit_is_logged_as_answered(
+    monkeypatch, maker: Maker, user_id: str
+) -> None:
+    """The limiter reads the plan before the route, the row is written after both."""
+    headers = _sign_in(monkeypatch, user_id)
+    monkeypatch.setitem(rate_limits.TIER_RATE_LIMITS, PlanName.FREE, rate_limits.RateLimitConfig(2))
+    # One clock minute for the whole burst.
+    now = utcnow()
+    monkeypatch.setattr(request_limits, "utcnow", lambda: now)
+
+    statuses, elapsed = await _gather(main.app, "/api/v1/auth/accounts", 6, headers=headers)
+
+    assert sorted(statuses) == [200] * 2 + [429] * 4
+    assert elapsed < POOL_TIMEOUT_S, f"a request waited on the pool for {elapsed:.1f}s"
+    assert sorted(r.status_code for r in await _rows(maker, user_id)) == sorted(statuses)
