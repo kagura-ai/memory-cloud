@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -151,6 +151,8 @@ class OAuthRows:
     factory: sessionmaker
     log: ModuleLog
     engine: Any
+    #: Called after the server answered and before the request commits.
+    before_commit: Callable[[], None] | None = None
 
     # --- rows -------------------------------------------------------------------------
 
@@ -282,6 +284,8 @@ class OAuthRows:
             server = create_authorization_server(db, host_profile=profile)
             self.log.clear()
             answer = call(server)
+            if self.before_commit is not None:
+                self.before_commit()
             db.commit()
             return answer
 
