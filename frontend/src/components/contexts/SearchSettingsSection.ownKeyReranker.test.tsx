@@ -88,7 +88,6 @@ vi.mock("@/lib/api/base", () => ({
 }));
 
 import { SearchSettingsSection } from "./SearchSettingsSection";
-import { ExternalRerankerIndicator } from "./ExternalRerankerNotice";
 
 const config = (overrides: Record<string, unknown> = {}) => ({
   context_id: "ctx-1",
@@ -252,20 +251,5 @@ describe("the external reranker in use (#3393)", () => {
     render(<SearchSettingsSection contextId="ctx-1" />);
     expect(await screen.findByText(IN_USE)).toBeInTheDocument();
     expect(screen.queryByText("rerankerConfig")).toBeNull();
-  });
-
-  it("stands alone for a member without the settings", async () => {
-    api.getConfig.mockResolvedValue(inUse);
-    render(<ExternalRerankerIndicator contextId="ctx-1" />);
-    expect(await screen.findByText(IN_USE)).toBeInTheDocument();
-  });
-
-  it("stays silent when the config cannot be read", async () => {
-    api.getConfig.mockRejectedValue(new Error("403"));
-    const { container } = render(
-      <ExternalRerankerIndicator contextId="ctx-1" />,
-    );
-    await waitFor(() => expect(api.getConfig).toHaveBeenCalled());
-    expect(container).toBeEmptyDOMElement();
   });
 });

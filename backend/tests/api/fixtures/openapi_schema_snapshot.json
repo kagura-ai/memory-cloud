@@ -3381,6 +3381,7 @@
           "display_name": {},
           "embedding_dimensions": {},
           "embedding_model": {},
+          "external_reranker_provider": {},
           "feed_management_mode": {},
           "id": {},
           "is_default": {},

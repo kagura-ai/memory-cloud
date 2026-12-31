@@ -396,6 +396,33 @@ async def reported_key_reranker(
     return (key_provider if in_use else None), key_provider
 
 
+async def external_reranker_in_use(db: AsyncSession, context_id: UUID) -> str | None:
+    """The external reranker of :func:`reported_key_reranker`, from the context alone.
+
+    For readers of the context who may not read its search config. None for a
+    context without a stored config, and when the read failed.
+    """
+    from models.config import ContextSearchConfig
+
+    try:
+        async with db.begin_nested():
+            config = (
+                await db.execute(
+                    select(ContextSearchConfig).where(ContextSearchConfig.context_id == context_id)
+                )
+            ).scalar_one_or_none()
+    except Exception as e:  # noqa: BLE001 — an informational field only
+        logger.warning(
+            "key_reranker_state_load_failed",
+            context_id=str(context_id),
+            error_class=type(e).__name__,
+        )
+        return None
+    if config is None or not config.use_rerank:
+        return None
+    return (await reported_key_reranker(db, context_id, config))[0]
+
+
 def _bearer_headers(api_key: str | None) -> dict[str, str] | None:
     """Authorization header for a self-hosted OpenAI-compatible backend behind
     auth (vLLM --api-key etc.), or ``None`` for a keyless backend (Ollama)."""

@@ -610,6 +610,7 @@ Notes:
 - `memory_count: int` — optional (default `0`)
 - `last_activity_at: datetime | None` — optional
 - `store_turns: bool` — optional (default `False`; [#3091](https://github.com/kagura-ai/memory-cloud/issues/3091): the context stores conversation turns)
+- `external_reranker_provider: 'voyage' | 'cohere' | None` — optional ([#3393](https://github.com/kagura-ai/memory-cloud/issues/3393): `GET /contexts/{context_id}` only)
 
 ### ContextListResponse (BaseModel, L253)
 > Response model for context list.

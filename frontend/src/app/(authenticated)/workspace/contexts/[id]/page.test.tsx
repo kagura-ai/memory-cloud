@@ -9,10 +9,7 @@ import ContextDetailPage from "./page";
 
 const mockGetContext = vi.fn();
 const mockGetStoreTurns = vi.fn();
-// #3393: what a member without the settings panel is told is read from here.
-const mockGetSearchConfig = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api/contexts", () => ({
-  getContextSearchConfig: (...a: unknown[]) => mockGetSearchConfig(...a),
   getContext: (...a: unknown[]) => mockGetContext(...a),
   getStoreTurns: (...a: unknown[]) => mockGetStoreTurns(...a),
 }));
@@ -215,8 +212,6 @@ function breakdownListing(...contextIds: string[]) {
 beforeEach(() => {
   mockGetContext.mockReset();
   mockGetStoreTurns.mockReset();
-  mockGetSearchConfig.mockReset();
-  mockGetSearchConfig.mockResolvedValue({});
   mockGetMemoryHealthBreakdown.mockReset();
   mockGetMemoryHealthBreakdown.mockResolvedValue(breakdownListing());
   mockUseParams.mockReset();
@@ -322,16 +317,21 @@ describe("ContextDetailPage deep-link tab guard (#398)", () => {
     },
   );
 
-  it("tells a member which external reranker is in use (#3393)", async () => {
-    mockGetSearchConfig.mockResolvedValue({
-      external_reranker_provider: "cohere",
-    });
-    setupWithRole("member", "settings");
-    render(<ContextDetailPage />);
-    expect(await screen.findByText("externalRerankerInUse")).toBeInTheDocument();
-    expect(mockGetSearchConfig).toHaveBeenCalledWith("ctx-1");
-    expect(screen.queryByTestId("search-settings")).toBeNull();
-  });
+  it.each(["member", "viewer"] as const)(
+    "tells a %s which external reranker is in use (#3393)",
+    async (role) => {
+      setupWithRole(role, "settings");
+      mockGetContext.mockResolvedValue({
+        ...makeContext(),
+        external_reranker_provider: "cohere",
+      });
+      render(<ContextDetailPage />);
+      expect(
+        await screen.findByText("externalRerankerInUse"),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId("search-settings")).toBeNull();
+    },
+  );
 
   it.each(["owner", "admin"] as const)(
     "does NOT snap URL away from ?tab=settings when %s lands on it",

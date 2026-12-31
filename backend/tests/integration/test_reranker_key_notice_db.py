@@ -20,6 +20,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from api.routes.context_search_config import build_search_config_response
+from api.routes.contexts import get_context
 from api.routes.external_keys import (
     ExternalKeyCreate,
     ExternalKeyToggle,
@@ -36,6 +37,7 @@ from models.auth import ExternalAPIKey, User, Workspace, WorkspaceMember, Worksp
 from models.config import ContextSearchConfig
 from models.reranker_key_notice import RerankerKeyNotice
 from repositories.config_repository import ContextSearchConfigRepository
+from services.context_service import ContextService
 from services.permission_service import PermissionService
 from services.reranker_key_notice import COHERE_NOTICE_VERSION, VOYAGE_NOTICE_VERSION
 from services.reranker_service import RerankerService, reported_key_reranker
@@ -385,6 +387,35 @@ async def test_the_response_carries_the_provider_and_no_key(
     assert response.external_reranker_provider == "voyage"
     assert response.reranker_key_provider == "voyage"
     assert "not-a-real-key" not in response.model_dump_json()
+
+
+async def test_a_viewer_reads_the_provider_with_the_context(
+    world: _World, reranking_context: ContextSearchConfig
+) -> None:
+    """The context itself carries it: a viewer cannot read the search config."""
+    viewer = make_user()
+    world.db.add(viewer)
+    await world.db.flush()
+    world.db.add(
+        WorkspaceMember(workspace_id=world.ws_id, user_id=viewer.user_id, role=WorkspaceRole.VIEWER)
+    )
+    await world.db.commit()
+
+    async def shown() -> str | None:
+        response = await get_context(
+            reranking_context.context_id,
+            user={"user_id": viewer.user_id},
+            service=ContextService(world.db),
+            db=world.db,
+        )
+        assert "not-a-real-key" not in response.model_dump_json()
+        return response.external_reranker_provider
+
+    assert await shown() is None
+    await world.create("voyage", VOYAGE_NOTICE_VERSION)
+    assert await shown() == "voyage"
+    await world.toggle("voyage", False)
+    assert await shown() is None
 
 
 async def test_a_failed_read_answers_null(reranking_context: ContextSearchConfig) -> None:

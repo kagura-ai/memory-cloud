@@ -150,6 +150,7 @@ def rest_answer(context_id: Any, workspace_id: UUID, owner: str, **changed: Any)
     return {
         "feed_management_mode": None,
         "public_mcp_endpoint_live": False,
+        "external_reranker_provider": None,
         "id": context_id,
         "workspace_id": workspace_id,
         "name": "new-one" if context_id is ANY else f"fixed-{context_id.hex[:8]}",

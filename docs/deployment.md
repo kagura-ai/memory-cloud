@@ -7236,9 +7236,10 @@ provider, notice version and time. The row stays when the key is deleted. It goe
 with the workspace and with the account. A key stored before this release keeps
 working without a row; the acknowledgement is asked for at its next change.
 
-**What members see.** The search-config response of a context has
-`external_reranker_provider`: the provider its recalls send to now, or `null`. It
-never carries key material.
+**What members see.** `GET /api/v1/contexts/{context_id}`, which every reader of a
+context can call, has `external_reranker_provider`: the provider the context's
+recalls send to now, or `null`. The search-config response, which takes the editor
+role, has it too. Neither carries key material.
 
 **In the web UI.** Workspace > Integrations > External API Keys offers the providers
 whose kinds the deployment accepts. For a Voyage AI or Cohere key it shows what is
@@ -7247,8 +7248,7 @@ confirms it. The page opens for the workspace owner only. The reranker card of a
 context's search settings is shown while `features.reranking` or
 `features.reranker_keys` is true, so an owner can choose a key-based provider on a
 deployment without its own reranker. The settings tab names the external reranker in
-use to everyone who may read the context's search config (the editor role). The
-plan table and the card describe the feature as working with the workspace's own
+use to every reader of the context. The plan table and the card describe the feature as working with the workspace's own
 API key unless `features.platform_reranker` is true.
 
 **How to turn it off.** The owner disables or deletes the key (no acknowledgement

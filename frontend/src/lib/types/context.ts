@@ -4,6 +4,8 @@
  * Issue #82: Context-based Multi-Collection Support
  */
 
+import type { RerankerKeyProvider } from "@/lib/rerankerKeys";
+
 export type SleepMode = "full" | "edges_only" | "skip";
 
 export interface Context {
@@ -32,6 +34,8 @@ export interface Context {
   // Issue #217: Search config summary
   use_rerank: boolean | null;
   reranker_provider: string | null; // 'voyage' | 'cohere' | 'self_hosted'
+  // #3393: the external reranker recalls send to now (GET of one context only)
+  external_reranker_provider?: RerankerKeyProvider | null;
   // Embedding model info (Issue #49)
   embedding_model: string | null;
   embedding_dimensions: number | null;
