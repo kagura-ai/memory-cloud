@@ -66,15 +66,18 @@ from auth.deployment_clients import deployment_check
 from auth.google_connected_apps import keeps_refresh_token
 from auth.mcp_resource import (
     assignable_surface_audience,
+    is_profile_mcp_resource,
     is_same_mcp_resource,
     is_surface_resource,
     mcp_resource_identifier,
+    profile_mcp_resource_identifier,
 )
 from auth.oauth_client_profile import load_client_sync
 from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN, oauth_profile
 from auth.oauth_scope import client_registered_scope, granted_scope
 from auth.oauth_token_storage import hash_oauth_token, issuance_storage_mode, token_lookup_values
 from auth.session import get_session_manager
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from models.auth import (
     OAuth2AuthorizationCode,
@@ -158,7 +161,12 @@ def repeated_parameter(payload: Any, names: tuple[str, ...]) -> str | None:
     return None
 
 
-def requested_resource(payload: Any) -> str | None:
+_UNKNOWN_RESOURCE = (
+    "Unknown resource. Use the resource published at /.well-known/oauth-protected-resource."
+)
+
+
+def requested_resource(payload: Any, host_profile: str = DEFAULT_PROFILE_ID) -> str | None:
     """Read the RFC 8707 ``resource`` of an authorization or token request.
 
     Every ``resource`` value must name this server's MCP resource
@@ -172,27 +180,39 @@ def requested_resource(payload: Any) -> str | None:
 
     Args:
         payload: The request payload (``data`` and ``datalist``).
+        host_profile: The id of the host profile the request belongs to (#3407).
+            An additional profile: every ``resource`` value must name that
+            profile's own MCP resource.
 
     Returns:
         The MCP resource identifier, or ``None`` when no ``resource`` was sent.
+        On an additional profile that profile's identifier, also when no
+        ``resource`` was sent.
 
     Raises:
-        InvalidTargetError: A ``resource`` names anything else.
+        InvalidTargetError: A ``resource`` names anything else, or the profile
+            has no MCP resource.
     """
     values = [value for value in payload.datalist.get("resource", []) if value]
+    if host_profile != DEFAULT_PROFILE_ID:
+        # #3407: a code and a token of an additional profile always carry
+        # that profile's own MCP resource, also when the request names none.
+        identifier = profile_mcp_resource_identifier(host_profile)
+        if identifier is None or not all(
+            is_profile_mcp_resource(value, host_profile) for value in values
+        ):
+            raise InvalidTargetError(description=_UNKNOWN_RESOURCE)
+        return identifier
     if not values:
         return None
     if not all(is_same_mcp_resource(value) for value in values):
-        raise InvalidTargetError(
-            description=(
-                "Unknown resource. Use the resource published at "
-                "/.well-known/oauth-protected-resource."
-            )
-        )
+        raise InvalidTargetError(description=_UNKNOWN_RESOURCE)
     return mcp_resource_identifier()
 
 
-def settle_audience(requested: str | None, bound: str | None) -> str | None:
+def settle_audience(
+    requested: str | None, bound: str | None, host_profile: str = DEFAULT_PROFILE_ID
+) -> str | None:
     """Audience of a token issued for an authorization code or a refresh token.
 
     Args:
@@ -200,6 +220,10 @@ def settle_audience(requested: str | None, bound: str | None) -> str | None:
             :func:`requested_resource` (the published identifier or ``None``).
         bound: The ``resource`` the code or the refreshed token carries. It
             may have been stored before these rules, in any form.
+        host_profile: The id of the host profile the request belongs to (#3407).
+            An additional profile: ``bound`` must name that profile's own MCP
+            resource, and so must ``requested`` when it is set; the answer is
+            that profile's identifier.
 
     Returns:
         The published identifier when ``bound`` names the MCP resource in any
@@ -212,8 +236,22 @@ def settle_audience(requested: str | None, bound: str | None) -> str | None:
 
     Raises:
         InvalidTargetError: ``bound`` is the surface value or names another
-            resource, and the request names a resource.
+            resource, and the request names a resource. On an additional
+            profile, ``bound`` is empty or either value names another resource.
     """
+    if host_profile != DEFAULT_PROFILE_ID:
+        # #3407: only the profile's own MCP resource can be bound there.
+        identifier = profile_mcp_resource_identifier(host_profile)
+        if (
+            identifier is None
+            or not bound
+            or not is_profile_mcp_resource(bound, host_profile)
+            or (requested is not None and not is_profile_mcp_resource(requested, host_profile))
+        ):
+            raise InvalidTargetError(
+                description="The resource differs from the one this grant is bound to."
+            )
+        return identifier
     if not bound:
         return requested
     if is_same_mcp_resource(bound):
@@ -236,11 +274,13 @@ def settle_audience(requested: str | None, bound: str | None) -> str | None:
     return bound
 
 
-def default_surface_audience(client: Any) -> str | None:
+def default_surface_audience(client: Any, host_profile: str = DEFAULT_PROFILE_ID) -> str | None:
     """The audience of a client's token when neither the request nor the grant names one.
 
     Args:
         client: The authenticated client.
+        host_profile: The id of the host profile the request belongs to (#3407).
+            An additional profile: ``None`` for every client.
 
     Returns:
         The value that names the REST API and the MCP endpoint together
@@ -248,6 +288,9 @@ def default_surface_audience(client: Any) -> str | None:
         id is in ``OAUTH_SURFACE_AUDIENCE_CLIENTS`` (#3360); ``None`` for every
         other client. Nothing but the client id is considered.
     """
+    if host_profile != DEFAULT_PROFILE_ID:
+        # #3407: never assigned on an additional profile.
+        return None
     if getattr(client, "client_id", None) not in get_settings().oauth_surface_audience_client_ids:
         return None
     return assignable_surface_audience()
@@ -330,7 +373,9 @@ def check_code_challenge(payload: Any, client: OAuth2Client, required: bool) -> 
         raise InvalidRequestError("Unsupported 'code_challenge_method'. Only S256 is supported.")
 
 
-def validate_authorization_parameters(client: OAuth2Client, payload: Any) -> str:
+def validate_authorization_parameters(
+    client: OAuth2Client, payload: Any, host_profile: str = DEFAULT_PROFILE_ID
+) -> str:
     """Apply the authorization request rules before the consent page is shown.
 
     The consent submission runs the same rules through the grant (scope, then
@@ -340,6 +385,9 @@ def validate_authorization_parameters(client: OAuth2Client, payload: Any) -> str
     Args:
         client: The requesting client (its ``redirect_uri`` already checked).
         payload: The authorization request payload.
+        host_profile: The id of the host profile the request belongs to (#3407).
+            An additional profile: ``resource`` must name that profile's own
+            MCP resource when it is sent (:func:`requested_resource`).
 
     Returns:
         The granted scope.
@@ -352,7 +400,7 @@ def validate_authorization_parameters(client: OAuth2Client, payload: Any) -> str
     _raise_if_no_scope(scope)
     if get_settings().oauth_pkce_required:
         check_code_challenge(payload, client, required=True)
-    requested_resource(payload)
+    requested_resource(payload, host_profile)
     return scope
 
 
@@ -833,7 +881,7 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         """
         redirect_uri = super().validate_authorization_request()
         try:
-            requested_resource(self.request.payload)
+            requested_resource(self.request.payload, self.server.host_profile)
         except OAuth2Error as error:
             error.redirect_uri = redirect_uri
             raise
@@ -854,7 +902,9 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         super().validate_token_request()
         code = cast(OAuth2AuthorizationCode, self.request.authorization_code)
         self.token_resource = settle_audience(
-            requested_resource(self.request.payload), code.resource
+            requested_resource(self.request.payload, self.server.host_profile),
+            code.resource,
+            self.server.host_profile,
         )
         self.token_scope = deployment_scope_cap(
             cast(OAuth2Client, self.request.client), code.get_scope(), requested=False
@@ -902,7 +952,7 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         scope = granted_scope(request_data.get("scope"), client_registered_scope(client))
         code_challenge = request_data.get("code_challenge")
         code_challenge_method = request_data.get("code_challenge_method")
-        resource = requested_resource(payload)
+        resource = requested_resource(payload, self.server.host_profile)
 
         logger.info(
             "authorization_code_data",
@@ -1114,15 +1164,17 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         super().validate_token_request()
         credential = cast(OAuth2Token, self.request.refresh_token)
         client = cast(OAuth2Client, self.request.client)
-        requested_audience = requested_resource(self.request.payload)
-        audience = settle_audience(requested_audience, credential.resource)
+        requested_audience = requested_resource(self.request.payload, self.server.host_profile)
+        audience = settle_audience(
+            requested_audience, credential.resource, self.server.host_profile
+        )
         if (
             audience is None
             and not credential.resource
             and requested_audience is None
             and credential.client_id == client.client_id
         ):
-            audience = default_surface_audience(client)
+            audience = default_surface_audience(client, self.server.host_profile)
         self.token_resource = audience
         self.keep_refresh_token = keeps_refresh_token(self.request.client)
         requested = self.request.payload.scope
@@ -1393,9 +1445,11 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
                 resource.
         """
         # Checked first so a polling client learns of it before approval.
-        resource = requested_resource(self.request.payload)
+        resource = requested_resource(self.request.payload, self.server.host_profile)
         super().validate_token_request()
-        self.token_resource = resource or default_surface_audience(self.request.client)
+        self.token_resource = resource or default_surface_audience(
+            self.request.client, self.server.host_profile
+        )
 
     def generate_token(
         self,

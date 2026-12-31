@@ -982,7 +982,7 @@ class TestGrantWritersRacingTheReset:
 
         def consent(sync) -> str:
             grant = AuthorizationCodeGrant.__new__(AuthorizationCodeGrant)
-            grant.server = SimpleNamespace(db_session=sync)
+            grant.server = SimpleNamespace(db_session=sync, host_profile="default")
             request = SimpleNamespace(
                 client=client,
                 user=_OAuthUser(user_id=uid, email=user.email, session_id="sid-1"),

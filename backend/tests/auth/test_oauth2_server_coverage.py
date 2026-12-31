@@ -125,6 +125,7 @@ def _make_authz_code(**overrides: Any) -> OAuth2AuthorizationCode:
 def _make_authz_grant() -> AuthorizationCodeGrant:
     grant = AuthorizationCodeGrant.__new__(AuthorizationCodeGrant)
     grant.server = MagicMock()
+    grant.server.host_profile = "default"
     grant.server.db_session = MagicMock()
     grant.server.db_session.execute.return_value.scalar_one.return_value = "hashed"
     return grant
@@ -133,6 +134,7 @@ def _make_authz_grant() -> AuthorizationCodeGrant:
 def _make_refresh_grant() -> RefreshTokenGrant:
     grant = RefreshTokenGrant.__new__(RefreshTokenGrant)
     grant.server = MagicMock()
+    grant.server.host_profile = "default"
     grant.server.db_session = MagicMock()
     grant.server.db_session.execute.return_value.scalar_one.return_value = "hashed"
     return grant
@@ -141,6 +143,7 @@ def _make_refresh_grant() -> RefreshTokenGrant:
 def _make_device_grant() -> DeviceAuthorizationGrant:
     grant = DeviceAuthorizationGrant.__new__(DeviceAuthorizationGrant)
     grant.server = MagicMock()
+    grant.server.host_profile = "default"
     grant.server.db_session = MagicMock()
     grant.server.db_session.execute.return_value.scalar_one.return_value = "hashed"
     # should_slow_down records the poll with an update that matches the row.

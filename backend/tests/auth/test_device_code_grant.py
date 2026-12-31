@@ -38,6 +38,7 @@ def _make_device(**overrides):
 def _make_grant():
     grant = DeviceAuthorizationGrant.__new__(DeviceAuthorizationGrant)
     grant.server = MagicMock()
+    grant.server.host_profile = "default"
     grant.server.db_session = MagicMock()
     # should_slow_down records the poll with an update that matches the row.
     grant.server.db_session.query().filter_by().update.return_value = 1
