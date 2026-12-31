@@ -736,6 +736,7 @@ class ResendEmailService:
         window_minutes: int,
         profile_page_url: str,
         total: int | None = None,
+        service_name: str | None = None,
     ) -> bool:
         # The body lists IPs and user agents: it goes to the recipient only,
         # never into log_context; the recipient is logged as a digest.
@@ -748,6 +749,7 @@ class ResendEmailService:
             window_minutes=window_minutes,
             profile_page_url=profile_page_url,
             total=total,
+            service_name=service_name,
         )
         return await self._send(
             to_email=to_email,

@@ -1,4 +1,4 @@
-"""Pins of the session-store ratchet: the OAuth routes, the grant code and the Bearer check.
+"""Pins of the session-store ratchet: OAuth routes, grant code, notices, Bearer check.
 
 See ``tests/auth/session_store_pins/__init__.py`` for the six tables of
 ``TABLES`` and ``ACCESS_TREATMENT``. A file is listed in ``FILES`` by the
@@ -17,6 +17,7 @@ FILES: frozenset[str] = frozenset(
         "auth/oauth_profile.py",
         "auth/oauth_client_profile.py",
         "services/oauth_grant_revocation.py",
+        "services/security_notification_service.py",
     }
 )
 
@@ -65,6 +66,12 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/oauth.py", "oauth_revoke._sync", "end_grant"): 1,
     ("services/oauth_grant_revocation.py", "revoke_grant", "grant_end_statements"): 1,
     ("services/oauth_grant_revocation.py", "revoke_grant_sync", "grant_end_statements"): 1,
+    # --- the notice of an approval (#3412)
+    (
+        "services/security_notification_service.py",
+        "schedule_security_notification",
+        "_notice_kwargs",
+    ): 1,
     # --- the Bearer check (#3408)
     ("auth/oauth2_bearer.py", "verify_oauth_bearer_token", "find_active_oauth_token"): 1,
 }
