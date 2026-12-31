@@ -224,6 +224,10 @@ async def test_a_session_is_refused_after_its_per_minute_limit(limits, small):
     assert refused.headers["retry-after"] == "60"
     # The browser can read the answer.
     assert refused.headers["access-control-allow-origin"] == ORIGIN
+    exposed = refused.headers["access-control-expose-headers"].lower().split(", ")
+    assert {"retry-after", *(h for h in refused.headers if h.startswith("x-ratelimit"))} <= set(
+        exposed
+    )
     body = refused.json()
     assert body["error"] == "RATE-001"
     assert body["details"] == {
