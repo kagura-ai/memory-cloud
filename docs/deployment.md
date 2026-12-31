@@ -3217,7 +3217,7 @@ its issuer host only, which is the host of `oauth_issuer`, else of `base_url`
 | `POST /api/v1/oauth/introspect` | describes a token of the profile |
 | `GET /.well-known/oauth-authorization-server` | the metadata of the profile's issuer |
 | `GET /.well-known/openid-configuration` | the same metadata in the OpenID Connect form |
-| `GET /.well-known/oauth-protected-resource` | the metadata of the profile's MCP resource |
+| `GET /.well-known/oauth-protected-resource` | the metadata of the profile's MCP resource; `scopes_supported` lists what its operations need, `memory:read` and `memory:write` |
 | `GET /.well-known/oauth-protected-resource/mcp` | the redirect to the document above |
 
 The documents name the origins of the profile: the authorization endpoint is on
@@ -3252,8 +3252,9 @@ profile each of them answers `404` with the body of an unknown path, before
 anything is read, and so do the seven routes on a host of the profile that is
 not its issuer host and the authorize page on a host other than that of
 `base_url`; a route that takes a JSON body answers `422` to a body that
-is not JSON first. The `401` challenge of the MCP endpoint
-names no `resource_metadata` there. The other documents under `/.well-known/`
+is not JSON first. The challenge of the MCP endpoint names the
+`oauth-protected-resource/mcp` document of the profile's issuer there (see "The
+MCP endpoint on an additional profile" below). The other documents under `/.well-known/`
 are served as on the default profile. No profile can be enabled in this
 release, so no deployment serves such a host, and these routes and documents
 stay open on the default profile, whether `HOST_PROFILES` is empty or lists
@@ -3339,7 +3340,9 @@ endpoint with the host profile the request resolves to. On the default profile
 the REST API accepts a token whatever its audience, except one whose audience
 names a host of a configured entry (Issue #3408), and the MCP endpoint accepts
 a token without an audience, one bound to its MCP resource and one bound to the
-API and MCP audience. An additional profile accepts no OAuth access token.
+API and MCP audience. On an additional profile the MCP endpoint accepts a token
+of that profile whose audience is exactly the profile's own MCP resource (Issue
+#3420); the REST API accepts none there.
 Because no profile can be enabled in this release, every request resolves to
 the default profile; with `HOST_PROFILES` empty no token is refused for the
 host its audience names. API keys and web sessions are not part of the table.
@@ -3697,15 +3700,37 @@ additional profile the endpoint takes an OAuth access token only: a session
 cookie is not read and the request is answered `401` like one without
 credentials; an API key is answered `401 invalid_token` without being looked
 up, and with `AUDIT_REJECTED_CREDENTIALS` on it is recorded like any other
-rejected key. Because an additional profile accepts no OAuth access token yet
-(see "OAuth access tokens" above), its MCP endpoint accepts no credential at
-all in this release. A request that carries an `Origin` header is served there
-only for the origin of the profile's `base_url`; `CORS_ORIGINS`, `FRONTEND_URL`
-and `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply. The
-`WWW-Authenticate` challenge names no `resource_metadata` there, because the
-endpoint accepts no token yet; the profile's issuer host serves the OAuth
-discovery documents all the same (Issues #3405, #3411). With
-`HOST_PROFILES` empty, and with an entry that is not enabled, the endpoint
+rejected key. What the endpoint serves there (Issues #3417, #3419, #3420):
+
+- **Address.** `/mcp` (and `/mcp/`) on the issuer host, which is the host of
+  `oauth_issuer`, else of `base_url` (the port is not compared). On another host
+  of the profile, and for every other path of the endpoint
+  (`/mcp/w/{workspace_id}`, `/mcp/public/{public_id}`, `/mcp/sse`), the answer is
+  the `404` of an unknown path, before `Origin` and credentials are looked at.
+- **Credential.** An OAuth access token of the profile whose audience is exactly
+  the MCP resource of the profile, the issuer origin followed by
+  `MCP_BASE_PATH`. Any other token is answered `401 invalid_token`. After a
+  change of `oauth_issuer`, `base_url` or `MCP_BASE_PATH` a client authorizes
+  again. A request with more than one `Authorization` header is answered `401
+  invalid_request` and nothing is looked up; on the default profile the last
+  header counts.
+- **Origin.** A request that carries an `Origin` header is served for the origins
+  of the issuer and of `base_url`; `CORS_ORIGINS`, `FRONTEND_URL` and
+  `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply.
+- **Challenge.** `resource_metadata` names the document of the profile:
+  `<issuer>/.well-known/oauth-protected-resource/mcp`, or the form without
+  `/mcp` when `MCP_BASE_PATH` is another path. The realm is the `display_name` of
+  the entry, or the host of `base_url` when there is no name or the name has a
+  character that a header value cannot carry (not ASCII, `"` or `\`).
+- **Operations.** Six, whatever the URL asks for: `append_memory`,
+  `search_memories`, `list_memories`, `read_memory`, `list_memory_tags` and
+  `set_memory_pin`. A call without the scope it needs is answered `403
+  insufficient_scope`.
+- **Workspace.** Every call works in the account's workspace of the profile. An
+  account that may not use the profile, or has no workspace there, is answered
+  `403` without a challenge; when that cannot be read, `503` with `Retry-After`.
+
+With `HOST_PROFILES` empty, and with an entry that is not enabled, the endpoint
 resolves every request to the default profile: the same answers, the same
 number of database statements and the same Redis commands as before (Issue
 #3403); the statements that read an OAuth token or its client name the
@@ -3718,8 +3743,7 @@ a client whose entry in `OAUTH_DEPLOYMENT_CLIENTS` names a listed profile: see
 `account_host_profiles`, and any operator command for rows; provider settings
 and passkeys per profile; routes that read or write memories, contexts or
 workspaces for a session of an additional profile; the identity provider
-(`/oidc/...`) per profile; the MCP endpoint of an additional profile, which
-accepts no credential yet, a token issued on that profile included; pages of the
+(`/oidc/...`) per profile; pages of the
 bundled web UI for an additional profile (the confirmation of a start and the
 list of its OAuth connections included).
 
@@ -3785,8 +3809,11 @@ names a host of a configured entry, enabled or not, that is not the host
 profile of the request (the host is compared in lower case without a trailing
 dot, whatever the scheme, port or path; a name under a listed host does not
 count). `profile_mcp`: the audience is the MCP resource of the request's own
-additional profile. No route accepts either class, so neither appears in
-`oauth_bearer_usage` and the values of `audience_class` above are unchanged.
+additional profile, or a path beneath it. The MCP endpoint of that profile
+accepts `profile_mcp`, there only an audience that is exactly the resource; no
+other route accepts either class. The values of `audience_class` above are
+unchanged: such an accepted request is counted as `other` in
+`oauth_bearer_usage`.
 For the default profile this changes one answer: the REST API, which accepts a
 token whatever else its audience names, answers a token of class
 `other_profile` with the `401` of an invalid Bearer token. The request logs
@@ -3841,7 +3868,9 @@ container, from `backend/`): the audience class depends on `FRONTEND_URL` and
 `MCP_BASE_PATH`, and with other values `mcp` and `surface` rows are reported
 as `other`. Each row is classified for the host profile it belongs to. While
 `HOST_PROFILES` lists an entry, the table also has lines for `profile_mcp` and
-`other_profile` when rows of those classes exist.
+`other_profile` when rows of those classes exist. A token of class
+`profile_mcp` is accepted on the MCP endpoint of its profile, when its audience
+is exactly the profile's MCP resource, and nowhere else.
 
 While `HOST_PROFILES` lists a host, the command prints a second block: the
 number of live rows of class `other` whose audience names a listed host, per
