@@ -55,6 +55,7 @@ from utils.exceptions import (
     MemoryCloudException,
     QuotaExceededError,
     RateLimitError,
+    WorkspaceKindError,
     WorkspaceSlotSuspendedError,
 )
 from utils.geo_location import LocationValidationError
@@ -220,6 +221,12 @@ def paused_help(exc: FeatureNotAvailableError) -> dict[str, str]:
     return {"help": text} if text else {}
 
 
+# #3394: the kind of a workspace never changes, so neither does the answer.
+_WORKSPACE_KIND_HELP = (
+    "A workspace of a host profile does not allow this. Repeating the call gives the same answer."
+)
+
+
 def _slot_help(exc: WorkspaceSlotSuspendedError) -> str:
     """The next step for an MCP caller refused by the slot gate (#2918)."""
     manage_url = exc.details.get("manage_url")
@@ -369,6 +376,12 @@ def _refusal(exc: BaseException) -> tuple[str, str, dict[str, Any]]:
         }
         details["help"] = _slot_help(exc)
         return "workspace_suspended", exc.message, details
+    if isinstance(exc, WorkspaceKindError):
+        details = {
+            k: v for k, v in exc.details.items() if v is not None and k not in _RESERVED_KEYS
+        }
+        details["help"] = _WORKSPACE_KIND_HELP
+        return "conflict", exc.message, details
     if isinstance(exc, ContentSizeExceededError):
         from mcp_server.tools.memory import PAYLOAD_HELP
 
@@ -491,10 +504,10 @@ def describe_tool_exception(
     Returns:
         The failure, for ``.response()`` (tool result) or ``.jsonrpc_data()``.
     """
-    if isinstance(exc, (CapacityLockedError, WorkspaceSlotSuspendedError)):
-        # #1941 / #2918: one code on every door — a handler's legacy
-        # ``<tool>_error`` must not hide the lock or the suspension when the
-        # service-level check raised it.
+    if isinstance(exc, (CapacityLockedError, WorkspaceSlotSuspendedError, WorkspaceKindError)):
+        # #1941 / #2918 / #3394: one code on every door — a handler's legacy
+        # ``<tool>_error`` must not hide the lock, the suspension or the rule of
+        # the workspace's kind when the service-level check raised it.
         error = None
     if _is_refusal(exc, echo_value_error=echo_value_error):
         code, message, details = _refusal(exc)

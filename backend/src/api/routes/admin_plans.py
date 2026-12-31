@@ -44,6 +44,7 @@ from services.addon_calculator_service import ADDON_UNIT_VALUES, AddonCalculator
 from services.content_chunk_policy import content_chunk_context_limit
 from services.effective_quota_service import EffectiveQuotaService
 from services.memory_counts import count_live_memories, live_memory_counts_by_workspace
+from services.workspace_kind import refuse_on_profile_workspace
 from utils import db_transaction
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import NotFoundException
@@ -717,6 +718,11 @@ async def update_workspace_plan(
         if not workspace:
             raise HTTPException(status_code=404, detail=f"Workspace {workspace_id} not found")
 
+        # #3394: a workspace of a host profile keeps the plan it was
+        # created with. Refused for every caller, before the caller's row is
+        # held and before the plan is validated.
+        refuse_on_profile_workspace(workspace, action="plan_change")
+
         # #3198: the caller's user row, to the commit that records them
         # (``plan_changes.changed_by``; 401 SYSADMIN-005 once erased). After
         # the workspace row: a transaction holding a users row never waits on
@@ -904,6 +910,10 @@ async def update_workspace_eligible_on_grant(
         ).scalar_one_or_none()
         if workspace is None:
             raise WorkspaceNotFoundError
+
+        # #3394: not available in a workspace of a host profile. Refused for
+        # every caller, before the caller's row is held.
+        refuse_on_profile_workspace(workspace, action="integration_eligibility_change")
 
         # #3198: the caller's user row after the workspace row, as on the
         # plan change.
@@ -1588,6 +1598,11 @@ async def update_workspace_quotas(
     if not workspace:
         raise HTTPException(status_code=404, detail="Workspace not found")
 
+    # #3394: no add-on is granted to a workspace of a host profile. Refused for
+    # every caller, after the caller's row is held (this route's order) and
+    # before the plan tier is read.
+    refuse_on_profile_workspace(workspace, action="addon_grant")
+
     plan_tier = get_plan_tier(workspace.plan_name)
 
     # 2. Validation pass — no DB writes. Build the mutation plan; raise
@@ -1839,6 +1854,11 @@ async def update_workspace_spend_cap(
         workspace = result.scalar_one_or_none()
         if not workspace:
             raise HTTPException(status_code=404, detail="Workspace not found")
+
+        # #3394: not available in a workspace of a host profile. Refused for
+        # every caller, before the plan tier is read (this route holds no
+        # caller row).
+        refuse_on_profile_workspace(workspace, action="spend_cap_change")
 
         plan_tier = get_plan_tier(workspace.plan_name)
 

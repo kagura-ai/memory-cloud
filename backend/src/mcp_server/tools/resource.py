@@ -43,9 +43,11 @@ from services.resource_quota_service import (
 )
 from utils.exceptions import (
     FeatureNotAvailableError,
+    FixedSettingError,
     MemoryCloudException,
     QuotaExceededError,
     RateLimitError,
+    WorkspaceKindError,
 )
 from utils.logger import get_logger
 
@@ -872,10 +874,11 @@ async def _setup_resource_preflight(
 ) -> tuple[list[TextContent] | None, _SetupPreflight | None]:
     """Run every gate that can refuse a ``setup_resource`` before it writes.
 
-    Steps 1-6 of the handler: role, context-name validity, name collision,
-    resource_id collision, plan tier, context quota, embedding model. All of
-    them only read, so failing here leaves nothing to roll back — which is why
-    they are grouped ahead of the creation steps rather than interleaved.
+    Steps 1-6 of the handler: role, the fixed settings of a profile workspace,
+    context-name validity, name collision, resource_id collision, plan tier,
+    context quota, embedding model. All of them only read, so failing here
+    leaves nothing to roll back — which is why they are grouped ahead of the
+    creation steps rather than interleaved.
 
     Returns:
         ``(error_response, None)`` when a gate refuses, else
@@ -900,6 +903,19 @@ async def _setup_resource_preflight(
     role_err = await _check_owner_admin_role(db, user_id, workspace_id)
     if role_err:
         return role_err, None
+
+    # A profile workspace takes no public context (#3395). Returned like the
+    # other refusals of this preflight: nothing was written.
+    from services.fixed_settings import assert_fixed_settings
+
+    try:
+        await assert_fixed_settings(
+            db,
+            workspace_id,
+            {"is_public": True, "resource_id": resource_id, "is_private": False},
+        )
+    except FixedSettingError as exc:
+        return _tool_exception_response("setup_resource", exc), None
 
     # 2. Validate context name
     try:
@@ -1461,8 +1477,9 @@ async def handle_setup_connector(
                 )
             from services.turn_store import is_guard_refusal
 
-            if is_guard_refusal(exc):
+            if is_guard_refusal(exc) or isinstance(exc, WorkspaceKindError):
                 # #3091: a destination that stores turns: conflict with its reason.
+                # #3395: a rule of the workspace's kind: conflict with its reason.
                 return _tool_exception_response("setup_connector", exc)
             return _error_response(
                 exc.error_code,

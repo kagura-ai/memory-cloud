@@ -372,6 +372,7 @@ class ContextService:
             ValidationError: If name invalid, exists, or role insufficient
             FeatureNotAvailableError: If the workspace plan does not carry
                 ``shared_contexts`` and ``is_private`` is False (#1644 S11)
+            FixedSettingError: A shared context in a profile workspace
         """
         # Fence administrative deletion/erasure before any context or workspace lock.
         if created_by:
@@ -421,6 +422,13 @@ class ContextService:
             raise AuthorizationError(
                 "This API key was issued by another account and cannot create contexts."
             )
+
+        # #3395: a profile workspace holds private contexts only. After the role
+        # check, so a non-member learns nothing; before the slot, capacity and
+        # plan gates, so the answer never names a plan.
+        from services.fixed_settings import assert_fixed_settings
+
+        await assert_fixed_settings(self.db, workspace, {"is_private": is_private})
 
         # #2918: a slot-suspended workspace takes no new context, for any
         # credential (REST and MCP share this path). After the role check, so
@@ -938,6 +946,8 @@ class ContextService:
 
         Raises:
             NotFoundException: If context not found
+            FixedSettingError: A fixed setting of a profile workspace would get
+                another value
         """
         context = await self.get_context(user_id, context_id)
         history_fields = (
@@ -954,6 +964,26 @@ class ContextService:
         from services.sync_managed_guard import assert_context_mutable
 
         await assert_context_mutable(self.db, context.id)
+        # #3395: repeats the route's check for a direct caller; behind the
+        # route the session remembers the kind, so nothing is read again.
+        from services.fixed_settings import assert_fixed_settings
+
+        requested = {
+            "display_name": display_name,
+            "description": description,
+            "summary": summary,
+            "usage_guide": usage_guide,
+            "is_private": is_private,
+            "is_public": is_public,
+            "resource_id": resource_id,
+            "is_locked": is_locked,
+            "sleep_mode": sleep_mode,
+        }
+        await assert_fixed_settings(
+            self.db,
+            context.workspace_id,
+            {name: value for name, value in requested.items() if value is not None},
+        )
         before_history = {field: getattr(context, field) for field in history_fields}
 
         if display_name is not None:

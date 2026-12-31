@@ -96,7 +96,10 @@ class TestConnectorProvisioningService:
         mock_db.execute.side_effect = [
             _result(
                 one=SimpleNamespace(
-                    plan_name="promax", effective_max_connectors=0, addon_connector_bonus=0
+                    plan_name="promax",
+                    effective_max_connectors=0,
+                    addon_connector_bonus=0,
+                    host_profile_id=None,
                 )
             ),
         ]
@@ -129,7 +132,10 @@ class TestConnectorProvisioningService:
         mock_db.execute.side_effect = [
             _result(
                 one=SimpleNamespace(
-                    plan_name="promax", effective_max_connectors=cap, addon_connector_bonus=0
+                    plan_name="promax",
+                    effective_max_connectors=cap,
+                    addon_connector_bonus=0,
+                    host_profile_id=None,
                 )
             ),
             *_lock_results(),
@@ -173,7 +179,10 @@ class TestConnectorProvisioningService:
             # feature gate refuses regardless of headroom.
             _result(
                 one=SimpleNamespace(
-                    plan_name=plan_name, effective_max_connectors=10, addon_connector_bonus=0
+                    plan_name=plan_name,
+                    effective_max_connectors=10,
+                    addon_connector_bonus=0,
+                    host_profile_id=None,
                 )
             ),
         ]
@@ -203,7 +212,10 @@ class TestConnectorProvisioningService:
         mock_db.execute.side_effect = [
             _result(
                 one=SimpleNamespace(
-                    plan_name="promax", effective_max_connectors=1, addon_connector_bonus=0
+                    plan_name="promax",
+                    effective_max_connectors=1,
+                    addon_connector_bonus=0,
+                    host_profile_id=None,
                 )
             ),
             *_lock_results(),
@@ -233,7 +245,10 @@ class TestConnectorProvisioningService:
         mock_db.execute.side_effect = [
             _result(
                 one=SimpleNamespace(
-                    plan_name="promax", effective_max_connectors=1, addon_connector_bonus=0
+                    plan_name="promax",
+                    effective_max_connectors=1,
+                    addon_connector_bonus=0,
+                    host_profile_id=None,
                 )
             ),
             *_lock_results(),
@@ -276,7 +291,10 @@ class TestConnectorProvisioningService:
         mock_db.execute.side_effect = [
             _result(
                 one=SimpleNamespace(
-                    plan_name="promax", effective_max_connectors=1, effective_max_resource_tokens=0
+                    plan_name="promax",
+                    effective_max_connectors=1,
+                    effective_max_resource_tokens=0,
+                    host_profile_id=None,
                 )
             ),
             *_lock_results(),
@@ -327,7 +345,10 @@ class TestConnectorProvisioningService:
         mock_db.execute.side_effect = [
             _result(
                 one=SimpleNamespace(
-                    plan_name="promax", effective_max_connectors=1, addon_connector_bonus=0
+                    plan_name="promax",
+                    effective_max_connectors=1,
+                    addon_connector_bonus=0,
+                    host_profile_id=None,
                 )
             ),
             _result(),  # SET LOCAL lock_timeout = '5s'
@@ -357,7 +378,10 @@ class TestConnectorProvisioningService:
         mock_db.execute.side_effect = [
             _result(
                 one=SimpleNamespace(
-                    plan_name="promax", effective_max_connectors=5, addon_connector_bonus=0
+                    plan_name="promax",
+                    effective_max_connectors=5,
+                    addon_connector_bonus=0,
+                    host_profile_id=None,
                 )
             ),
             *_lock_results(),
@@ -396,7 +420,10 @@ class TestConnectorProvisioningService:
         mock_db.execute.side_effect = [
             _result(
                 one=SimpleNamespace(
-                    plan_name="promax", effective_max_connectors=5, addon_connector_bonus=0
+                    plan_name="promax",
+                    effective_max_connectors=5,
+                    addon_connector_bonus=0,
+                    host_profile_id=None,
                 )
             ),
             *_lock_results(),

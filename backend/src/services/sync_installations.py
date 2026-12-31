@@ -37,6 +37,7 @@ from services.sync_provisioning import (
     ensure_sync_target_collection,
     installation_view,
 )
+from services.workspace_kind import refuse_on_profile_workspace
 from services.workspace_slot_gate import SlotPolicy
 from utils.datetime import utcnow
 from utils.exceptions import ConflictError, NotFoundException
@@ -100,8 +101,15 @@ def _consent_hash(
 async def create_authorization(
     db: AsyncSession, wid: UUID, principal: SyncPrincipal, body: SyncAuthorizationCreate
 ) -> SyncAuthorizationView:
-    """Record explicit finite consent, superseding pending consent only on a new request."""
+    """Record explicit finite consent, superseding pending consent only on a new request.
+
+    A workspace of a host profile is refused with 409 ``WS-KIND-001``.
+    """
     async with sync_authority(db, wid, principal) as authority:
+        # #3394: no feed is set up in a workspace of a host profile. The authority
+        # has authorized the caller and holds the row; nothing of this operation
+        # is read or written before this.
+        refuse_on_profile_workspace(authority.workspace, action="feed_setup")
         service = await registered_service(db, browser_client_id=principal.client_id)
         digest = _consent_hash(body, authority, service)
         existing = await db.scalar(

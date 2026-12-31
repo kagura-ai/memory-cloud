@@ -100,10 +100,10 @@ def _no_database(monkeypatch) -> None:
     monkeypatch.setattr(auth_routes, "get_db", _refuse)
 
 
-async def _login(monkeypatch, user) -> object:
+async def _login(monkeypatch, user, return_to: str | None = None) -> object:
     monkeypatch.setattr(auth_routes, "resolve_password_login_user", AsyncMock(return_value=user))
     body = auth_routes.PasswordLoginRequest(login_id="person@example.test", password=PASSWORD)
-    return await auth_routes.password_login(body, _request(), return_to=None)
+    return await auth_routes.password_login(body, _request(), return_to=return_to)
 
 
 class TestPlan:
@@ -191,6 +191,31 @@ class TestLoginBody:
             .encode()
         )
         assert signed_in.await_args.kwargs == {"amr": "pwd", "host_profile": "default"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("return_to", "expected"),
+        [
+            ("/device?user_code=X", "/device?user_code=X"),
+            ("///other.example/x", "http://localhost:3000/workspace/dashboard"),
+            ("////other.example", "http://localhost:3000/workspace/dashboard"),
+            ("http:other.example", "http://localhost:3000/workspace/dashboard"),
+            ("http:/other.example/a", "http://localhost:3000/workspace/dashboard"),
+            ("https:///other.example", "http://localhost:3000/workspace/dashboard"),
+            ("\x01///other.example", "http://localhost:3000/workspace/dashboard"),
+            ("http://[", "http://localhost:3000/workspace/dashboard"),
+        ],
+    )
+    async def test_the_body_names_a_path_or_the_dashboard(
+        self, monkeypatch, redis, signed_in, return_to, expected
+    ):
+        async def _lookup_only():
+            yield MagicMock()
+
+        monkeypatch.setattr(auth_routes, "get_db", _lookup_only)
+        monkeypatch.setenv("FRONTEND_URL", "http://localhost:3000")
+        response = await _login(monkeypatch, _user(), return_to)
+        assert json.loads(response.body)["redirect_url"] == expected
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("methods", [["totp"], ["totp", "passkey"]])

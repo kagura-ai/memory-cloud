@@ -12,12 +12,23 @@ A second scan finds each hand-written NULL test on an attribute named
 ``host_profile_id``, whatever object it is read from: only the kind module and
 the sites of ``KIND_TESTS`` spell one. A comparison with a profile id is not a
 kind test. Raw SQL text and a truth test (``if ws.host_profile_id``) are
-outside that scan. No database.
+outside that scan.
+
+Three more scans (#3394) keep the kind in one module: every read of an
+attribute named ``host_profile_id`` (``KIND_READS``), every use of the two kind
+constants and every comparison or ``match`` of a ``.kind`` with their values
+(``KIND_NAMES``), and every call of a restricted-operation check, which names
+its action as a literal and is listed in a ``restricted_sites_*.py`` module of
+this folder. A ``.kind`` copied to a variable before it is compared, and a check
+imported under another name, are outside them. Who asks for the kind or raises
+its errors without one of these checks is in ``test_profile_row_readers.py``.
+No database.
 """
 
 from __future__ import annotations
 
 import ast
+import importlib
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -28,6 +39,7 @@ from sqlalchemy.dialects import postgresql
 
 from api.routes import me_workspaces
 from models.auth import User
+from services.workspace_kind import RESTRICTED_ACTIONS
 from services.workspace_slots import suspension_in_force
 from utils.plan_resolver import owned_live_workspace
 
@@ -90,7 +102,30 @@ KIND_TESTS: dict[tuple[str, str], tuple[int, str]] = {
     ("services/workspace_kind.py", "is_standard"): (1, "The kind module: the one SQL spelling."),
     ("services/workspace_service.py", "ensure_personal_workspace"): (2, _LOADED_ROW),
 }
+
+# (file, function) -> (reads of an attribute named ``host_profile_id``, reason).
+# Any other code asks ``services.workspace_kind``. One entry per line.
+KIND_READS: dict[tuple[str, str], tuple[int, str]] = {
+    ("models/auth.py", "kind"): (1, "The kind property of the model itself."),
+    ("services/daily_limit_reset.py", "applies_to"): (1, "No daily limit reset in a workspace of a host profile (#3383)."),
+    ("services/profile_workspace.py", "_profile_workspaces"): (1, "Finds the workspaces of one host profile (#3384)."),
+    ("services/workspace_kind.py", "is_profile_row"): (1, "The kind module: the loaded-row form."),
+    ("services/workspace_kind.py", "is_profile_workspace_id"): (1, "The kind module: the id form, the one read."),
+    ("services/workspace_kind.py", "is_standard"): (1, "The kind module: the SQL form."),
+    ("services/workspace_service.py", "ensure_personal_workspace"): (2, "The personal workspace is a standard one."),
+}
 # fmt: on
+
+# (file, function) -> uses of the two kind constants (imports and definitions
+# included) plus comparisons of a ``.kind`` with one of their values.
+KIND_NAMES: dict[tuple[str, str], int] = {
+    ("api/routes/admin.py", "<module>"): 2,
+    ("api/routes/admin.py", "get_user_detail"): 3,
+    ("models/auth.py", "<module>"): 2,
+    ("models/auth.py", "kind"): 2,
+}
+
+RESTRICTED_CHECKS = {"refuse_on_profile_workspace", "assert_standard_workspace"}
 
 
 def _is_owner_operand(node: ast.AST) -> bool:
@@ -156,6 +191,108 @@ def _kind_tests(tree: ast.AST) -> list[tuple[str, int]]:
     return [(function, node.lineno) for node, function in _walk(tree) if _is_kind_test(node)]
 
 
+def _kind_reads(tree: ast.AST) -> list[tuple[str, int]]:
+    """(function, line) of each read of an attribute named ``host_profile_id``."""
+    return [
+        (function, node.lineno)
+        for node, function in _walk(tree)
+        if isinstance(node, ast.Attribute)
+        and node.attr == "host_profile_id"
+        and isinstance(node.ctx, ast.Load)
+    ]
+
+
+def _is_kind(node: ast.AST) -> bool:
+    return isinstance(node, ast.Attribute) and node.attr == "kind"
+
+
+def _is_kind_value(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value in ("profile", "standard")
+
+
+def _names_the_kind(node: ast.AST) -> bool:
+    constants = {"WORKSPACE_KIND_PROFILE", "WORKSPACE_KIND_STANDARD"}
+    if isinstance(node, ast.Name):
+        return node.id in constants
+    if isinstance(node, ast.Attribute):
+        return node.attr in constants
+    if isinstance(node, ast.alias):
+        return node.name in constants
+    if isinstance(node, ast.Compare):
+        operands = [node.left, *node.comparators]
+        # ``kind in ("profile",)``: the members of a literal collection count too.
+        values = [
+            value
+            for operand in operands
+            for value in (
+                operand.elts if isinstance(operand, ast.Tuple | ast.List | ast.Set) else [operand]
+            )
+        ]
+        return any(_is_kind(operand) for operand in operands) and any(map(_is_kind_value, values))
+    if isinstance(node, ast.Match):
+        return _is_kind(node.subject) and any(
+            isinstance(pattern, ast.MatchValue) and _is_kind_value(pattern.value)
+            for case in node.cases
+            for pattern in ast.walk(case.pattern)
+        )
+    return False
+
+
+def _kind_names(tree: ast.AST) -> list[tuple[str, int]]:
+    """(function, line) of each use of a kind constant or comparison with its value."""
+    return [
+        (function, getattr(node, "lineno", 0))
+        for node, function in _walk(tree)
+        if _names_the_kind(node)
+    ]
+
+
+def _restricted_calls(tree: ast.AST) -> list[tuple[str, int, str | None]]:
+    """(function, line, action) of each restricted-operation check, in source order.
+
+    The action is ``None`` unless it is a literal ``action=`` keyword of the
+    vocabulary.
+    """
+    found: list[tuple[int, int, str, str | None]] = []
+    for node, function in _walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+        if name not in RESTRICTED_CHECKS:
+            continue
+        action = None
+        for keyword in node.keywords:
+            value = keyword.value
+            if (
+                keyword.arg == "action"
+                and isinstance(value, ast.Constant)
+                and isinstance(value.value, str)
+                and value.value in RESTRICTED_ACTIONS
+            ):
+                action = value.value
+        found.append((node.lineno, node.col_offset, function, action))
+    return [(function, line, action) for line, _, function, action in sorted(found, key=_position)]
+
+
+def _position(call: tuple[int, int, str, str | None]) -> tuple[int, int]:
+    return call[:2]
+
+
+def _site_modules() -> list[str]:
+    return sorted(p.stem for p in Path(__file__).parent.glob("restricted_sites_*.py"))
+
+
+def _pinned_restricted_sites() -> dict[tuple[str, str], tuple[str, ...]]:
+    """The union of ``SITES`` of the ``restricted_sites_*.py`` modules."""
+    pinned: dict[tuple[str, str], tuple[str, ...]] = {}
+    for stem in _site_modules():
+        sites = importlib.import_module(f"tests.services.{stem}").SITES
+        twice = pinned.keys() & sites.keys()
+        assert not twice, f"{stem} repeats {sorted(twice)}"
+        pinned |= sites
+    return pinned
+
+
 def _calls(tree: ast.AST) -> dict[str, set[str]]:
     """function -> the names it calls (``f()`` and ``x.f()`` both read as ``f``)."""
     called: dict[str, set[str]] = defaultdict(set)
@@ -202,6 +339,35 @@ def test_no_other_module_spells_the_kind_test_by_hand() -> None:
     assert not differs, differs
 
 
+def test_every_read_of_the_kind_column_is_pinned() -> None:
+    differs = _differences(_kind_reads, KIND_READS)
+    assert not differs, differs
+
+
+def test_every_use_of_the_kind_names_is_pinned() -> None:
+    differs = _differences(_kind_names, {site: (n, "") for site, n in KIND_NAMES.items()})
+    assert not differs, differs
+
+
+def test_every_restricted_call_is_pinned() -> None:
+    found: dict[tuple[str, str], tuple[str, ...]] = {}
+    unnamed: list[str] = []
+    for path in sorted(SRC_ROOT.rglob("*.py")):
+        file = path.relative_to(SRC_ROOT).as_posix()
+        for function, line, action in _restricted_calls(_tree(file)):
+            if action is None:
+                unnamed.append(f"{file}:{line}")
+            else:
+                found[(file, function)] = (*found.get((file, function), ()), action)
+    assert unnamed == [], "action= must be a literal of RESTRICTED_ACTIONS"
+    assert found == _pinned_restricted_sites()
+
+
+def test_every_restricted_action_is_called() -> None:
+    called = {action for actions in _pinned_restricted_sites().values() for action in actions}
+    assert called == RESTRICTED_ACTIONS
+
+
 def test_a_standard_site_calls_the_predicate() -> None:
     standard = [site for site, (_, verdict) in SITES.items() if verdict == STANDARD]
     assert standard
@@ -215,8 +381,9 @@ def test_a_standard_site_calls_the_predicate() -> None:
 
 def test_every_exception_has_a_reason() -> None:
     reasons = {site: verdict for site, (_, verdict) in SITES.items() if verdict != STANDARD}
-    reasons |= {site: reason for site, (_, reason) in KIND_TESTS.items()}
     assert {site: r for site, r in reasons.items() if len(r.split()) < 4} == {}
+    for table in (KIND_TESTS, KIND_READS):
+        assert {site: r for site, (_, r) in table.items() if len(r.split()) < 4} == {}
 
 
 @pytest.mark.parametrize(
@@ -249,7 +416,7 @@ def test_the_kind_module_is_a_leaf() -> None:
             modules |= {alias.name for alias in node.names}
         elif isinstance(node, ast.ImportFrom):
             modules.add("." * node.level + (node.module or ""))
-    allowed = {"__future__", "typing", "models.auth"}
+    allowed = {"__future__", "typing", "uuid", "models.auth", "utils.exceptions"}
     assert {m for m in modules if m not in allowed and m.split(".")[0] != "sqlalchemy"} == set()
 
 
@@ -305,3 +472,74 @@ def test_the_kind_scan_ignores_what_is_no_kind_test(source: str) -> None:
 def test_the_kind_scan_names_the_innermost_function() -> None:
     source = "class C:\n    async def f(self):\n        def g():\n            return w.host_profile_id is None\n"
     assert _kind_tests(ast.parse(source)) == [("g", 4)]
+
+
+@pytest.mark.parametrize(
+    ("source", "reads"),
+    [
+        ("ws.host_profile_id", 1),
+        ("select(Workspace.host_profile_id)", 1),
+        ("isinstance(w.host_profile_id, str)", 1),
+        ("ws.host_profile_id = p", 0),
+        ("Workspace(host_profile_id=p)", 0),
+        ("'host_profile_id'", 0),
+    ],
+)
+def test_the_read_scan_sees_a_read_and_no_write(source: str, reads: int) -> None:
+    assert _kind_reads(ast.parse(source)) == [("<module>", 1)] * reads
+
+
+@pytest.mark.parametrize(
+    ("source", "uses"),
+    [
+        ("ws.kind == 'profile'", 1),
+        ("'standard' != ws.kind", 1),
+        ("from models.auth import WORKSPACE_KIND_PROFILE", 1),
+        ("ws.kind == WORKSPACE_KIND_STANDARD", 1),
+        ("auth.WORKSPACE_KIND_PROFILE", 1),
+        ("ws.kind in ('profile',)", 1),
+        ("ws.kind not in ['standard']", 1),
+        ("ws.kind in {'profile', 'other'}", 1),
+        ("match ws.kind:\n    case 'other' | 'profile':\n        pass", 1),
+        ("match ws.kind:\n    case 'operator':\n        pass", 0),
+        ("match name:\n    case 'profile':\n        pass", 0),
+        ("principal.kind in ('operator',)", 0),
+        ("principal.kind == 'operator'", 0),
+        ("kind = ws.kind", 0),
+        ("kind == 'profile'", 0),
+    ],
+)
+def test_the_name_scan_sees_the_kind_and_no_other_kind(source: str, uses: int) -> None:
+    assert _kind_names(ast.parse(source)) == [("<module>", 1)] * uses
+
+
+@pytest.mark.parametrize(
+    ("source", "action"),
+    [
+        ("refuse_on_profile_workspace(ws, action=name)", None),
+        ("refuse_on_profile_workspace(ws)", None),
+        ("assert_standard_workspace(db, wid, 'plan_change')", None),
+        ("refuse_on_profile_workspace(ws, action='no_such_action')", None),
+        ("refuse_on_profile_workspace(ws, action='plan_change')", "plan_change"),
+        (
+            "await kind.assert_standard_workspace(db, wid, action='billing_handoff')",
+            "billing_handoff",
+        ),
+    ],
+)
+def test_the_call_scan_reads_a_literal_action_only(source: str, action: str | None) -> None:
+    assert _restricted_calls(ast.parse(source)) == [("<module>", 1, action)]
+
+
+def test_the_call_scan_keeps_the_source_order() -> None:
+    source = (
+        "def f():\n"
+        "    if refuse_on_profile_workspace(ws, action='plan_change'):\n"
+        "        pass\n"
+        "    refuse_on_profile_workspace(ws, action='addon_grant')\n"
+        "    is_profile_row(ws)\n"
+    )
+    assert _restricted_calls(ast.parse(source)) == [
+        ("f", 2, "plan_change"),
+        ("f", 4, "addon_grant"),
+    ]

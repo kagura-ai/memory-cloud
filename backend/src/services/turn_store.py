@@ -619,12 +619,18 @@ async def set_store_turns(
             (``store_turns_changed``) the context was handed over to another
             person after the caller's check: the hand-over turned the setting
             off for a creator who has not acknowledged the notice.
+        FixedSettingError: a fixed setting of a profile workspace would get
+            another value.
     """
     from utils.exceptions import NotFoundException
 
     context = await _lock(db, context_id)
     if context is None:
         raise NotFoundException("Context")
+    # #3395: refused only while ``fixed_settings`` lists the setting.
+    from services.fixed_settings import assert_fixed_settings
+
+    await assert_fixed_settings(db, context.workspace_id, {"store_turns": enabled})
     if bool(context.store_turns) == enabled:
         return SetResult(changed=False)
     lane_turned_on = False
@@ -669,6 +675,11 @@ async def set_turn_retention_days(
     context = await _lock(db, context_id)
     if context is None:
         raise NotFoundException("Context")
+    # #3395: as in ``set_store_turns``. The settings route calls both setters in
+    # one transaction: a refusal here relies on its rollback for the first one.
+    from services.fixed_settings import assert_fixed_settings
+
+    await assert_fixed_settings(db, context.workspace_id, {"turn_retention_days": days})
     if context.turn_retention_days == days:
         return False
     context.turn_retention_days = days

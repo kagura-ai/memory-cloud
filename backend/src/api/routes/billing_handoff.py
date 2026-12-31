@@ -38,6 +38,7 @@ from db.redis import incrby_counter
 from models.api_base import TZAwareBaseModel
 from models.auth import Workspace
 from services.permission_service import PermissionService
+from services.workspace_kind import assert_standard_workspace
 from services.workspace_slot_gate import SlotPolicy
 from utils.auth_helpers import get_user_id
 from utils.exceptions import RateLimitError
@@ -178,6 +179,10 @@ async def mint_billing_handoff(
     await PermissionService(db).check_workspace_owner(
         user_id, body.workspace_id, slot=SlotPolicy.OWNER_MANAGEMENT
     )
+    # #3394: a workspace of a host profile has no billing page. After the owner
+    # gate (a non-owner learns nothing about the kind), before the rate limit
+    # and the mint.
+    await assert_standard_workspace(db, body.workspace_id, action="billing_handoff")
 
     # Rate-limit the owner's mint rate per workspace (#1104), AFTER the owner gate
     # (non-owners 403 without consuming quota) and BEFORE mint. 429 on exceed.

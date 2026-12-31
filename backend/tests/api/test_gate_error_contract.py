@@ -1573,6 +1573,7 @@ async def _setup_resource_preflight_payload(plan_name: str, cap: object) -> dict
     from mcp_server.tools.resource import _setup_resource_preflight
 
     db = _execute_returning(_workspace_result(None), _workspace_result(plan_name))
+    db.scalar = AsyncMock(return_value=None)
     with (
         patch(
             "mcp_server.tools.resource._check_owner_admin_role",
@@ -1641,7 +1642,12 @@ async def _mcp_update_context_store_turns(exc: MemoryCloudException) -> dict:
 
     get_db, _ = _db_yielding()
     context = SimpleNamespace(
-        id=uuid4(), is_public=False, is_private=True, resource_id=None, created_by="u"
+        id=uuid4(),
+        workspace_id=uuid4(),
+        is_public=False,
+        is_private=True,
+        resource_id=None,
+        created_by="u",
     )
     perms = MagicMock(check_context_owner=AsyncMock(return_value=context))
     with (

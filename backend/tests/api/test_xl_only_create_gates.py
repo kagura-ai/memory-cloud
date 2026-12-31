@@ -76,6 +76,7 @@ class TestResourceTokenCreate:
         db = MagicMock()
         db.commit = AsyncMock()
         db.refresh = AsyncMock()
+        db.scalar = AsyncMock(return_value=None)
         # 1) workspace row lock, 2) context exists in workspace → id,
         # 3) plan_name, 4) mint lock (#1927), 5) active count
         db.execute = AsyncMock(
@@ -142,6 +143,7 @@ class TestResourceTokenCreate:
         db = MagicMock()
         db.commit = AsyncMock()
         db.refresh = AsyncMock()
+        db.scalar = AsyncMock(return_value=None)
         db.execute = AsyncMock(
             side_effect=[
                 _result(),  # workspace row lock
@@ -283,7 +285,10 @@ class TestContextCreateShared:
         service.create_context = AsyncMock(return_value=created)
         # 1) workspace (plan) lookup, 2) search-config lookup for the response
         service.db.execute = AsyncMock(
-            side_effect=[_result(one=SimpleNamespace(plan_name=plan_name)), _result(one=None)]
+            side_effect=[
+                _result(one=SimpleNamespace(plan_name=plan_name, host_profile_id=None)),
+                _result(one=None),
+            ]
         )
 
         with patch(
@@ -349,6 +354,7 @@ class TestContextSetPublic:
         db = MagicMock()
         # ``plan_name=None`` models a context whose workspace row is missing.
         db.get = AsyncMock(return_value=SimpleNamespace(plan_name=plan_name) if plan_name else None)
+        db.scalar = AsyncMock(return_value=None)
         perm = MagicMock()
         perm.check_context_owner = AsyncMock(return_value=existing)
         service = MagicMock()
@@ -670,7 +676,9 @@ class TestInvitationGateIsRegistryDriven:
         fake_db = MagicMock()
         fake_db.commit = AsyncMock()
         ws_result = MagicMock()
-        ws_result.scalar_one.return_value = SimpleNamespace(plan_name=plan_name)
+        ws_result.scalar_one.return_value = SimpleNamespace(
+            plan_name=plan_name, host_profile_id=None
+        )
         fake_db.execute = AsyncMock(return_value=ws_result)
 
         async def _get_db():

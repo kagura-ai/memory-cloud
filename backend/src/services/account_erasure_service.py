@@ -224,6 +224,7 @@ from services.user_deletion_service import (
     clear_invitees_nowait,
     clear_registration_client_actor,
 )
+from services.workspace_kind import is_profile_row
 from services.workspace_locks import lock_workspace_for_update
 from utils.datetime import to_utc_iso, utcnow
 from utils.db_helpers import is_deadlock, is_lock_not_available
@@ -2205,7 +2206,8 @@ class AccountErasureService:
             if not other_members:
                 continue  # sole owner — workspace will be deleted in step 4
             other_admins = [m for m in other_members if m.role in ("owner", "admin")]
-            if not other_admins:
+            # #3396: a workspace of a host profile is never handed on.
+            if not other_admins or is_profile_row(ws):
                 raise WorkspaceTransferRequiredError(
                     workspace_id=str(ws.id), member_count=len(other_members)
                 )
@@ -2320,7 +2322,9 @@ class AccountErasureService:
                 (m for m in other_members if m.role in ("owner", "admin")),
                 key=lambda m: m.user_id or "",
             )
-            if not other_admins:
+            # #3396: a workspace of a host profile is never handed on, whoever else is
+            # in it; the run stops as for a workspace without another admin.
+            if not other_admins or is_profile_row(ws):
                 raise WorkspaceTransferRequiredError(
                     workspace_id=str(ws.id), member_count=len(other_members)
                 )

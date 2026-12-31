@@ -296,6 +296,7 @@ async def test_the_admin_answers_no_longer_carry_the_selector_keys() -> None:
         daily_api_limit=0,
         weekly_api_limit=0,
         owner_user_id="owner-1",
+        host_profile_id=None,
     )
     result = MagicMock()
     result.scalar_one_or_none = MagicMock(return_value=workspace)

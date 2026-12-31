@@ -30,6 +30,7 @@ from models.integration_entitlement_schemas import (
     ServiceEntitlement,
 )
 from models.workspace_billing_schemas import WorkspaceBillingPush, WorkspaceBillingView
+from services.workspace_kind import refuse_on_profile_workspace
 from utils.datetime import utcnow
 from utils.exceptions import AuthorizationError, ConflictError, NotFoundException
 from utils.logger import get_logger
@@ -173,10 +174,14 @@ async def apply_integration_entitlements(
 
     Workspace locking precedes all state/receipt/license access and is shared
     by consumers and existing plan mutations. No provider SDK/status is trusted.
+    A workspace of a host profile is refused with 409 ``WS-KIND-001``.
     """
     workspace = await _workspace(db, workspace_id, lock=True)
     if workspace is None or workspace.deleted_at is not None:
         raise NotFoundException("Workspace")
+    # #3394: every snapshot is refused for a workspace of a host profile, before
+    # the state row is read. No receipt, state, licence or plan is stored.
+    refuse_on_profile_workspace(workspace, action="billing_entitlement_change")
     state = await _state(db, workspace_id)
     ordered = isinstance(body, WorkspaceBillingPush)
     billing_plan = body.plan if isinstance(body, WorkspaceBillingPush) else None

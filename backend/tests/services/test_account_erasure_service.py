@@ -936,7 +936,9 @@ class TestHandleOwnedWorkspaces:
     async def test_other_admin_triggers_auto_transfer(self):
         svc = _service()
         ws_id = uuid4()
-        ws = SimpleNamespace(id=ws_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=5)
+        ws = SimpleNamespace(
+            id=ws_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=5, host_profile_id=None
+        )
         new_admin = SimpleNamespace(workspace_id=ws_id, user_id="u-2", role=WorkspaceRole.ADMIN)
         rows = [
             SimpleNamespace(workspace_id=ws_id, user_id="u-1", role=WorkspaceRole.OWNER),
@@ -970,7 +972,9 @@ class TestHandleOwnedWorkspaces:
         # → skip the auto-transfer rather than clobber the new owner.
         svc = _service()
         ws_id = uuid4()
-        ws = SimpleNamespace(id=ws_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=5)
+        ws = SimpleNamespace(
+            id=ws_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=5, host_profile_id=None
+        )
         # The row as re-read UNDER the lock: ownership already moved to someone else.
         locked = SimpleNamespace(id=ws_id, owner_user_id="someone-else", ownership_epoch=9)
         rows = [
@@ -1000,7 +1004,9 @@ class TestHandleOwnedWorkspaces:
 
         svc = _service()
         ws_id = uuid4()
-        ws = SimpleNamespace(id=ws_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=5)
+        ws = SimpleNamespace(
+            id=ws_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=5, host_profile_id=None
+        )
         rows = [
             SimpleNamespace(workspace_id=ws_id, user_id="u-1", role=WorkspaceRole.OWNER),
             SimpleNamespace(workspace_id=ws_id, user_id="u-2", role=WorkspaceRole.ADMIN),
@@ -1084,7 +1090,9 @@ class TestHandleOwnedWorkspaces:
         (another erasure's hand-over) is handed on too."""
         svc = _service()
         ws_id = uuid4()
-        ws = SimpleNamespace(id=ws_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=1)
+        ws = SimpleNamespace(
+            id=ws_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=1, host_profile_id=None
+        )
         members = [
             SimpleNamespace(workspace_id=ws_id, user_id="u-1", role=WorkspaceRole.OWNER),
             SimpleNamespace(workspace_id=ws_id, user_id="u-2", role=WorkspaceRole.ADMIN),
@@ -1166,7 +1174,11 @@ class TestHandleOwnedWorkspaces:
         svc = _service()
         locked_id, unlocked_id, soft_id = uuid4(), uuid4(), uuid4()
         locked = SimpleNamespace(
-            id=locked_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=1
+            id=locked_id,
+            deleted_at=None,
+            owner_user_id="u-1",
+            ownership_epoch=1,
+            host_profile_id=None,
         )
         unlocked = SimpleNamespace(
             id=unlocked_id, deleted_at=None, owner_user_id="u-1", ownership_epoch=1
@@ -4927,8 +4939,12 @@ class TestTheWorkspaceStepsNeverWaitOnAWorkspace:
 
         svc = _service()
         low, high = sorted([uuid4(), uuid4()])
-        first = SimpleNamespace(id=low, deleted_at=None, owner_user_id="u-1", ownership_epoch=1)
-        second = SimpleNamespace(id=high, deleted_at=None, owner_user_id="u-1", ownership_epoch=1)
+        first = SimpleNamespace(
+            id=low, deleted_at=None, owner_user_id="u-1", ownership_epoch=1, host_profile_id=None
+        )
+        second = SimpleNamespace(
+            id=high, deleted_at=None, owner_user_id="u-1", ownership_epoch=1, host_profile_id=None
+        )
         rows = [
             SimpleNamespace(workspace_id=ws, user_id=user, role=role)
             for ws in (low, high)

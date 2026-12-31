@@ -220,6 +220,8 @@ class ContextSearchConfigRepository:
 
         Raises:
             ValueError: If config not found for context
+            FixedSettingError: A fixed setting of a profile workspace would get
+                another value
         """
         config = await self.get_by_context(context_id)
         if not config:
@@ -233,6 +235,10 @@ class ContextSearchConfigRepository:
         await assert_context_mutable(self.db, context_id)
         backfill_queued: int | None = None
         update_dict = update_data.model_dump(exclude_unset=True)
+        # #3395: refused only while ``fixed_settings`` lists one of the columns.
+        from services.fixed_settings import assert_fixed_context_settings
+
+        await assert_fixed_context_settings(self.db, context_id, update_dict)
         # #3091: the lane off or the mark off is refused while the context
         # stores conversation turns (every search-config surface passes here).
         from services.turn_store import refuse_lane_or_mark_off

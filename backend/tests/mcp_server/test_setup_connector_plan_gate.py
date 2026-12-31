@@ -65,7 +65,15 @@ def _quiet_handler_side_effects():
 async def test_non_xl_plan_denied_with_plan_required_envelope(plan_name: str) -> None:
     # M/L keep positive seat caps for existing connectors; the feature gate
     # refuses before the cap is even read.
-    db = _db([_result(one=SimpleNamespace(plan_name=plan_name, effective_max_connectors=10))])
+    db = _db(
+        [
+            _result(
+                one=SimpleNamespace(
+                    plan_name=plan_name, effective_max_connectors=10, host_profile_id=None
+                )
+            )
+        ]
+    )
 
     with patch("db.base.get_db", side_effect=_get_db_for(db)):
         result = await handle_setup_connector(_ARGS, "user-1", uuid4())
@@ -94,7 +102,11 @@ async def test_promax_passes_the_gate_and_provisions() -> None:
     # chat schema probe, ON CONFLICT insert.
     db = _db(
         [
-            _result(one=SimpleNamespace(plan_name="promax", effective_max_connectors=50)),
+            _result(
+                one=SimpleNamespace(
+                    plan_name="promax", effective_max_connectors=50, host_profile_id=None
+                )
+            ),
             _result(),
             _result(),
             _result(),

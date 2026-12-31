@@ -128,6 +128,7 @@ async def _rest_service_accepts(rid: str) -> bool:
     db = MagicMock()
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
+    db.scalar = AsyncMock(return_value=None)
     service = ContextService(db)
     with patch.object(service, "get_context", AsyncMock(return_value=context)):
         try:
@@ -183,6 +184,7 @@ async def test_rest_route_saves_a_hyphenated_slug(upsert_resource: AsyncMock) ->
     db = MagicMock()
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
+    db.scalar = AsyncMock(return_value=None)
     service = ContextService(db)
     perm = MagicMock()
     perm.check_context_owner = AsyncMock(return_value=context)
@@ -221,6 +223,7 @@ async def test_rest_service_does_not_revalidate_the_stored_slug() -> None:
     db = MagicMock()
     db.commit = AsyncMock()
     db.refresh = AsyncMock()
+    db.scalar = AsyncMock(return_value=None)
     service = ContextService(db)
     with patch.object(service, "get_context", AsyncMock(return_value=context)):
         await service.update_context(
