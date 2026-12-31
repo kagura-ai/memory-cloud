@@ -2562,7 +2562,7 @@ async def oauth_authorize_get(
         from urllib.parse import quote
 
         return_to = quote(str(request.url), safe="")
-        frontend_url = frontend_base_url()
+        frontend_url = frontend_base_url(strip_trailing_slash=True)
         return RedirectResponse(f"{frontend_url}/login?return_to={return_to}")
 
     csrf_token = consent_csrf_token(user.session_id)

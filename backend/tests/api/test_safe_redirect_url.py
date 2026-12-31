@@ -237,6 +237,12 @@ class TestAbsoluteTargetsNameAListedOrigin:
         expected = value if kept else f"{frontend}/workspace/dashboard"
         assert _safe_redirect_url(value) == expected
 
+    @pytest.mark.parametrize("frontend", ["https://app.example/", "https://app.example//"])
+    def test_a_trailing_slash_of_the_configured_origin_is_not_repeated(self, monkeypatch, frontend):
+        monkeypatch.setenv("FRONTEND_URL", frontend)
+        assert _safe_redirect_url(None) == "https://app.example/workspace/dashboard"
+        assert _safe_redirect_url("https://app.example/x") == "https://app.example/x"
+
     @pytest.mark.parametrize(
         "value",
         [

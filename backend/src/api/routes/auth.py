@@ -327,7 +327,7 @@ async def _check_registration_allowed(
         # carry stranded PII.
         from utils.hashing import hmac_sha256_hex
 
-        frontend_url = frontend_base_url()
+        frontend_url = frontend_base_url(strip_trailing_slash=True)
         logger.warning(
             "registration_blocked",
             email_hmac=hmac_sha256_hex(email, settings.audit_hmac_key),
@@ -360,7 +360,7 @@ def _email_in_use_redirect() -> RedirectResponse:
     URL is built from the fixed ``FRONTEND_URL`` origin and passed through
     ``_safe_redirect_url`` (CWE-601 defense-in-depth, edge case 5).
     """
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     return RedirectResponse(
         _safe_redirect_url(f"{frontend_url}/login?error=email_in_use&link_hint=true"),
         status_code=303,
@@ -597,7 +597,7 @@ async def _offer_link_confirmation(
 
 def _refresh_expired_answer() -> RedirectResponse:
     """A refresh whose starting account record is gone (``refresh_state_expired``)."""
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     return RedirectResponse(f"{frontend_url}/profile?error=refresh_state_expired", status_code=303)
 
 
@@ -608,7 +608,7 @@ def _refresh_mismatch_answer(*, expected_user_id: str, user_id: str) -> Redirect
     empty when the identity owns nothing here.
     """
     logger.warning("refresh_user_mismatch", expected_user_id=expected_user_id, user_id=user_id)
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     return RedirectResponse(f"{frontend_url}/profile?error=refresh_user_mismatch", status_code=303)
 
 
@@ -663,7 +663,7 @@ async def _maybe_refresh_redirect(
     if return_to_url:
         redis.delete(f"oauth2_return_to:{state}")
 
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
 
     if not expected_user_id:
         # The originating user_id record expired (TTL ran out between
@@ -819,7 +819,7 @@ async def _maybe_link_redirect(
     if return_to_url:
         redis.delete(f"oauth2_return_to:{state}")
 
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
 
     if not user_id:
         # The initiating session's user_id record expired (TTL ran out between
@@ -4235,7 +4235,7 @@ def _safe_redirect_url(return_to: str | None, *, host_profile: str = DEFAULT_PRO
         if entry is not None:
             return _profile_redirect_url(return_to, entry.base_url)
 
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     default = f"{frontend_url}/workspace/dashboard"
 
     if not return_to:
