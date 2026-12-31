@@ -2955,7 +2955,7 @@ connector. Empty (the default) defines none, and nothing changes.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `OAUTH_DEPLOYMENT_CLIENTS` | *(empty)* | JSON array, one object per client. Required keys: `client_id`, `client_name`, `redirect_uris`, `client_secret_sha256`; optional: `token_endpoint_auth_method`, `scope`. Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+| `OAUTH_DEPLOYMENT_CLIENTS` | *(empty)* | JSON array, one object per client. Required keys: `client_id`, `client_name`, `redirect_uris`, `client_secret_sha256`; optional: `token_endpoint_auth_method`, `scope`, `host_profile`. Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
 
 The keys:
 
@@ -2988,10 +2988,17 @@ The keys:
   memory:admin memory:delete offline_access` with at least one `memory:`
   scope. Default `openid memory:read memory:write memory:delete
   offline_access`, the default of a client created on the credentials page.
+- `host_profile`: the id of the host profile the client belongs to: `default`,
+  or the `id` of an entry of `HOST_PROFILES` (listed or enabled). Absent means
+  the default profile, the host of `FRONTEND_URL`. An id that no entry has
+  fails startup. A client is known on its own profile only: on every other one
+  the authorization, token, device, revocation and introspection endpoints and
+  the client routes answer exactly as for a `client_id` that does not exist.
 
 The grant types (`authorization_code`, `refresh_token`) and the response type
 (`code`) are fixed; the device authorization endpoint answers the client
-`unauthorized_client`. PKCE works as for every confidential client: optional,
+`unauthorized_client` (on the client's own profile; elsewhere `invalid_client`,
+as for an unknown id). PKCE works as for every confidential client: optional,
 `S256` only, verified when the authorization request sent a challenge. Tokens,
 refresh-token rotation, resource indicators, consent and the
 `oauth_token_issued` audit rows are those of any client; the audit rows name the
@@ -3015,8 +3022,9 @@ that run is written; so does a database error during this step.
 
 - **No API changes the client.** It appears in no credentials or OAuth apps
   list; the client routes (`/api/v1/oauth/clients/{client_id}` and its
-  `hide`, `regenerate-secret` and `DELETE`) answer `403`, and the member
-  credential routes cannot address it. Deleting an account or a workspace, or
+  `hide`, `regenerate-secret` and `DELETE`) answer `403` (`404`, as for an
+  unknown id, when the client's entry names another host profile), and the
+  member credential routes cannot address it. Deleting an account or a workspace, or
   removing a member, leaves it in place. Each user's own grant is listed
   under Connected apps, where the user can disconnect it
   (`DELETE /api/v1/me/oauth/grants/{client_id}`).
@@ -3032,11 +3040,27 @@ that run is written; so does a database error during this step.
   the restart keep their scope until they expire (`3600` s). A wider `scope`
   does not widen existing grants: a user gets the added scopes by connecting
   again.
+- **Changing the host profile.** Edit `host_profile` and restart. The stored
+  row is updated like any other field, and users who consent afterwards get the
+  new-authorization email once. From then on the client is unknown on its
+  previous profile. Authorization codes, device approvals and refresh tokens
+  issued under the previous profile keep that profile and stop working; they
+  are neither moved nor revoked, and users connect again on the new profile.
+  One limit: an access token issued before the restart stays accepted on the
+  profile it was issued for until it expires (`3600` s); on the MCP endpoint
+  such a token keeps the scopes it names itself, and one that names no
+  `memory:*` scope is given none. Set the key to the same value on every API
+  process: while instances run with different values, a request is answered by
+  the settings of the instance that serves it. A client whose entry names a
+  profile that is listed but not enabled is unknown on every host. The stored
+  value also counts for a schema downgrade: see the notes on the revision that
+  added the column.
 - **Removing a client.** Delete its entry and restart. Sign-ins, code
   exchanges, refreshes, revocation and introspection through it stop at once;
   access tokens already issued run out within their hour (`3600` s). The
   stored row and the users' Connected apps entries stay, and so do the stored
-  refresh tokens: removing a client revokes no grant. Configuring the same
+  refresh tokens: removing a client revokes no grant. The stored row keeps its
+  host profile. Configuring the same
   `client_id` again later makes those refresh tokens usable again with the
   configured secret, without the users consenting again. To start without
   the earlier grants, give the client a new `client_id`.
