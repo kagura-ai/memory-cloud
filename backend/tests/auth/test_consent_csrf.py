@@ -24,6 +24,14 @@ def test_sessions_get_different_tokens() -> None:
     assert consent_csrf_token("sid-a") != consent_csrf_token("sid-b")
 
 
+def test_the_token_is_the_recorded_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "audit_hmac_key", "a-key-of-the-tests")
+    assert (
+        consent_csrf_token("sid-a")
+        == "8095d764338e536f9b35cca7818bef2f087c31b21427ef3b72d65df74410d2c1"
+    )
+
+
 def test_token_is_keyed(monkeypatch: pytest.MonkeyPatch) -> None:
     before = consent_csrf_token("sid-a")
     monkeypatch.setattr(get_settings(), "audit_hmac_key", "another-key")
