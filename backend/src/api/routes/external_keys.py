@@ -5,10 +5,11 @@ Issue #45: Web UI Endpoint Implementation
 Issue #106: Refactored to use consolidated utilities
 """
 
+from typing import Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import and_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,7 +27,9 @@ from db.constraint_names import (
     integrity_error_constraint_name,
 )
 from models.auth import ExternalAPIKey
+from services.byok_resolution import accepted_key_kinds, refuse_unaccepted_key_kind
 from services.external_key_protection import KeyProtection, evaluate_key_protection
+from services.reranker_key_notice import RERANKER_NOTICE_VERSIONS, record_notice, require_notice
 from utils import db_transaction, get_user_email, mask_secret
 from utils.datetime import to_utc_iso
 from utils.logger import get_logger
@@ -55,6 +58,10 @@ logger = get_logger(__name__)
 # before auth runs (no role-dependent 403-vs-404 existence leak). Router-level
 # dependencies would run before any per-route dep and defeat that ordering, so
 # the owner gate is attached per-route too.
+# Issue #3393: storing or enabling a key also needs its kind to be accepted
+# (BYOK_KEY_KINDS, 403 BYOK-001) and, for a reranker key, the acknowledgement of
+# the provider's notice (422 BYOK-002), recorded with the change. Listing,
+# disabling and deleting need neither.
 _OWNER_ONLY = [Depends(require_workspace_owner)]
 _BYOK_WRITE = [Depends(require_byok_enabled), Depends(require_workspace_owner)]
 router = APIRouter(
@@ -68,6 +75,18 @@ router = APIRouter(
 # ============================================================================
 
 
+_ACKNOWLEDGED_NOTICE = Field(
+    default=None,
+    max_length=64,
+    description=(
+        "Required to store or enable a Voyage AI or Cohere key: the current version of the "
+        "provider's notice (reranker_notices of GET /external-keys), which says that search "
+        "queries and the text of candidate memories are sent to the provider. Ignored for "
+        "other providers and when a key is disabled."
+    ),
+)
+
+
 class ExternalKeyCreate(BaseModel):
     """Create external API key request."""
 
@@ -75,18 +94,21 @@ class ExternalKeyCreate(BaseModel):
     provider: str
     value: str
     enabled: bool = True  # Issue #105
+    acknowledged_notice_version: str | None = _ACKNOWLEDGED_NOTICE  # Issue #3393
 
 
 class ExternalKeyUpdate(BaseModel):
     """Update external API key request."""
 
     value: str
+    acknowledged_notice_version: str | None = _ACKNOWLEDGED_NOTICE  # Issue #3393
 
 
 class ExternalKeyToggle(BaseModel):
     """Toggle enabled/disabled state (Issue #105)."""
 
     enabled: bool
+    acknowledged_notice_version: str | None = _ACKNOWLEDGED_NOTICE  # Issue #3393
 
 
 class ExternalKeyResponse(BaseModel):
@@ -114,6 +136,16 @@ class ExternalKeyListResponse(BaseModel):
 
     keys: list[ExternalKeyResponse]
     total: int
+    # Issue #3393: what this deployment lets the owner store now, and the notice
+    # version a reranker key's request has to acknowledge.
+    accepted_key_kinds: list[Literal["llm", "embedding", "reranker"]] = Field(
+        description=(
+            "Kinds of keys that can be stored now (BYOK_KEY_KINDS; empty with ENABLE_BYOK=false)"
+        )
+    )
+    reranker_notices: dict[str, str] = Field(
+        description="Current notice version of each reranker provider (voyage, cohere)"
+    )
 
 
 # ============================================================================
@@ -263,6 +295,27 @@ def refuse_disabling_protected_key(key_name: str, protection: KeyProtection) -> 
         )
 
 
+async def _record_notice(
+    db: AsyncSession,
+    user_id: str,
+    workspace_id: UUID,
+    context_id: UUID | None,
+    notice_version: str | None,
+    provider: str,
+) -> None:
+    """Record the acknowledged notice of a reranker key (#3393); None: no notice."""
+    if notice_version is None:
+        return
+    await record_notice(
+        db,
+        user_id=user_id,
+        workspace_id=workspace_id,
+        context_id=context_id,
+        provider=provider,
+        version=notice_version,
+    )
+
+
 # ============================================================================
 # Endpoints
 # ============================================================================
@@ -325,7 +378,14 @@ async def list_external_keys(
 
         logger.info("external_keys_listed", user_id=user_id, count=len(keys))
 
-        return ExternalKeyListResponse(keys=key_responses, total=len(keys))
+        return ExternalKeyListResponse(
+            keys=key_responses,
+            total=len(keys),
+            accepted_key_kinds=cast(
+                list[Literal["llm", "embedding", "reranker"]], accepted_key_kinds(get_settings())
+            ),
+            reranker_notices=RERANKER_NOTICE_VERSIONS,
+        )
 
 
 @router.post("", response_model=ExternalKeyResponse, dependencies=_BYOK_WRITE)
@@ -345,6 +405,10 @@ async def create_external_key(
     user_id = user.get("user_id")
     user_email = get_user_email(user) or user_id
     current_workspace_id = user.get("current_workspace_id")
+    # Issue #3393: before anything is read, so a refusal says nothing about the
+    # keys of the workspace.
+    refuse_unaccepted_key_kind(request.provider)
+    notice_version = require_notice(request.provider, request.acknowledged_notice_version)
 
     async with db_transaction(db, "create_external_key", "Failed to create external API key"):
         # Issue #385: workspace-scoped duplicate check — name uniqueness is per-workspace.
@@ -421,6 +485,9 @@ async def create_external_key(
 
         # Encrypt value and create key
         encrypted = encrypt_value(request.value)
+        await _record_notice(
+            db, user_id, current_workspace_id, None, notice_version, request.provider
+        )
         new_key = ExternalAPIKey(
             key_name=request.key_name,
             provider=request.provider,
@@ -523,12 +590,20 @@ async def update_external_key(
                 detail=f"External key '{key_name}' not found",
             )
 
+        # Issue #3393: a new value is stored under the same terms as a new key.
+        refuse_unaccepted_key_kind(key.provider)
+        notice_version = require_notice(key.provider, request.acknowledged_notice_version)
+
         # Issue #1613: read-only, reported back as ``is_protected``. Resolved
         # before the write so a failure here cannot follow a committed update.
         protection = await _key_protection(db, key.key_name, current_workspace_id)
 
         # Encrypt and update
-        key.encrypted_value = encrypt_value(request.value)
+        encrypted = encrypt_value(request.value)
+        await _record_notice(
+            db, user_id, current_workspace_id, key.context_id, notice_version, key.provider
+        )
+        key.encrypted_value = encrypted
         key.updated_by = user_email
 
         await db.commit()
@@ -590,6 +665,13 @@ async def toggle_external_key(
                 detail=f"External key '{key_name}' not found",
             )
 
+        # Issue #3393: enabling makes recalls use the key, so it needs what
+        # storing it needs. Disabling is always possible.
+        notice_version = None
+        if request.enabled:
+            refuse_unaccepted_key_kind(key.provider)
+            notice_version = require_notice(key.provider, request.acknowledged_notice_version)
+
         # Issue #385: enforce the partial unique index invariant
         # (workspace_id, context_id, provider) WHERE enabled=true at the application layer too,
         # so toggling a disabled key to enabled while another enabled key for the
@@ -640,6 +722,10 @@ async def toggle_external_key(
             provider=key.provider,
             enabled=request.enabled,
             exclude_key_id=key.id,
+        )
+
+        await _record_notice(
+            db, user_id, current_workspace_id, key.context_id, notice_version, key.provider
         )
 
         # Update enabled state

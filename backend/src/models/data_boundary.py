@@ -265,6 +265,11 @@ OPERATIONAL_TABLES: frozenset[str] = frozenset(
         # terms version and when. Legal/auth bookkeeping, no user content and
         # no learned structure. Cascades with the user on erasure.
         "terms_acceptances",
+        # Acknowledged notices of reranker key providers (#3393): which account
+        # confirmed which version for which workspace, and when. Consent
+        # bookkeeping, no user content, no key material and no learned
+        # structure. Cascades with the user and with the workspace.
+        "reranker_key_notices",
         # Host profiles an account may use (#3385): one row per account and
         # profile with a state and how it started. Auth bookkeeping, no user
         # content and no learned structure. Cascades with the user on erasure.

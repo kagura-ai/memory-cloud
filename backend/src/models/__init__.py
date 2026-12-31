@@ -37,6 +37,7 @@ import models.public_mcp_domain_tls  # noqa: F401  # Issue #2941: edge certifica
 import models.public_mcp_usage  # noqa: F401  # Issue #2678: public MCP usage events
 import models.public_usage_budget  # noqa: F401  # Issue #2805: public usage budgets
 import models.referral  # noqa: F401  # Issue #1470: referral program ledger
+import models.reranker_key_notice  # noqa: F401  # Issue #3393: acknowledged reranker notices
 import models.retrieval_feedback  # noqa: F401  # Issue #888: retrieval feedback signal
 import models.secrets  # noqa: F401  # Issue #1128: zero-knowledge secret store
 import models.sleep  # noqa: F401

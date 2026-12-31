@@ -654,6 +654,7 @@ class WorkspaceService:
         from sqlalchemy import delete
 
         from models.auth import User
+        from models.reranker_key_notice import RerankerKeyNotice
 
         # Issue #1940: lock the row and refuse while a paid subscription runs
         # (including a scheduled cancellation). Checked under the lock so a
@@ -707,6 +708,11 @@ class WorkspaceService:
             logger.info(
                 f"Deleted {external_keys_count} external API keys for workspace {workspace_id}"
             )
+        # #3393: the acknowledged reranker notices go with the workspace. Its row
+        # stays (a soft delete), so the foreign key does not remove them.
+        await self.db.execute(
+            delete(RerankerKeyNotice).where(RerankerKeyNotice.workspace_id == workspace_id)
+        )
 
         from services.file_storage_service import FileStorageService
 

@@ -174,6 +174,7 @@ from models.memory import MEMORY_TYPE_TIME, Memory, MemoryRevision
 from models.memory_write_receipt import MemoryWriteReceipt
 from models.observation_credential import ObservationCredential
 from models.public_mcp import PublicMcpEndpoint
+from models.reranker_key_notice import RerankerKeyNotice
 from services.billing_contract import (
     ensure_no_billing_contract,
     owned_workspaces_under_contract,
@@ -2629,6 +2630,11 @@ class AccountErasureService:
         )
         counts["external_api_keys"] = await self._count_and_delete(
             ExternalAPIKey, ExternalAPIKey.user_id == user_id
+        )
+        # #3393: the subject's acknowledged reranker notices, also those of
+        # keys that are gone. The FK cascades too; deleted here to be counted.
+        counts["reranker_key_notices"] = await self._count_and_delete(
+            RerankerKeyNotice, RerankerKeyNotice.user_id == user_id
         )
         # #2305: a connector's write key the subject provisioned serves the
         # workspace, not the person — after step 2 the owner is never the

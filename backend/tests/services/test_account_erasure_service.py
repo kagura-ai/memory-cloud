@@ -1324,6 +1324,23 @@ class TestDeletePostgresSweep:
         assert UserKnownDevice in swept_models
 
     @pytest.mark.asyncio
+    async def test_sweep_covers_reranker_key_notices(self):
+        # #3393: the FK cascades, but the sweep deletes and counts them.
+        from models.reranker_key_notice import RerankerKeyNotice
+
+        svc = _service()
+        svc._count_and_delete = AsyncMock(return_value=2)
+        svc._pseudonymize_field = AsyncMock(return_value=0)
+        svc.db.delete = AsyncMock()
+        svc.db.commit = AsyncMock()
+
+        counts = (await svc._delete_postgres(_user())).counts
+
+        assert counts["reranker_key_notices"] == 2
+        swept_models = [call.args[0] for call in svc._count_and_delete.await_args_list]
+        assert RerankerKeyNotice in swept_models
+
+    @pytest.mark.asyncio
     async def test_sweep_pseudonymizes_surviving_agents(self):
         """#1274 (RFC-0002 P0-1): agents.owner_user_id must be pseudonymized
         for erased subjects whose registry rows survive (agents in co-owned,

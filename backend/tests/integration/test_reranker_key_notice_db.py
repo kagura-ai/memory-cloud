@@ -1,0 +1,304 @@
+"""Reranker keys and the recorded acknowledgement of their notice (#3393).
+
+Storing, replacing or enabling a Voyage AI or Cohere key needs the current
+version of the provider's notice in the request and writes one
+``reranker_key_notices`` row in the same transaction. Disabling and deleting
+need nothing and leave the rows. The rows go with the workspace and with the
+account. With ``BYOK_KEY_KINDS=reranker`` no other key can be stored or enabled.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, patch
+from uuid import UUID
+
+import pytest
+import pytest_asyncio
+from fastapi import HTTPException
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from api.routes.external_keys import (
+    ExternalKeyCreate,
+    ExternalKeyToggle,
+    ExternalKeyUpdate,
+    create_external_key,
+    delete_external_key,
+    encrypt_value,
+    list_external_keys,
+    toggle_external_key,
+    update_external_key,
+)
+from config.settings import Settings
+from models.auth import ExternalAPIKey, User, Workspace
+from models.reranker_key_notice import RerankerKeyNotice
+from services.reranker_key_notice import COHERE_NOTICE_VERSION, VOYAGE_NOTICE_VERSION
+from services.workspace_service import WorkspaceService
+from utils.exceptions import KeyKindNotAcceptedError, RerankerKeyNoticeRequiredError
+
+from ._admin_helpers import make_user, make_workspace
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def deployment(monkeypatch):
+    def _install(**overrides: Any) -> None:
+        monkeypatch.setattr(
+            "config.settings._settings",
+            Settings(_env_file=None, embedding_provider="openai", **overrides),
+        )
+
+    _install()
+    return _install
+
+
+class _World:
+    def __init__(self, db: AsyncSession, engine: Any, owner: User, ws_id: UUID) -> None:
+        self.db, self.engine = db, engine
+        self.owner_id = owner.user_id
+        self.ws_id = ws_id
+        self.user = {
+            "user_id": owner.user_id,
+            "email": owner.email,
+            "current_workspace_id": ws_id,
+        }
+
+    async def create(self, provider: str, notice: str | None = None, **fields: Any) -> Any:
+        return await create_external_key(
+            ExternalKeyCreate(
+                key_name=f"{provider.upper()}_API_KEY",
+                provider=provider,
+                value="not-a-real-key",
+                acknowledged_notice_version=notice,
+                **fields,
+            ),
+            user=self.user,
+            db=self.db,
+        )
+
+    async def toggle(self, provider: str, enabled: bool, notice: str | None = None) -> Any:
+        return await toggle_external_key(
+            f"{provider.upper()}_API_KEY",
+            ExternalKeyToggle(enabled=enabled, acknowledged_notice_version=notice),
+            user=self.user,
+            db=self.db,
+        )
+
+    async def replace(self, provider: str, notice: str | None = None) -> Any:
+        return await update_external_key(
+            f"{provider.upper()}_API_KEY",
+            ExternalKeyUpdate(value="another-key", acknowledged_notice_version=notice),
+            user=self.user,
+            db=self.db,
+        )
+
+    async def store(self, provider: str, *, enabled: bool) -> None:
+        """A row as an earlier release wrote it: no acknowledgement."""
+        async with async_sessionmaker(self.engine, class_=AsyncSession)() as s:
+            s.add(
+                ExternalAPIKey(
+                    key_name=f"{provider.upper()}_API_KEY",
+                    provider=provider,
+                    encrypted_value=encrypt_value("not-a-real-key"),
+                    user_id=self.owner_id,
+                    workspace_id=self.ws_id,
+                    enabled=enabled,
+                )
+            )
+            await s.commit()
+
+    async def notices(self) -> list[tuple[Any, ...]]:
+        async with async_sessionmaker(self.engine, class_=AsyncSession)() as s:
+            rows = (
+                await s.execute(
+                    select(RerankerKeyNotice)
+                    .where(RerankerKeyNotice.workspace_id == self.ws_id)
+                    .order_by(RerankerKeyNotice.acknowledged_at)
+                )
+            ).scalars()
+            return [(r.user_id, r.context_id, r.provider, r.notice_version) for r in rows]
+
+    async def keys(self) -> list[tuple[str, bool]]:
+        async with async_sessionmaker(self.engine, class_=AsyncSession)() as s:
+            rows = await s.execute(
+                select(ExternalAPIKey.provider, ExternalAPIKey.enabled)
+                .where(ExternalAPIKey.workspace_id == self.ws_id)
+                .order_by(ExternalAPIKey.provider)
+            )
+            return [tuple(row) for row in rows]
+
+
+@pytest_asyncio.fixture
+async def world(db_session: AsyncSession, async_engine: Any, deployment: Any):
+    owner = make_user()
+    db_session.add(owner)
+    await db_session.flush()
+    ws = make_workspace(owner_user_id=owner.user_id)
+    db_session.add(ws)
+    await db_session.commit()
+    w = _World(db_session, async_engine, owner, ws.id)
+    yield w
+    async with async_sessionmaker(async_engine, class_=AsyncSession)() as s:
+        await s.execute(delete(Workspace).where(Workspace.id == w.ws_id))
+        await s.execute(delete(User).where(User.user_id == w.owner_id))
+        await s.commit()
+
+
+@pytest.mark.parametrize(
+    ("notice", "reason"),
+    [(None, "missing"), ("", "missing"), ("v0", "outdated"), (COHERE_NOTICE_VERSION, "outdated")],
+)
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_storing_without_the_current_notice_is_refused(
+    world: _World, notice: str | None, reason: str, enabled: bool
+) -> None:
+    with pytest.raises(RerankerKeyNoticeRequiredError) as refused:
+        await world.create("voyage", notice, enabled=enabled)
+    assert (refused.value.error_code, refused.value.status_code) == ("BYOK-002", 422)
+    assert refused.value.details == {
+        "reason": reason,
+        "provider": "voyage",
+        "notice_version": VOYAGE_NOTICE_VERSION,
+    }
+    assert (await world.keys(), await world.notices()) == ([], [])
+
+
+async def test_every_acknowledged_change_is_recorded(world: _World) -> None:
+    row = (world.owner_id, None, "voyage", VOYAGE_NOTICE_VERSION)
+    await world.create("voyage", VOYAGE_NOTICE_VERSION)
+    assert await world.notices() == [row]
+    await world.replace("voyage", VOYAGE_NOTICE_VERSION)
+    await world.toggle("voyage", False)
+    assert await world.notices() == [row] * 2
+    await world.toggle("voyage", True, VOYAGE_NOTICE_VERSION)
+    assert await world.notices() == [row] * 3
+    assert await world.keys() == [("voyage", True)]
+
+
+async def test_a_refused_change_records_nothing(world: _World) -> None:
+    await world.create("voyage", VOYAGE_NOTICE_VERSION)
+    with pytest.raises(HTTPException) as conflict:
+        await world.create("cohere", COHERE_NOTICE_VERSION)
+    assert conflict.value.status_code == 409
+    await world.db.rollback()
+    assert len(await world.notices()) == 1
+
+
+async def test_a_key_stored_before_keeps_working_until_the_next_change(world: _World) -> None:
+    await world.store("cohere", enabled=True)
+    with pytest.raises(RerankerKeyNoticeRequiredError):
+        await world.replace("cohere")
+    await world.toggle("cohere", False)
+    with pytest.raises(RerankerKeyNoticeRequiredError):
+        await world.toggle("cohere", True)
+    assert (await world.keys(), await world.notices()) == ([("cohere", False)], [])
+
+
+async def test_the_record_of_a_scoped_key_names_its_context(world: _World) -> None:
+    await world.store("voyage", enabled=False)
+    from ._admin_helpers import make_context
+
+    context = make_context(workspace_id=world.ws_id, created_by=world.owner_id)
+    world.db.add(context)
+    await world.db.flush()
+    context_id = context.id
+    await world.db.execute(
+        update(ExternalAPIKey)
+        .where(ExternalAPIKey.workspace_id == world.ws_id)
+        .values(context_id=context_id)
+    )
+    await world.db.commit()
+    await world.toggle("voyage", True, VOYAGE_NOTICE_VERSION)
+    assert await world.notices() == [(world.owner_id, context_id, "voyage", VOYAGE_NOTICE_VERSION)]
+
+
+async def test_other_providers_need_no_notice(world: _World) -> None:
+    await world.create("openai")
+    await world.create("anthropic")
+    assert await world.notices() == []
+
+
+async def test_the_record_outlives_the_key_and_goes_with_the_workspace(world: _World) -> None:
+    await world.create("voyage", VOYAGE_NOTICE_VERSION)
+    await delete_external_key("VOYAGE_API_KEY", user=world.user, db=world.db)
+    assert await world.keys() == []
+    assert len(await world.notices()) == 1
+    with patch("db.qdrant.list_memory_collections", new=AsyncMock(return_value=[])):
+        await WorkspaceService(world.db).delete_workspace(world.ws_id, deleted_by=world.owner_id)
+    assert await world.notices() == []
+
+
+async def test_the_record_goes_with_the_account(world: _World) -> None:
+    """A co-owner's record in a workspace that stays; the owner's own is kept."""
+    from services.account_erasure_service import AccountErasureService
+
+    other = make_user()
+    world.db.add(other)
+    await world.db.commit()
+    other_id = other.user_id
+    for user_id in (world.owner_id, other_id):
+        world.db.add(
+            RerankerKeyNotice(
+                user_id=user_id,
+                workspace_id=world.ws_id,
+                provider="voyage",
+                notice_version=VOYAGE_NOTICE_VERSION,
+            )
+        )
+    await world.db.commit()
+    service = AccountErasureService(world.db)
+    target = await service._load_user_or_404(other_id)
+    erased = await service._delete_postgres(target)
+    assert erased.counts["reranker_key_notices"] == 1
+    assert [row[0] for row in await world.notices()] == [world.owner_id]
+
+
+async def test_reranker_only_takes_no_other_key(world: _World, deployment: Any) -> None:
+    await world.store("openai", enabled=False)
+    deployment(byok_key_kinds="reranker")
+    for attempt in (
+        world.create("anthropic"),
+        world.replace("openai"),
+        world.toggle("openai", True),
+    ):
+        with pytest.raises(KeyKindNotAcceptedError) as refused:
+            await attempt
+        assert refused.value.details["accepted_kinds"] == ["reranker"]
+    assert await world.keys() == [("openai", False)]
+    await world.create("cohere", COHERE_NOTICE_VERSION)
+    # A key that is not used any more can still be switched off and removed.
+    await world.toggle("openai", False)
+    await delete_external_key("OPENAI_API_KEY", user=world.user, db=world.db)
+    assert await world.keys() == [("cohere", True)]
+
+
+async def test_a_switched_off_kind_is_not_used(world: _World, deployment: Any) -> None:
+    from services.reranker_service import RerankerService
+
+    await world.store("voyage", enabled=True)
+    service = RerankerService(world.db)
+
+    async def provider() -> str | None:
+        active = await service.get_active_provider("u", None, str(world.ws_id))
+        return active.provider_name if active else None
+
+    assert await provider() == "voyage"
+    deployment(byok_key_kinds="reranker")
+    assert await provider() == "voyage"
+    deployment(byok_key_kinds="llm,embedding")
+    assert await provider() is None
+
+
+async def test_the_list_says_what_can_be_stored(world: _World, deployment: Any) -> None:
+    listed = await list_external_keys(user=world.user, db=world.db)
+    assert listed.accepted_key_kinds == ["llm", "embedding", "reranker"]
+    assert listed.reranker_notices == {
+        "voyage": VOYAGE_NOTICE_VERSION,
+        "cohere": COHERE_NOTICE_VERSION,
+    }
+    deployment(byok_key_kinds="reranker")
+    assert (await list_external_keys(user=world.user, db=world.db)).accepted_key_kinds == [
+        "reranker"
+    ]
