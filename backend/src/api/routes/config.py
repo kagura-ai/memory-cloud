@@ -130,6 +130,7 @@ def get_config_categories() -> dict[str, list[str]]:
         "hosted": [
             "ENABLE_BYOK",
             "RESOLVE_STORED_BYOK_KEYS",
+            "BYOK_KEY_KINDS",
             "ENABLE_COST_DISPLAY",
             "ENABLE_PLAN_PAGE",
             "MANAGED_LLM_PROVIDER",
@@ -856,6 +857,20 @@ def get_config_schema() -> dict[str, ConfigKeySchema]:
                 "credential only. Requires ENABLE_BYOK=false."
             ),
             examples=["true", "false"],
+        ),
+        "BYOK_KEY_KINDS": ConfigKeySchema(
+            key="BYOK_KEY_KINDS",
+            type="string",
+            category="hosted",
+            description="Kinds of stored API keys the deployment accepts and uses (#3393)",
+            default_value="llm,embedding,reranker",
+            requires_restart=True,
+            impact=(
+                "A kind that is not named can be neither stored nor enabled, and its service "
+                "uses the platform credential. A list without all three requires "
+                "ENABLE_BYOK=true."
+            ),
+            examples=["llm,embedding,reranker", "reranker"],
         ),
         "ENABLE_COST_DISPLAY": ConfigKeySchema(
             key="ENABLE_COST_DISPLAY",

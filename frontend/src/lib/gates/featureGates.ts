@@ -89,6 +89,11 @@ export interface GateFlag {
    * an explicit `=== false`, so a backend predating the flag keeps it).
    */
   readonly whenAbsent: boolean;
+  /**
+   * #3393: a second flag that provides the same feature another way. While it
+   * is `true` this flag is not off, whatever its own value.
+   */
+  readonly orFlag?: string;
 }
 
 /**
@@ -196,7 +201,8 @@ export const GATE_SPECS = {
   reranking: {
     matrix: { field: "reranking", kind: "boolean" },
     // #1580 polarity: only an explicit `false` turns the reranker off.
-    flags: [{ key: "reranking", whenAbsent: true }],
+    // #3393: not even then while owners can store a reranker key.
+    flags: [{ key: "reranking", whenAbsent: true, orFlag: "reranker_keys" }],
     // P-7 (open product decision): the UI hard-blocks the lowest tier, which
     // is today's behaviour. The server only degrades — #1648 has shipped the
     // mechanism, and `/plans/tiers` now serves `feature_enforcement.reranking
@@ -912,9 +918,10 @@ function bareGate(
 /**
  * Is `flag` resolved OFF? Each flag by its own polarity: a default-on flag
  * (`whenAbsent: true`) is off only on an explicit `false`; a default-off flag
- * is off on anything but `true`.
+ * is off on anything but `true`. Neither is off while its `orFlag` is `true`.
  */
 function isFlagOff(features: SystemFeatures, flag: GateFlag): boolean {
+  if (flag.orFlag !== undefined && features[flag.orFlag] === true) return false;
   const value = features[flag.key];
   return flag.whenAbsent ? value === false : value !== true;
 }

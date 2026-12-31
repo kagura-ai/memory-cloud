@@ -15,6 +15,8 @@ from api.main import app
 from config.settings import Settings
 
 _RERANK_ENV = [
+    "ENABLE_BYOK",
+    "BYOK_KEY_KINDS",
     "ENABLE_RERANKING",
     "RERANK_BASE_URL",
     "RERANK_MODEL",
@@ -118,7 +120,7 @@ def test_system_info_reranking_on_and_todays_defaults_when_unset(info_with) -> N
     assert body["search_defaults"] == {
         "use_rerank": False,
         "reranker_provider": "voyage",
-        "reranker_model": "rerank-2",
+        "reranker_model": "rerank-3-lite",
         "content_chunks_enabled": False,
     }
 
@@ -153,6 +155,40 @@ def test_system_info_self_hosted_default_with_endpoint_exposes_model_not_url(inf
     }
     # Public endpoint: provider/model names only, never the internal URL.
     assert "gpu-rig.internal" not in resp.text
+
+
+@pytest.mark.parametrize(
+    ("overrides", "platform", "keys", "kinds"),
+    [
+        ({}, False, True, ["llm", "embedding", "reranker"]),
+        ({"rerank_base_url": "http://gpu:8002"}, True, True, ["llm", "embedding", "reranker"]),
+        ({"self_hosted_base_url": "http://gpu:8000"}, True, True, ["llm", "embedding", "reranker"]),
+        ({"byok_key_kinds": "reranker"}, False, True, ["reranker"]),
+        # The default provider has no endpoint; an owner can still store a key.
+        (
+            {"byok_key_kinds": "reranker", "default_reranker_provider": "self_hosted"},
+            False,
+            True,
+            ["reranker"],
+        ),
+        ({"byok_key_kinds": "llm"}, False, False, ["llm"]),
+        ({"enable_byok": False}, False, False, []),
+        (
+            {"enable_reranking": False, "rerank_base_url": "http://gpu:8002"},
+            False,
+            False,
+            ["llm", "embedding", "reranker"],
+        ),
+    ],
+)
+def test_system_info_tells_the_two_ways_to_rerank_apart(
+    info_with, overrides, platform, keys, kinds
+) -> None:
+    """#3393: a deployment without its own reranker can offer key-based reranking."""
+    features = info_with(embedding_provider="openai", **overrides).json()["features"]
+    assert features["platform_reranker"] is platform
+    assert features["reranker_keys"] is keys
+    assert features["byok_key_kinds"] == kinds
 
 
 def test_system_info_shows_the_content_chunks_default(info_with) -> None:

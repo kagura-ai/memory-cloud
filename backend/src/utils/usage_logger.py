@@ -4,6 +4,8 @@ Provides unified logging for both HTTP API and MCP tool calls.
 Issue #48 - Usage Statistics - Plan Limits & Usage Tracking
 """
 
+from datetime import datetime
+
 from sqlalchemy import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +27,7 @@ async def log_usage(
     context_id: str | None = None,  # Bugfix: Add context_id for stats tracking
     workspace_id: str | None = None,  # Bugfix: Add workspace_id for stats tracking
     api_key_id: int | None = None,  # Issue #626: per-key attribution
+    created_at: datetime | None = None,
 ) -> bool:
     """Log API or MCP tool usage to usage_stats table.
 
@@ -44,6 +47,9 @@ async def log_usage(
         api_key_id: API key integer ID (Issue #626). Set on public endpoint
             access attributed to a public-bound key. Soft reference — survives
             key deletion.
+        created_at: When the request was answered, naive UTC, for a caller that
+            writes the row later (#3397); its day is the row's ``date``.
+            Defaults to now.
 
     Example usage:
         # HTTP API (from middleware)
@@ -69,7 +75,7 @@ async def log_usage(
         pending business writes.
     """
     # Use utcnow() for timezone-naive datetime (matches DB schema)
-    now = utcnow()
+    now = created_at or utcnow()
 
     async def _insert(ctx_id: str | None) -> None:
         await db.execute(

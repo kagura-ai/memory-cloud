@@ -41,6 +41,7 @@ from config.settings import Settings, get_settings
 from models.auth import ExternalAPIKey, Workspace
 from services.analysis.llm_caller import OPENAI_FALLBACK_CHAIN
 from services.analysis.preview import DEFAULT_MODEL_ID, DEFAULT_PROVIDER
+from services.byok_resolution import accepted_key_kinds
 from utils.exceptions import ValidationError
 from utils.logger import get_logger
 
@@ -195,7 +196,12 @@ def _refusal_message(settings: Settings, plan_name: str | None) -> str:
         f"(the '{MANAGED_LLM_FEATURE}' plan feature then runs Memory Analysis "
         "on the managed model)"
     )
-    if settings.enable_byok:
+    no_keys = (
+        "This deployment does not accept language-model keys"  # #3393
+        if settings.enable_byok
+        else "BYOK is disabled on this deployment"
+    )
+    if "llm" in accepted_key_kinds(settings):
         key = "Configure a workspace OpenAI key in External Keys settings"
         if settings.managed_llm_provider:
             route = f"{key} before running Memory Analysis; {lacks}."
@@ -203,12 +209,12 @@ def _refusal_message(settings: Settings, plan_name: str | None) -> str:
             route = f"{key}, or {set_managed}, before running Memory Analysis."
     elif settings.managed_llm_provider:
         route = (
-            f"BYOK is disabled on this deployment, and {lacks}. Memory Analysis cannot run "
+            f"{no_keys}, and {lacks}. Memory Analysis cannot run "
             "in this workspace; ask the deployment's administrator."
         )
     else:
         route = (
-            "BYOK is disabled on this deployment. Ask its administrator to "
+            f"{no_keys}. Ask its administrator to "
             f"{set_managed.removeprefix('have the deployment ')}."
         )
     return f"OpenAI API key not configured for this workspace. {route}"
@@ -243,7 +249,7 @@ async def resolve_analysis_lane(
     workspace_uuid = _as_uuid(workspace_id)
     context_uuid = _as_uuid(context_id) if context_id is not None else None
 
-    if settings.enable_byok and await _openai_byok_key_exists(
+    if "llm" in accepted_key_kinds(settings) and await _openai_byok_key_exists(
         db, workspace_id=workspace_uuid, context_id=context_uuid
     ):
         logger.debug(

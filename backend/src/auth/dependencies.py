@@ -29,8 +29,10 @@ from auth.system_admin_mode import (
     system_admin_mode,
     verify_service_credential,
 )
+from config.host_profiles import DEFAULT_PROFILE_ID
 from db.base import get_db
 from models.auth import User
+from services.request_limits import limit_bearer_request
 from services.workspace_slot_gate import SlotPolicy
 from utils.exceptions import (
     AuthorizationError,
@@ -109,6 +111,17 @@ async def _get_user_workspace_id(
     result = await db.execute(select(User.current_workspace_id).where(User.user_id == user_id))
     workspace_id = result.scalar_one_or_none()
     return workspace_id
+
+
+async def _session_workspace_id(request: Request, user_id: str, db: AsyncSession) -> UUID | None:
+    """The current workspace of a web session: per account on the default profile,
+    the profile workspace on an additional one (#3400)."""
+    host_profile = request_profile_id(request)
+    if host_profile == DEFAULT_PROFILE_ID:
+        return await _get_user_workspace_id(user_id, db)
+    from services.profile_workspace import owned_profile_workspace_id
+
+    return await owned_profile_workspace_id(db, user_id, host_profile=host_profile)
 
 
 # ============================================================================
@@ -587,12 +600,25 @@ async def _record_rejected(
     await record_rejected_credential(request, kind=kind, credential=credential, surface="rest")
 
 
+def _api_keys_accepted(request: Request) -> bool:
+    """Whether an API key is a credential on the host profile of this request (#3402).
+
+    On the default profile only: a key stands for the workspaces of its
+    owner, not for the workspace of one host profile. Settings only, no I/O;
+    the request is not read while no profile is enabled.
+    """
+    return request_profile_id(request) == DEFAULT_PROFILE_ID
+
+
 async def verify_api_key_user(
     request: Request,
     api_key: str | None = Depends(get_api_key),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """Verify API key and return user info. Raises 401 if missing/invalid.
+
+    401 for an API key on an additional host profile too (#3402). 429 over a
+    request limit of the account (``services.request_limits``).
 
     #2929: a connector key is accepted only on the routes
     ``auth.connector_key_scope`` lists (the REST list is empty): elsewhere 403
@@ -609,7 +635,9 @@ async def verify_api_key_user(
     from auth.api_keys import APIKeyManager
 
     manager = APIKeyManager(db)
-    result = await manager.verify_key(api_key)
+    # #3402: no lookup on an additional host profile; the key is answered
+    # as an unknown one.
+    result = await manager.verify_key(api_key) if _api_keys_accepted(request) else None
 
     if not result:
         logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16] if api_key else None)
@@ -651,9 +679,11 @@ async def verify_api_key_user(
         scope_workspace_id=result.workspace_id,
     )
 
-    return await _build_api_key_user_dict(
+    user = await _build_api_key_user_dict(
         result.user_id, result.workspace_id, db, api_key_prefix=result.key_prefix
     )
+    await limit_bearer_request(request, db, user, "api_key")
+    return user
 
 
 async def require_session_auth(
@@ -679,6 +709,7 @@ async def require_session_auth(
     Raises:
         HTTPException:
             - 401 if not authenticated
+            - 401 for an API key on an additional host profile (#3402)
             - 403 if an API key or OAuth access token is provided (not accepted for Web UI)
 
     Example:
@@ -695,6 +726,13 @@ async def require_session_auth(
     # via the ``token_kind`` field instead of a new event name.
     if api_key:
         oauth_bearer = is_oauth_bearer_token(api_key)
+        if not oauth_bearer and not _api_keys_accepted(request):
+            # #3402: an API key is no credential on an additional host
+            # profile, on a session-only route either: the answer of an
+            # unknown key.
+            logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16])
+            await _record_rejected(request, "api_key", api_key)
+            raise HTTPException(status_code=401, detail="Invalid or expired API key")
         log_fields = {
             "path": request.url.path,
             "token_kind": "oauth" if oauth_bearer else "api_key",
@@ -718,7 +756,7 @@ async def require_session_auth(
 
     # Add current workspace ID for session users
     if user.get("user_id"):
-        current_workspace_id = await _get_user_workspace_id(user["user_id"], db)
+        current_workspace_id = await _session_workspace_id(request, user["user_id"], db)
         user["current_workspace_id"] = current_workspace_id
 
     return user
@@ -749,7 +787,11 @@ async def get_user_from_api_key_or_session(
         - current_context_id: Current context UUID or None (Issue #82)
 
     Raises:
-        HTTPException: 401 if not authenticated
+        HTTPException: 401 if not authenticated, and 401 for an API key on an
+            additional host profile (#3402)
+        RateLimitError, QuotaExceededError: 429 for an API key or access token
+            over a request limit (``services.request_limits``); a web session
+            is counted by the middleware
 
     Example:
         @app.post("/api/v1/memory/remember")
@@ -807,6 +849,7 @@ async def get_user_from_api_key_or_session(
             )
 
         oauth_user = await _build_oauth_user_dict(user_id, granted_scope, db)
+        await limit_bearer_request(request, db, oauth_user, "oauth_bearer")
         # #3356: the request is accepted; count it (no I/O, never raises).
         observe_rest_oauth_accept(granted_scope)
         return oauth_user
@@ -816,7 +859,9 @@ async def get_user_from_api_key_or_session(
         from auth.api_keys import APIKeyManager
 
         manager = APIKeyManager(db)
-        result = await manager.verify_key(api_key)
+        # #3402: no lookup on an additional host profile; the key is answered
+        # as an unknown one.
+        result = await manager.verify_key(api_key) if _api_keys_accepted(request) else None
 
         if result:
             # Issue #626: reject public-bound keys here too — same rationale
@@ -850,9 +895,11 @@ async def get_user_from_api_key_or_session(
                 scope_workspace_id=result.workspace_id,
             )
 
-            return await _build_api_key_user_dict(
+            key_user = await _build_api_key_user_dict(
                 result.user_id, result.workspace_id, db, api_key_prefix=result.key_prefix
             )
+            await limit_bearer_request(request, db, key_user, "api_key")
+            return key_user
 
         logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16])
         await _record_rejected(request, "api_key", api_key)
@@ -864,7 +911,7 @@ async def get_user_from_api_key_or_session(
     # Issue #146: Add current workspace ID for session users
     # Issue #246: current_context_id removed (always None, must be explicit from Frontend)
     if user.get("user_id"):
-        current_workspace_id = await _get_user_workspace_id(user["user_id"], db)
+        current_workspace_id = await _session_workspace_id(request, user["user_id"], db)
         user["current_workspace_id"] = current_workspace_id
 
     return user

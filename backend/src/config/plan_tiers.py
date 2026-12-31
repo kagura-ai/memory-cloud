@@ -173,8 +173,8 @@ PLAN_FREE = PlanTier(
     # Issue #238: Separated API quotas
     mcp_calls_per_day=1000,
     mcp_calls_per_week=5000,
-    rest_calls_per_day=0,  # Free plan: no REST API access
-    rest_calls_per_week=0,
+    rest_calls_per_day=100,
+    rest_calls_per_week=500,
     public_calls_per_day=0,  # Free plan: no public contexts
     public_calls_per_week=0,
     storage_limit_bytes=100 * 1024 * 1024,  # Issue #485: 100 MB

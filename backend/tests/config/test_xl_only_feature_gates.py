@@ -61,7 +61,7 @@ def test_secret_store_is_on_every_tier() -> None:
 
 @pytest.mark.parametrize(
     "rel",
-    ["api/routes/public_search.py", "api/middleware/rate_limit.py"],
+    ["api/routes/public_search.py"],
 )
 def test_public_serve_paths_do_not_gate_on_the_feature_flag(rel: str) -> None:
     """An existing L public context keeps answering: the serve path sizes its

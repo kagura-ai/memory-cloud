@@ -23,6 +23,7 @@ FILES: frozenset[str] = frozenset(
         "auth/dependencies.py",
         "auth/sign_in_policy.py",
         "services/invitation_service.py",
+        "services/request_limits.py",
     }
 )
 
@@ -58,6 +59,10 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ): 1,
     # #3379: the REST bearer check judges the token's audience for the profile.
     ("auth/dependencies.py", "get_user_from_api_key_or_session", "verify_oauth_bearer_token"): 1,
+    # The current workspace of a session of an additional profile (#3400).
+    ("auth/dependencies.py", "_session_workspace_id", "owned_profile_workspace_id"): 1,
+    # The same workspace, for the request limits of its plan.
+    ("services/request_limits.py", "session_allowance", "owned_profile_workspace_id"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {

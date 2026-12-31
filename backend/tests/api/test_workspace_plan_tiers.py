@@ -87,7 +87,7 @@ def test_curated_numeric_limits_match_plan_tiers(client: TestClient) -> None:
         free["rest_calls_per_day"],
         basic["rest_calls_per_day"],
         pro["rest_calls_per_day"],
-    ) == (0, 1000, 5000)
+    ) == (100, 1000, 5000)
     # #1551: same creation-view rule for public calls and resource tokens.
     assert (
         free["public_calls_per_day"],

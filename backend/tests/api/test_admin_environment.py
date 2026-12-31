@@ -171,7 +171,7 @@ def test_session_admin_gets_every_category_key_in_order_with_its_effective_value
         for key in keys
     ]
     assert body["configs"] == expected
-    assert [item["category"] for item in body["configs"]].count("hosted") == 12
+    assert [item["category"] for item in body["configs"]].count("hosted") == 13
     for item in body["configs"]:
         assert set(item) == ITEM_KEYS
         assert item["requires_restart"] is True

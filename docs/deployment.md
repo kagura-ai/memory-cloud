@@ -339,7 +339,7 @@ or the `change-me-…` / `kagura-erasure-v1` value from `.env.example` or
 | Variable | Used for | Minimum length |
 |---|---|---|
 | `API_KEY_SECRET` | Fernet encryption of stored provider keys and connector secrets | 32 |
-| `AUDIT_HMAC_KEY` | Keyed hashes in audit rows, known-device cookies, consent CSRF token, secret-store audit chain | 32 |
+| `AUDIT_HMAC_KEY` | Keyed hashes in audit rows, known-device cookies, consent CSRF token, secret-store audit chain, opaque account ids of an additional host profile | 32 |
 | `AUDIT_PSEUDO_SALT` | Erasure pseudonyms (`sha256(salt + identifier)`) | none (placeholder check only) |
 | `API_KEY_SECRET_PREVIOUS` | Older `API_KEY_SECRET` values, comma-separated, still accepted for decryption during a [rotation](#rotating-api_key_secret-issue-2394) (Issue #2394); unset otherwise | none: a placeholder or short entry only logs a warning, never refuses |
 
@@ -368,7 +368,9 @@ any value that is already private has side effects:
   `users.known_devices_since` is reset in the same step; `verify_audit_chain`
   reports a mismatch on every secret-store audit row written before the
   change; consent pages open at that moment answer 400; email HMACs in audit,
-  signup-gate and identity-link rows stop being comparable with new rows.
+  signup-gate and identity-link rows stop being comparable with new rows;
+  every opaque account id an additional host profile answers changes ("Routes a
+  session of an additional profile reaches").
   Moving off the public default is still required — do it once, in a
   maintenance window.
 - `AUDIT_PSEUDO_SALT`: nothing is looked up by pseudonym, but rows
@@ -1141,7 +1143,7 @@ With a version set:
   workspace invitation page, which sits outside the app layout, shows the same
   dialog before it accepts an invitation for a signed-in user.
 - Each acceptance is one row in `terms_acceptances` (user, version, source
-  `login` / `join` / `password` / `reaccept`, timestamp) and one audit row
+  `login` / `join` / `password` / `reaccept` / `start`, timestamp) and one audit row
   `terms.accepted` carrying the version only. A sign-in with the version the
   user already accepted writes nothing, so rows appear only when the accepted
   version changes. The history is deleted with the account.
@@ -1593,7 +1595,7 @@ minute) is unchanged, and `POST /api/v1/auth/passkeys/mfa/options` shares it.
 | `POST /api/v1/auth/password/reset-request` `{email}` | public | Always `202` with the same body. Emails a reset link only to an account with that verified email and a password. 10 per client address and 3 per address per 15 minutes (the per-address limit is silent). |
 | `POST /api/v1/auth/password/reset` `{token, new_password}` | the link | Sets the password, **signs out every browser session**, **revokes every OAuth / MCP grant**, **removes every passkey** and **unlinks every Google / GitHub identity** of the account (see below); the person then signs in. |
 | `POST /api/v1/me/password/setup-request` | browser session | For an account without a password: emails a set-a-password link to the account's address (`409` if it has one, `400` for `@local`). |
-| `POST /api/v1/auth/password/setup` `{token, new_password}` | the link | Sets the first password, marks the email verified, signs out the account's other browser sessions. |
+| `POST /api/v1/auth/password/setup` `{token, new_password}` | the link | Sets the first password, marks the email verified, ends the account's other browser sessions and app connections (OAuth / MCP grants). |
 | `POST /api/v1/me/password/change` `{current_password, new_password}` | browser session | Signs out the account's other browser sessions. |
 | `DELETE /api/v1/me/password` `{current_password}` | browser session | Refused (`409`) while no Google / GitHub identity is linked — the last sign-in method can never be removed. |
 
@@ -1627,7 +1629,14 @@ authentication time under the default proof policy). The reset keeps TOTP, so an
 whose only working sign-in was a passkey still needs the authenticator or a
 recovery code afterwards; for that lockout, run
 `python -m src.cli.reset_password` and choose the reset that also disables
-MFA. A set-up, change or removal signs out browser sessions only.
+MFA.
+
+A **set-up** ends the account's app connections in the same way: the access
+and refresh tokens, unexchanged authorization codes and device-flow codes
+issued before it stop working, in the same transaction as the new password, so
+connected clients sign in again. The browser that completes the set-up keeps
+its session, and the passkeys and linked Google / GitHub identities stay. A
+change or removal signs out browser sessions only.
 
 API keys, OAuth client secrets, share keys and resource tokens are **not**
 revoked by any password flow: they are integration credentials, and revoking
@@ -3124,8 +3133,10 @@ The keys:
   listed twice, in one entry or in two.
 - `base_url`: an `https` origin (`https://host` or `https://host:port`)
   without user info, path, query or fragment, whose host is one of the entry's
-  `hosts`. The links of an e-mail sign-up requested on the profile are built on
-  it ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
+  `hosts`. The links of an e-mail sign-up requested on the profile and the
+  address a browser is sent to after a sign-in or sign-up there are built on
+  it, and it is the one browser origin the MCP endpoint serves there
+  ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
   no profile can be enabled, so nothing reads it on a deployment yet.
 - `enabled`: `false`. `true` fails startup.
 
@@ -3134,14 +3145,16 @@ keys an entry accepts three optional ones for account access: `self_signup`
 (`true` or `false`, default `false`: whether a new account may be created on
 the profile),
 `self_start` (`true` or `false`, default `false`: whether an account that
-cannot use the profile yet may start using it by itself) and `terms_version`
+cannot use the profile yet may start using it by itself, with a password
+sign-in and one confirmation, Issue #3401) and `terms_version`
 (the version of the profile's terms document, in the form of `TERMS_VERSION`;
-empty by default). The decision that reads them is asked at sign-in and on
-every request with a web session
+empty by default). The decision that reads the first two is asked at sign-in
+and on every request with a web session; the third is the version a sign-up, a
+start and a re-acceptance on the profile record
 ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391)).
 No profile can be enabled in this release, so they have no effect yet. A
-release before this one refuses them as unknown keys: remove them before
-starting an older release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
+release before v0.233.0 refuses them as unknown keys: remove them before
+starting such a release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
 
 The setting holds no secret. Startup also fails when a listed host is equal to
 or under a name the deployment already uses: the host of `FRONTEND_URL`,
@@ -3159,17 +3172,20 @@ HOST_PROFILES='[{"id":"second","hosts":["second.example.org","www.second.example
 ```
 
 **Optional keys for the workspace of a profile (Issue #3384).** Two more
-optional keys say what the workspace of that profile is created with; no
-profile can be enabled in this release and nothing calls the allocation, so
-they have no effect yet.
+optional keys say what the workspace of that profile is created with. It is
+prepared once a web session was written for an account on the profile (Issue
+#3400, "The workspace of a profile" in
+[Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
+no profile can be enabled in this release, so they have no effect yet.
 
 | Key | Default | Value |
 |-----|---------|-------|
 | `workspace_plan` | `free` | `free`, `basic`, `pro` or `promax`: the plan written on the workspace when it is created. Changing the entry later does not rewrite existing workspaces. |
 | `initial_context_name` | `default` | 1 to 100 characters of `a-z 0-9 _ -`: the name of the one private context prepared with the workspace. It is created only in a workspace that never held a context. Changing the entry later adds and renames nothing in a workspace that already has one: a caller gets the live context of the configured name if there is one, else the oldest live context, else none (the owner deleted every context). |
 
-A wrong value fails startup like the other keys. A release older than this one
-refuses an entry that carries either key, so remove them before rolling back.
+A wrong value fails startup like the other keys. A release older than v0.233.0
+refuses an entry that carries either key, so remove them before rolling back
+that far.
 
 **What a listed host gets.** While the setting lists a host, a gate runs
 before every other step of the API (outside the custom-domain Host guard, the
@@ -3203,14 +3219,16 @@ already has such a name is suspended (`reserved`) by its next check.
 
 **Web sessions (Issue #3374).** A web session records the host profile of the
 request that created it, and is accepted and renewed only by requests of the
-same profile, on the REST API and on the MCP endpoint's cookie sign-in.
-Signing out is the exception: `POST /api/v1/auth/logout` acts on the session the
-cookie names whatever profile the request resolves to, and with
-`scope=current` the accounts that stay signed in keep the session. A
-session without the record belongs to the default profile. Because no profile
-can be enabled in this release, every request resolves to the default profile
-without its `Host` header being read for this, the stored session is the same
-as before, and sessions opened before the upgrade keep working.
+same profile, on the REST API and, on the default profile, on the MCP
+endpoint's cookie sign-in.
+Signing out follows the same rule (Issue #3402):
+`POST /api/v1/auth/logout` ends only a session of the profile the request
+resolves to, and with `scope=current` the accounts that stay signed in keep
+the session. A session without the record belongs to the default profile.
+Because no profile can be enabled in this release, every request resolves to
+the default profile without its `Host` header being read for this, the stored
+session is the same as before, and sessions opened before the upgrade keep
+working.
 
 **OAuth access tokens (Issue #3379).** Which token audiences a route accepts
 is one table (`auth.audience_policy`), asked by the REST API and by the MCP
@@ -3249,7 +3267,9 @@ profile and every account is admitted. What the release costs depends on
   SAVEPOINT`, so three statements: a passkey sign-in, the last decision of a
   sign-in whose second step is a passkey, the first two of a link confirmation
   by e-mail, the automatic connection of Google to an existing account, an
-  account switch and accepting an invitation):
+  account switch, accepting an invitation, and the reads about another account
+  of the session listed under "Routes a session of an additional profile
+  reaches" below):
   - a sign-in reads once where it decides once (a passkey sign-in, the
     completion of an e-mail sign-up, an account switch), twice where it
     decides before its first irreversible step and again before the session
@@ -3269,6 +3289,9 @@ profile and every account is admitted. What the release costs depends on
     endpoint with the session cookie costs the same: the session middleware
     decides it, and the endpoint's own cookie sign-in takes that outcome;
   - accepting an invitation reads once;
+  - a Google or GitHub callback that completes a link started from a signed-in
+    session reads once, and the two identity-link routes read once per other
+    account they ask about (Issue #3402);
   - when that read fails, the sign-in or the request is refused: `503
     AUTH-304` on the REST API, `/login?error=oauth_failed` after Google or
     GitHub, and the MCP endpoint does not accept the session cookie (the
@@ -3279,7 +3302,9 @@ profile and every account is admitted. What the release costs depends on
 
   Removing the entries and restarting brings the empty behaviour back.
 
-No migration and no new setting.
+Listing an entry also registers two routes, which answer `404` on the default
+profile ("Starting a profile" below). No new setting; one alembic revision
+(Issue #3401, described there too).
 
 The rest of this section describes what the code does once an account can be
 refused. Only tests exercise it.
@@ -3289,8 +3314,12 @@ refused. Only tests exercise it.
 | Outcome | REST API | Google / GitHub callback | MCP cookie sign-in |
 |---|---|---|---|
 | The account may use the profile | as before | as before | as before |
-| It may not (also when it could start using the profile itself, `self_start`: nothing acts on that yet) | `403 AUTH-315`, "This sign-in is not available here." | redirect to `/login?error=profile_not_allowed` | the session is not accepted |
+| It may not (also when it could start using the profile itself, `self_start`; only a password sign-in answers that differently, see "Starting a profile" below) | `403 AUTH-315`, "This sign-in is not available here." | redirect to `/login?error=profile_not_allowed` | the session is not accepted |
 | The account's rows could not be read | `503 AUTH-304` | redirect to `/login?error=oauth_failed` | the session is not accepted |
+
+**Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, and how and when the identity was proven; no address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The Google, GitHub and passkey routes answer `404` on an additional profile and the account switch answers `401` there, whichever account asks. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. No profile can be enabled in this release, so no deployment issues a ticket or confirms a start.
+
+The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK (the validation commits on its own): run the downgrade again, or stamp the revision before this one and upgrade. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
 
 The refusal names no account and no profile and does not say whether an
 account exists. A sign-in gives it only after the credential of its path was
@@ -3303,8 +3332,9 @@ whatever the address.
 record with the reason `profile_not_allowed`
 ([audit trails](ops/audit-trails.md#sign-in-records)). The record names the
 account for a password sign-in and its second step, for a passkey sign-in,
-for an e-mail sign-up completion refused after the account exists and for a
-link confirmation refused after the provider was connected. It is anonymous
+for an e-mail sign-up completion refused after the account exists, for a
+link confirmation refused after the provider was connected and for the
+confirmation of a start. It is anonymous
 for a Google or GitHub callback, for a link confirmation refused before the
 provider is connected and for an e-mail sign-up completion refused before an
 account exists. A refused e-mail sign-up request, account switch or invitation
@@ -3402,7 +3432,8 @@ today when the session store fails.
 
 **Every request with a web session.** The session middleware decides once per
 request for the active account of the session and the profile of the request;
-the MCP endpoint's cookie sign-in, which runs behind it, takes that outcome.
+on the default profile the MCP endpoint's cookie sign-in, which runs behind it,
+takes that outcome (on an additional profile the endpoint reads no cookie).
 
 - Refused: the request is handled as one without a session (each route's own
   `401`; a route with an optional user sees none; the MCP endpoint does not
@@ -3422,41 +3453,155 @@ the MCP endpoint's cookie sign-in, which runs behind it, takes that outcome.
   well.
 - API keys and OAuth access tokens are not part of this decision.
 
+**Routes a session of an additional profile reaches.** On an additional
+profile a web session is a credential on four routes only:
+`GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts`
+and `POST /api/v1/me/terms-acceptance`, each compared exactly with the method and
+the path of the request as the server hands them over (a root path the server
+is started with is not taken off, so none of the four is reached under one). On every other route of that host the session cookie
+is not read: the request is handled as one without a session (each route's own
+`401`; a route with an optional user sees none), nothing is read from the
+session store, the session is not renewed and no access decision is asked. The
+account switch is one of those routes, so on an additional profile the account
+list is the only one of the two exempt routes above that a held session still
+reaches.
+
+- `GET /api/v1/auth/me` answers the same keys there. `id` is an opaque account
+  id and never the account id; `linked_user_ids` is empty;
+  `current_workspace_id` is the workspace of the profile (`null` while there is
+  none, see "The workspace of a profile" below); `terms_acceptance_required` and `terms_version` are about the
+  profile's own terms document (`false` and `null` when the entry has no
+  `terms_version`); `workspace_selection_required` is `false` and
+  `announcement_prompt_version` and `mcp_notice_prompt_version` are `null`.
+  `GET /api/v1/auth/accounts` answers the same opaque id as `user_id`, and a
+  sign-out with `scope=current` as `active_user_id`.
+- The opaque account id is 32 hexadecimal characters: a keyed hash
+  (HMAC-SHA256) of the profile id and the account id, under a key that is
+  derived from `AUDIT_HMAC_KEY` for this purpose only. It is the same for one account on one
+  profile, differs between profiles, and cannot be turned back into the
+  account id without `AUDIT_HMAC_KEY`. A deployment that serves an additional
+  profile sets a private value. Rotating `AUDIT_HMAC_KEY` changes every
+  opaque account id.
+- `POST /api/v1/me/terms-acceptance` accepts the profile's `terms_version`
+  there and records the acceptance for that document: `404` when the entry
+  has none, `409` for another version.
+- An API key is no credential on an additional profile: every route that
+  takes its credential through the REST API's key and session dependencies
+  answers it `401` ("Invalid or expired API key") without looking it up, a
+  session-only route included. The public search routes check a key
+  themselves and are unchanged. An OAuth access token is refused there by
+  the audience table, as before.
+- `GET /api/v1/auth/providers` lists no provider on a profile where provider
+  sign-in is not offered.
+- On every profile, `POST /api/v1/auth/logout` ends only a session of the
+  profile the request came in on. A cookie that names a session of another
+  profile ends nothing and changes nothing; the answer is the same and the
+  browser's cookie is cleared.
+- Three places act for another account of the session than the one the
+  request was admitted for, and ask the decision for that account at their
+  own request: the callback of a provider link started from a signed-in
+  session (not allowed or not readable: `/profile?error=link_failed`, nothing
+  is attached), `POST /api/v1/me/account/identity-links` (not allowed: the
+  `404` of an account that is not signed in here; not readable:
+  `503 AUTH-304`) and `GET /api/v1/me/account/identity-links` (not allowed:
+  left out of `linkable`; not readable: listed with
+  `signed_in_recently: false`).
+
+With `HOST_PROFILES` empty none of this is evaluated: no answer differs and no
+statement or Redis command is added. With an entry listed (it cannot be
+enabled) every answer is as before, and exactly this is added: one read of the
+account's rows in `account_host_profiles` in a provider link round trip, one
+in `POST /api/v1/me/account/identity-links` when it names another account,
+and one per linkable account in `GET /api/v1/me/account/identity-links`. The
+default profile refuses only an account that has rows and none for `default`,
+which no deployment holds while no profile can be enabled; when the read
+fails, the three "not readable" answers above are given. A session record
+that names a profile although none is configured (the application writes
+none) is not ended by a sign-out any more; the session middleware does not
+admit it either, and it expires.
+
 **Sessions ended by a sign-in.** A sign-in ends the account's other web
 sessions of the same profile only; its sessions of another profile stay. A
 password reset, a change of the second factor, account deletion and
 `python -m src.cli.reset_password` end every session of the account, as
 before. With `HOST_PROFILES` empty every session counts, as before.
 
+**The workspace of a profile.** When a web session is written for an account
+on an additional profile (a completed password sign-in, with or without a
+second step, or a completed e-mail sign-up), the workspace of that profile is
+prepared for the account: one workspace, its owner membership and the initial
+context of the entry (`workspace_plan`, `initial_context_name`). This happens
+after the session was written and the account's other sessions of the profile
+were ended, and the sign-in waits for it. A preparation that does not finish
+never fails the sign-in: it is logged as `profile_workspace_prepared` (with
+`status`: `busy`, `incomplete` or `ended`, and `workspace_id`) or as
+`profile_workspace_prepare_failed` (with `error_class`), beside the line the
+allocation itself writes for a busy lock or an unfinished step, and the
+account's next sign-in on that profile tries again. A sign-in that is refused
+at its very end, because its recovery code was replaced or has expired
+meanwhile, leaves the prepared workspace for the next one. A workspace of a profile
+that was deleted is not created again. For a session of an additional profile
+`current_workspace_id` is that workspace as soon as its row and the owner
+membership exist, also while its initial context is still missing
+(`incomplete`), and `null` while the account has no live workspace of the
+profile; it is never taken from `users.current_workspace_id`, the current
+workspace of the default side, and a sign-in or sign-up there does not write
+that column. After a sign-in or sign-up completed there, `redirect_url` is
+built from the entry's `base_url`: a `return_to` is kept when it is a path
+with one leading `/` or a URL on the origin of `base_url`, and is `base_url`
+followed by `/` otherwise. The session cookie belongs to the host name that
+answered the sign-in, so an entry with several `hosts` serves its sign-in page
+on the host of `base_url`. With `HOST_PROFILES` empty, and with entries that
+are not enabled, none of this runs: no statement, Redis command or answer
+differs.
+
 **Not offered on an additional profile.** These answer `404` with the body of
 an unknown path there: every route under `/api/v1/auth/passkeys`; the start
 and the callback of a Google or GitHub sign-in
 (`GET /api/v1/auth/google/login`, `GET /api/v1/auth/google/callback`,
 `GET /api/v1/auth/github/login`, `GET /api/v1/auth/github/callback`: an entry
-has no provider settings); the two provider starts of a signed-in session
-(`POST /api/v1/me/account/link-provider`, `POST /api/v1/me/refresh-oauth`);
-and "add another account". `GET /api/v1/auth/config` reports
+has no provider settings), "add another account" included. The two provider
+starts of a signed-in session (`POST /api/v1/me/account/link-provider`,
+`POST /api/v1/me/refresh-oauth`) answer `401` there: a web session does not
+reach them on an additional profile. `GET /api/v1/auth/config` reports
 `google_oauth_enabled` and `github_oauth_enabled` as `false` there. A
 password sign-in offers no passkey step there (`mfa_methods` lists only what
 the profile offers), and one whose only possible second step is a passkey is
 refused (`403 AUTH-315`). The default profile offers all of them as before.
-The `404` is decided after the request body was read: a body that is not valid
-JSON is answered as malformed (`422` or `400`) on these routes too, and the two
-provider starts of a signed-in session answer `401` without a session and `422`
-for a body of the wrong shape before it.
+The `404` and the `401` are decided after the request body was read: a body
+that is not valid JSON is answered as malformed (`422` or `400`) on these
+routes too.
 
 **Invitation acceptance.** `POST /api/v1/invitations/accept` needs an account
 that may use the default profile: `403 AUTH-315` otherwise (`503 AUTH-304`
 when the rows cannot be read), decided before the invitation is looked up;
 no record is written. Not evaluated while `HOST_PROFILES` is empty.
 
-**Not in this release.** Enabling a profile; the self-service start of a
-profile (`self_start`); ending or re-opening a row of `account_host_profiles`,
-and any operator command for rows; a workspace of a profile at sign-up or
-sign-in; provider settings, passkeys and redirect targets per profile (after a
-completed sign-in or sign-up the browser is still sent to the default host);
-OAuth and OIDC token issuance per profile; a terms prompt per profile for
-existing accounts.
+**The MCP endpoint on an additional profile.** A session of the MCP endpoint
+(`Mcp-Session-Id`) belongs to the host profile of the request that opened it.
+A request of another profile that names it gets `404`, the answer for a
+session the caller does not own, and does not keep the session alive. On an
+additional profile the endpoint takes an OAuth access token only: a session
+cookie is not read and the request is answered `401` like one without
+credentials; an API key is answered `401 invalid_token` without being looked
+up, and with `AUDIT_REJECTED_CREDENTIALS` on it is recorded like any other
+rejected key. Because an additional profile accepts no OAuth access token yet
+(see "OAuth access tokens" above), its MCP endpoint accepts no credential at
+all in this release. A request that carries an `Origin` header is served there
+only for the origin of the profile's `base_url`; `CORS_ORIGINS`, `FRONTEND_URL`
+and `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply. The
+`WWW-Authenticate` challenge and the discovery documents are still those of
+the default profile. With `HOST_PROFILES` empty, and with an entry that is not
+enabled, the endpoint resolves every request to the default profile: the same
+answers, database statements and Redis commands as before (Issue #3403).
+
+**Not in this release.** Enabling a profile; ending or re-opening a row of
+`account_host_profiles`, and any operator command for rows; provider settings
+and passkeys per profile; routes that read or write memories, contexts or
+workspaces for a session of an additional profile; OAuth and OIDC token
+issuance per profile, so any credential for its MCP endpoint; pages of the
+bundled web UI for an additional profile (the confirmation of a start
+included).
 
 Removing a profile from the setting does not remove the rows of its accounts:
 see "Removing a profile from the setting" in
@@ -7026,7 +7171,9 @@ or the `update_search_config` MCP tool) and gated three ways at recall time:
 
 Providers: `voyage` and `cohere` are **BYOK** (a workspace-scoped external API
 key resolved at recall time — there is no platform-key tier); `self_hosted` is
-**keyless** and talks to an endpoint you run.
+**keyless** and talks to an endpoint you run. See
+[Key-based reranking](#key-based-reranking--issue-3393) for what such a key sends
+out and for a deployment that accepts no other key.
 
 ### Environment variables
 
@@ -7036,7 +7183,7 @@ key resolved at recall time — there is no platform-key tier); `self_hosted` is
 | `HYBRID_FUSION` | `weighted` | How a hybrid recall fuses its semantic and keyword legs: the deployment default, which a context's `fusion` setting `auto` follows while the context's weights are 0.6 / 0.4: `weighted` \| `rrf` \| `keyword_floor` (case-insensitive; empty ⇒ `weighted`; any other value refuses start-up). See [Hybrid fusion](#hybrid-fusion--issue-2958). |
 | `DEFAULT_RERANKER_PROVIDER` | `voyage` | `voyage` \| `cohere` \| `self_hosted`. Written to **new** context search configs. |
 | `DEFAULT_USE_RERANK` | `false` | `use_rerank` written to new context search configs. `true` with `self_hosted` requires `RERANK_BASE_URL` or `SELF_HOSTED_BASE_URL`, else the API refuses to start. |
-| `DEFAULT_RERANKER_MODEL` | — | Model written to new configs. Empty ⇒ the provider's default (`rerank-2`, `rerank-multilingual-v3.0`, or for `self_hosted` `RERANK_MODEL` when `RERANK_BASE_URL` is set, else `SELF_HOSTED_RERANK_MODEL`). For voyage/cohere it must be a model the UI offers. |
+| `DEFAULT_RERANKER_MODEL` | — | Model written to new configs. Empty ⇒ the provider's default (`rerank-3-lite`, `rerank-v5.0-fast`, or for `self_hosted` `RERANK_MODEL` when `RERANK_BASE_URL` is set, else `SELF_HOSTED_RERANK_MODEL`). For voyage/cohere it must be a model the UI offers. |
 | `RERANK_BASE_URL` | — | OpenAI/Jina-style `/v1/rerank` endpoint (vLLM `--runner pooling`, TEI, Infinity). When set, `self_hosted` makes **one batched** `POST {RERANK_BASE_URL}/v1/rerank` per recall. |
 | `RERANK_MODEL` | `qwen3-reranker-0.6b` | Served model name on that endpoint (vLLM `--served-model-name`). |
 | `RERANK_API_KEY` | — | Bearer token when the `/v1/rerank` endpoint is behind auth. |
@@ -7046,12 +7193,103 @@ key resolved at recall time — there is no platform-key tier); `self_hosted` is
 
 The `DEFAULT_*` values apply to contexts created from now on; **existing rows
 are never rewritten by a migration** (#1207 decision) — see the recipe below.
-Unset, they reproduce the previous behaviour (`false` / `voyage` / `rerank-2`).
+Unset, they are `false` / `voyage` / `rerank-3-lite`.
+
+**Models of the API-key providers.** A context can name `rerank-3-lite` (the default),
+`rerank-3`, `rerank-2.5`, `rerank-2.5-lite`, `rerank-2` or `rerank-2-lite`
+for Voyage AI, and `rerank-v5.0-fast` (the default), `rerank-v5.0-pro`,
+`rerank-multilingual-v3.0` or `rerank-english-v3.0` for Cohere. Before
+[#3393](https://github.com/kagura-ai/memory-cloud/issues/3393) the defaults were
+`rerank-2` and `rerank-multilingual-v3.0`; a context keeps the model it stores.
+The stored key decides the provider: when a context names a model of the other
+provider, the default of the key's provider is used.
 
 `GET /api/v1/system/info` (public) exposes `features.reranking`
 (`ENABLE_RERANKING` and, for a `self_hosted` default, an endpoint is configured)
 and `search_defaults: {use_rerank, reranker_provider, reranker_model,
-content_chunks_enabled}` — names only, never URLs or keys.
+content_chunks_enabled}` — names only, never URLs or keys. Three more flags tell
+the ways to rerank apart: `features.platform_reranker` (`ENABLE_RERANKING`, and
+`RERANK_BASE_URL` or `SELF_HOSTED_BASE_URL` is set), `features.reranker_keys`
+(`ENABLE_RERANKING`, and an owner can store a Voyage AI or Cohere key) and
+`features.byok_key_kinds` (the kinds of keys that can be stored).
+
+### Key-based reranking — Issue #3393
+
+**What is sent.** While a workspace has an enabled Voyage AI or Cohere key, every
+recall that reranks sends the search query and the text of the candidate memories
+to that provider, under the workspace's own account there. For a context with
+content chunk vectors the text includes the matched passage of a memory's
+content. A recall reranks when the context has `use_rerank` on and does not use
+`self_hosted`, the plan has `reranking` and `ENABLE_RERANKING` is on. Without a
+usable key nothing is sent to an external reranker.
+
+A recall over several contexts (`context_ids`) is sent to an external reranker only
+when every listed context has `use_rerank` on, does not use `self_hosted` and can use
+a key of the same provider (a key scoped to one context serves that context only).
+Otherwise nothing is sent and the results come back un-reranked. When the first
+listed context has `use_rerank` on and uses `self_hosted`, the recall reranks with
+the deployment's own reranker, whatever the other contexts have.
+
+**Who can turn it on.** Only the workspace owner can store, replace, enable,
+disable or delete a key. Turning `use_rerank` on in a context takes the editor
+role there, as for the other search settings.
+
+**The acknowledgement.** A request that stores, replaces or enables a Voyage AI or
+Cohere key must carry `acknowledged_notice_version`, the current version of that
+provider's notice (`reranker_notices` of `GET /api/v1/external-keys`); otherwise it
+answers `422 BYOK-002` and changes nothing. The table `reranker_key_notices` keeps
+one row per accepted request: account, workspace, context of a scoped key,
+provider, notice version and time. The row stays when the key is deleted. It goes
+with the workspace and with the account. A key stored before this release keeps
+working without a row; the acknowledgement is asked for at its next change.
+
+**What members see.** `GET /api/v1/contexts/{context_id}`, which every reader of a
+context can call, has `external_reranker_provider`: the provider the context's
+recalls send to now, or `null`. The search-config response, which takes the editor
+role, has it too. Neither carries key material.
+
+**In the web UI.** Workspace > Integrations > External API Keys offers the providers
+whose kinds the deployment accepts. For a Voyage AI or Cohere key it shows what is
+sent to that provider and stores, replaces or enables the key only after the owner
+confirms it. The page opens for the workspace owner only. The reranker card of a
+context's search settings is shown while `features.reranking` or
+`features.reranker_keys` is true, so an owner can choose a key-based provider on a
+deployment without its own reranker. The settings tab names the external reranker in
+use to every reader of the context. The plan table and the card describe the feature as working with the workspace's own
+API key unless `features.platform_reranker` is true.
+
+**How to turn it off.** The owner disables or deletes the key (no acknowledgement
+needed), which stops it for every recall of the workspace. Turning `use_rerank` off in
+a context stops it for every recall that lists it. The operator removes
+`reranker` from `BYOK_KEY_KINDS`, which stops the use of every stored reranker key
+and refuses new ones, or sets `ENABLE_RERANKING=false`, which stops all reranking.
+
+**A deployment that accepts reranker keys only and runs no reranker itself:**
+
+```bash
+ENABLE_BYOK=true                  # default
+RESOLVE_STORED_BYOK_KEYS=true     # default
+BYOK_KEY_KINDS=reranker           # no language-model or embedding keys
+ENABLE_RERANKING=true             # default
+DEFAULT_RERANKER_PROVIDER=voyage  # default; or cohere. Not self_hosted
+DEFAULT_USE_RERANK=false          # default
+# RERANK_BASE_URL stays unset
+# ENABLE_COST_DISPLAY=false       # ENABLE_BYOK=true also opens the workspace cost dashboard
+```
+
+Language-model and embedding keys that are already stored are then ignored (the
+platform credential is used) and can still be disabled and deleted. A context
+whose stored provider is `self_hosted` does not use the key until another provider
+is chosen in its search settings.
+
+**Migration.** `g02_3393_reranker_key_notice` (after
+`g01_3401_terms_source_start`) must run before the new code starts, which writes
+the table when a reranker key is stored or enabled. It creates one empty table; its
+two foreign keys take a brief `SHARE ROW EXCLUSIVE` lock on `users` and
+`workspaces`, after the revisions before it in the same upgrade are committed. The
+previous release runs on the migrated schema. `alembic downgrade
+g01_3401_terms_source_start` drops the table: the recorded acknowledgements are
+lost, the keys stay stored and in use.
 
 ### Hybrid fusion — Issue #2958
 
@@ -7403,8 +7641,8 @@ python -m src.cli.apply_rerank_defaults --all --apply --yes  # write; --workspac
 The report goes to stdout; diagnostics go to stderr at `--log-level` (default `INFO`).
 
 Only rows still carrying the **code default** (`use_rerank=false`,
-`reranker_provider=voyage`, `reranker_model` `rerank-2` or `rerank-2-lite`) are
-converted; any other value is treated as an explicit choice and left alone. An
+`reranker_provider=voyage`, `reranker_model` `rerank-3-lite`, or the earlier defaults
+`rerank-2` and `rerank-2-lite`) are converted; any other value is treated as an explicit choice and left alone. An
 owner who explicitly picked the old default is indistinguishable and is
 converted too. Re-running after `--apply` changes 0 rows.
 
@@ -8647,6 +8885,16 @@ credential comes from is decided per feature:
   `/workspace/integrations/external-keys` is then a delete-only list of those
   keys (an enabled key can still be disabled; nothing can be added, edited or
   enabled), and with no key stored it answers that the feature is unavailable.
+- **`BYOK_KEY_KINDS`** (default `llm,embedding,reranker`,
+  [#3393](https://github.com/kagura-ai/memory-cloud/issues/3393)) names the kinds
+  of keys that can be stored and are used, comma-separated. OpenAI keys are `llm`
+  and `embedding`; Anthropic, Gemini, self-hosted and Ollama Cloud keys are `llm`;
+  Voyage AI and Cohere keys are `reranker`. Storing, replacing or enabling a key
+  of another kind answers `403 BYOK-001`, and stored keys of that kind are ignored
+  as with `RESOLVE_STORED_BYOK_KEYS=false`: the platform credential is used. A key
+  that serves two kinds is accepted when one of them is listed and used for the
+  listed kind only. An unknown name stops startup, and so does a shorter list with
+  `ENABLE_BYOK=false`. An empty value is the default.
 - **Memory Analysis** was strict-BYOK: an enabled workspace OpenAI key had to
   exist, and the labelling calls refused the platform credential. Since
   #1569 the run resolves a *lane* instead (table below).
@@ -8828,8 +9076,9 @@ the new objects and keeps working on the migrated schema.
   ([Additional public host names](#additional-public-host-names-issue-3355))
   with a state (`active`, `ended`), how it started (`signup`, `start`,
   `implicit`, `operator`) and two timestamps. Rows go with the account
-  (`ON DELETE CASCADE`). A row is written only with an account created on an
-  additional profile, by an e-mail sign-up or by a Google or GitHub sign-in
+  (`ON DELETE CASCADE`). A row is written with an account created on an
+  additional profile, by an e-mail sign-up or by a Google or GitHub sign-in,
+  and when an existing account starts such a profile by itself
   ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
   no profile can be enabled, so the table stays empty. An account without a row
   may use the default profile only.
@@ -8841,6 +9090,11 @@ the new objects and keeps working on the migrated schema.
   No index or CHECK of the two tables changes.
 - Creating the table takes a brief `SHARE ROW EXCLUSIVE` lock on `users` for
   the foreign key. An interrupted upgrade is finished by running it again.
+- The next revision, `g01_3401_terms_source_start` (Issue #3401), widens the
+  CHECK on `terms_acceptances.source` by the value `start`: see "Starting a
+  profile" in
+  [Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391),
+  which has its locks and its rollback.
 - Three optional keys of a `HOST_PROFILES` entry are accepted (`self_signup`,
   `self_start`, `terms_version`).
 - No profile can be enabled: sign-in, sign-up and the terms prompt answer as
@@ -8858,8 +9112,10 @@ the new objects and keeps working on the migrated schema.
   `HOST_PROFILES` uses none of the five optional keys this release adds:
   `self_signup`, `self_start`, `terms_version`, `workspace_plan` and
   `initial_context_name`. It refuses each of them as an unknown key at startup,
-  so remove them first. `alembic downgrade f99_3378_workspace_kind` drops the
-  table and the two columns in one transaction. It refuses, before changing
+  so remove them first. `alembic downgrade f99_3378_workspace_kind` first runs
+  the downgrade of the next revision, which commits (see "Starting a
+  profile"), and then drops the table and the two columns in one transaction.
+  It refuses, before changing
   anything, while `account_host_profiles` has a row or a `terms_acceptances`
   row has a `host_profile`: without them such an account would read as one
   that may use the default profile, and such an acceptance as one of the
@@ -8875,7 +9131,11 @@ the new objects and keeps working on the migrated schema.
   then waits for `workspaces` while it holds `users`, and a request that read
   `workspaces` and next reads `users` closes a lock cycle. Run such a downgrade
   in a quiet window or with the API stopped: it can stop with
-  `deadlock detected`, has changed nothing then, and is run again.
+  `deadlock detected`. The table, the columns and the rows of this revision are
+  unchanged then, but the downgrade of the next revision has already put the
+  previous CHECK on `terms_acceptances.source` back. Run the command again; to
+  keep the new release instead, stamp `g00_3385_host_profile_access` and
+  upgrade.
 
 ## Workspace kind — Issue #3378
 
@@ -8888,7 +9148,7 @@ The previous release does not name it and keeps working on the migrated schema.
   workspace stays `NULL`, the standard kind; nothing is backfilled. A value is
   the id of a host profile
   ([Additional public host names](#additional-public-host-names-issue-3355));
-  nothing in this release writes one.
+  no profile can be enabled, so no deployment writes one.
 - It adds the CHECK `valid_workspace_host_profile_id` (`NULL`, or an id of the
   form `HOST_PROFILES` accepts, never `default`), `NOT VALID` first and then
   validated in a transaction of its own, both bounded by the
@@ -8918,9 +9178,10 @@ The previous release does not name it and keeps working on the migrated schema.
 
 A workspace that belongs to a host profile (`kind` is `profile`, see the
 "Workspace kind" section above) is outside everything that is about the
-standard workspaces of an account. No migration and no setting. Nothing creates
-such a workspace yet, so on every deployment the only visible change is the two
-added fields of the admin user detail.
+standard workspaces of an account. No migration and no setting. Such a
+workspace is prepared for an account that signs in on an additional profile;
+none can be enabled, so no deployment has one and the only visible change is
+the two added fields of the admin user detail.
 
 - **Owned count and cap.** The creation gate, `workspaces` on
   `/usage/current`, the admin user list and detail, and the slot-bonus change
@@ -8950,8 +9211,8 @@ added fields of the admin user detail.
 
 ## Workspaces of a host profile: refused operations and fixed settings — Issues #3394, #3395, #3396
 
-No migration and no setting. Nothing creates a workspace of a host profile yet,
-so on every deployment the answers for the existing workspaces stay as they
+No migration and no setting. No profile can be enabled, so no deployment has a
+workspace of a host profile and the answers for the existing workspaces stay as they
 are, with one exception: the MCP tools `update_context` and `create_context`
 answer `invalid_argument` when `is_public`, `is_locked` or `is_private` is
 neither a boolean nor a string that spells one. Until now such a value failed
@@ -9100,6 +9361,8 @@ Each API process opens PostgreSQL connections through SQLAlchemy's `QueuePool` (
 **Sizing.** The sync engine used by the OAuth2 server shares the same three values, so one process can hold up to `2 × (DB_POOL_SIZE + DB_MAX_OVERFLOW)` connections. Across the deployment, `uvicorn workers × 2 × (DB_POOL_SIZE + DB_MAX_OVERFLOW)`, plus the connections the Sleep and background-worker jobs open, plus the operators' `psql` sessions, must stay below PostgreSQL's `max_connections`. Raise `max_connections` first if the sum does not fit.
 
 **Background embedding tasks.** Every written memory (`remember`, each `remember_batch` item, an edit that changes the summary or content) is embedded by a background task that holds one pooled connection for its whole run. At most `EMBEDDING_TASK_CONCURRENCY` of them run at once per API process; the others wait for a slot, their memories stay `pending`, and the embedding sweep takes a memory that waits longer than 10 seconds (its claim keeps the two from embedding it twice). The sweep and a session rollback's re-embed run one memory at a time of their own and never wait for a slot, so a process runs at most `EMBEDDING_TASK_CONCURRENCY` + 1 (the sweep) + one per session rollback in flight embeddings at once. Next to these runs, the scheduler leader holds one connection for its lifetime and the sweep holds its own session while it runs, so at the defaults (`DB_POOL_SIZE=5`, `DB_MAX_OVERFLOW=10`) the leader process can have up to 8 of its 15 connections in background work (one more per further rollback in flight) and its request handlers then run on overflow connections; the other processes keep at least 10. Scheduled jobs on the leader (the resource indexer's drain, Sleep) hold a session of their own in addition while they run. A deployment whose pool is smaller than the default sets `EMBEDDING_TASK_CONCURRENCY` below `DB_POOL_SIZE + DB_MAX_OVERFLOW`. Raising `EMBEDDING_TASK_CONCURRENCY` speeds up large `remember_batch` calls at the cost of that headroom and of concurrent calls to the embedding provider: raise `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` with it.
+
+**Usage rows.** The API writes one usage row per HTTP request of a web session; a request with an API key or an access token alone gets none. The row is written after the response is sent and the request's database session is closed ([#3397](https://github.com/kagura-ai/memory-cloud/issues/3397)), so it needs no second connection while the request holds one. The row of a streamed response is written when the stream ends, with the time at which the response started. A row that cannot be written is lost with the ERROR line `usage_logging_failed` or `request_logging_middleware_failed`; the response is not affected. On shutdown the API waits up to 5 seconds for rows still being written and logs `usage_rows_cancelled_on_shutdown` for the rest. MCP tool calls have usage rows of their own (`mcp:<tool>`), whatever the credential, written when the tool has returned; one that cannot be written is lost with the ERROR line `usage_logging_failed` or the WARNING `tool_usage_log_failed`.
 
 **When the pool runs out.** A request that cannot get a connection within `DB_POOL_TIMEOUT` gets `503` with error `DB-002`, `Retry-After: 5` and `details.reason: "pool_exhausted"`; `connection_refused` (the database did not accept the connection), `deadlock` (Postgres aborted the transaction to break a lock cycle, SQLSTATE `40P01`; a retry normally succeeds) and `database_error` (any other SQLAlchemy failure) tell the other causes apart. The `database_error` log event carries the same `reason` field. A shorter `DB_POOL_TIMEOUT` (for example `5`) makes exhaustion fail fast as that 503 instead of holding the request for 30 seconds; the default stays `30` until the deployment's values are chosen.
 
@@ -9435,9 +9698,75 @@ session, and alert on:
 - an LLM lane whose `probe.consecutive_failures` grows, or whose
   `credential_present` is `false`.
 
+## Request limits of the REST API
+
+Every account has a per-minute limit, and every workspace daily quotas, on the
+REST API. The numbers come from the plan of the workspace the request acts in:
+the account's current workspace (on an additional host profile, the account's
+workspace of that profile), or the workspace an API key is scoped to. An account
+without a workspace has the Free numbers.
+
+| Plan | Requests/minute per account | Memory requests/day per workspace | Other REST requests/day per workspace |
+|------|------|------|------|
+| S (Free) | 100 | 1,000 | 100 |
+| M (Basic) | 300 | 10,000 | 1,000 |
+| L (Pro) | 1,000 | 50,000 | 5,000 |
+| XL (Pro Max) | 5,000 | 250,000 | 25,000 |
+
+- **Per minute** (clock minute): all callers of one account share the counter:
+  web sessions, API keys and OAuth access tokens. Some route groups have a
+  smaller limit on every plan and a counter of their own: writes under
+  `/api/v1/contexts` 50; `/api/v1/config/api-keys*`, `/api/v1/oauth/token`,
+  `/oauth/authorize`, `/oauth/introspect`, `/oauth/clients*` and writes under
+  `/api/v1/auth/` 10 each. Reads under `/api/v1/contexts` and `/api/v1/auth/` use
+  the plan's limit.
+- **Memory requests/day** (`/api/v1/memory/*`): every caller. The number is the
+  plan's MCP calls per day (`PLAN_<KEY>_MCP_CALLS_PER_DAY` and add-ons apply). MCP
+  tool calls have a count of their own against the same number.
+- **Other REST requests/day**: API keys and OAuth access tokens only, add-ons
+  included. Requests of a web session are the web UI and are not counted here.
+- **Not counted**: requests without an accepted credential; `/`, `/health`,
+  `/docs`, `/redoc`, `/openapi.json` and `/static*`; the MCP endpoints (`/mcp*`)
+  and the public API (`/api/v1/public/*`), which have limits of their own;
+  resource tokens, share keys and service credentials (a session cookie sent with
+  a service credential is not counted either); a web session of a system admin
+  (`SYSTEM_ADMIN_MODE=session`).
+
+A counted answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
+`X-RateLimit-Reset`. Over a limit the answer is `429`: `RATE-001` with
+`Retry-After: 60`, or `QUOTA-001` (`details.quota_type` `api_mcp_daily` or
+`api_rest_daily`) with `Retry-After: 86400`. The day ends at midnight UTC.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `REQUEST_LIMITS_MODE` | `enforce` | `enforce` answers `429` over a limit. `report` moves the same counters and writes one `request_limit_would_refuse` warning per request that `enforce` would refuse; it refuses nothing and adds no `X-RateLimit-*` header. Any other value stops startup. |
+
+**Report first, then enforce.** To see what the limits mean for a deployment before
+any request is refused:
+
+1. Set `REQUEST_LIMITS_MODE=report` in the environment of the API before it starts.
+   The default is `enforce`.
+2. Let it run for a few days of normal use, a working week for example.
+3. Read the `request_limit_would_refuse` warnings in the API log, by `workspace_id`
+   and `quota`, and change the plan or add-ons of a workspace that needs more.
+4. Set `REQUEST_LIMITS_MODE=enforce`, or remove the variable, and restart the API
+   (with Docker Compose `up -d`, as `restart` does not read the env file again).
+
+The setting is read at startup only, and every API process needs the same value.
+Going back to `report` works the same way. Both modes use the same counters: a
+workspace that is over a daily number at the switch is refused until midnight UTC.
+
+**Reading the warnings.** Each has `quota` (`per_minute`, `daily_mcp`,
+`daily_rest`), `count`, `limit`, `caller` (`session`, `api_key`, `oauth_bearer`),
+`plan`, `user_id`, `workspace_id` and `path`.
+`quota=daily_rest` is an API key or access token on a route other than memory, for
+example an SDK or CLI call; a workspace that needs more of those calls a day takes
+another plan. With `enforce` the lines are `rate_limit_exceeded` and
+`daily_quota_exceeded`, with the same fields.
+
 ## Redis Connection Pool (rate limits and daily quotas) — Issue #1556
 
-Per-minute rate limits and the daily MCP / REST / Public API quotas above are counters in Redis, incremented by `RateLimitMiddleware` on every authenticated request. The singleton client (`backend/src/db/redis.py`) uses a `BlockingConnectionPool`: when all pooled connections are checked out, a request waits up to `REDIS_POOL_TIMEOUT_SECONDS` (default `2.0`) for one to free up instead of failing immediately. Size the pool with `REDIS_MAX_CONNECTIONS` (default `50`, per API worker process). Quota checks are **fail-open** by design — if Redis is down, or the pool wait times out, the request is allowed and the counter update is lost (or, if Redis fails between the `INCR` and the `EXPIRE` that follows it, only partially applied). Each such miss logs exactly one `quota_check_failed_open` warning with `quota` (`per_minute`, `daily_mcp`, `daily_public`, `daily_rest`), `key_prefix` and `error_class` fields. Alert on that event: a sustained stream of it means quotas are not being enforced and either Redis or the pool size needs attention.
+Per-minute rate limits and daily quotas (see [Request limits of the REST API](#request-limits-of-the-rest-api)) are counters in Redis, incremented on every counted request. The singleton client (`backend/src/db/redis.py`) uses a `BlockingConnectionPool`: when all pooled connections are checked out, a request waits up to `REDIS_POOL_TIMEOUT_SECONDS` (default `2.0`) for one to free up instead of failing immediately. Size the pool with `REDIS_MAX_CONNECTIONS` (default `50`, per API worker process). Quota checks are **fail-open** by design — if Redis is down, or the pool wait times out, the request is allowed and the counter update is lost (or, if Redis fails between the `INCR` and the `EXPIRE` that follows it, only partially applied). Each such miss logs exactly one `quota_check_failed_open` warning with `quota` (`per_minute`, `daily_mcp`, `daily_rest`), `key_prefix` and `error_class` fields. Alert on that event: a sustained stream of it means quotas are not being enforced and either Redis or the pool size needs attention.
 
 ## Redis Password (single-server compose) — Issue #1794
 

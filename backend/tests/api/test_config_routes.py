@@ -29,6 +29,7 @@ from db.base import get_db
 HOSTED_KEYS = [
     "ENABLE_BYOK",
     "RESOLVE_STORED_BYOK_KEYS",
+    "BYOK_KEY_KINDS",
     "ENABLE_COST_DISPLAY",
     "ENABLE_PLAN_PAGE",
     "MANAGED_LLM_PROVIDER",
@@ -171,6 +172,7 @@ class TestGetConfig:
         assert {k: configs[k]["value"] for k in HOSTED_KEYS} == {
             "ENABLE_BYOK": False,
             "RESOLVE_STORED_BYOK_KEYS": False,
+            "BYOK_KEY_KINDS": "llm,embedding,reranker",
             "ENABLE_COST_DISPLAY": False,
             "ENABLE_PLAN_PAGE": True,
             "MANAGED_LLM_PROVIDER": "self_hosted",

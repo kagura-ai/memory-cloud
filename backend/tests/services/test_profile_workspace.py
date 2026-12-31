@@ -1,8 +1,9 @@
 """The allocation of the workspace of a host profile, without a database (#3384).
 
-``ensure_profile_workspace`` has no caller in this release and refuses an id
-that names no enabled profile before any statement. Both are what makes it
-unreachable in a deployment, so both are pinned here, together with what the
+``ensure_profile_workspace`` is called from one helper of the sign-in routes
+(#3400) and refuses an id that names no enabled profile before any statement.
+The refusal is what makes it unreachable in a deployment (no profile can be
+enabled in this release), so both are pinned here, together with what the
 module must not use. What it writes is tested against PostgreSQL
 (``tests/integration/test_profile_workspace_db.py``).
 """
@@ -98,6 +99,22 @@ def _uses(tree: ast.AST, package: str) -> list[int]:
     )
 
 
+def _enclosing_function(tree: ast.AST, line: int) -> str:
+    """The innermost function that holds the line, or ``<module>``."""
+    holding = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+        and node.lineno <= line <= (node.end_lineno or node.lineno)
+    ]
+    return max(holding, key=lambda node: node.lineno).name if holding else "<module>"
+
+
+def _users(tree: ast.AST, package: str) -> set[str]:
+    """The functions of a file that use the module."""
+    return {_enclosing_function(tree, line) for line in _uses(tree, package)}
+
+
 def _identifiers(tree: ast.AST) -> set[str]:
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -115,14 +132,41 @@ def _identifiers(tree: ast.AST) -> set[str]:
 # --- structure ---
 
 
-def test_nothing_under_src_calls_the_function() -> None:
-    """The change that adds the first caller replaces ``{}`` by that caller."""
-    sites = {
-        file: lines
+# File -> the functions that use the module (#3400): the helper that prepares
+# the workspace after a sign-in, the reader for a session of the profile, and
+# the plan the request limits read for such a session.
+# Each imports it inside the function, after the default profile has returned.
+USERS = {
+    "api/routes/auth.py": {"_prepare_profile_workspace"},
+    "auth/dependencies.py": {"_session_workspace_id"},
+    "services/request_limits.py": {"session_allowance"},
+}
+
+
+def test_the_users_of_the_module_are_the_listed_functions() -> None:
+    users = {
+        file: functions
         for file, tree in _trees()
-        if file != MODULE and (lines := _uses(tree, _package(file)))
+        if file != MODULE and (functions := _users(tree, _package(file)))
     }
-    assert sites == {}
+    assert users == USERS
+
+
+@pytest.mark.parametrize(
+    ("source", "function"),
+    [
+        ("from services import profile_workspace\n\ndef f():\n    pass", "<module>"),
+        (
+            "def outer():\n"
+            "    async def inner():\n"
+            "        from services.profile_workspace import ensure_profile_workspace\n"
+            "    return inner",
+            "inner",
+        ),
+    ],
+)
+def test_a_use_belongs_to_the_innermost_function(source: str, function: str) -> None:
+    assert _users(ast.parse(source), "api.routes") == {function}
 
 
 @pytest.mark.parametrize(

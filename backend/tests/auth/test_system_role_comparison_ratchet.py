@@ -26,8 +26,6 @@ PINNED: dict[str, int] = {
     "auth/roles.py": 1,
     # Validation of the requested role in PUT /admin/users/{id}/role.
     "api/routes/admin.py": 1,
-    # Unreachable admin bypass (RateLimit runs outside SessionMiddleware).
-    "api/middleware/rate_limit.py": 1,
     # Promote / demote / list system admins: they manage the role column.
     "services/system_admin_service.py": 6,
     # CLI-only batch minting keeps a users-row admin as inviter in every mode.

@@ -48,7 +48,10 @@ from services.workspace_slots import sweep_workspace_slots
 
 from ._slot_world import SlotWorld, StatementRecorder, slot_mode
 
-pytestmark = pytest.mark.asyncio(loop_scope="session")
+pytestmark = [
+    pytest.mark.asyncio(loop_scope="session"),
+    pytest.mark.usefixtures("request_limits_reported"),
+]
 
 SLOTS = "/api/v1/me/workspace-slots"
 BILLING_TOKEN = "fixture-billing-2918-e2e"

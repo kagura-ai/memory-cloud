@@ -1,4 +1,5 @@
 import { apiClient } from "./base";
+import type { ExternalKeyKind } from "@/lib/rerankerKeys";
 
 export interface ExternalAPIKey {
   key_name: string;
@@ -19,19 +20,30 @@ export interface CreateExternalAPIKeyRequest {
   provider: string;
   value: string;
   enabled?: boolean; // Issue #105, defaults to true
+  /** #3393: required for a voyage / cohere key (`RERANKER_NOTICE_VERSIONS`). */
+  acknowledged_notice_version?: string;
 }
 
 export interface UpdateExternalAPIKeyRequest {
   value: string;
+  acknowledged_notice_version?: string; // #3393
 }
 
 export interface ToggleExternalAPIKeyRequest {
   enabled: boolean;
+  acknowledged_notice_version?: string; // #3393, only to enable
 }
 
 export interface ExternalKeyListResponse {
   keys: ExternalAPIKey[];
   total: number;
+  /** #3393: the kinds that can be stored now. An older backend omits it. */
+  accepted_key_kinds?: ExternalKeyKind[];
+}
+
+/** The stored keys with what the deployment accepts now (#3393). */
+export async function getExternalKeyList(): Promise<ExternalKeyListResponse> {
+  return apiClient.get<ExternalKeyListResponse>("/api/v1/external-keys");
 }
 
 /**
@@ -62,10 +74,16 @@ export async function createExternalAPIKey(
 export async function updateExternalAPIKey(
   keyName: string,
   value: string,
+  acknowledgedNoticeVersion?: string,
 ): Promise<ExternalAPIKey> {
-  return apiClient.put<ExternalAPIKey>(`/api/v1/external-keys/${keyName}`, {
+  const body: UpdateExternalAPIKeyRequest = {
     value,
-  });
+    acknowledged_notice_version: acknowledgedNoticeVersion,
+  };
+  return apiClient.put<ExternalAPIKey>(
+    `/api/v1/external-keys/${keyName}`,
+    body,
+  );
 }
 
 /**
@@ -74,10 +92,15 @@ export async function updateExternalAPIKey(
 export async function toggleExternalAPIKey(
   keyName: string,
   enabled: boolean,
+  acknowledgedNoticeVersion?: string,
 ): Promise<ExternalAPIKey> {
+  const body: ToggleExternalAPIKeyRequest = {
+    enabled,
+    acknowledged_notice_version: acknowledgedNoticeVersion,
+  };
   return apiClient.patch<ExternalAPIKey>(
     `/api/v1/external-keys/${keyName}/toggle`,
-    { enabled },
+    body,
   );
 }
 

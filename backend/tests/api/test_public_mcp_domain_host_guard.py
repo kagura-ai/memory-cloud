@@ -401,9 +401,9 @@ def test_the_guard_is_the_outermost_user_middleware() -> None:
     for later in (
         CorrelationMiddleware,
         RequestLoggingMiddleware,
-        RateLimitMiddleware,
         SessionMiddlewareWrapper,
         CORSMiddleware,
+        RateLimitMiddleware,
     ):
         assert chain.index(later) > guard_at, later
 
@@ -412,9 +412,9 @@ def _wrapped_middleware() -> list[type]:
     from api.main import SessionMiddlewareWrapper
 
     return [
+        RateLimitMiddleware,
         CORSMiddleware,
         SessionMiddlewareWrapper,
-        RateLimitMiddleware,
         RequestLoggingMiddleware,
         CorrelationMiddleware,
     ]

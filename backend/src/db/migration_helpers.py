@@ -78,7 +78,9 @@ the same ``alembic downgrade`` refuses.
   revision with writer ``sleep``; ``f97_3345_measurement_memory_link``: an
   observation with a ``memory_id``; ``f99_3378_workspace_kind``: a workspace
   with a ``host_profile_id``; ``g00_3385_host_profile_access``: a row in
-  ``account_host_profiles``, or a terms acceptance with a ``host_profile``).
+  ``account_host_profiles``, or a terms acceptance with a ``host_profile``;
+  ``g01_3401_terms_source_start``: a terms acceptance with the source
+  ``start``, checked first).
   The downgrade of every revision after f70 that
   commits or changes anything calls it first, so a command that would reach
   one of those refusals refuses with that revision's message before any
@@ -438,6 +440,19 @@ HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL = (
 )
 
 
+# #3401: ``g01_3401_terms_source_start`` adds the terms acceptance source
+# ``start``. The previous CHECK does not accept it, so its downgrade refuses
+# while such a row exists.
+TERMS_SOURCE_START_REVISION = "g01_3401_terms_source_start"
+_TERMS_SOURCE_START_ROW_EXISTS = "SELECT 1 FROM terms_acceptances WHERE source = 'start' LIMIT 1"
+TERMS_SOURCE_START_DOWNGRADE_REFUSAL = (
+    "a terms_acceptances row has the source 'start' (an account that started using a host "
+    "profile); the previous CHECK does not accept it, so this database cannot go below "
+    f"{TERMS_SOURCE_START_REVISION}: decide what those rows become and remove them first; "
+    "this downgrade stops before changing anything"
+)
+
+
 # #3378: ``f99_3378_workspace_kind`` adds ``workspaces.host_profile_id``.
 # Without the column a workspace of a host profile reads as a standard one,
 # so its downgrade refuses while such a row exists (soft-deleted ones too).
@@ -454,6 +469,15 @@ WORKSPACE_KIND_DOWNGRADE_REFUSAL = (
     f"database cannot go below {WORKSPACE_KIND_REVISION}: delete those workspaces "
     "or decide what they become first; this downgrade stops before changing anything"
 )
+
+
+def terms_source_start_rows_exist() -> bool:
+    """Whether a terms acceptance has the source ``start`` (#3401).
+
+    No guard for a missing table: every caller runs above the revision that
+    creates ``terms_acceptances``.
+    """
+    return op.get_bind().execute(sa.text(_TERMS_SOURCE_START_ROW_EXISTS)).first() is not None
 
 
 def host_profile_access_rows_exist() -> bool:
@@ -515,6 +539,7 @@ def _sync_schema_v2_refusal() -> str | None:
 
 # Every revision ``check_downgrade_floors()`` asks the database about.
 DOWNGRADE_FLOOR_REVISIONS = (
+    TERMS_SOURCE_START_REVISION,
     HOST_PROFILE_ACCESS_REVISION,
     WORKSPACE_KIND_REVISION,
     MEASUREMENT_MEMORY_REVISION,
@@ -542,7 +567,9 @@ def check_downgrade_floors() -> None:
     two. #3378: ``f99_3378_workspace_kind`` (a workspace with a
     ``host_profile_id``) is a floor, checked before those. #3385:
     ``g00_3385_host_profile_access`` (a row in ``account_host_profiles``, or
-    a terms acceptance with a ``host_profile``) is a floor, checked first.
+    a terms acceptance with a ``host_profile``) is a floor, checked before
+    those. #3401: ``g01_3401_terms_source_start`` (a terms acceptance with
+    the source ``start``) is a floor, checked first.
     #3386: ``f97_3345_measurement_memory_link`` (an observation with a
     ``memory_id``) is a floor, checked after f99's and before f89's.
 
@@ -557,6 +584,8 @@ def check_downgrade_floors() -> None:
                     "it may run, so a downgrade below it does not run offline (--sql)"
                 )
         return
+    if downgrade_runs(TERMS_SOURCE_START_REVISION) and terms_source_start_rows_exist():
+        raise RuntimeError(TERMS_SOURCE_START_DOWNGRADE_REFUSAL)
     if downgrade_runs(HOST_PROFILE_ACCESS_REVISION) and host_profile_access_rows_exist():
         raise RuntimeError(HOST_PROFILE_ACCESS_DOWNGRADE_REFUSAL)
     if downgrade_runs(WORKSPACE_KIND_REVISION) and profile_workspaces_exist():

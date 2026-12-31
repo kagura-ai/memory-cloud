@@ -36,7 +36,9 @@ With `PASSWORD_LOGIN_ENABLED=false` (#3162; [deployment](deployment.md#turning-p
 
 While Turnstile is on (both keys set and `TURNSTILE_ENABLED` not `false`; #3243; [deployment](deployment.md#turnstile-on-the-sign-in-forms-issue-3243)), `POST /api/v1/auth/login`, `POST /api/v1/auth/password/reset-request` and `POST /api/v1/auth/signup/email/request` need a Turnstile token in the body field `turnstile_token`, issued for the action `login`, `password_reset` or `email_signup`; without one that siteverify accepts they answer `403 AUTH-314`, also when siteverify cannot be reached. `GET /api/v1/auth/config` returns the site key as `turnstile_site_key` (`null` while Turnstile is off, the default; the field is then ignored in the three bodies).
 
-While `HOST_PROFILES` lists a host profile (#3388, #3389, #3390, #3391; [deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)), a sign-in whose account may not use the profile of the request answers `403 AUTH-315` ("This sign-in is not available here.") once its credential was accepted: `POST /api/v1/auth/login`, `POST /api/v1/auth/mfa/verify`, the passkey sign-in and second step, `POST /api/v1/auth/link-confirm/complete` and `POST /api/v1/auth/signup/email/complete` (the last two answer their existing `503` when the refusal comes after the provider was connected or the account was created). `POST /api/v1/auth/accounts/switch` answers it for an account of the session that may not use the profile (another id is still `404`), and `POST /api/v1/invitations/accept` for an account that may not use the default profile. `POST /api/v1/auth/signup/email/request` carries no credential: on a host profile that does not offer sign-up it answers `403 AUTH-315` by the host's settings alone, whatever the address. A Google or GitHub callback redirects to `/login?error=profile_not_allowed` instead. A web session whose active account may not use the profile is answered as no session (`401`), except on `GET /api/v1/auth/accounts` and `POST /api/v1/auth/accounts/switch`, which are reached and answer as before; no request with such a session renews it, on these two routes either (a switch that succeeds writes the session with its full lifetime). On an additional host profile the routes under `/api/v1/auth/passkeys`, `GET /api/v1/auth/google/login`, `GET /api/v1/auth/google/callback`, `GET /api/v1/auth/github/login`, `GET /api/v1/auth/github/callback`, `POST /api/v1/me/account/link-provider`, `POST /api/v1/me/refresh-oauth` and "add another account" answer `404 HTTP-404` (a body that is not valid JSON is still `422` or `400`), and `GET /api/v1/auth/config` returns `google_oauth_enabled` and `github_oauth_enabled` as `false`. No profile can be enabled in this release, so every account is admitted and none of these refusals is given. With `HOST_PROFILES` empty no request is answered differently and nothing more is read. With an entry listed, every sign-in and every request with a live web session (outside the public paths, such as `/health`) reads the account's rows in `account_host_profiles`; when that read fails the answer is `503 AUTH-304` (a Google or GitHub callback: `/login?error=oauth_failed`; the MCP endpoint does not accept the session cookie; the completion of an e-mail sign-up, and a link confirmation once the provider is connected: their existing `503`).
+While `HOST_PROFILES` lists a host profile (#3388, #3389, #3390, #3391; [deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)), a sign-in whose account may not use the profile of the request answers `403 AUTH-315` ("This sign-in is not available here.") once its credential was accepted: `POST /api/v1/auth/login`, `POST /api/v1/auth/mfa/verify`, the passkey sign-in and second step, `POST /api/v1/auth/link-confirm/complete` and `POST /api/v1/auth/signup/email/complete` (the last two answer their existing `503` when the refusal comes after the provider was connected or the account was created). An account that may start the profile by itself gets a confirmation step instead of the refusal at the first two ([Starting a host profile](#starting-a-host-profile)). On the default host profile `POST /api/v1/auth/accounts/switch` answers it for an account of the session that may not use the profile (another id is still `404`), and `POST /api/v1/invitations/accept` for an account that may not use the default profile. `POST /api/v1/auth/signup/email/request` carries no credential: on a host profile that does not offer sign-up it answers `403 AUTH-315` by the host's settings alone, whatever the address. A Google or GitHub callback redirects to `/login?error=profile_not_allowed` instead. A web session whose active account may not use the profile is answered as no session (`401`), except on `GET /api/v1/auth/accounts` and, on the default host profile, `POST /api/v1/auth/accounts/switch`, which are reached and answer as before; no request with such a session renews it, on these two routes either (a switch that succeeds writes the session with its full lifetime). On an additional host profile the routes under `/api/v1/auth/passkeys`, `GET /api/v1/auth/google/login`, `GET /api/v1/auth/google/callback`, `GET /api/v1/auth/github/login`, `GET /api/v1/auth/github/callback` and "add another account" answer `404 HTTP-404` (a body that is not valid JSON is still `422` or `400`), the two provider starts of a signed-in session, `POST /api/v1/me/account/link-provider` and `POST /api/v1/me/refresh-oauth`, answer `401` because a web session does not reach them, and `GET /api/v1/auth/config` returns `google_oauth_enabled` and `github_oauth_enabled` as `false`. No profile can be enabled in this release, so every account is admitted and none of these refusals is given. With `HOST_PROFILES` empty no request is answered differently and nothing more is read. With an entry listed, every sign-in and every request with a live web session (outside the public paths, such as `/health`) reads the account's rows in `account_host_profiles`; when that read fails the answer is `503 AUTH-304` (a Google or GitHub callback: `/login?error=oauth_failed`; the MCP endpoint does not accept the session cookie; the completion of an e-mail sign-up, and a link confirmation once the provider is connected: their existing `503`).
+
+On an additional host profile (#3402; [deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)) a web session is a credential on `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts` and `POST /api/v1/me/terms-acceptance` only; every other route answers such a request as one without a session. There `GET /api/v1/auth/me` returns an opaque account id as `user.id` (32 hexadecimal characters, the same for one account on one profile, never the account id), an empty `user.linked_user_ids`, the workspace of the profile as `user.current_workspace_id`, and `user.terms_acceptance_required` and `user.terms_version` for the profile's own terms document, which `POST /api/v1/me/terms-acceptance` records for; `GET /api/v1/auth/accounts` and a sign-out with `scope=current` return the same opaque id. An API key is answered `401` on an additional profile by every route that takes its credential through the REST API's key and session dependencies (the public search routes check a key themselves and are unchanged), the MCP endpoint takes neither a web session nor an API key there, and `GET /api/v1/auth/providers` lists no provider there. On every profile `POST /api/v1/auth/logout` ends only a session of the host profile the request came in on. No profile can be enabled in this release, so none of this is reached. With `HOST_PROFILES` empty nothing changes; with an entry listed, the callback of a provider link and `GET` and `POST /api/v1/me/account/identity-links` read the rows of the other account in `account_host_profiles`.
 
 Successful recovery-code sign-ins consume one code, append a `recovery_code_used` audit entry and notify the account owner. A failed sign-in releases its reservation. If a worker stops mid-sign-in, the reservation expires after five minutes. Code regeneration also writes an audit entry and notifies the owner. Creating an admin with MFA or re-enabling MFA in the operator CLI displays a new recovery set after the change commits.
 
@@ -181,6 +183,15 @@ is the GitHub login or the Google address (show it as the primary
 identifier); `provider_name` is free text from the provider (at most 80
 characters, secondary); `provider_avatar_url` is `null` or an https URL on the
 provider's avatar host. Only `same_browser: true` can complete.
+
+### Starting a host profile
+
+Only while `HOST_PROFILES` lists a host profile ([deployment](deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)), and `404` on the default host profile (another method `405`, a confirmation body that is not valid JSON `422`, a trailing slash `307` to the path without it). The credential is the start ticket cookie a password sign-in set when it answered `profile_start_required`; send requests with cookies.
+
+| Method / path | Body | Answers |
+|---|---|---|
+| `POST /api/v1/auth/profile-start/preview` | none | `200 {"terms_version", "expires_at"}` (`terms_version` is `null` when there is nothing to accept); `400 AUTH-316` no ticket, or one that is unknown, used, expired or of another host profile; `403 AUTH-312` password sign-in is switched off (the ticket is kept); `503` the ticket store cannot be reached; `429` |
+| `POST /api/v1/auth/profile-start/confirm` | `{"accepted_terms"}` | `200 {"redirect_url"}` plus the session cookie; `409 AUTH-317` `accepted_terms` is not the current terms version of the profile (the ticket stays usable); `400 AUTH-316` no usable ticket, an account that changed since it signed in, or one that cannot start the profile any more (no access row, acceptance or session is written; sign in again); `403 AUTH-312` password sign-in is switched off (the ticket is kept); `503 AUTH-304` the account's rows could not be read (the ticket is used); `503` the ticket store or the session store cannot be reached, or the profile was started but no session could be opened (sign in again); `429` |
 
 ## Memory APIs
 
@@ -2643,10 +2654,10 @@ Workspace-level provider credentials (OpenAI, Anthropic, Cohere, Voyage, …), s
 
 | Endpoint | With `ENABLE_BYOK=false` | Purpose |
 |---|---|---|
-| `GET /api/v1/external-keys` | open | List the stored keys (`{"keys": [...], "total": n}`) |
-| `POST /api/v1/external-keys` | `404` | Store a key (`key_name`, `provider`, `value`, optional `enabled`) |
-| `PUT /api/v1/external-keys/{key_name}` | `404` | Replace a key's value |
-| `PATCH /api/v1/external-keys/{key_name}/toggle` | open | Enable / disable a key (`{"enabled": bool}`) |
+| `GET /api/v1/external-keys` | open | List the stored keys (`{"keys": [...], "total": n, "accepted_key_kinds": [...], "reranker_notices": {...}}`) |
+| `POST /api/v1/external-keys` | `404` | Store a key (`key_name`, `provider`, `value`, optional `enabled`, `acknowledged_notice_version` for a reranker key) |
+| `PUT /api/v1/external-keys/{key_name}` | `404` | Replace a key's value (`value`, `acknowledged_notice_version` for a reranker key) |
+| `PATCH /api/v1/external-keys/{key_name}/toggle` | open | Enable / disable a key (`{"enabled": bool}`, `acknowledged_notice_version` to enable a reranker key) |
 | `DELETE /api/v1/external-keys/{key_name}` | open | Remove a key |
 
 The `404` on the two write routes is answered before authentication, so every caller sees the same response. List, toggle and delete stay open so an owner can always see and withdraw a credential that was stored before provisioning was turned off.
@@ -2665,6 +2676,17 @@ A key object:
   "updated_at": "2026-01-10T09:00:00Z"
 }
 ```
+
+### Accepted kinds and the reranker notice (Issue #3393)
+
+`accepted_key_kinds` of the list lists the kinds of keys the deployment accepts now: `llm`, `embedding`, `reranker` (`BYOK_KEY_KINDS`; empty with `ENABLE_BYOK=false`). With a narrowed `BYOK_KEY_KINDS`, storing, replacing or enabling a key of a provider that serves none of the named kinds, or of a provider that is not one of `openai`, `anthropic`, `gemini`, `self_hosted`, `ollama_cloud`, `voyage` and `cohere`, answers `403 BYOK-001` with `details` `{"gate": "deployment", "provider", "accepted_kinds"}`. Listing, disabling and deleting stay open. With `ENABLE_BYOK=false` storing and replacing answer the `404` above, and a stored key can still be enabled.
+
+A Voyage AI (`voyage`) or Cohere (`cohere`) key makes recalls that rerank send the search query and the text of the candidate memories to that provider. `POST`, `PUT` and `PATCH …/toggle` with `{"enabled": true}` therefore need `acknowledged_notice_version`, equal to the provider's current entry in `reranker_notices` (`{"voyage": "<version>", "cohere": "<version>"}`), also when a key is stored disabled or the value of a disabled key is replaced. Otherwise they answer `422 BYOK-002` with `details` `{"reason": "missing" | "outdated", "provider", "notice_version"}` and change nothing. Send the version only after the owner has seen and confirmed the notice; the server records the account, the workspace, the provider, the version and the time. The field is ignored for other providers and by a toggle with `{"enabled": false}`. See [Key-based reranking](deployment.md#key-based-reranking--issue-3393).
+
+The search-config response of a context (`GET` / `PUT /api/v1/contexts/{context_id}/search-config` and its reset) has two read-only fields about such keys, without key material:
+
+- `external_reranker_provider`: `"voyage"`, `"cohere"` or `null`. The provider that recalls of this context which rerank send to now. `null` when they send to none, or when it could not be read. A recall over several contexts (`context_ids`) is sent only when reranking with the key is on in all of them. `GET /api/v1/contexts/{context_id}` answers it too, for every reader of the context.
+- `reranker_key_provider`: `"voyage"`, `"cohere"` or `null`. The provider of the stored key this context can use, whether or not it reranks now.
 
 ### Protected keys (`is_protected`, Issue #1613)
 
@@ -2870,7 +2892,7 @@ System information. Public (no authentication): the version plus non-sensitive d
   "search_defaults": {
     "use_rerank": false,
     "reranker_provider": "voyage",
-    "reranker_model": "rerank-2",
+    "reranker_model": "rerank-3-lite",
     "content_chunks_enabled": false
   },
   "features": {
@@ -2889,7 +2911,10 @@ System information. Public (no authentication): the version plus non-sensitive d
     "provider_link_confirmation": false,
     "public_mcp_domains": false,
     "require_mfa_for_password": false,
-    "reranking": true
+    "reranking": true,
+    "platform_reranker": false,
+    "reranker_keys": true,
+    "byok_key_kinds": ["llm", "embedding", "reranker"]
   }
 }
 ```
@@ -2903,6 +2928,8 @@ System information. Public (no authentication): the version plus non-sensitive d
 `features.password_login` is `PASSWORD_LOGIN_ENABLED` (default `true`, [#3162](https://github.com/kagura-ai/memory-cloud/issues/3162)). Read it as `password_login !== false`: an older backend does not send it. While it is `false`, `features.email_signup` is `false` too.
 
 `features.sleep_experimental_jobs` is `SLEEP_EXPERIMENTAL_JOBS_ENABLED` (default `false`, [#3245](https://github.com/kagura-ai/memory-cloud/issues/3245)): while it is `false` no experimental Sleep job runs, whatever a context's switches say — see [Experimental Sleep jobs](sleep-maintenance.md#experimental-sleep-jobs-3245).
+
+`features.platform_reranker` and `features.reranker_keys` ([#3393](https://github.com/kagura-ai/memory-cloud/issues/3393)) are the two ways to rerank: the first is true when the deployment has its own reranker endpoint, the second when a workspace owner can store a Voyage AI or Cohere key; both are `false` with `ENABLE_RERANKING=false`. `features.reranking` keeps its meaning and is `false` on a deployment whose default provider is `self_hosted` without an endpoint, also while `features.reranker_keys` is `true`. `features.byok_key_kinds` lists the kinds of keys that can be stored (`[]` with `ENABLE_BYOK=false`).
 
 `features.public_mcp_domains` is `MCP_PUBLIC_DOMAINS_ENABLED`: when true, owners may bind verified custom domains to their public MCP endpoints ([#2809](https://github.com/kagura-ai/memory-cloud/issues/2809), [Custom domains of a public MCP endpoint](#custom-domains-of-a-public-mcp-endpoint)). It says nothing about the deployment's hosts.
 
@@ -3968,7 +3995,8 @@ All errors follow this format:
 - `401 Unauthorized` - Missing or invalid authentication
 - `403 Forbidden` - Insufficient permissions
 - `404 Not Found` - Resource not found
-- `429 Too Many Requests` - Rate limit exceeded
+- `429 Too Many Requests` - Rate limit or daily quota exceeded; wait `Retry-After` seconds
+  ([Request limits of the REST API](deployment.md#request-limits-of-the-rest-api))
 - `500 Internal Server Error` - Server error
 
 ### Gate refusals

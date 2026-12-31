@@ -1,9 +1,9 @@
 """Revoke every OAuth2 / MCP grant of an account, in the one lock order.
 
-Two flows end a user's OAuth grants at once — a password reset (#1738, by
-emailed link or by the operator CLI, #1866) and account erasure — and three
-flows write new ones while a user is signed in:
-the ``/authorize`` consent (``save_authorization_code``), the device-flow
+Three flows end a user's OAuth grants at once — a password reset (#1738, by
+emailed link or by the operator CLI, #1866), the set-up of a first password
+and account erasure — and three flows write new ones while a user is signed
+in: the ``/authorize`` consent (``save_authorization_code``), the device-flow
 approval (``device_confirm``) and the refresh grant. They all meet on the
 owner's ``users`` row, so the order below is the one every one of them
 follows (#1770):
@@ -18,6 +18,8 @@ follows (#1770):
   sessions before it commits, so a writer that waited on the user lock
   finds no session and writes nothing; a writer that got there first
   commits before the reset's statements run, which then cover its grant.
+  A set-up does the same and keeps the session it is completed in; a
+  consent that session writes afterwards is a new grant.
 - The code and device-code exchanges lock their own grant row and never
   the user, so they cannot form a cycle with any of the above. That holds
   because ``oauth_authorization_codes``, ``oauth_device_codes`` and
@@ -123,9 +125,9 @@ async def revoke_oauth_grants(
     deleted: an exchange that starts later finds no code, and one already
     under way holds its code row until it has stored its token, so the
     DELETE waits for it and the token statement below — a later statement
-    with a fresh snapshot — then covers that token too. A reset revokes the
-    tokens and keeps the rows (timestamps already set on a rotated or revoked
-    pair are preserved, so the history survives); an erasure passes
+    with a fresh snapshot — then covers that token too. A reset or a set-up
+    revokes the tokens and keeps the rows (timestamps already set on a
+    rotated or revoked pair are preserved, so the history survives); an erasure passes
     ``delete_tokens=True`` and the rows go in the same lock order.
 
     Returns:

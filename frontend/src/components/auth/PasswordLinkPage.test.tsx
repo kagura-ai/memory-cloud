@@ -47,6 +47,8 @@ vi.mock("@/lib/auth/auth", () => ({
 }));
 vi.mock("@/lib/api/base", () => ({ ApiError: FakeApiError }));
 
+import en from "@/messages/en.json";
+import ja from "@/messages/ja.json";
 import { PasswordLinkPage } from "./PasswordLinkPage";
 
 const GOOD = "New-Password-456!";
@@ -145,6 +147,32 @@ describe("PasswordLinkPage — reset", () => {
 });
 
 describe("PasswordLinkPage — setup", () => {
+  it("says what the set-up ends, before and after it", async () => {
+    mockSetup.mockResolvedValue(undefined);
+    render(<PasswordLinkPage mode="setup" />);
+    expect(screen.getByText("setup.description")).toBeTruthy();
+    fill(GOOD, GOOD);
+    fireEvent.click(screen.getByRole("button", { name: "setup.submit" }));
+    await waitFor(() =>
+      expect(screen.getByText("setup.successBody")).toBeTruthy(),
+    );
+
+    for (const key of ["description", "successBody"] as const) {
+      expect(en.passwordRecovery.setup[key]).toMatch(
+        /every other browser session.*every connected app (and|or) MCP client/i,
+      );
+      expect(ja.passwordRecovery.setup[key]).toMatch(
+        /ほかのすべてのブラウザセッション.*接続中のアプリと MCP クライアントもすべて切断/,
+      );
+    }
+    expect(en.passwordRecovery.setup.successBody).toMatch(
+      /API keys and other integration credentials keep working/,
+    );
+    expect(ja.passwordRecovery.setup.successBody).toMatch(
+      /API キーなどの連携用の認証情報は引き続き有効です/,
+    );
+  });
+
   it("sets the password and points at the profile", async () => {
     mockSetup.mockResolvedValue(undefined);
     render(<PasswordLinkPage mode="setup" />);

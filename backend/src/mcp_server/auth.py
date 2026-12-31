@@ -242,7 +242,9 @@ async def authenticate_mcp_request(
         host_profile: The host profile of the request. A session cookie of
             another profile is no credential and is not renewed (#3374). An
             OAuth access token is judged by the audience table for the profile
-            (#3379). API keys are not affected.
+            (#3379). On an additional profile a session cookie is not read and
+            an API key is refused without a lookup (#3403), so only an OAuth
+            access token is looked up there.
         profile_access: The host profile access outcome the session middleware
             kept on this request, if any (#3390).
 
@@ -289,7 +291,8 @@ async def authenticate_mcp_request(
 
     # Try session cookie first (Issue #155: Claude Web UI support)
     # Issue #245: context_id is no longer returned from auth (now required in tool args)
-    if not authorization_header and cookie_header:
+    # #3403: a session cookie is a credential of the default profile only.
+    if not authorization_header and cookie_header and host_profile == DEFAULT_PROFILE_ID:
         user_id = await _verify_session_cookie(
             cookie_header, host_profile=host_profile, profile_access=profile_access
         )
@@ -377,7 +380,9 @@ async def authenticate_mcp_request(
     else:
         # API key (``kagura_`` prefix); retain its existing #965 log convention.
         logger.debug(f"MCP auth attempt: token={token[:8]}...")
-        result = await _verify_api_key(token)
+        # #3403: an API key is a credential of the default profile only. On
+        # an additional profile it is refused below without being looked up.
+        result = await _verify_api_key(token) if host_profile == DEFAULT_PROFILE_ID else None
         if result:
             user_id, context_id, workspace_id = result
             logger.debug(

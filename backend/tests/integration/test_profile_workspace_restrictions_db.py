@@ -101,7 +101,7 @@ EXPECTED_STATEMENTS: dict[str, int] = {
     "add_member": 9,
     "add_member_free": 2,
     "member_role_change": 5,
-    "workspace_delete": 6,
+    "workspace_delete": 7,
     "invitation_create_route": 14,
     "invitation_create_route_free": 3,
     "invitation_create": 6,

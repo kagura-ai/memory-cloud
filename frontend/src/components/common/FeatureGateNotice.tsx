@@ -402,12 +402,13 @@ function joinSentences(first: string, second: string): string {
  * Only the arguments the descriptor carries are passed: `{feature}` (the
  * noun form the message declares in `GATE_NOUN_FORM`), `{plan}` =
  * `gate.planLabel`, `{currentPlan}` = `gate.currentPlanLabel`, `{current}` /
- * `{limit}` = the counts.
+ * `{limit}` = the counts. `noun` (#3393) replaces the gate's own noun.
  */
 export function featureGateText(
   gate: FeatureGate,
   t: GateTranslator,
   scope: FeatureGateScope = "all",
+  noun?: string,
 ): FeatureGateText | null {
   if (!isBlocked(gate)) return null;
   const state = gate.state as RefusedGateState;
@@ -439,7 +440,10 @@ export function featureGateText(
       key,
       form === null
         ? values
-        : { ...values, feature: t(`features.${gate.feature}.${form}`) },
+        : {
+            ...values,
+            feature: noun ?? t(`features.${gate.feature}.${form}`),
+          },
     );
   };
 
@@ -540,6 +544,12 @@ interface FeatureGateNoticeBaseProps {
   /** Default `"all"`. `"create"` = existing objects keep working. */
   scope?: FeatureGateScope;
   /**
+   * #3393: an already translated noun that says more than the gate's own
+   * (`gate.features.<key>`), for a surface that knows how the feature is
+   * provided here.
+   */
+  noun?: string;
+  /**
    * Put on the element a control's `aria-describedby` should point at: the
    * Alert (`inline`), the notice body (`page`), the hint line (`control`).
    */
@@ -581,9 +591,9 @@ export type FeatureGateNoticeProps =
 export function FeatureGateNotice(props: FeatureGateNoticeProps) {
   const t = useTranslations("gate");
   const router = useRouter();
-  const { gate, scope = "all", id, className } = props;
+  const { gate, scope = "all", noun, id, className } = props;
 
-  const text = featureGateText(gate, t, scope);
+  const text = featureGateText(gate, t, scope, noun);
   if (text === null) return null;
   const state = gate.state as RefusedGateState;
   const openPlanPage = () => router.push(PLAN_PAGE_HREF);

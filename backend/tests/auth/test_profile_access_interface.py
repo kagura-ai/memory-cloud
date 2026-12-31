@@ -25,7 +25,11 @@ from fastapi.testclient import TestClient
 from auth import host_profile_access as access
 from auth.flow_profile import flow_profile_matches, remember_flow_profile
 from auth.host_profile import profile_entry
-from auth.profile_surfaces import provider_sign_in_offered, require_default_profile
+from auth.profile_surfaces import (
+    provider_sign_in_offered,
+    require_additional_profile,
+    require_default_profile,
+)
 from auth.session import SessionManager
 from auth.session_grant import (
     PROFILE_GATE_EXEMPT,
@@ -41,6 +45,7 @@ from auth.sign_in_policy import ENROLMENT_ROUTES, policy_unavailable_error
 from services.audit_envelope import CLOSED_VALUE_KEYS
 from services.audit_log_catalog import SIGN_IN_FAILED_ACTION
 from services.sign_in_records import FAILURE_REASONS
+from tests.api._profile_requests import DEFAULT_HOST, SECOND_HOST, profile_request
 from tests.auth._host_profiles import (
     LISTED,
     SECOND,
@@ -355,6 +360,50 @@ def test_the_default_profile_dependency(monkeypatch):
         require_default_profile(Request(http_scope(b"second.example.org")))
     error = refused.value
     assert (error.status_code, error.error_code, error.message) == (404, "HTTP-404", "Not Found")
+
+
+@pytest.mark.parametrize("profiles", [(), (LISTED,)], ids=["empty", "listed"])
+def test_the_additional_profile_dependency_without_an_enabled_profile(monkeypatch, profiles):
+    use_profiles(monkeypatch, *profiles)
+    nothing_to_read: Any = object()
+    with pytest.raises(SurfaceSwitchedOffError) as refused:
+        require_additional_profile(nothing_to_read)
+    error = refused.value
+    assert (error.status_code, error.error_code, error.message) == (404, "HTTP-404", "Not Found")
+
+
+# With ``SECOND`` enabled: the host of a request -> whether it is of an additional profile.
+HOSTS = [
+    (DEFAULT_HOST, False),
+    (SECOND_HOST, True),
+    (b"www.second.example.org", True),
+    (b"third.example.net", False),
+]
+
+
+@pytest.mark.parametrize(("host", "additional"), HOSTS)
+def test_the_additional_profile_dependency(monkeypatch, host, additional):
+    use_profiles(monkeypatch, SECOND)
+    if additional:
+        assert require_additional_profile(profile_request(host)) is None
+        return
+    with pytest.raises(SurfaceSwitchedOffError) as refused:
+        require_additional_profile(profile_request(host))
+    error = refused.value
+    assert (error.status_code, error.error_code, error.message) == (404, "HTTP-404", "Not Found")
+
+
+@pytest.mark.parametrize("profiles", [(), (LISTED,), (SECOND,)])
+@pytest.mark.parametrize("host", [host for host, _additional in HOSTS])
+def test_the_two_dependencies_are_mirrors(monkeypatch, profiles, host):
+    use_profiles(monkeypatch, *profiles)
+    refused = []
+    for dependency in (require_default_profile, require_additional_profile):
+        try:
+            dependency(profile_request(host))
+        except SurfaceSwitchedOffError:
+            refused.append(dependency)
+    assert len(refused) == 1
 
 
 def test_the_entry_of_a_profile(monkeypatch):

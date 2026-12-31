@@ -167,6 +167,6 @@ class TestAvailabilityNeedsBothHalves:
 
     def test_a_workspace_key_alone_is_enough(self):
         """BYOK does not consult the plan gate at all — the workspace is paying
-        for its own embeddings, on any tier."""
+        for its own embeddings, on any tier, where embedding keys are used."""
         src = self._src()
-        assert "openai_key is not None or" in src
+        assert '(openai_key is not None and "embedding" in kinds) or' in src

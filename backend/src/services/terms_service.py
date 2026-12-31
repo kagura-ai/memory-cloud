@@ -19,7 +19,8 @@ With a version set:
 An acceptance belongs to one terms document (#3385): the deployment's own
 (``host_profile`` NULL) or that of a host profile. A call that passes no
 profile reads and writes the deployment's own;
-:meth:`TermsService.acceptance_required` asks about that one.
+:meth:`TermsService.acceptance_required` asks about the document of the profile
+it is given, and about that one without a profile.
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from auth.host_profile import stored_profile
+from auth.host_profile import profile_entry, stored_profile
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from models.auth import AuditLog, User
 from models.terms import TermsAcceptance, TermsAcceptanceSource
@@ -45,6 +47,19 @@ TERMS_ACCEPTED_ACTION = "terms.accepted"
 def current_terms_version() -> str | None:
     """The configured terms version, or ``None`` when the feature is off."""
     return get_settings().terms_version or None
+
+
+def profile_terms_version(host_profile: str | None) -> str | None:
+    """The terms version of a host profile's own document, or None when it has none.
+
+    The deployment's ``TERMS_VERSION`` for None or the default profile; for an
+    additional profile the ``terms_version`` of its enabled entry (empty: None).
+    No I/O.
+    """
+    if host_profile is None or host_profile == DEFAULT_PROFILE_ID:
+        return current_terms_version()
+    entry = profile_entry(host_profile)
+    return (entry.terms_version or None) if entry is not None else None
 
 
 @dataclass(frozen=True)
@@ -93,25 +108,27 @@ class TermsService:
         )
         return result.scalar_one_or_none()
 
-    async def _lock_user(self, user_id: str) -> None:
+    async def _lock_user(self, user_id: str, *, stored: str | None) -> None:
         """Row-lock the user for the rest of the transaction.
 
         Raises:
             NotFoundException: No ``users`` row (e.g. a session whose account is
                 gone) — the acceptance would violate the foreign key anyway.
+                With a ``stored`` profile it does not name the account: an
+                additional host profile never answers the account id (#3402).
         """
         locked = await self.db.scalar(
             select(User.user_id).where(User.user_id == user_id).with_for_update()
         )
         if locked is None:
-            raise NotFoundException("User", user_id)
+            raise NotFoundException("User", user_id if stored is None else None)
 
-    async def acceptance_required(self, user_id: str) -> bool:
-        """True when a version is configured and the user has not accepted it."""
-        current = current_terms_version()
+    async def acceptance_required(self, user_id: str, host_profile: str | None = None) -> bool:
+        """True when the profile's document has a version and the user has not accepted it."""
+        current = profile_terms_version(host_profile)
         if current is None:
             return False
-        return await self.latest_version(user_id) != current
+        return await self.latest_version(user_id, host_profile) != current
 
     async def record(
         self,
@@ -146,7 +163,7 @@ class TermsService:
             NotFoundException: No ``users`` row.
         """
         stored = stored_profile(host_profile)
-        await self._lock_user(user_id)
+        await self._lock_user(user_id, stored=stored)
         if await self.latest_version(user_id, host_profile) == version:
             # Release the row lock (ends the transaction; nothing was written).
             await self.db.commit()
@@ -184,15 +201,18 @@ class TermsService:
         user_agent: str | None = None,
         host_profile: str | None = None,
     ) -> None:
-        """Stage the first acceptance of a brand-new account; never commits (#1734).
+        """Stage an acceptance the caller commits with its own writes (#1734).
 
         For a path that creates the ``users`` row and must commit it together
         with the acceptance, the gate's writes and the audit row, or not at
         all: the email sign-up completion, and a provider sign-in that creates
-        the account on an additional host profile (#3389). No lock and no
-        "already accepted" check: the account is new and not yet visible to
-        anyone else. The caller flushes the new ``User`` first (the
-        acceptance's foreign key) and commits.
+        the account on an additional host profile (#3389). Also the acceptance
+        of an account that starts a host profile (#3401): the caller holds the
+        row lock of the account then. Never commits, takes no lock and makes
+        no "already accepted" check: a new account is not yet visible to
+        anyone else, and a start is an acceptance of its own. For a new
+        account the caller flushes the ``User`` first (the acceptance's
+        foreign key).
         ``host_profile`` as in :meth:`record` (#3385).
         """
         acceptance = TermsAcceptance(

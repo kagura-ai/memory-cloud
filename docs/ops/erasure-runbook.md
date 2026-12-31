@@ -70,6 +70,7 @@ FK の依存逆順で削除:
 | `oauth_authorization_codes` | `user_id = :uid` | FK cascade なし |
 | `oauth_clients` | `owner_id = :uid` | tokens は cascade で残らず |
 | `external_api_keys` | `user_id = :uid` | Fernet 暗号化 3rd-party キー |
+| `reranker_key_notices` | `user_id = :uid` | #3393: reranker キーの通知への同意の記録 (キー削除後も残る)。`users` / `workspaces` への FK cascade もあるが、件数を残すため明示的に削除。workspace の削除も、その workspace の行をすべて削除する |
 | `api_keys` (`connector_id IS NOT NULL`, `revoked_at IS NULL`) | `user_id = :uid` かつ workspace の owner が本人でない | 削除せず `user_id` を workspace の `owner_user_id` に付け替え (#2305)。connector の write key は workspace のもの。付け替えと同時に secret を新しくする (hash と prefix を置き換え、暗号化コピーは消す): connector が新しい key を保存し `config_version` を上げるので worker は次の poll で取り直し、旧 secret (発行した admin に一度表示されたもの) はその時点で無効になる。以後の rotate は owner 名義で発行される。counts キー = `connector_api_keys_reowned`。メンバー削除・admin のユーザー削除・`delete_admin` CLI も同じ helper (`services/connector_key_ownership.py`) で owner に付け替える (#2352) |
 | `api_keys` | `user_id = :uid` | connector key 以外 (revoked の connector key を含む) |
 | `api_keys` (`bound_context_id`) | 本人と一緒に削除する workspace の context に紐付いた key (他メンバーの key を含む) | 本人の key の後、context より前に削除。counts キー = `bound_api_keys` (`api_keys` とは別)。admin のユーザー削除も同じく削除し、応答の `deleted.bound_api_keys` に数える |

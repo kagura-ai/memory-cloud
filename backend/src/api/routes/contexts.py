@@ -11,7 +11,7 @@ Each context maps to a separate Qdrant collection for memory isolation.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Literal, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
@@ -284,6 +284,16 @@ class ContextResponse(TZAwareBaseModel):
     use_rerank: bool | None = Field(default=None, description="Reranking enabled (Basic+ only)")
     reranker_provider: str | None = Field(
         default=None, description="Reranker provider: voyage/cohere"
+    )
+    # #3393: for every reader of the context; a provider name, never key material.
+    external_reranker_provider: Literal["voyage", "cohere"] | None = Field(
+        default=None,
+        description=(
+            "GET of one context only: the external provider that recalls of this context which "
+            "rerank send the search query and the text of the candidate memories to now; null "
+            "when they send to none or it could not be read. Not set in lists and in the answers "
+            "to changes"
+        ),
     )
     # Embedding model info (Issue #49)
     embedding_model: str | None = Field(
@@ -748,6 +758,10 @@ async def get_context(
         managed_modes = await management_modes(db, [context.id])
         live_public = await live_public_endpoint_context_ids(db, [context.id])
 
+        from services.reranker_service import external_reranker_in_use
+
+        external_reranker = await external_reranker_in_use(db, context.id)
+
         # Get creator name
         creator_name = None
         if context.created_by:
@@ -776,6 +790,9 @@ async def get_context(
             is_locked=context.is_locked,
             store_turns=getattr(context, "store_turns", False) is True,  # #3091
             feed_management_mode=managed_modes.get(context.id),
+            external_reranker_provider=cast(
+                "Literal['voyage', 'cohere'] | None", external_reranker
+            ),
             public_mcp_endpoint_live=context.id in live_public,
             sleep_mode=context.sleep_mode,
             created_by=context.created_by,

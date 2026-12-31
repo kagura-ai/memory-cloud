@@ -1239,7 +1239,11 @@ class RateLimitError(MemoryCloudException):
     more than one (#3035: the REST public search's ``anonymous_limit``,
     ``pre_auth_limit``, ``key_limit``, ``key_not_provisioned``); it is in
     ``details`` only when given.
+
+    ``response_headers``: set by a raiser that sends headers with the body.
     """
+
+    response_headers: dict[str, str] | None = None
 
     def __init__(
         self,
@@ -1319,7 +1323,11 @@ class QuotaExceededError(MemoryCloudException):
     ``status_code`` exists only so the two caps that have always answered 403
     (resource tokens, connector seats) can carry the details block without
     their status moving under existing clients. New caps use 429.
+
+    ``response_headers``: set by a raiser that sends headers with the body.
     """
+
+    response_headers: dict[str, str] | None = None
 
     def __init__(
         self,
@@ -1801,6 +1809,53 @@ class WorkspaceKindRestrictedError(WorkspaceKindError):
         )
 
 
+class KeyKindNotAcceptedError(MemoryCloudException):
+    """The deployment does not accept external API keys of this kind (403 ``BYOK-001``).
+
+    #3393: ``BYOK_KEY_KINDS`` names none of the kinds the provider's key is
+    used for. A setting of the deployment, not of the plan or the caller's role.
+    """
+
+    log_level = "warning"
+
+    def __init__(self, *, provider: str, accepted_kinds: Sequence[str]) -> None:
+        super().__init__(
+            "This deployment does not accept an API key of this provider.",
+            status_code=403,
+            error_code="BYOK-001",
+            gate=GATE_DEPLOYMENT,
+            provider=provider,
+            accepted_kinds=list(accepted_kinds),
+        )
+
+
+class RerankerKeyNoticeRequiredError(MemoryCloudException):
+    """The request does not acknowledge the notice of the reranker provider (422 ``BYOK-002``).
+
+    #3393: storing or enabling a reranker key makes recalls send the search
+    query and the text of the candidate memories to the provider, so the
+    request names the version of the notice the caller was shown. Nothing was
+    changed. ``details.reason``: ``missing``, or ``outdated`` for any version
+    other than the provider's current one.
+    """
+
+    log_level = "warning"
+
+    def __init__(
+        self, *, provider: str, notice_version: str, reason: Literal["missing", "outdated"]
+    ) -> None:
+        super().__init__(
+            "Storing or enabling this key sends search queries and the text of candidate "
+            f"memories to {provider}. Set acknowledged_notice_version to the current version "
+            "of the provider's notice to confirm.",
+            status_code=422,
+            error_code="BYOK-002",
+            reason=reason,
+            provider=provider,
+            notice_version=notice_version,
+        )
+
+
 class FixedSettingError(WorkspaceKindError):
     """The request would change a setting that is fixed in a workspace of a host
     profile (409 ``WS-KIND-002``).
@@ -2138,6 +2193,8 @@ class SignupSessionUnavailableError(MemoryCloudException):
     Email sign-up (#1734): the account is committed; the person signs in with
     the address and the new password. A link confirmed by email (#2786): the
     provider is connected; the person signs in again (pass that message).
+    The start of a host profile (#3401): no start ticket could be issued, or
+    the session of a confirmed start could not be opened.
     The body keeps the ``HTTP-503`` code of a plain 503, and it is logged at
     ``warning`` as that raw ``HTTPException`` was.
     """
@@ -2295,6 +2352,43 @@ class HostProfileAccessUnavailableError(MemoryCloudException):
             "Sign-in check is temporarily unavailable. Please try again.",
             status_code=503,
             error_code="AUTH-304",
+        )
+
+
+class ProfileStartTicketError(MemoryCloudException):
+    """The confirmation of a host profile start cannot be completed (400, #3401).
+
+    One fixed message for every cause: no ticket, an unknown, used or expired
+    one, a ticket of another host profile, an account that changed since it
+    signed in, or an account that cannot start the profile any more. No row
+    of the start was written; when the account is no longer allowed the route
+    records one failed sign-in (``profile_not_allowed``). No constructor
+    argument: nothing about the request can reach the body. An expected answer, logged at ``info``.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "info"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This confirmation is no longer valid. Sign in again.",
+            status_code=400,
+            error_code="AUTH-316",
+        )
+
+
+class ProfileStartTermsError(MemoryCloudException):
+    """The terms version sent with a host profile start is not the current one (409, #3401).
+
+    The ticket is kept: the page reloads the preview and confirms again.
+    """
+
+    log_level: ClassVar[Literal["error", "warning", "info"]] = "info"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "The terms have changed since this page was loaded. Reload to see the current version.",
+            status_code=409,
+            error_code="AUTH-317",
         )
 
 

@@ -9,8 +9,8 @@ can drive prompt-based reranking.
 
 Architecture:
 - RerankerProvider: Abstract base class for reranker providers
-- VoyageReranker: Voyage AI implementation (rerank-2.5-lite default)
-- CohereReranker: Cohere implementation (rerank-multilingual-v3.0)
+- VoyageReranker: Voyage AI implementation (rerank-3-lite default)
+- CohereReranker: Cohere implementation (rerank-v5.0-fast default)
 - SelfHostedReranker: Self-hosted OpenAI-compatible reranker (registers under
   the "self_hosted" provider key; no API key needed for keyless backends)
 - VLLMReranker: Local true cross-encoder via an OpenAI/Jina-style /v1/rerank
@@ -29,15 +29,17 @@ import asyncio
 import math
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import httpx
-from sqlalchemy import and_, select
+from sqlalchemy import Select, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.constants import RERANK_PROMPT_FORMATS
-from models.auth import ExternalAPIKey
+from config.constants import RERANK_PROMPT_FORMATS, RERANKER_PROVIDER_MODELS
+from config.plan_tiers import has_feature
+from models.auth import Context, ExternalAPIKey, Workspace
 from repositories.config_repository import ContextSearchConfigRepository
 from utils.content_chunks import rerank_document
 from utils.encryption import get_encryptor
@@ -48,6 +50,7 @@ from utils.url_redact import redact_generic_url
 
 if TYPE_CHECKING:
     from config.settings import Settings
+    from models.config import ContextSearchConfig
 
 logger = get_logger(__name__)
 
@@ -276,24 +279,20 @@ def _is_qwen3_reranker(model: str) -> bool:
 # be re-resolved to the local model, not sent verbatim. Single source shared by
 # both resolution branches below.
 REMOTE_RERANKER_DEFAULT_MODELS = frozenset(
-    {
-        "rerank-2",
-        "rerank-2-lite",
-        "rerank-2.5",
-        "rerank-2.5-lite",
-        "rerank-multilingual-v3.0",
-        "rerank-english-v3.0",
-    }
+    model for models in RERANKER_PROVIDER_MODELS.values() for model in models
 )
 
 # The model each REMOTE provider gets when a context leaves reranker_model
-# empty. Keep the voyage entry equal to the ORM column default
-# (models/config.py) — it is also what `search_config_defaults` writes when the
+# empty: the first of its list. The voyage one equals the ORM column default
+# (models/config.py) and is what `search_config_defaults` writes when the
 # deployment sets no DEFAULT_RERANKER_MODEL.
 _REMOTE_PROVIDER_DEFAULT_MODELS = {
-    "voyage": "rerank-2",
-    "cohere": "rerank-multilingual-v3.0",
+    provider: models[0] for provider, models in RERANKER_PROVIDER_MODELS.items()
 }
+
+# Cohere models called through the v1 rerank endpoint, as before; later models
+# are documented for the v2 endpoint.
+_COHERE_V1_MODELS = frozenset({"rerank-multilingual-v3.0", "rerank-english-v3.0"})
 
 
 def default_reranker_model_for(provider: str, settings: Settings | None = None) -> str:
@@ -323,7 +322,106 @@ def default_reranker_model_for(provider: str, settings: Settings | None = None) 
         if settings.rerank_base_url:
             return settings.rerank_model or DEFAULT_VLLM_RERANK_MODEL
         return settings.self_hosted_rerank_model or DEFAULT_SELF_HOSTED_RERANK_MODEL
-    return _REMOTE_PROVIDER_DEFAULT_MODELS.get(provider, "rerank-2")
+    return _REMOTE_PROVIDER_DEFAULT_MODELS.get(provider, _REMOTE_PROVIDER_DEFAULT_MODELS["voyage"])
+
+
+def _reranker_key_query(column: Any, workspace_id: UUID, context_id: UUID | None) -> Select[Any]:
+    """The one reranker key a recall uses: ``column`` of the enabled Voyage AI or
+    Cohere key of the workspace, one scoped to ``context_id`` first.
+
+    Shared by the recall (:meth:`RerankerService.get_active_provider`) and by
+    what the search-config response reports (:func:`reported_key_reranker`).
+    """
+    scope = ExternalAPIKey.context_id.is_(None)
+    if context_id is not None:
+        scope = or_(ExternalAPIKey.context_id == context_id, scope)
+    return (
+        select(column)
+        .where(
+            ExternalAPIKey.workspace_id == workspace_id,
+            ExternalAPIKey.provider.in_(RERANKER_PROVIDERS),
+            ExternalAPIKey.enabled.is_(True),
+            scope,
+        )
+        .order_by(ExternalAPIKey.context_id.desc().nulls_last())
+        .limit(1)
+    )
+
+
+async def reported_key_reranker(
+    db: AsyncSession, context_id: UUID, config: ContextSearchConfig
+) -> tuple[str | None, str | None]:
+    """What the search-config response says about external reranking (#3393).
+
+    Returns:
+        ``(external_reranker_provider, reranker_key_provider)``. The second is
+        the provider of the stored key a recall of the context can use. The
+        first is that provider when recalls that rerank send to it now: the
+        context reranks, not with the self-hosted reranker, and the plan
+        includes reranking. Both None when the deployment does not rerank or
+        does not use stored reranker keys, and, with one warning, when the read
+        failed (it runs in a savepoint; the caller's change is committed).
+    """
+    from config.settings import get_settings
+    from services.byok_resolution import stored_key_kind_resolved
+
+    settings = get_settings()
+    if not (settings.enable_reranking and stored_key_kind_resolved(settings, "reranker")):
+        return None, None
+    try:
+        async with db.begin_nested():
+            row = (
+                await db.execute(
+                    select(Workspace.id, Workspace.plan_name)
+                    .join(Context, Context.workspace_id == Workspace.id)
+                    .where(Context.id == context_id)
+                )
+            ).one_or_none()
+            if row is None:
+                return None, None
+            key_provider = (
+                await db.execute(_reranker_key_query(ExternalAPIKey.provider, row.id, context_id))
+            ).scalar_one_or_none()
+    except Exception as e:  # noqa: BLE001 — informational fields only
+        logger.warning(
+            "key_reranker_state_load_failed",
+            context_id=str(context_id),
+            error_class=type(e).__name__,
+        )
+        return None, None
+    in_use = (
+        config.use_rerank
+        and config.reranker_provider != "self_hosted"
+        and has_feature(row.plan_name, "reranking")
+    )
+    return (key_provider if in_use else None), key_provider
+
+
+async def external_reranker_in_use(db: AsyncSession, context_id: UUID) -> str | None:
+    """The external reranker of :func:`reported_key_reranker`, from the context alone.
+
+    For readers of the context who may not read its search config. None for a
+    context without a stored config, and when the read failed.
+    """
+    from models.config import ContextSearchConfig
+
+    try:
+        async with db.begin_nested():
+            config = (
+                await db.execute(
+                    select(ContextSearchConfig).where(ContextSearchConfig.context_id == context_id)
+                )
+            ).scalar_one_or_none()
+    except Exception as e:  # noqa: BLE001 — an informational field only
+        logger.warning(
+            "key_reranker_state_load_failed",
+            context_id=str(context_id),
+            error_class=type(e).__name__,
+        )
+        return None
+    if config is None or not config.use_rerank:
+        return None
+    return (await reported_key_reranker(db, context_id, config))[0]
 
 
 def _bearer_headers(api_key: str | None) -> dict[str, str] | None:
@@ -365,7 +463,7 @@ class RerankerProvider(ABC):
 class VoyageReranker(RerankerProvider):
     """Voyage AI reranker implementation.
 
-    Uses rerank-2.5-lite model by default (cost-effective).
+    Uses the rerank-3-lite model by default.
     API Reference: https://docs.voyageai.com/docs/reranker
 
     Issue #105: Voyage AI integration for cost reduction.
@@ -373,12 +471,12 @@ class VoyageReranker(RerankerProvider):
 
     provider_name = "voyage"
 
-    def __init__(self, api_key: str, model: str = "rerank-2.5-lite"):
+    def __init__(self, api_key: str, model: str = "rerank-3-lite"):
         """Initialize Voyage reranker.
 
         Args:
             api_key: Voyage AI API key
-            model: Model name (default: rerank-2.5-lite, also: rerank-2.5)
+            model: Model name (default: rerank-3-lite)
         """
         self.api_key = api_key
         self.model = model
@@ -450,18 +548,18 @@ class VoyageReranker(RerankerProvider):
 class CohereReranker(RerankerProvider):
     """Cohere reranker implementation.
 
-    Uses rerank-multilingual-v3.0 model by default.
+    Uses the rerank-v5.0-fast model by default.
     API Reference: https://docs.cohere.com/reference/rerank
     """
 
     provider_name = "cohere"
 
-    def __init__(self, api_key: str, model: str = "rerank-multilingual-v3.0"):
+    def __init__(self, api_key: str, model: str = "rerank-v5.0-fast"):
         """Initialize Cohere reranker.
 
         Args:
             api_key: Cohere API key
-            model: Model name (default: rerank-multilingual-v3.0)
+            model: Model name (default: rerank-v5.0-fast)
         """
         self.api_key = api_key
         self.model = model
@@ -499,7 +597,10 @@ class CohereReranker(RerankerProvider):
         try:
             import cohere
 
-            client = cohere.AsyncClient(self.api_key, timeout=RERANK_PROVIDER_TIMEOUT_SECONDS)
+            client_class = (
+                cohere.AsyncClient if self.model in _COHERE_V1_MODELS else cohere.AsyncClientV2
+            )
+            client = client_class(self.api_key, timeout=RERANK_PROVIDER_TIMEOUT_SECONDS)
 
             async with asyncio.timeout(RERANK_PROVIDER_TIMEOUT_SECONDS):
                 response = await client.rerank(
@@ -1261,6 +1362,7 @@ class RerankerService:
         user_id: str,
         context_id: str | None = None,
         workspace_id: str | None = None,  # NEW: Workspace ID (Issue #146)
+        context_ids: Sequence[str] | None = None,
     ) -> RerankerProvider | None:
         """Get the active reranker provider for the current workspace context.
 
@@ -1281,13 +1383,16 @@ class RerankerService:
             user_id: Caller's user ID — logged for audit, NOT used as a filter (#385).
             context_id: Optional context UUID (context-scoped keys take priority).
             workspace_id: Workspace UUID; when omitted returns None.
+            context_ids: Every context of a recall over several, ``context_id``
+                first. A key-based provider is then returned only when each of
+                them reranks with one (:meth:`_key_serves_every_context`,
+                #3393). The self-hosted reranker follows ``context_id`` alone.
 
         Returns:
-            RerankerProvider instance, or None if no reranker key configured.
+            RerankerProvider instance, or None if no reranker key configured
+            or the key does not serve every context of ``context_ids``.
         """
         from uuid import UUID
-
-        from sqlalchemy import or_
 
         # Issue #70: Check context config first — self_hosted takes priority (no API key needed)
         if context_id:
@@ -1370,48 +1475,44 @@ class RerankerService:
         # only as external_api_keys rows, so there is nothing left to resolve.
         from services.byok_resolution import stored_byok_keys_disabled
 
-        if stored_byok_keys_disabled():
+        if stored_byok_keys_disabled("reranker"):
             logger.debug(
                 "no_reranker_configured", user_id=user_id, reason="stored_byok_keys_disabled"
             )
             return None
 
-        workspace_uuid = UUID(workspace_id) if isinstance(workspace_id, str) else workspace_id
-        conditions = [
-            ExternalAPIKey.workspace_id == workspace_uuid,
-            ExternalAPIKey.provider.in_(RERANKER_PROVIDERS),
-            ExternalAPIKey.enabled.is_(True),
-        ]
-        if context_id:
-            context_uuid = UUID(context_id) if isinstance(context_id, str) else context_id
-            # Context-scoped key wins; fall back to workspace-scoped (context_id IS NULL).
-            conditions.append(
-                or_(
-                    ExternalAPIKey.context_id == context_uuid,
-                    ExternalAPIKey.context_id.is_(None),
-                )
+        result = await self.db.execute(
+            _reranker_key_query(
+                ExternalAPIKey,
+                UUID(workspace_id) if isinstance(workspace_id, str) else workspace_id,
+                UUID(context_id) if isinstance(context_id, str) else context_id,
             )
-        else:
-            conditions.append(ExternalAPIKey.context_id.is_(None))
-
-        query = (
-            select(ExternalAPIKey)
-            .where(and_(*conditions))
-            .order_by(ExternalAPIKey.context_id.desc().nulls_last())
-            .limit(1)
         )
-
-        result = await self.db.execute(query)
         api_key_entry = result.scalar_one_or_none()
 
         if not api_key_entry:
             logger.debug("no_reranker_configured", user_id=user_id, context_id=context_id)
             return None
 
+        provider_name = str(api_key_entry.provider)
+        if (
+            context_ids
+            and len(context_ids) > 1
+            and not await self._key_serves_every_context(
+                provider_name, [UUID(str(cid)) for cid in context_ids], api_key_entry.workspace_id
+            )
+        ):
+            logger.debug(
+                "no_reranker_configured",
+                user_id=user_id,
+                context_id=context_id,
+                reason="not_every_context_reranks_with_a_key",
+            )
+            return None
+
         # Decrypt API key
         encryptor = get_encryptor()
         api_key = encryptor.decrypt(str(api_key_entry.encrypted_value))
-        provider_name = str(api_key_entry.provider)
 
         # Load project search config for model selection (Issue #130)
         model_name = await self._get_reranker_model(context_id, provider_name)
@@ -1427,6 +1528,37 @@ class RerankerService:
         logger.warning("unknown_reranker_provider", provider=provider_name)
         return None
 
+    async def _key_serves_every_context(
+        self, provider: str, context_ids: Sequence[UUID], workspace_id: UUID
+    ) -> bool:
+        """Whether each context would send its own recalls to ``provider`` (#3393).
+
+        That is: its stored settings have reranking on and not with the
+        self-hosted reranker, and the key it can use is one of ``provider``. A
+        context without stored settings does not count as reranking.
+        """
+        from models.config import ContextSearchConfig
+
+        wanted = set(context_ids)
+        reranking = (
+            await self.db.execute(
+                select(ContextSearchConfig.context_id).where(
+                    ContextSearchConfig.context_id.in_(wanted),
+                    ContextSearchConfig.use_rerank.is_(True),
+                    ContextSearchConfig.reranker_provider.is_distinct_from("self_hosted"),
+                )
+            )
+        ).scalars()
+        if set(reranking) != wanted:
+            return False
+        for context_id in wanted:
+            usable = await self.db.execute(
+                _reranker_key_query(ExternalAPIKey.provider, workspace_id, context_id)
+            )
+            if usable.scalar_one_or_none() != provider:
+                return False
+        return True
+
     async def rerank(
         self,
         query: str,
@@ -1436,6 +1568,7 @@ class RerankerService:
         context_id: str | None = None,
         workspace_id: str | None = None,  # NEW: Workspace ID (Issue #146)
         outcome: dict[str, Any] | None = None,
+        context_ids: Sequence[str] | None = None,
     ) -> list[dict]:
         """Rerank search results using active provider.
 
@@ -1451,6 +1584,8 @@ class RerankerService:
                 a provider actually scored the candidates (#1989). ``False``
                 when there was nothing to score or no active provider, in
                 which case the candidates come back untouched.
+            context_ids: Every context the candidates come from, for a recall
+                over several (see :meth:`get_active_provider`).
 
         Returns:
             Reranked results or original candidates if no reranker available
@@ -1460,7 +1595,9 @@ class RerankerService:
         if not candidates:
             return candidates
 
-        provider = await self.get_active_provider(user_id, context_id, workspace_id)
+        provider = await self.get_active_provider(
+            user_id, context_id, workspace_id, context_ids=context_ids
+        )
 
         if not provider:
             return candidates
@@ -1555,17 +1692,22 @@ class RerankerService:
             repo = ContextSearchConfigRepository(self.db)
             config = await repo.create_or_get(UUID(context_id))
 
-            # Verify provider matches config
+            model = config.reranker_model or default_reranker_model_for(provider_name)
+            # The key decides the provider. A model of the other provider's list
+            # would only be refused there: use the key's provider's default.
             if config.reranker_provider != provider_name:
+                if model in REMOTE_RERANKER_DEFAULT_MODELS - set(
+                    RERANKER_PROVIDER_MODELS.get(provider_name, ())
+                ):
+                    model = default_reranker_model_for(provider_name)
                 logger.warning(
                     "reranker_provider_mismatch",
                     context_id=context_id,
                     config_provider=config.reranker_provider,
                     active_provider=provider_name,
-                    fallback="using_config_model_anyway",
+                    model=model,
                 )
 
-            model = config.reranker_model or default_reranker_model_for(provider_name)
             logger.debug(
                 "reranker_model_loaded",
                 context_id=context_id,

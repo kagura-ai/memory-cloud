@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -287,6 +288,7 @@ async def test_a_sign_in_ends_only_sessions_of_its_profile(monkeypatch, world) -
     use_access(monkeypatch, default="allow")
     on_default = world.session(account, "<default sid>")
     monkeypatch.setattr(pins, "DEFAULT_HOST", SECOND_HOST)
+    monkeypatch.setattr(auth_routes, "_prepare_profile_workspace", AsyncMock())
 
     await world.password(account.email)
     first = world.sid

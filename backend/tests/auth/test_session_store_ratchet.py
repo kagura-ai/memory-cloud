@@ -51,15 +51,17 @@ request that created it. Every creator passes that profile
 (``host_profile=``; ``add_account`` compares with ``expected_profile=``), and
 the reads that accept or renew a session compare the record with the
 request's profile. Which calls hand a profile on and which compare one is
-pinned below. Three groups do not compare:
+pinned below. Two groups do not compare:
 
-- ``logout``: it ends a session in every state and gains no authority
-  (``scope=current`` leaves the other accounts' session in place, renewed;
-  ``docs/deployment.md`` says so);
 - the provider-link branch of the OAuth callbacks (``_maybe_link_redirect``):
-  it reads identities of the pinned session and writes no session;
+  it reads identities of the pinned session and writes no session, and the
+  callback compared the profile of the round trip with the request's before it
+  (``flow_profile_matches``);
 - the readers behind a route that needs ``request.state.user``: the session
   middleware compared the same session in the same request.
+
+``logout`` compares since #3402: both of its reads and the delete pass
+``expected_profile=``, so it ends only a session of the request's host profile.
 
 **Session grant (#3379).** Every ``create_session`` and ``add_account`` call
 passes ``grant=``, and the grant comes from ``decide_session_grant``: awaited in
@@ -84,10 +86,10 @@ called only at the pinned sites (``ACCESS_WRITES``).
 identity that is not full. ``ACCESS_TREATMENT``, with the same keys, says how
 the reader is treated for host profile access: behind the per-request
 decision, the decision's own read, exempt, inside a sign-in that decides
-for its account, or not decided there yet (two labels, for the literal set of
-rows in ``test_the_readers_without_a_decision_are_the_pinned_set``); see
-``session_store_pins/treatments.py``. A new reader fails the walk until both
-are stated.
+for its account, or asking the decision itself for the account it names
+(#3402); see ``session_store_pins/treatments.py``. No reader is left
+undecided, and ``test_the_readers_without_a_decision_are_the_pinned_set``
+keeps it so. A new reader fails the walk until both are stated.
 
 **Pin tables.** The tables this walk compares with live in
 ``tests/auth/session_store_pins/``, one module per owner of the source files
@@ -124,9 +126,7 @@ from tests.auth.session_store_pins.treatments import (
     ACCESS_VOCABULARY,
     CONSTRUCTION,
     DEFERRED,
-    NAMED_NOT_DECIDED,
     NOT_YET,
-    START_REQUEST_DECISION,
 )
 
 SRC_ROOT = Path(__file__).resolve().parents[2] / "src"
@@ -1080,7 +1080,7 @@ def test_every_reader_states_its_access_treatment():
 
 
 def test_an_access_treatment_is_one_of_the_vocabulary():
-    assert len(ACCESS_VOCABULARY) == 7
+    assert len(ACCESS_VOCABULARY) == 6
     other = {
         key: value for key, value in ACCESS_TREATMENT.items() if value not in ACCESS_VOCABULARY
     }
@@ -1099,21 +1099,15 @@ def test_no_reader_is_left_without_an_access_treatment():
 
 
 def test_the_readers_without_a_decision_are_the_pinned_set():
-    """To settle before a profile can be enabled; no other reader may join them."""
-    callback = ("api/routes/auth.py", "_maybe_link_redirect")
-    link = ("api/routes/me_account.py", "link_identity")
-    listing = ("api/routes/me_account.py", "list_identity_links")
-    deferred = {key: value for key, value in ACCESS_TREATMENT.items() if value in DEFERRED}
-    assert deferred == {
-        (*callback, "session_holds_user"): START_REQUEST_DECISION,
-        (*callback, "account_identity"): START_REQUEST_DECISION,
-        (*link, "session_holds_user"): NAMED_NOT_DECIDED,
-        (*link, "proven_within"): NAMED_NOT_DECIDED,
-        (*link, "account_identity"): NAMED_NOT_DECIDED,
-        (*listing, "list_accounts"): NAMED_NOT_DECIDED,
-        (*listing, "proven_within"): NAMED_NOT_DECIDED,
-        (*listing, "account_identity"): NAMED_NOT_DECIDED,
-    }
+    """None since #3402; a label that states a missing decision cannot come back unnoticed."""
+    assert DEFERRED == frozenset()
+    assert {key: value for key, value in ACCESS_TREATMENT.items() if value in DEFERRED} == {}
+    stated_as_missing = [
+        value
+        for value in sorted(ACCESS_VOCABULARY)
+        if "not decided" in value or "deferred" in value
+    ]
+    assert stated_as_missing == []
 
 
 def test_the_shared_module_states_its_eight_rows():

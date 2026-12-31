@@ -25,7 +25,7 @@ from pydantic import (
 from auth.admission import AdmittedVia, InviteIssuer
 from auth.connector_keys import reject_reserved_key_name
 from auth.workspace_roles import ContextRole, WorkspaceRole
-from config.constants import MAX_OBSERVATIONS_PER_MEMORY
+from config.constants import MAX_OBSERVATIONS_PER_MEMORY, RERANKER_PROVIDER_MODELS
 from models.api_base import TZAwareBaseModel
 from utils.hybrid_weights import validate_hybrid_weights
 from utils.public_id import PublicIdPrefix, public_id_pattern
@@ -2243,6 +2243,24 @@ class ContextSearchConfigResponse(TZAwareBaseModel):
     use_rerank: bool = Field(..., description="Enable/disable reranking")
     reranker_provider: str = Field(..., description="Reranker provider (voyage/cohere)")
     reranker_model: str = Field(..., description="Provider-specific model name")
+    # Issue #3393: server-computed; provider names only, never key material.
+    external_reranker_provider: Literal["voyage", "cohere"] | None = Field(
+        default=None,
+        description=(
+            "The external provider that recalls of this context which rerank send the search "
+            "query and the text of the candidate memories to now; null when they send to none "
+            "(reranking off, not in the plan, self-hosted, or no usable key), or when it could "
+            "not be read. A recall over several contexts is sent only when reranking with "
+            "the key is on in all of them"
+        ),
+    )
+    reranker_key_provider: Literal["voyage", "cohere"] | None = Field(
+        default=None,
+        description=(
+            "Provider of the stored reranker key this context can use, whether or not it "
+            "reranks now; null without one or where the deployment does not use reranker keys"
+        ),
+    )
     embedding_model: str = Field(..., description="Embedding model (immutable)")
     embedding_dimensions: int = Field(..., description="Vector dimensions (immutable)")
     # Issue #1048: surfaced so GET reflects what update_search_config set.
@@ -2645,19 +2663,14 @@ class ContextSearchConfigUpdate(BaseModel):
         """Validate that model matches provider."""
         provider = info.data.get("reranker_provider")
 
-        valid_models = {
-            "voyage": ["rerank-2", "rerank-2-lite"],
-            "cohere": ["rerank-multilingual-v3.0", "rerank-english-v3.0"],
-        }
-
         # Self-hosted backends accept any model name (user-configured)
         if provider == "self_hosted":
             return v
 
-        if provider and v not in valid_models.get(provider, []):
+        valid_models = list(RERANKER_PROVIDER_MODELS.get(provider or "", ()))
+        if provider and v not in valid_models:
             raise ValueError(
-                f"Invalid model '{v}' for provider '{provider}'. "
-                f"Valid models: {valid_models.get(provider, [])}"
+                f"Invalid model '{v}' for provider '{provider}'. Valid models: {valid_models}"
             )
         return v
 

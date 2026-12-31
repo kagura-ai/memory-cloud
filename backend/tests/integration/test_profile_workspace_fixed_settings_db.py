@@ -150,6 +150,7 @@ def rest_answer(context_id: Any, workspace_id: UUID, owner: str, **changed: Any)
     return {
         "feed_management_mode": None,
         "public_mcp_endpoint_live": False,
+        "external_reranker_provider": None,
         "id": context_id,
         "workspace_id": workspace_id,
         "name": "new-one" if context_id is ANY else f"fixed-{context_id.hex[:8]}",
@@ -437,7 +438,7 @@ CONFIG_DEFAULTS = {
     "fetch_factor": 3,
     "use_rerank": False,
     "reranker_provider": "voyage",
-    "reranker_model": "rerank-2",
+    "reranker_model": "rerank-3-lite",
     "reinforce_enabled": True,
     "reinforce_max_boost": 0.15,
     "reinforce_require_host_arbitration": False,

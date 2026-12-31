@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from api.middleware.request_logger import RequestLoggingMiddleware
+from tests.utils._request_logging import log_request
 from utils.url_redact import redact_invite_tokens
 
 # A Fernet token without padding: url-safe base64, a few hundred characters.
@@ -68,13 +68,7 @@ class TestUsageStats:
 
         monkeypatch.setattr("api.middleware.request_logger.get_db", fake_get_db)
 
-        request = MagicMock()
-        request.url.path = PATH
-        request.method = "GET"
-        request.state = MagicMock(user_id="user_1", workspace_id=None)
-
-        middleware = RequestLoggingMiddleware(app=MagicMock())
-        await middleware.dispatch(request, AsyncMock(return_value=MagicMock(status_code=303)))
+        await log_request(PATH, method="GET", status=303)
 
         assert (
             log_usage.await_args.kwargs["endpoint"]

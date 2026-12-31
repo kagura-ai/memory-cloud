@@ -1172,6 +1172,105 @@ class TestSetup:
         await service.complete_setup(raw_token=token, new_password=NEW)
         assert (await _reload(db_session, user.user_id)).email_verified_at == verified_at
 
+    async def test_ends_the_accounts_app_connections(
+        self, db_session: AsyncSession, made: _Made, oauth_client: str
+    ) -> None:
+        user = await _user(db_session, made, password=None, provider="github")
+        other = await _user(db_session, made, password=None, provider="github")
+        uid, other_uid = user.user_id, other.user_id
+        access = await _grants(db_session, oauth_client, uid)
+        theirs = await _grants(db_session, oauth_client, other_uid)
+        email = _email()
+        service = PasswordAccountService(db_session, email_service=email)
+        await service.request_setup(user_id=uid)
+        token = _token_from(email.send_password_setup.await_args.kwargs["setup_url"])
+        # Asking for the link ends nothing; following it does.
+        assert await find_active_oauth_token(access, db_session) is not None
+
+        with structlog.testing.capture_logs() as logs:
+            await service.complete_setup(raw_token=token, new_password=NEW)
+
+        db_session.expire_all()
+        assert await find_active_oauth_token(access, db_session) is None
+        ended = (
+            await db_session.execute(select(OAuth2Token).where(OAuth2Token.access_token == access))
+        ).scalar_one()
+        assert ended.revoked is True
+        assert ended.access_token_revoked_at is not None
+        assert not ended.is_refresh_token_active()
+        assert await _pending_grants(db_session, uid) == (0, 0)
+        # Another account's grants are untouched.
+        assert await find_active_oauth_token(theirs, db_session) is not None
+        assert await _pending_grants(db_session, other_uid) == (1, 1)
+        (completed,) = [e for e in logs if e["event"] == "password_setup_completed"]
+        assert completed["user_id"] == uid
+        assert completed["oauth_tokens_revoked"] == 1
+
+    async def test_app_connections_survive_a_set_up_that_rolls_back(
+        self, db_session: AsyncSession, made: _Made, oauth_client: str
+    ) -> None:
+        user = await _user(db_session, made, password=None)
+        uid = user.user_id
+        access = await _grants(db_session, oauth_client, uid)
+        email = _email()
+        service = PasswordAccountService(db_session, email_service=email)
+        await service.request_setup(user_id=uid)
+        token = _token_from(email.send_password_setup.await_args.kwargs["setup_url"])
+
+        def fail(_user_id: str) -> None:
+            raise _RevocationFailed()
+
+        with pytest.raises(_RevocationFailed):
+            await service.complete_setup(raw_token=token, new_password=NEW, revoke_sessions=fail)
+
+        db_session.expire_all()
+        assert await find_active_oauth_token(access, db_session) is not None
+        assert await _pending_grants(db_session, uid) == (1, 1)
+
+    async def test_a_consent_racing_the_set_up_is_deleted(
+        self, db_session: AsyncSession, made: _Made, oauth_client: str, async_engine
+    ) -> None:
+        # A consent that holds the owner lock first: the set-up waits on the
+        # user row, then its revocation covers the code the consent stored.
+        user = await _user(db_session, made, password=None)
+        uid = user.user_id
+        email = _email()
+        service = PasswordAccountService(db_session, email_service=email)
+        await service.request_setup(user_id=uid)
+        token = _token_from(email.send_password_setup.await_args.kwargs["setup_url"])
+        code = f"consent-{uuid4().hex}"
+
+        factory = async_sessionmaker(async_engine, class_=AsyncSession, expire_on_commit=False)
+        async with factory() as consent:
+            consent_pid = await consent.scalar(text("SELECT pg_backend_pid()"))
+            await consent.execute(
+                select(User.user_id)
+                .where(User.user_id == uid)
+                .with_for_update(read=True, key_share=True)
+            )
+            setup = asyncio.create_task(service.complete_setup(raw_token=token, new_password=NEW))
+            await _wait_until_blocked(async_engine, blocked_by=consent_pid)
+            assert not setup.done()
+            consent.add(
+                OAuth2AuthorizationCode(
+                    code=code,
+                    client_id=oauth_client,
+                    user_id=uid,
+                    redirect_uri="https://client.example/cb",
+                    scope="memory:read",
+                    expires_at=utcnow() + timedelta(minutes=5),
+                )
+            )
+            await consent.commit()
+        await asyncio.wait_for(setup, timeout=10)
+
+        db_session.expire_all()
+        assert (
+            await db_session.scalar(
+                select(OAuth2AuthorizationCode).where(OAuth2AuthorizationCode.code == code)
+            )
+        ) is None
+
     async def test_refused_when_a_password_exists(
         self, db_session: AsyncSession, made: _Made
     ) -> None:

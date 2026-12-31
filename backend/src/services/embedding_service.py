@@ -184,7 +184,7 @@ class EmbeddingService:
         api_key_entry = None
         # #1569: RESOLVE_STORED_BYOK_KEYS=false skips steps 1-2 — the platform
         # env credential is the only source on such a deployment.
-        if workspace_id and not stored_byok_keys_disabled():
+        if workspace_id and not stored_byok_keys_disabled("embedding"):
             workspace_uuid = UUID(workspace_id) if isinstance(workspace_id, str) else workspace_id
             conditions = [
                 ExternalAPIKey.workspace_id == workspace_uuid,
@@ -498,7 +498,7 @@ class EmbeddingService:
 
         if not workspace_id or self.provider == "self_hosted":
             return False
-        if stored_byok_keys_disabled():
+        if stored_byok_keys_disabled("embedding"):
             return False
         ws_uuid = UUID(workspace_id) if isinstance(workspace_id, str) else workspace_id
         conditions = [

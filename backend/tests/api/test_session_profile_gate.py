@@ -324,7 +324,9 @@ def test_the_decision_is_for_the_active_account_on_the_requests_profile(monkeypa
     use_profiles(monkeypatch, SECOND)
     recorder.calls.clear()
     sid = _aged(store, "second")
-    assert _send(store, sid, host="second.example.org")["user"] == "u-gated"
+    assert (
+        _send(store, sid, "GET", "/api/v1/auth/me", host="second.example.org")["user"] == "u-gated"
+    )
     assert recorder.calls == [("u-gated", "second")]
 
 

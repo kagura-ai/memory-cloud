@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 from pydantic import AliasChoices, Field, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from config.constants import RerankPromptFormat
+from config.constants import BYOK_KEY_KINDS, RerankPromptFormat
 from config.google_connected_apps import (
     parse_redirect_uris as parse_google_connected_apps_redirect_uris,
 )
@@ -1184,6 +1184,16 @@ class Settings(BaseSettings):
         description="Seconds a caller waits for a free pooled Redis connection (Issue #1556)",
     )
 
+    # Per-account request limits of the REST API (``services.request_limits``).
+    request_limits_mode: Literal["enforce", "report"] = Field(
+        default="enforce",
+        description=(
+            "Per-account per-minute limits and daily quotas of the REST API: enforce "
+            "(default) answers 429 over a limit; report counts the same way, logs "
+            "request_limit_would_refuse and refuses nothing"
+        ),
+    )
+
     # PostgreSQL connection pool (Issue #1980). Both ``db.base`` engines — the
     # async application engine and the sync OAuth2 engine — use these values,
     # so one process can hold up to ``2 * (db_pool_size + db_max_overflow)``
@@ -2256,7 +2266,7 @@ class Settings(BaseSettings):
     # Deployment defaults stamped on new context search configs (#1572). They
     # apply to contexts created from now on; existing rows are never rewritten
     # by a migration (#1207 decision) — use `python -m src.cli.apply_rerank_defaults`
-    # to convert default-valued rows. Unset = today's values (off / voyage / rerank-2).
+    # to convert default-valued rows. Unset = today's values (off / voyage / rerank-3-lite).
     default_reranker_provider: Literal["voyage", "cohere", "self_hosted"] = Field(
         default="voyage",
         description=(
@@ -2276,7 +2286,7 @@ class Settings(BaseSettings):
         default="",
         description=(
             "reranker_model written to new context search configs. Empty = the "
-            "provider's default (voyage rerank-2, cohere rerank-multilingual-v3.0, "
+            "provider's default (voyage rerank-3-lite, cohere rerank-v5.0-fast, "
             "self_hosted RERANK_MODEL when RERANK_BASE_URL is set else "
             "SELF_HOSTED_RERANK_MODEL)."
         ),
@@ -2576,6 +2586,44 @@ class Settings(BaseSettings):
             "Requires ENABLE_BYOK=false. Default true = #1167 behaviour."
         ),
     )
+    # Issue #3393: which kinds of stored keys the deployment accepts and uses.
+    # The default names every kind and changes nothing. A narrower list needs
+    # ENABLE_BYOK=true (see ``_validate_byok_key_kinds``).
+    byok_key_kinds: str = Field(
+        default="llm,embedding,reranker",
+        description=(
+            "Issue #3393: comma-separated kinds of stored API keys this deployment "
+            "accepts and resolves: llm, embedding, reranker. The default names all "
+            "three. With 'reranker' only, the external-key routes take Voyage and "
+            "Cohere keys and refuse the others (403 BYOK-001), and the LLM and "
+            "embedding services use the platform credential. A narrower list "
+            "requires ENABLE_BYOK=true. Blank = the default."
+        ),
+    )
+
+    @field_validator("byok_key_kinds", mode="before")
+    @classmethod
+    def _normalize_byok_key_kinds(cls, v: object) -> object:
+        # Case/whitespace-insensitive, stored in the canonical order without
+        # repeats; an unknown kind fails start-up.
+        if not isinstance(v, str):
+            return v
+        if not v.strip():
+            return ",".join(BYOK_KEY_KINDS)
+        named = [part.strip().lower() for part in v.split(",") if part.strip()]
+        unknown = sorted(set(named) - set(BYOK_KEY_KINDS))
+        if unknown or not named:
+            raise ValueError(
+                "BYOK_KEY_KINDS must be a comma-separated list of "
+                f"{', '.join(BYOK_KEY_KINDS)}" + (f"; got {', '.join(unknown)}" if unknown else "")
+            )
+        return ",".join(kind for kind in BYOK_KEY_KINDS if kind in named)
+
+    @property
+    def byok_key_kind_set(self) -> frozenset[str]:
+        """The kinds ``BYOK_KEY_KINDS`` names (#3393)."""
+        return frozenset(self.byok_key_kinds.split(","))
+
     # Issue #1569: the platform-managed LLM lane. When set, Memory Analysis
     # runs on this provider/model for a workspace whose plan carries the
     # ``managed_llm`` feature and that has no BYOK key (``paid_by='platform'``),
@@ -2654,6 +2702,21 @@ class Settings(BaseSettings):
             raise ValueError(
                 "RESOLVE_STORED_BYOK_KEYS=false requires ENABLE_BYOK=false — stored keys "
                 "cannot be provisioned and ignored at the same time."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _validate_byok_key_kinds(self) -> "Settings":
+        """A narrowed ``BYOK_KEY_KINDS`` only makes sense with BYOK on (#3393).
+
+        With ``ENABLE_BYOK=false`` no key of any kind can be stored, so a list
+        that offers one kind would be a silent no-op; refuse the combination.
+        """
+        if not self.enable_byok and self.byok_key_kind_set != frozenset(BYOK_KEY_KINDS):
+            raise ValueError(
+                f"BYOK_KEY_KINDS={self.byok_key_kinds} requires ENABLE_BYOK=true: with "
+                "ENABLE_BYOK=false no key can be stored. Set ENABLE_BYOK=true to accept the "
+                "named kinds only, or leave BYOK_KEY_KINDS unset."
             )
         return self
 

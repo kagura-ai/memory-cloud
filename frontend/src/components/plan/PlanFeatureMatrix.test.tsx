@@ -76,7 +76,7 @@ const TIERS = [
     memories_per_day: 50,
     storage_limit_bytes: 100 * 1024 * 1024,
     mcp_calls_per_day: 1000,
-    rest_calls_per_day: 0,
+    rest_calls_per_day: 100,
     public_calls_per_day: 0,
     max_resource_tokens: 0,
     max_connectors: 0,
@@ -280,6 +280,19 @@ describe("PlanFeatureMatrix (#1138)", () => {
     );
   });
 
+  it("renders the daily REST calls of every plan", async () => {
+    render(<PlanFeatureMatrix currentTier="free" />);
+    await screen.findByText("planMatrix.row_restPerDay");
+    const cells = rowOf("planMatrix.row_restPerDay").getAllByRole("cell");
+    expect(cells.map((cell) => cell.textContent)).toEqual([
+      "planMatrix.row_restPerDay",
+      "100",
+      "1,000",
+      "5,000",
+      "25,000",
+    ]);
+  });
+
   it("renders ✗ (not a crash) for a tier payload that predates memories_per_day", async () => {
     // Rolling deploy: the frontend ships before the API; the field is absent.
     const legacyFree = { ...TIERS[0] } as Partial<(typeof TIERS)[number]>;
@@ -435,6 +448,35 @@ describe("PlanFeatureMatrix and deployment flags (#1654)", () => {
     expect(reranking.getAllByText("✓").length).toBe(3);
     expect(reranking.getAllByText("✗").length).toBe(1);
     expect(rowLabels()).toHaveLength(23); // every row the matrix defines
+  });
+
+  it("says what is sent with an API key where the deployment has no reranker of its own (#3393)", async () => {
+    mockFeatures = {
+      reranking: false,
+      platform_reranker: false,
+      reranker_keys: true,
+    };
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    expect(
+      await screen.findByText("planMatrix.row_reranking"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("planMatrix.rerankingOwnKeyDesc"),
+    ).toBeInTheDocument();
+  });
+
+  it("does not ask for an API key where the deployment reranks itself (#3393)", async () => {
+    mockFeatures = {
+      reranking: true,
+      platform_reranker: true,
+      reranker_keys: true,
+    };
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    expect(
+      await screen.findByText("planMatrix.row_rerankingPlatform"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("planMatrix.row_reranking")).toBeNull();
+    expect(screen.queryByText("planMatrix.rerankingOwnKeyDesc")).toBeNull();
   });
 
   it("an older backend with no reranking flag keeps the row (#1580 polarity)", async () => {

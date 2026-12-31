@@ -85,6 +85,13 @@ import {
   matchSearchPurpose,
   type PresetSearchPurpose,
 } from "@/lib/searchPurposes";
+import {
+  RERANKER_DEFAULT_MODELS,
+  RERANKER_PROVIDER_LABELS,
+  RERANKER_PROVIDER_MODELS,
+  isRerankerKeyProvider,
+} from "@/lib/rerankerKeys";
+import { ExternalRerankerNotice } from "@/components/contexts/ExternalRerankerNotice";
 import { cn } from "@/styles/design-tokens";
 
 interface TelemetryServiceStatus {
@@ -96,15 +103,11 @@ interface TelemetryResponse {
   services: Record<string, TelemetryServiceStatus>;
 }
 
-const VOYAGE_MODELS = [
-  { value: "rerank-2", label: "rerank-2 (Best quality)" },
-  { value: "rerank-2-lite", label: "rerank-2-lite (Faster, cheaper)" },
-];
-
-const COHERE_MODELS = [
-  { value: "rerank-multilingual-v3.0", label: "Multilingual v3.0" },
-  { value: "rerank-english-v3.0", label: "English v3.0" },
-];
+// #3393: the model ids as they are; the line under the select compares them.
+const modelOptions = (models: readonly string[]) =>
+  models.map((model) => ({ value: model, label: model }));
+const VOYAGE_MODELS = modelOptions(RERANKER_PROVIDER_MODELS.voyage);
+const COHERE_MODELS = modelOptions(RERANKER_PROVIDER_MODELS.cohere);
 
 const SELF_HOSTED_MODELS = [
   {
@@ -182,8 +185,7 @@ function capOutOfRange(field: LaneCapField, value: number | null | undefined) {
 }
 
 const DEFAULT_RERANKER_MODELS: Record<string, string> = {
-  voyage: "rerank-2",
-  cohere: "rerank-multilingual-v3.0",
+  ...RERANKER_DEFAULT_MODELS,
   self_hosted: "dengcao/Qwen3-Reranker-8B:Q5_K_M",
 };
 
@@ -268,6 +270,13 @@ export function SearchSettingsSection({
   // this component simply has no use for the answer then.)
   const systemFeatures = useSystemFeatures();
   const byokEnabled = systemFeatures?.byok === true;
+  // #3393: the two ways to rerank, each on its own. An older backend omits
+  // both flags: unknown, and the card reads as before. `reranker_keys: false`
+  // with BYOK on: keys can be stored, but none for a reranker, and recalls
+  // ignore a stored one, so there is no key to look for and none to add.
+  const platformReranker = systemFeatures?.platform_reranker;
+  const rerankerKeysRefused =
+    byokEnabled && systemFeatures?.reranker_keys === false;
   // #1572: the deployment default new contexts get, and whether the deployment
   // reranks at all. Both `null`/undefined while /system/info is in flight (and
   // `search_defaults` is absent on older backends) — render the plain copy then.
@@ -321,11 +330,9 @@ export function SearchSettingsSection({
   const capsInvalid = laneRowsInvalid || laneCharsInvalid;
 
   const providerLabel = (provider: string) =>
-    provider === "voyage"
-      ? "Voyage AI"
-      : provider === "cohere"
-        ? "Cohere"
-        : t("selfHostedLocal");
+    isRerankerKeyProvider(provider)
+      ? RERANKER_PROVIDER_LABELS[provider]
+      : t("selfHostedLocal");
 
   const loadExternalKeys = useCallback(async () => {
     try {
@@ -547,8 +554,14 @@ export function SearchSettingsSection({
   // the config/telemetry loads). #1580: the keys only feed the reranker card,
   // so skip the probe when the deployment does not rerank.
   useEffect(() => {
-    if (byokEnabled && !rerankingDisabledByDeployment) loadExternalKeys();
-  }, [byokEnabled, rerankingDisabledByDeployment, loadExternalKeys]);
+    if (byokEnabled && !rerankerKeysRefused && !rerankingDisabledByDeployment)
+      loadExternalKeys();
+  }, [
+    byokEnabled,
+    rerankerKeysRefused,
+    rerankingDisabledByDeployment,
+    loadExternalKeys,
+  ]);
 
   const handleSave = useCallback(async () => {
     if (!contextId || !config || !isDirty || capsInvalid) return;
@@ -817,12 +830,19 @@ export function SearchSettingsSection({
     );
   }
 
-  const hasVoyageKey = externalKeys.some(
-    (k) => k.provider.toLowerCase() === "voyage" && k.enabled,
-  );
-  const hasCohereKey = externalKeys.some(
-    (k) => k.provider.toLowerCase() === "cohere" && k.enabled,
-  );
+  // #3393: the config names the provider of the usable key to everyone who can
+  // open this card; the key list answers only the workspace owner. Its null is
+  // not proof of "no key" (the server could not tell), so only a loaded list is.
+  const hasVoyageKey =
+    config.reranker_key_provider === "voyage" ||
+    externalKeys.some(
+      (k) => k.provider.toLowerCase() === "voyage" && k.enabled,
+    );
+  const hasCohereKey =
+    config.reranker_key_provider === "cohere" ||
+    externalKeys.some(
+      (k) => k.provider.toLowerCase() === "cohere" && k.enabled,
+    );
   // Issue #1167 / v0.42 review #0: we can only assert a voyage/cohere provider
   // is "unavailable" when the external-keys list actually loaded. It does NOT
   // load when BYOK is off (we skip the probe) OR for a non-owner editing this
@@ -830,7 +850,7 @@ export function SearchSettingsSection({
   // still resolve a stored key, so treating the provider as unavailable would
   // wrongly disable Save (and the "turn rerank off" control). self_hosted
   // availability is independent (telemetry-derived).
-  const externalKeysKnown = externalKeysLoaded;
+  const externalKeysKnown = externalKeysLoaded || rerankerKeysRefused;
   const hasAnyRerankerAvailable =
     !externalKeysKnown || hasVoyageKey || hasCohereKey || selfHostedAvailable;
   // #1572: no "configure keys" CTA when BYOK is off (#1167) OR the deployment
@@ -838,7 +858,15 @@ export function SearchSettingsSection({
   // nothing to configure in either case.
   const keylessDefault =
     searchDefaults?.reranker_provider === "self_hosted" && selfHostedAvailable;
-  const showConfigureKeysCta = byokEnabled && !keylessDefault;
+  const showConfigureKeysCta =
+    byokEnabled && !rerankerKeysRefused && !keylessDefault;
+  // #3393: a self-hosted default is no default where the deployment has no
+  // reranker of its own.
+  const shownRerankerDefaults =
+    searchDefaults?.reranker_provider === "self_hosted" &&
+    platformReranker === false
+      ? null
+      : searchDefaults;
   const controlsDisabled =
     rerank.state !== "allowed" || !hasAnyRerankerAvailable;
 
@@ -1077,6 +1105,11 @@ export function SearchSettingsSection({
       </span>
     </SelectItem>
   );
+
+  // #3393: what recalls of this context do now (the stored config).
+  const externalRerankerNotice = config.external_reranker_provider ? (
+    <ExternalRerankerNotice provider={config.external_reranker_provider} />
+  ) : null;
 
   return (
     <>
@@ -1392,29 +1425,50 @@ export function SearchSettingsSection({
 
         {/* Reranker Configuration — not rendered when the deployment does
             not rerank (#1580) */}
+        {/* #3393: a key stored earlier can still be in use there */}
+        {rerankingDisabledByDeployment && externalRerankerNotice}
         {!rerankingDisabledByDeployment && (
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
                 <Sparkles className="h-5 w-5" />
-                {t("rerankerConfig")}
+                {platformReranker === true
+                  ? t("rerankerConfigPlatform")
+                  : t("rerankerConfig")}
                 {rerankerDirty && unsavedBadge}
               </CardTitle>
               <CardDescription>
-                {searchDefaults
+                {shownRerankerDefaults
                   ? t("rerankerConfigDesc", {
-                      provider: providerLabel(searchDefaults.reranker_provider),
-                      model: searchDefaults.reranker_model,
+                      provider: providerLabel(
+                        shownRerankerDefaults.reranker_provider,
+                      ),
+                      model: shownRerankerDefaults.reranker_model,
                     })
                   : t("rerankerConfigDescPlain")}
               </CardDescription>
+              {!rerankerKeysRefused && (
+                <p className="text-sm text-muted-foreground">
+                  {t("rerankerDataSent")}
+                </p>
+              )}
             </CardHeader>
             <CardContent className="space-y-6">
               {/* #1646: the tier without reranking gets the gate notice — the
                   tier the matrix names, and the upgrade CTA only where the
                   gate allows one (#1643). Pending renders nothing, and the
                   deployment refusal hides the whole card above (#1580). */}
-              <FeatureGateNotice gate={rerank} className="mb-0" />
+              <FeatureGateNotice
+                gate={rerank}
+                className="mb-0"
+                noun={
+                  platformReranker === true
+                    ? undefined
+                    : t("rerankingOwnKeyNoun")
+                }
+              />
+
+              {externalRerankerNotice}
 
               {/* #1167: only offer the configure-keys CTA when BYOK is on —
                   with BYOK off the external-keys page cannot add a key, so
@@ -1536,7 +1590,10 @@ export function SearchSettingsSection({
                           <AlertDescription>
                             {currentProvider === "self_hosted" ? (
                               <p className="text-sm">
-                                {t("selfHostedUnavailableDetail")}
+                                {platformReranker === false &&
+                                !rerankerKeysRefused
+                                  ? t("noPlatformReranker")
+                                  : t("selfHostedUnavailableDetail")}
                               </p>
                             ) : showConfigureKeysCta ? (
                               <p className="text-sm">
@@ -1590,7 +1647,7 @@ export function SearchSettingsSection({
                           ? t("voyageBestQuality")
                           : currentProvider === "self_hosted"
                             ? t("qwen3BestQuality")
-                            : t("cohereMultilingual")}
+                            : t("cohereBestQuality")}
                       </p>
                     </div>
                   </>

@@ -33,10 +33,12 @@ from config.constants import (
     EMBEDDING_MODEL_REGISTRY,
     WORKSPACE_DESCRIPTION_MAX_LENGTH,
 )
+from config.settings import get_settings
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from models.auth import Context, ExternalAPIKey, User, Workspace, WorkspaceMember
 from models.schemas import OpenAIKeyStatusResponse
+from services.byok_resolution import accepted_key_kinds, refuse_unaccepted_key_kind
 from services.identity_link_service import linked_user_ids
 from services.ownership_notifications import (
     notify_new_owner_best_effort as _notify_new_owner_best_effort,
@@ -159,9 +161,9 @@ class WorkspaceResponse(BaseModel):
     # false elsewhere; always false unless WORKSPACE_SLOT_SUSPENSION=enforce.
     slot_suspended: bool = False
     # #3378: "profile" for a workspace that belongs to a host profile
-    # (HOST_PROFILES), "standard" otherwise. No workspace is created with a
-    # profile in this release, so every row reads "standard". The profile id
-    # is not returned.
+    # (HOST_PROFILES), "standard" otherwise. No profile can be enabled in this
+    # release, so no deployment has such a workspace and every row reads
+    # "standard". The profile id is not returned.
     kind: Literal["standard", "profile"] = "standard"
 
     class Config:
@@ -442,6 +444,10 @@ async def create_workspace(
     can_create, error = await quota_service.check_workspace_creation_allowed(
         user["user_id"], raise_on_denied=True
     )
+
+    # #3393: the key is stored like one of the external-key routes.
+    if body.openai_api_key:
+        refuse_unaccepted_key_kind("openai")
 
     # Issue #169: Pass default context settings
     workspace = await workspace_service.create_workspace(
@@ -1543,6 +1549,11 @@ async def check_openai_key_status(
     )
     result = await db.execute(stmt)
     openai_key = result.scalar_one_or_none()
+    # #3393: BYOK_KEY_KINDS may accept neither kind an OpenAI key serves, or
+    # the language models only.
+    settings = get_settings()
+    kinds = accepted_key_kinds(settings)
+    openai_accepted = "llm" in kinds or "embedding" in kinds
 
     # Fallback to user-scoped (legacy) if not found
     if not openai_key:
@@ -1556,7 +1567,10 @@ async def check_openai_key_status(
         openai_key = result.scalar_one_or_none()
 
     # Check if user can configure (owner/admin)
-    can_configure = workspace_member.role in (WorkspaceRole.OWNER, WorkspaceRole.ADMIN)
+    can_configure = openai_accepted and workspace_member.role in (
+        WorkspaceRole.OWNER,
+        WorkspaceRole.ADMIN,
+    )
 
     logger.info(
         f"User {user['user_id']} checked OpenAI key status for workspace {workspace_id}: "
@@ -1587,14 +1601,14 @@ async def check_openai_key_status(
         await db.execute(select(Workspace.plan_name).where(Workspace.id == workspace_id))
     ).scalar_one_or_none()
 
-    embedding_available = openai_key is not None or (
+    embedding_available = (openai_key is not None and "embedding" in kinds) or (
         bool(os.getenv("OPENAI_API_KEY"))
         and ws_row is not None
         and platform_fallback_allowed(ws_row)
     )
 
     return OpenAIKeyStatusResponse(
-        has_key=openai_key is not None,
+        has_key=openai_key is not None and openai_accepted,
         embedding_available=embedding_available,
         can_configure=can_configure,
         external_keys_url="/integrations/external-keys",

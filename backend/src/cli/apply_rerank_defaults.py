@@ -3,7 +3,7 @@
 New contexts get ``DEFAULT_USE_RERANK`` / ``DEFAULT_RERANKER_PROVIDER`` /
 ``DEFAULT_RERANKER_MODEL`` at creation; rows created before the deployment set
 those (or under an older default) keep the code default (off / voyage /
-rerank-2). Migrations never rewrite rows (#1207), so this one-shot command does
+rerank-3-lite). Migrations never rewrite rows (#1207), so this one-shot command does
 it deliberately. Runs where the API runs (same env: DATABASE_URL, RERANK_*,
 DEFAULT_*), e.g. inside the API container::
 
@@ -11,8 +11,8 @@ DEFAULT_*), e.g. inside the API container::
     python -m src.cli.apply_rerank_defaults --workspace <uuid> --apply --yes
 
 Heuristic: a row whose reranker fields equal the CODE default (use_rerank=false,
-reranker_provider=voyage, reranker_model rerank-2 or rerank-2-lite) is treated
-as "never chosen" and converted; any other value is an explicit choice and is
+reranker_provider=voyage, reranker_model rerank-3-lite, or the
+earlier defaults rerank-2 and rerank-2-lite) is treated as "never chosen" and converted; any other value is an explicit choice and is
 left alone. An owner who explicitly picked the old default is indistinguishable
 and is converted too — there is no "explicitly set" marker on the row. Running
 again after ``--apply`` changes 0 rows.
@@ -41,9 +41,10 @@ from models.config import ContextSearchConfig  # noqa: E402
 from repositories.config_repository import search_config_defaults  # noqa: E402
 
 # What a row carries when nobody ever chose a reranker: the ORM column defaults
-# (models/config.py) plus the ``rerank-2-lite`` create_context wrote before #1572.
+# (models/config.py), its earlier value ``rerank-2`` (#3393) and the
+# ``rerank-2-lite`` create_context wrote before #1572.
 CODE_DEFAULT_PROVIDER = "voyage"
-CODE_DEFAULT_MODELS = frozenset({"rerank-2", "rerank-2-lite"})
+CODE_DEFAULT_MODELS = frozenset({"rerank-3-lite", "rerank-2", "rerank-2-lite"})
 
 
 @dataclass

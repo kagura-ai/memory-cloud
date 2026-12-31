@@ -11,7 +11,8 @@ stored key is never read, yet its owner could not remove their own credential.
 while something would break without it — all of:
 
 1. BYOK provisioning is on (``ENABLE_BYOK``) and the services still resolve
-   stored keys (``RESOLVE_STORED_BYOK_KEYS``). With either off the owner can
+   stored embedding keys (``RESOLVE_STORED_BYOK_KEYS``, ``BYOK_KEY_KINDS``
+   #3393). With either off the owner can
    no longer replace the key, so withdrawing it must stay possible.
 2. OpenAI embeddings are in use: the deployment's ``EMBEDDING_PROVIDER`` is
    ``openai``, or the workspace routes at least one live context to an OpenAI
@@ -43,6 +44,7 @@ from config.plan_tiers import PROTECTED_KEYS
 from config.settings import Settings
 from models.auth import Context
 from models.config import ContextSearchConfig
+from services.byok_resolution import stored_key_kind_resolved
 
 # The embedding provider whose credential the candidate keys hold.
 _OPENAI = "openai"
@@ -79,7 +81,11 @@ def is_protection_candidate(
     routes to, so callers can skip the context query.
     """
     holds_the_credential = key_name in PROTECTED_KEYS or provider == _OPENAI
-    return holds_the_credential and settings.enable_byok and settings.resolve_stored_byok_keys
+    return (
+        holds_the_credential
+        and settings.enable_byok
+        and stored_key_kind_resolved(settings, "embedding")
+    )
 
 
 def is_key_protected(

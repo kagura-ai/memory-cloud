@@ -4,6 +4,7 @@
  * Issue #82 → #160: Context-based Multi-Collection Support (renamed from Projects)
  */
 
+import type { RerankerKeyProvider } from "@/lib/rerankerKeys";
 import { apiClient } from "./base";
 import { ContextRole, WorkspaceRole } from "@/lib/auth/rbac";
 import type {
@@ -184,6 +185,12 @@ export interface ContextSearchConfig {
   use_rerank: boolean;
   reranker_provider: "voyage" | "cohere" | "self_hosted";
   reranker_model: string;
+  // #3393: server-computed; null also when the server could not read them.
+  // Optional — a backend predating them omits both.
+  /** The provider that recalls of this context which rerank send to now. */
+  external_reranker_provider?: RerankerKeyProvider | null;
+  /** Provider of the stored key this context can use, reranking or not. */
+  reranker_key_provider?: RerankerKeyProvider | null;
   embedding_model?: string;
   embedding_dimensions?: number;
   // #2015 / #2091: content chunk vectors. Optional throughout — a backend

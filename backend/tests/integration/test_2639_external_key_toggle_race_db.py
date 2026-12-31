@@ -26,6 +26,7 @@ from api.routes.external_keys import (
     toggle_external_key,
 )
 from models.auth import ExternalAPIKey, User, Workspace
+from services.reranker_key_notice import COHERE_NOTICE_VERSION
 
 from ._admin_helpers import make_user, make_workspace
 
@@ -74,7 +75,7 @@ async def test_toggle_losing_the_enable_race_answers_409(
         with pytest.raises(HTTPException) as raised:
             await toggle_external_key(
                 "COHERE_API_KEY",
-                ExternalKeyToggle(enabled=True),
+                ExternalKeyToggle(enabled=True, acknowledged_notice_version=COHERE_NOTICE_VERSION),
                 user=user,
                 db=db_session,
             )

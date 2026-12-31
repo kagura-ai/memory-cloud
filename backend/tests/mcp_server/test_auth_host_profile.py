@@ -7,6 +7,7 @@ created under; otherwise it is none, and the session is not renewed.
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -27,6 +28,7 @@ from tests.api.test_session_mfa_gate import (
 )
 from tests.auth._host_profiles import SECOND, recording_store, use_profiles
 from tests.auth._mfa_policy import patch_state, set_policy, state
+from utils.exceptions import InvalidTokenError
 
 
 @pytest.fixture
@@ -131,3 +133,44 @@ async def test_the_transport_passes_the_requests_profile(monkeypatch, profiles, 
     await transport.mcp_asgi_app(scope, receive, send)
     assert [call["host_profile"] for call in calls] == [expected]
     assert messages[0]["status"] == 401
+
+
+# --------------------------- what is no credential on an additional profile (#3403)
+
+
+@pytest.mark.asyncio
+async def test_an_api_key_is_not_looked_up_on_an_additional_profile(monkeypatch):
+    lookup = AsyncMock(return_value=("u-1", None, None))
+    monkeypatch.setattr("mcp_server.auth._verify_api_key", lookup)
+    with pytest.raises(InvalidTokenError) as refused:
+        await authenticate_mcp_request("Bearer kagura_x", host_profile="second")
+    assert refused.value.error_description == "Invalid or expired Bearer token"
+    lookup.assert_not_awaited()
+
+    assert await authenticate_mcp_request("Bearer kagura_x") == ("u-1", None, None)
+    lookup.assert_awaited_once_with("kagura_x")
+
+
+@pytest.mark.asyncio
+async def test_a_cookie_is_not_read_on_an_additional_profile(monkeypatch):
+    reader = AsyncMock(return_value="u-1")
+    monkeypatch.setattr("mcp_server.auth._verify_session_cookie", reader)
+    cookie = f"{SESSION_COOKIE_NAME}=sid-1".encode()
+    with pytest.raises(MissingCredentialsError) as refused:
+        await authenticate_mcp_request(None, cookie_header=cookie, host_profile="second")
+    assert str(refused.value) == "Authorization header or session cookie required"
+    reader.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_cookie_of_the_profile_itself_is_not_renewed_there(store):
+    _manager, recorder = store
+    sid, cookie = _aged(store, "second")
+    before = recorder.fake.get(f"session:{sid}")
+    assert before is not None
+    recorder.commands.clear()
+    with pytest.raises(MissingCredentialsError):
+        await authenticate_mcp_request(None, cookie_header=cookie, host_profile="second")
+    assert recorder.commands == []
+    assert not _is_renewed(recorder, sid)
+    assert recorder.fake.get(f"session:{sid}") == before

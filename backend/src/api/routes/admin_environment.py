@@ -59,6 +59,7 @@ ANSWERED_KEYS: frozenset[str] = frozenset(
         # hosted
         "ENABLE_BYOK",
         "RESOLVE_STORED_BYOK_KEYS",
+        "BYOK_KEY_KINDS",
         "ENABLE_COST_DISPLAY",
         "ENABLE_PLAN_PAGE",
         "MANAGED_LLM_PROVIDER",

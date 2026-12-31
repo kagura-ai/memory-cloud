@@ -20,8 +20,10 @@ profile (``auth.host_profile_access``) and the one place that builds a grant;
 - ``profile_access``: the outcome itself, for a caller that answers in its own
   way.
 
-``start`` is answered like ``refuse`` in this release. ``None`` as the account
-means "no account yet" (a sign-up) and is passed by a sign-up path only.
+``start`` is answered like ``refuse`` by every function that raises; the
+password sign-in asks ``profile_access`` and answers it with a start ticket
+(#3401). ``None`` as the account means "no account yet" (a sign-up) and is
+passed by a sign-up path only.
 
 While ``HOST_PROFILES`` lists no profile every function answers from the
 settings alone: no database statement, no Redis command, no log line. A listed
@@ -86,7 +88,7 @@ def _raise_unless_allowed(outcome: AccessOutcome) -> None:
         return
     if outcome == "unavailable":
         raise HostProfileAccessUnavailableError()
-    # ``refuse`` and ``start``: nothing acts on ``start`` in this release.
+    # ``refuse`` and ``start``: a caller that acts on ``start`` asks ``profile_access``.
     raise HostProfileAccessRefusedError()
 
 

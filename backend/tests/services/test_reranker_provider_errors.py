@@ -84,7 +84,7 @@ def _fake_cohere(monkeypatch, rerank, created: list[dict] | None = None) -> None
         async def rerank(self, **kwargs: Any) -> Any:
             return await rerank(**kwargs)
 
-    module.AsyncClient = AsyncClient  # type: ignore[attr-defined]
+    module.AsyncClientV2 = AsyncClient  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "cohere", module)
 
 
@@ -167,7 +167,7 @@ class TestCohereFailure:
         assert "error" not in line
         assert MARKER not in repr(logs)
         assert MARKER not in str(raised.value)
-        assert "Reranking failed for model rerank-multilingual-v3.0" in str(raised.value)
+        assert "Reranking failed for model rerank-v5.0-fast" in str(raised.value)
 
     async def test_the_client_gets_the_time_limit(self, monkeypatch):
         created: list[dict] = []

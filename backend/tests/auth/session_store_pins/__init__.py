@@ -28,10 +28,22 @@ from __future__ import annotations
 from types import ModuleType
 from typing import Any
 
-from tests.auth.session_store_pins import email_signup, request_paths, shared, sign_in_routes
+from tests.auth.session_store_pins import (
+    email_signup,
+    profile_start,
+    request_paths,
+    shared,
+    sign_in_routes,
+)
 
 #: Every pin module; ``shared`` is the one without ``FILES``.
-MODULES: tuple[ModuleType, ...] = (shared, sign_in_routes, request_paths, email_signup)
+MODULES: tuple[ModuleType, ...] = (
+    shared,
+    sign_in_routes,
+    request_paths,
+    email_signup,
+    profile_start,
+)
 TABLES: tuple[str, ...] = (
     "PINNED",
     "READERS",

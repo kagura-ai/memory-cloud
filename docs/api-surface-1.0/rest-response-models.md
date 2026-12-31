@@ -23,7 +23,7 @@
 > Changed by #3162 (`PASSWORD_LOGIN_ENABLED`): `AuthConfigResponse.password_login_enabled` (`GET /api/v1/auth/config`) reports the setting instead of a constant `true`; `/system/info` gains `features.password_login` (a plain dict, outside this enumeration's scope; `true` by default). No model gains or loses a field. The refusal (`AUTH-312`) is in `error-responses.md`.
 > Changed by #3243 (Turnstile): `AuthConfigResponse` (`GET /api/v1/auth/config`) gains `turnstile_site_key: str | None` (null while Turnstile is off: `TURNSTILE_ENABLED=false`, or `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` unset, the default). The request models `PasswordLoginRequest`, `PasswordResetRequestBody` (`password.py`) and `EmailSignupRequestBody` (`email_signup.py`) gain the optional `turnstile_token` (documented as `str | None`; any JSON value is accepted and never a 422), ignored while Turnstile is off. No response body changes. The refusal (`AUTH-314`) is in `error-responses.md`.
 > Changed by #3261: `PublicSearchRequest` gains the optional `filters` (`{field: str | [str, ...]}`, at most 4 fields, 1–16 values of 1–256 characters each), matching resource rows by fields the context's schema makes filterable; absent, `null` or `{}` is an unfiltered search. The response models are unchanged.
-> Changed by #3378: `WorkspaceResponse` gains `kind` (`"standard"` | `"profile"`, default `"standard"`): `profile` for a workspace that belongs to a host profile (`HOST_PROFILES`). No workspace is created with a profile in this release, so every row reads `standard`; the profile id is not returned.
+> Changed by #3378: `WorkspaceResponse` gains `kind` (`"standard"` | `"profile"`, default `"standard"`): `profile` for a workspace that belongs to a host profile (`HOST_PROFILES`). No profile can be enabled in this release, so no deployment has such a workspace and every row reads `standard`; the profile id is not returned.
 
 Notes:
 
@@ -610,6 +610,7 @@ Notes:
 - `memory_count: int` — optional (default `0`)
 - `last_activity_at: datetime | None` — optional
 - `store_turns: bool` — optional (default `False`; [#3091](https://github.com/kagura-ai/memory-cloud/issues/3091): the context stores conversation turns)
+- `external_reranker_provider: 'voyage' | 'cohere' | None` — optional ([#3393](https://github.com/kagura-ai/memory-cloud/issues/3393): `GET /contexts/{context_id}` only)
 
 ### ContextListResponse (BaseModel, L253)
 > Response model for context list.
@@ -812,14 +813,17 @@ Notes:
 - `provider: str` — required
 - `value: str` — required
 - `enabled: bool` — optional (default `True`)
+- `acknowledged_notice_version: str | None` — optional (default `None`; #3393, additive: required to store or enable a `voyage` or `cohere` key, else 422 `BYOK-002`)
 
 ### ExternalKeyUpdate (BaseModel, L55) (request model)
 > Update external API key request.
 - `value: str` — required
+- `acknowledged_notice_version: str | None` — optional (default `None`; #3393, additive: required to store or enable a `voyage` or `cohere` key, else 422 `BYOK-002`)
 
 ### ExternalKeyToggle (BaseModel, L61) (request model)
 > Toggle enabled/disabled state (Issue #105).
 - `enabled: bool` — required
+- `acknowledged_notice_version: str | None` — optional (default `None`; #3393, additive: required to store or enable a `voyage` or `cohere` key, else 422 `BYOK-002`)
 
 ### ExternalKeyResponse (BaseModel, L92)
 > External API key response (masked).
@@ -837,6 +841,8 @@ Notes:
 > External API keys list response.
 - `keys: list[ExternalKeyResponse]` — required
 - `total: int` — required
+- `accepted_key_kinds: list["llm" | "embedding" | "reranker"]` — required (#3393, additive: the kinds of keys that can be stored now)
+- `reranker_notices: dict[str, str]` — required (#3393, additive: provider → current notice version to send as `acknowledged_notice_version`)
 
 ## feedback.py
 

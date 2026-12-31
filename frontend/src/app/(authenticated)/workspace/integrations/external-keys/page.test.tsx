@@ -16,6 +16,9 @@ import { render, screen, waitFor, cleanup, fireEvent, within } from "@testing-li
 
 vi.mock("next-intl", () => ({
   useTranslations: (_ns?: string) => (k: string) => k,
+  useFormatter: () => ({
+    list: (items: Iterable<string>) => Array.from(items).join(", "),
+  }),
 }));
 
 const mockPush = vi.fn();
@@ -47,7 +50,10 @@ vi.mock("@/lib/api/workspaces", () => ({
   checkOpenAIKeyStatus: vi.fn().mockResolvedValue({}),
 }));
 
+// The keys the list route answers with, and the kinds it accepts (#3393;
+// undefined: an older backend that does not send them).
 const mockListKeys = vi.fn();
+let mockAcceptedKinds: string[] | undefined;
 const writes = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
@@ -56,6 +62,14 @@ const writes = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/api/external-keys", () => ({
   listExternalAPIKeys: (...a: unknown[]) => mockListKeys(...a),
+  getExternalKeyList: async () => {
+    const keys = await mockListKeys();
+    return {
+      keys,
+      total: keys.length,
+      accepted_key_kinds: mockAcceptedKinds,
+    };
+  },
   createExternalAPIKey: (...a: unknown[]) => writes.create(...a),
   updateExternalAPIKey: (...a: unknown[]) => writes.update(...a),
   deleteExternalAPIKey: (...a: unknown[]) => writes.remove(...a),
@@ -63,6 +77,8 @@ vi.mock("@/lib/api/external-keys", () => ({
 }));
 
 import ExternalKeysPage from "./page";
+import { ApiError } from "@/lib/api/base";
+import { RERANKER_NOTICE_VERSIONS } from "@/lib/rerankerKeys";
 import { useExternalKeysEntry } from "@/hooks/useExternalKeysEntry";
 
 /** The Integrations menus' entry, driven by the same hook they use. */
@@ -73,6 +89,7 @@ function MenuEntry() {
 beforeEach(() => {
   vi.clearAllMocks();
   mockFeatures = { byok: true };
+  mockAcceptedKinds = undefined;
   mockUseWorkspace.mockReturnValue({
     currentWorkspace: { id: "ws-1", current_user_role: "owner" },
     currentWorkspaceId: "ws-1",
@@ -362,4 +379,234 @@ describe("ExternalKeysPage delete-only list keeps working (#2968 review)", () =>
     expect(await screen.findByText("currentlyUnavailable")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText("menu-entry")).toBeNull());
   });
+});
+
+describe("ExternalKeysPage reranker key notice (#3393)", () => {
+  const stored = (overrides: Record<string, unknown> = {}) => ({
+    key_name: "VOYAGE_API_KEY",
+    provider: "voyage",
+    masked_value: "pa-...abcd",
+    enabled: true,
+    is_protected: false,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    updated_by: null,
+    ...overrides,
+  });
+  const refusal = (error: string, details: Record<string, unknown>) =>
+    new ApiError({ error, message: "server text", status: 422, details });
+
+  /** Open the create dialog for a provider through the Add menu. */
+  async function openCreate(provider: string) {
+    const add = await screen.findByRole("button", { name: "addApiKey" });
+    fireEvent.keyDown(add, { key: "Enter" });
+    fireEvent.click(await screen.findByText(`providers.${provider}`));
+    return await screen.findByRole("dialog");
+  }
+
+  it.each(["voyage", "cohere"] as const)(
+    "stores a %s key only after its notice is confirmed, and sends its version",
+    async (provider) => {
+      writes.create.mockResolvedValue({});
+      render(<ExternalKeysPage />);
+      const dialog = await openCreate(provider);
+      expect(
+        within(dialog).getByText(`rerankerNotice.${provider}`),
+      ).toBeInTheDocument();
+      fireEvent.change(within(dialog).getByLabelText("apiKeyValue"), {
+        target: { value: "secret" },
+      });
+      const create = within(dialog).getByRole("button", { name: "create" });
+      expect(create).toBeDisabled();
+      const box = within(dialog).getByRole("checkbox", {
+        name: "rerankerNotice.acknowledge",
+      });
+      expect(box).not.toBeChecked();
+      fireEvent.click(box);
+      expect(create).not.toBeDisabled();
+      fireEvent.click(create);
+      await waitFor(() =>
+        expect(writes.create).toHaveBeenCalledWith({
+          key_name: `${provider.toUpperCase()}_API_KEY`,
+          provider,
+          value: "secret",
+          acknowledged_notice_version: RERANKER_NOTICE_VERSIONS[provider],
+        }),
+      );
+    },
+  );
+
+  it("asks nothing for a key of another kind", async () => {
+    writes.create.mockResolvedValue({});
+    render(<ExternalKeysPage />);
+    const dialog = await openCreate("anthropic");
+    expect(within(dialog).queryByRole("checkbox")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "create" }));
+    await waitFor(() => expect(writes.create).toHaveBeenCalled());
+    expect(writes.create.mock.calls[0][0]).not.toHaveProperty(
+      "acknowledged_notice_version",
+    );
+  });
+
+  it("does not carry a confirmation over to the next dialog", async () => {
+    render(<ExternalKeysPage />);
+    const first = await openCreate("voyage");
+    fireEvent.click(within(first).getByRole("checkbox"));
+    fireEvent.click(within(first).getByRole("button", { name: "cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const second = await openCreate("cohere");
+    expect(within(second).getByRole("checkbox")).not.toBeChecked();
+  });
+
+  it("asks at the next edit of a stored key", async () => {
+    mockListKeys.mockResolvedValue([stored()]);
+    writes.update.mockResolvedValue({});
+    render(<ExternalKeysPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "updateApiKey" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("newApiKeyValue"), {
+      target: { value: "new" },
+    });
+    const update = within(dialog).getByRole("button", { name: "update" });
+    expect(update).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    fireEvent.click(update);
+    await waitFor(() =>
+      expect(writes.update).toHaveBeenCalledWith(
+        "VOYAGE_API_KEY",
+        "new",
+        RERANKER_NOTICE_VERSIONS.voyage,
+      ),
+    );
+  });
+
+  it("asks before enabling, and not before disabling", async () => {
+    mockListKeys.mockResolvedValue([stored({ enabled: false })]);
+    writes.toggle.mockResolvedValue({});
+    render(<ExternalKeysPage />);
+    fireEvent.click(await screen.findByRole("switch"));
+    const dialog = await screen.findByRole("dialog");
+    expect(writes.toggle).not.toHaveBeenCalled();
+    const enable = within(dialog).getByRole("button", { name: "enableKey" });
+    expect(enable).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    fireEvent.click(enable);
+    await waitFor(() =>
+      expect(writes.toggle).toHaveBeenCalledWith(
+        "VOYAGE_API_KEY",
+        true,
+        RERANKER_NOTICE_VERSIONS.voyage,
+      ),
+    );
+    cleanup();
+
+    writes.toggle.mockClear();
+    mockListKeys.mockResolvedValue([stored()]);
+    render(<ExternalKeysPage />);
+    fireEvent.click(await screen.findByRole("switch"));
+    await waitFor(() =>
+      expect(writes.toggle).toHaveBeenCalledWith("VOYAGE_API_KEY", false),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it.each([
+    ["BYOK-001", { provider: "voyage" }, "kindNotAccepted"],
+    ["BYOK-002", { reason: "missing" }, "noticeMissing"],
+    ["BYOK-002", { reason: "outdated" }, "noticeOutdated"],
+  ])("explains a %s refusal %j inside the dialog", async (code, details, text) => {
+    writes.create.mockRejectedValue(refusal(code, details));
+    render(<ExternalKeysPage />);
+    const dialog = await openCreate("voyage");
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "create" }));
+    expect(await within(dialog).findByText(text)).toBeInTheDocument();
+    expect(within(dialog).queryByText("server text")).toBeNull();
+    expect(mockToast).not.toHaveBeenCalled();
+    // What the server refused is confirmed again, not resent.
+    expect(within(dialog).getByRole("checkbox")).not.toBeChecked();
+  });
+
+  it("shows the server's message when another reranker key is enabled", async () => {
+    mockListKeys.mockResolvedValue([stored({ enabled: false })]);
+    writes.toggle.mockRejectedValue(
+      refusal("HTTP-409", {
+        detail: { error: "reranker_provider_conflict", message: "only one" },
+      }),
+    );
+    render(<ExternalKeysPage />);
+    fireEvent.click(await screen.findByRole("switch"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "enableKey" }));
+    expect(await within(dialog).findByText("only one")).toBeInTheDocument();
+  });
+
+  it.each(["admin", "member", "viewer"])(
+    "shows no form and no key to a workspace %s",
+    async (role) => {
+      mockUseWorkspace.mockReturnValue({
+        currentWorkspace: { id: "ws-1", current_user_role: role },
+        currentWorkspaceId: "ws-1",
+      });
+      mockListKeys.mockResolvedValue([stored()]);
+      render(<ExternalKeysPage />);
+      await waitFor(() =>
+        expect(mockPush).toHaveBeenCalledWith("/workspace/dashboard"),
+      );
+      expect(mockListKeys).not.toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "addApiKey" })).toBeNull();
+      expect(screen.queryByRole("switch")).toBeNull();
+      expect(screen.queryByText("pa-...abcd")).toBeNull();
+    },
+  );
+});
+
+describe("ExternalKeysPage accepted key kinds (#3393)", () => {
+  const stored = (overrides: Record<string, unknown> = {}) => ({
+    key_name: "OPENAI_API_KEY",
+    provider: "openai",
+    masked_value: "sk-...abcd",
+    enabled: false,
+    is_protected: false,
+    created_at: "2026-01-01T00:00:00Z",
+    updated_at: "2026-01-01T00:00:00Z",
+    updated_by: null,
+    ...overrides,
+  });
+
+  it("offers only the providers the deployment accepts", async () => {
+    mockAcceptedKinds = ["reranker"];
+    render(<ExternalKeysPage />);
+    expect(await screen.findByText("limitedKinds")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("button", { name: "addApiKey" }), {
+      key: "Enter",
+    });
+    expect(await screen.findByText("providers.voyage")).toBeInTheDocument();
+    expect(screen.getByText("providers.cohere")).toBeInTheDocument();
+    for (const p of ["openai", "anthropic", "gemini", "self_hosted", "ollamaCloud"])
+      expect(screen.queryByText(`providers.${p}`)).toBeNull();
+  });
+
+  it("lets a stored key of another kind be deleted, not enabled or edited", async () => {
+    mockAcceptedKinds = ["reranker"];
+    mockListKeys.mockResolvedValue([stored()]);
+    render(<ExternalKeysPage />);
+    expect(await screen.findByRole("switch")).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "updateApiKey" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "deleteApiKey" }),
+    ).toBeInTheDocument();
+  });
+
+  it.each([undefined, ["llm", "embedding", "reranker"]])(
+    "restricts nothing for %j",
+    async (kinds) => {
+      mockAcceptedKinds = kinds;
+      mockListKeys.mockResolvedValue([stored()]);
+      render(<ExternalKeysPage />);
+      expect(await screen.findByRole("switch")).not.toBeDisabled();
+      expect(screen.queryByText("limitedKinds")).toBeNull();
+    },
+  );
 });

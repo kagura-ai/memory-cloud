@@ -106,13 +106,13 @@ const PLAN_HREF = "/workspace/settings/plan";
  */
 const COPY = {
   en: {
-    title: "The M plan includes reranking",
-    description: "Upgrade to the M plan to use reranking.",
+    title: "The M plan includes reranking with your own API key",
+    description: "Upgrade to the M plan to use reranking with your own API key.",
     action: "View plans",
   },
   ja: {
-    title: "リランキング は M プランで利用できます",
-    description: "リランキング を利用するには M プランにアップグレードしてください。",
+    title: "自分の API キーでのリランキング は M プランで利用できます",
+    description: "自分の API キーでのリランキング を利用するには M プランにアップグレードしてください。",
     action: "プランを見る",
   },
 } as const;
@@ -223,7 +223,7 @@ describe("SearchSettingsSection reranker gate, CTA withheld (#1643)", () => {
 
     expect(await screen.findByText(COPY.en.title)).toBeInTheDocument();
     // One instruction for a member: ask the owner, never "Upgrade to …" too.
-    expect(screen.getByText("Ask your workspace owner to upgrade to the M plan to use reranking.")).toBeInTheDocument();
+    expect(screen.getByText("Ask your workspace owner to upgrade to the M plan to use reranking with your own API key.")).toBeInTheDocument();
     expect(screen.queryByText(/Upgrade to the M plan/)).toBeNull();
     expect(
       screen.queryByRole("button", { name: COPY.en.action }),

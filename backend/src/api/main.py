@@ -353,6 +353,12 @@ async def lifespan(app: FastAPI):
 
     await stop_writes(timeout=5.0)
 
+    # Wait briefly for the usage rows of the last requests (#3397); they use
+    # the database, closed below.
+    from api.middleware.request_logger import stop_usage_writes
+
+    await stop_usage_writes(timeout=5.0)
+
     # Stop this worker's MCP session cleanup loop (#1980).
     cleanup_task = getattr(app.state, "mcp_session_cleanup_task", None)
     if cleanup_task is not None and not cleanup_task.done():
@@ -729,6 +735,14 @@ app = FastAPI(
 # Get settings
 settings = get_settings()
 
+# Request limits per account (Issue #251). Added first, so it is the innermost
+# middleware: the session is resolved before it runs, and its answers pass
+# through the CORS middleware.
+from api.middleware.rate_limit import RateLimitMiddleware  # noqa: E402
+
+app.add_middleware(RateLimitMiddleware)
+logger.info("rate_limit_middleware_registered")
+
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
@@ -736,6 +750,13 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    # The headers of the request limits, for a web UI on another origin.
+    expose_headers=[
+        "Retry-After",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+    ],
 )
 
 # Session middleware (Issue #13, #31)
@@ -760,19 +781,11 @@ class SessionMiddlewareWrapper(BaseHTTPMiddleware):
 
 app.add_middleware(SessionMiddlewareWrapper)
 
-# Rate Limiting Middleware (Issue #251)
-# Must be added AFTER SessionMiddleware (so it runs BEFORE session auth)
-# Execution order: RateLimit → Session → Route handler
-from api.middleware.rate_limit import RateLimitMiddleware  # noqa: E402
-
-app.add_middleware(RateLimitMiddleware)
-logger.info("rate_limit_middleware_registered")
-
 # Request Logging Middleware (Issue #48, #50)
-# Added after RateLimit (so it runs outside it) but BEFORE CorrelationMiddleware,
+# Added after Session (so it runs outside it) but BEFORE CorrelationMiddleware,
 # so the correlation context is already set when request/response logging runs.
 # It is no longer the outermost layer — CorrelationMiddleware (added last) is.
-# Execution order (outermost→inner): Correlation → RequestLogger → RateLimit → Session → Route handler
+# Execution order (outermost→inner): Correlation → RequestLogger → Session → CORS → RateLimit → Route handler
 from api.middleware.request_logger import RequestLoggingMiddleware  # noqa: E402
 
 app.add_middleware(RequestLoggingMiddleware)
@@ -793,7 +806,7 @@ logger.info("correlation_middleware_registered")
 # (on /mcp) or a 404, never the session, rate-limit, logging, correlation or
 # CORS layers. While MCP_PUBLIC_DOMAINS_ENABLED is off it applies no Host rule.
 # Execution order (outermost→inner): HostGuard → Correlation → RequestLogger
-# → RateLimit → Session → CORS → Route handler. Keep this the last add_middleware.
+# → Session → CORS → RateLimit → Route handler. Keep this the last add_middleware.
 from api.middleware.public_mcp_domain_host import PublicMcpDomainHostGuard  # noqa: E402
 
 app.add_middleware(PublicMcpDomainHostGuard)
@@ -1114,6 +1127,7 @@ from api.routes import (  # noqa: E402
     operation_history,
     passkeys,
     password,  # Issue #1678: self-service password endpoints
+    profile_start,  # #3401: start of a host profile; registered only while HOST_PROFILES lists an entry
     provider_link_confirm,  # Issue #2786: connect a provider after an email confirmation
     public_mcp_domains,  # #2809: verified custom domains of a public MCP endpoint
     public_mcp_endpoints,  # Issue #2675: publish a resource as a public MCP endpoint
@@ -1195,6 +1209,9 @@ app.include_router(email_signup.router, prefix="/api/v1")
 # Provider link confirmed by email (Issue #2786); 404 when
 # ENABLE_PROVIDER_LINK_CONFIRMATION=false
 app.include_router(provider_link_confirm.router, prefix="/api/v1")
+# Start of a host profile by its account (#3401). Registered only while
+# HOST_PROFILES lists an entry; 404 on the default host profile.
+profile_start.register_profile_start_routes(app, settings)
 
 # OAuth2 Server routes (Issue #33 - OAuth2 client management)
 app.include_router(oauth.router, prefix="/api/v1")

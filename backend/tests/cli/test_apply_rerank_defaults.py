@@ -154,11 +154,13 @@ def test_is_code_default_matches_only_the_never_chosen_values():
             reranker_model=model,
         )
 
+    assert is_code_default(row(False, "voyage", "rerank-3-lite"))
     assert is_code_default(row(False, "voyage", "rerank-2"))
     assert is_code_default(row(False, "voyage", "rerank-2-lite"))
     assert not is_code_default(row(True, "voyage", "rerank-2"))
     assert not is_code_default(row(False, "cohere", "rerank-multilingual-v3.0"))
     assert not is_code_default(row(False, "voyage", "rerank-2.5"))
+    assert not is_code_default(row(False, "voyage", "rerank-3"))
     assert not is_code_default(row(False, "self_hosted", "rerank-2"))
 
 
@@ -243,11 +245,11 @@ async def test_all_scope_spans_workspaces(db_session: AsyncSession, scenario, cl
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_unset_deployment_defaults_only_normalize_the_lite_model(
+async def test_unset_deployment_defaults_only_normalize_the_earlier_models(
     db_session: AsyncSession, scenario, clean_env
 ):
-    """Defaults unset → target is the code default (off / voyage / rerank-2):
-    the rerank-2 row is already there, the pre-#1572 rerank-2-lite row is
+    """Defaults unset → target is the code default (off / voyage / rerank-3-lite):
+    a row with an earlier default model (rerank-2, rerank-2-lite) is
     normalized, explicit rows stay."""
     result = await apply_rerank_defaults(
         db_session,
@@ -256,7 +258,7 @@ async def test_unset_deployment_defaults_only_normalize_the_lite_model(
         settings=Settings(_env_file=None),
     )
     verdicts = {line.context_id: line.action for line in result.lines}
-    assert verdicts[scenario["default"]] == "skip"
+    assert verdicts[scenario["default"]] == "convert"
     assert verdicts[scenario["lite"]] == "convert"
     assert verdicts[scenario["explicit_on"]] == "skip"
     assert verdicts[scenario["explicit_off"]] == "skip"

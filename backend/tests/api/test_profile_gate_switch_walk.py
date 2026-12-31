@@ -7,8 +7,9 @@ asks for the account it would activate. So a browser whose active account is
 refused lists its accounts, switches to one that may use the profile, and is
 admitted again.
 
-The walk runs for a session of the default profile while an entry is listed,
-and for a session of an additional profile on that profile's host.
+The walk runs for a session of the default profile while an entry is listed.
+On an additional profile the account switch is outside the routes a web
+session reaches (#3402); the last test states what such a session meets there.
 """
 
 from __future__ import annotations
@@ -116,8 +117,8 @@ class Browser:
 
 
 @pytest.fixture(
-    params=[(LISTED, "default", b"app.example.com"), (SECOND, "second", SECOND_HOST)],
-    ids=["default", "additional"],
+    params=[(LISTED, "default", b"app.example.com")],
+    ids=["default"],
 )
 def signed_in(request, monkeypatch, stack) -> Browser:  # noqa: F811
     client, _sessions = stack
@@ -206,3 +207,30 @@ def test_an_unreadable_target_is_not_switched_to(monkeypatch, signed_in):
     assert _answer(signed_in.switch("u-other")) == UNAVAILABLE
     assert signed_in.decided == ["u-gated", "u-other"]
     assert signed_in.record == before
+
+
+def test_on_an_additional_profile_the_switch_is_outside_the_scope(monkeypatch, stack):  # noqa: F811
+    client, _sessions = stack
+    browser = Browser(monkeypatch, client, SECOND, "second", SECOND_HOST)
+    before = browser.record
+
+    # The switch: the answer of a request without a cookie; nothing is read or decided.
+    target = {"json": {"user_id": "u-other"}}
+    anonymous = _answer(browser.send("POST", SWITCH, cookie=False, **target))
+    assert _answer(browser.switch("u-other")) == anonymous
+    assert browser.decided == []
+    assert not browser.renewed and browser.record == before
+    assert browser.active == "u-gated"
+
+    # The identity route is inside the scope, and held as on the default profile.
+    without_a_session = _answer(browser.send("GET", ME, cookie=False))
+    held = browser.send("GET", ME)
+    assert held.status_code == 401 and _answer(held) == without_a_session
+    assert browser.decided == ["u-gated"]
+
+    # So is the account list, which a held session reaches.
+    listed = browser.send("GET", LIST)
+    assert listed.status_code == 200
+    assert sorted(a["is_active"] for a in listed.json()["accounts"]) == [False, False, True]
+    assert browser.decided == ["u-gated"]
+    assert not browser.renewed and browser.record == before

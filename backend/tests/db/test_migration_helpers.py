@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import importlib.util
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import MagicMock, call
 
 import pytest
@@ -678,6 +679,129 @@ def test_the_access_revision_downgrades_in_one_transaction(
         call.op.drop_column("email_signup_requests", "host_profile", if_exists=True),
         call.op.drop_column("terms_acceptances", "host_profile", if_exists=True),
     ]
+
+
+G01 = migration_helpers.TERMS_SOURCE_START_REVISION
+G01_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{G01}.py"
+
+
+@pytest.mark.parametrize(
+    ("destination", "rows", "refusal", "probes"),
+    [
+        # Below g01: does a row have the source.
+        (G00, [(1,)], "cannot go below g01_", 1),
+        (G00, [None], None, 1),
+        # Below g00 too: g01's probe, then g00's two.
+        (F99, [(1,)], "cannot go below g01_", 1),
+        (F99, [None, (1,), (1,)], "cannot go below g00_", 3),
+        (F99, [None, (1,), None], None, 3),
+        # At g01: its downgrade does not run; nothing is read.
+        (G01, [], None, 0),
+    ],
+)
+def test_the_terms_source_start_floor(monkeypatch, destination, rows, refusal, probes) -> None:
+    """#3401: a row the previous CHECK does not accept stops a downgrade below
+    g01 before any revision above it changes anything."""
+
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (G01,)), (G01,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    assert [statement for statement, _ in bind.calls] == [
+        migration_helpers._TERMS_SOURCE_START_ROW_EXISTS,
+        migration_helpers._ACCOUNT_HOST_PROFILES_EXISTS,
+        migration_helpers._HOST_PROFILE_ACCESS_ROW_EXISTS,
+    ][:probes]
+
+
+def test_the_terms_source_start_floor_is_what_the_revision_refuses_with() -> None:
+    source = G01_PATH.read_text(encoding="utf-8")
+    assert "raise RuntimeError(TERMS_SOURCE_START_DOWNGRADE_REFUSAL)" in source
+    assert "if terms_source_start_rows_exist():" in source
+    assert f'revision: str = "{G01}"' in source
+    assert len(G01) <= 32
+    assert G01 in migration_helpers.TERMS_SOURCE_START_DOWNGRADE_REFUSAL
+    assert migration_helpers.DOWNGRADE_FLOOR_REVISIONS[0] == G01
+
+
+def _g01_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("_terms_source_start_migration", G01_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_terms_source_revision_upgrades_in_short_locks(monkeypatch) -> None:
+    """A commit point, one swap that scans nothing, then the scan in a transaction of its own."""
+    module = _g01_module()
+    steps = MagicMock()
+    for name in ("op", "commit_point", "validate_constraint"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    module.upgrade()
+
+    committed, swap, validated = steps.mock_calls
+    assert committed == call.commit_point()
+    assert swap[0] == "op.execute"
+    assert str(swap.args[0]) == (
+        "ALTER TABLE terms_acceptances "
+        "DROP CONSTRAINT IF EXISTS valid_terms_acceptance_source, "
+        "ADD CONSTRAINT valid_terms_acceptance_source "
+        "CHECK (source IN ('login', 'join', 'password', 'reaccept', 'start')) NOT VALID"
+    )
+    assert validated == call.validate_constraint(
+        "terms_acceptances", "valid_terms_acceptance_source"
+    )
+
+
+@pytest.mark.parametrize("found_under_the_lock", [False, True])
+def test_the_terms_source_revision_downgrades_under_the_table_lock(
+    monkeypatch, found_under_the_lock
+) -> None:
+    """The second probe runs under the table lock, before the CHECK is swapped."""
+    module = _g01_module()
+    steps = MagicMock()
+    steps.terms_source_start_rows_exist.return_value = found_under_the_lock
+    for name in (
+        "op",
+        "check_downgrade_floors",
+        "terms_source_start_rows_exist",
+        "validate_constraint",
+    ):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    up_to_the_probe = [
+        call.check_downgrade_floors(),
+        call.op.execute("LOCK TABLE terms_acceptances IN ACCESS EXCLUSIVE MODE"),
+        call.terms_source_start_rows_exist(),
+    ]
+    if found_under_the_lock:
+        with pytest.raises(RuntimeError, match="cannot go below g01_"):
+            module.downgrade()
+        assert steps.mock_calls == up_to_the_probe
+        return
+    module.downgrade()
+    assert steps.mock_calls[:3] == up_to_the_probe
+    swap, validated = steps.mock_calls[3:]
+    assert swap[0] == "op.execute"
+    assert str(swap.args[0]) == (
+        "ALTER TABLE terms_acceptances "
+        "DROP CONSTRAINT IF EXISTS valid_terms_acceptance_source, "
+        "ADD CONSTRAINT valid_terms_acceptance_source "
+        "CHECK (source IN ('login', 'join', 'password', 'reaccept')) NOT VALID"
+    )
+    assert validated == call.validate_constraint(
+        "terms_acceptances", "valid_terms_acceptance_source"
+    )
 
 
 @pytest.mark.parametrize("revision", migration_helpers.DOWNGRADE_FLOOR_REVISIONS)

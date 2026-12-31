@@ -1243,7 +1243,7 @@ Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fe
                     },
                     "reranker_model": {
                         "type": "string",
-                        "description": "Provider model name, e.g. 'rerank-2'.",
+                        "description": "Provider model name, e.g. 'rerank-3-lite'.",
                     },
                     "reinforce_enabled": {
                         "type": "boolean",

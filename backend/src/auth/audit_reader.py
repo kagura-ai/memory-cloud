@@ -48,6 +48,25 @@ def audit_reader_enabled() -> bool:
     return bool(_config_settings.get_settings().audit_reader_token)
 
 
+def match_audit_reader_token(authorization: str | None) -> int | None:
+    """The reader token slot an ``Authorization`` value carries, or None.
+
+    The token only: ``verify_audit_reader_credential`` adds the client address
+    rule. Every candidate is compared, so the time does not tell which one
+    matched or whether any did.
+    """
+    settings = _config_settings.get_settings()
+    current = settings.audit_reader_token
+    if not current or authorization is None or not authorization.startswith(_BEARER_PREFIX):
+        return None
+    presented = credential_digest(authorization[len(_BEARER_PREFIX) :])
+    matched: int | None = None
+    for slot, candidate in enumerate((current, *settings.audit_reader_previous_tokens)):
+        if hmac.compare_digest(presented, credential_digest(candidate)) and matched is None:
+            matched = slot
+    return matched
+
+
 def verify_audit_reader_credential(
     authorization: str | None, client_host: str | None
 ) -> int | None:
@@ -64,18 +83,10 @@ def verify_audit_reader_credential(
         0 for ``AUDIT_READER_TOKEN``, 1.. for an ``AUDIT_READER_TOKEN_PREVIOUS``
         entry, else None.
     """
-    settings = _config_settings.get_settings()
-    current = settings.audit_reader_token
-    if not current or authorization is None or not authorization.startswith(_BEARER_PREFIX):
-        return None
-    presented = credential_digest(authorization[len(_BEARER_PREFIX) :])
-    matched: int | None = None
-    for slot, candidate in enumerate((current, *settings.audit_reader_previous_tokens)):
-        if hmac.compare_digest(presented, credential_digest(candidate)) and matched is None:
-            matched = slot
+    matched = match_audit_reader_token(authorization)
     if matched is None:
         return None
-    networks = settings.audit_reader_allowed_networks
+    networks = _config_settings.get_settings().audit_reader_allowed_networks
     if networks:
         from auth.observation_credentials import host_in_networks
 

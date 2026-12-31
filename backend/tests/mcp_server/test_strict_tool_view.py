@@ -291,7 +291,7 @@ def app(monkeypatch, dispatch):
     )
 
     class _Sessions:
-        async def get_owned_session(self, *_args):
+        async def get_owned_session(self, *_args, **_kwargs):
             return "owned", session
 
     async def fake_auth(**_kwargs):

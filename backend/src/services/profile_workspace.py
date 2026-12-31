@@ -3,8 +3,10 @@
 :func:`ensure_profile_workspace` prepares, for one account and one enabled
 host profile (``config/host_profiles.py``), one workspace of that profile, its
 owner membership and one private initial context with its search settings row
-and vector collection. Nothing calls it in this release, and no profile can be
-enabled, so no deployment runs it.
+and vector collection. It is called once a web session was written for the
+account on that profile: after a completed password sign-in and after a
+completed e-mail sign-up (``api/routes/auth.py``, #3400). No profile can be
+enabled in this release, so no deployment runs it.
 
 The kind of the workspace is its column ``workspaces.host_profile_id``. This
 module is the only place that writes the column: once, when the row is created.
@@ -129,6 +131,27 @@ async def _profile_workspaces(
     ).all()
     live = [workspace_id for workspace_id, deleted_at in rows if deleted_at is None]
     return (live[0] if live else None), bool(rows)
+
+
+async def owned_profile_workspace_id(
+    db: AsyncSession, user_id: str, *, host_profile: str
+) -> UUID | None:
+    """The live workspace of this account and host profile, while the account is its owner member.
+
+    One read, no lock. None when there is none: not prepared yet, deleted, or
+    the owner membership is gone. Reads the rows only, never the setting.
+    """
+    return await db.scalar(
+        select(Workspace.id)
+        .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
+        .where(
+            Workspace.owner_user_id == user_id,
+            Workspace.host_profile_id == host_profile,
+            Workspace.deleted_at.is_(None),
+            WorkspaceMember.user_id == user_id,
+            WorkspaceMember.role == WorkspaceRole.OWNER,
+        )
+    )
 
 
 async def _create_workspace_row(db: AsyncSession, user_id: str, profile: HostProfile) -> UUID:

@@ -9,6 +9,7 @@ renewed or written.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from typing import Any
 
@@ -25,7 +26,7 @@ from tests.api.test_session_mfa_gate import (
     _is_renewed,
     _renewing_read,
 )
-from tests.auth._host_profiles import recording_store
+from tests.auth._host_profiles import LISTED, recording_store, use_profiles
 
 NOW = datetime(2026, 1, 2, 3, 4, 5)
 STAMP = "2026-01-02T03:04:05"
@@ -266,3 +267,94 @@ def test_other_container_writes_keep_the_profile(store):
     container = _container(recorder, sid)
     assert container["host_profile"] == "second"
     assert set(container["accounts"]) == {"u-gated"}
+
+
+# --- sign-out (#3402) ------------------------------------------------------------
+
+
+def _delete_commands(sid: str) -> list[tuple[str, str]]:
+    key = f"session:{sid}"
+    return [("get", key), ("delete", key), ("srem", "user_sessions:u-gated")]
+
+
+def test_delete_without_a_profile_ends_a_session_of_any_profile(store):
+    manager, recorder = store
+    sid = _open(store, "second")
+    assert manager.delete_session(sid)
+    assert recorder.commands == _delete_commands(sid)
+    assert recorder.fake.get(f"session:{sid}") is None
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"), [("second", "second"), ("none", "default"), ("flat", "default")]
+)
+def test_delete_ends_a_session_of_the_expected_profile(store, record, expected):
+    manager, recorder = store
+    if record == "flat":
+        sid = _write(recorder, "flat-1", dict(GATED))
+    else:
+        sid = _open(store, None if record == "none" else record)
+    assert manager.delete_session(sid, expected_profile=expected)
+    assert recorder.commands == _delete_commands(sid)
+    assert recorder.fake.get(f"session:{sid}") is None
+
+
+@pytest.mark.parametrize(
+    ("record", "expected"), [("second", "default"), (None, "second"), ("second", "third")]
+)
+def test_delete_keeps_a_session_of_another_profile(store, caplog, record, expected):
+    manager, recorder = store
+    sid = _open(store, record, accounts=2)
+    before = _stored(recorder, sid)
+    caplog.clear()
+
+    with caplog.at_level(logging.INFO, logger="auth.session"):
+        assert manager.delete_session(sid, expected_profile=expected) is False
+
+    assert recorder.commands == [("get", f"session:{sid}")]
+    assert _stored(recorder, sid) == before
+    assert not _is_renewed(recorder, sid)
+    for account in ("u-gated", "u-other"):
+        assert recorder.fake.sismember(f"user_sessions:{account}", sid)
+    (line,) = [r for r in caplog.records if r.name == "auth.session"]
+    assert line.levelname == "WARNING"
+    assert sid[:10] in line.getMessage() and sid[:11] not in line.getMessage()
+
+
+def test_delete_fails_closed_on_a_profile_that_is_not_a_string(store):
+    manager, recorder = store
+    sid = _by_hand(recorder, host_profile=5)
+    assert manager.delete_session(sid, expected_profile="default") is False
+    assert recorder.commands == [("get", f"session:{sid}")]
+    assert _container(recorder, sid)["host_profile"] == 5
+
+
+@pytest.mark.parametrize("value", ["not json", "[1]", "7"])
+def test_delete_with_a_profile_still_removes_what_is_not_a_record(store, value):
+    manager, recorder = store
+    commands = []
+    for named in ({}, {"expected_profile": "default"}, {"expected_profile": "second"}):
+        recorder.fake.setex("session:broken-1", AGED_TTL, value)
+        recorder.commands.clear()
+        assert manager.delete_session("broken-1", **named)
+        assert recorder.fake.get("session:broken-1") is None
+        commands.append(list(recorder.commands))
+    assert commands == [[("get", "session:broken-1"), ("delete", "session:broken-1")]] * 3
+
+
+def test_delete_with_a_profile_of_a_missing_record_issues_todays_commands(store):
+    manager, recorder = store
+    assert manager.delete_session("nope", expected_profile="second") is False
+    assert recorder.commands == [("get", "session:nope"), ("delete", "session:nope")]
+
+
+def test_a_listed_entry_changes_nothing_for_delete(monkeypatch, store):
+    manager, recorder = store
+    use_profiles(monkeypatch, LISTED)
+    compared, plain = _open(store), _open(store)
+    recorder.commands.clear()
+    assert manager.delete_session(compared, expected_profile="default")
+    assert recorder.commands == _delete_commands(compared)
+    recorder.commands.clear()
+    assert manager.delete_session(plain)
+    assert recorder.commands == _delete_commands(plain)

@@ -546,7 +546,7 @@ class TestResolveStoredByokKeysDisabled:
         monkeypatch.setenv("RESOLVE_STORED_BYOK_KEYS", "false")
         monkeypatch.setenv("ENABLE_BYOK", "false")
         monkeypatch.setattr("config.settings._settings", None)
-        monkeypatch.setattr("services.byok_resolution._disabled_logged", False)
+        monkeypatch.setattr("services.byok_resolution._disabled_logged", set())
 
     @pytest.mark.asyncio
     async def test_stored_key_ignored_env_used_logged_once(

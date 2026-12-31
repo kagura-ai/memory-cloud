@@ -39,6 +39,10 @@
  * does not give. Unknown (a failed or older `/system/info`), the row is not
  * listed. Turns are paused for a plan without the mark where the mark is
  * plan-gated, so the turn quotas read ✗ on such a tier.
+ *
+ * #3393: reranking is described as working with the workspace's own API key,
+ * with what is sent to the key's provider, except on a deployment that has a
+ * reranker of its own (`features.platform_reranker`).
  */
 
 import { useTranslations } from "next-intl";
@@ -238,6 +242,12 @@ export function PlanFeatureMatrix({
     </span>
   );
 
+  const platformReranker = features?.platform_reranker === true;
+  const rowLabel = (row: MatrixRow): string =>
+    row.key === "reranking" && platformReranker
+      ? t("planMatrix.row_rerankingPlatform")
+      : t(`planMatrix.row_${row.key}`);
+
   const renderCell = (row: MatrixRow, tier: PlanTierFeature) => {
     const value = tier[row.field];
     // #3147: a listed planGate row has a resolved flag (see offOnDeployment).
@@ -293,13 +303,18 @@ export function PlanFeatureMatrix({
             <TableRow key={row.key}>
               <TableCell className="text-sm font-medium">
                 <span className="inline-flex items-center gap-2">
-                  {t(`planMatrix.row_${row.key}`)}
+                  {rowLabel(row)}
                   {row.beta && (
                     <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-900/30 dark:text-amber-200">
                       {t("planMatrix.beta")}
                     </span>
                   )}
                 </span>
+                {row.key === "reranking" && !platformReranker && (
+                  <p className="max-w-xs text-xs font-normal text-muted-foreground">
+                    {t("planMatrix.rerankingOwnKeyDesc")}
+                  </p>
+                )}
               </TableCell>
               {tiers.map((tier) => (
                 <TableCell

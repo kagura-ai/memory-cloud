@@ -23,6 +23,7 @@ _LANE_ENV = [
     "SELF_HOSTED_BASE_URL",
     "RESOLVE_STORED_BYOK_KEYS",
     "ENABLE_BYOK",
+    "BYOK_KEY_KINDS",
     "SELF_HOSTED_LLM_TIMEOUT_SECONDS",
 ]
 
@@ -98,3 +99,40 @@ class TestResolveStoredByokKeys:
         # #1167 posture unchanged: BYOK off leaves resolution untouched.
         s = _fresh(enable_byok=False)
         assert s.resolve_stored_byok_keys is True
+
+
+class TestByokKeyKinds:
+    """#3393: which kinds of stored keys the deployment accepts and uses."""
+
+    def test_the_default_names_every_kind(self, clean_env) -> None:
+        s = _fresh()
+        assert s.byok_key_kinds == "llm,embedding,reranker"
+        assert s.byok_key_kind_set == {"llm", "embedding", "reranker"}
+
+    @pytest.mark.parametrize(
+        ("value", "stored"),
+        [
+            ("reranker", "reranker"),
+            (" Reranker , LLM,llm ", "llm,reranker"),
+            ("", "llm,embedding,reranker"),
+            ("  ", "llm,embedding,reranker"),
+        ],
+    )
+    def test_values(self, clean_env, value, stored) -> None:
+        clean_env.setenv("BYOK_KEY_KINDS", value)
+        assert _fresh().byok_key_kinds == stored
+
+    @pytest.mark.parametrize("value", ["rerank", "reranker,embeddings", ","])
+    def test_an_unknown_kind_refuses_to_boot(self, clean_env, value) -> None:
+        clean_env.setenv("BYOK_KEY_KINDS", value)
+        with pytest.raises(ValueError, match="BYOK_KEY_KINDS"):
+            _fresh()
+
+    @pytest.mark.parametrize("resolve", [True, False])
+    def test_a_narrow_list_with_byok_off_refuses_to_boot(self, clean_env, resolve) -> None:
+        with pytest.raises(ValueError, match="BYOK_KEY_KINDS=reranker requires ENABLE_BYOK=true"):
+            _fresh(byok_key_kinds="reranker", enable_byok=False, resolve_stored_byok_keys=resolve)
+
+    def test_every_kind_with_byok_off_is_fine(self, clean_env) -> None:
+        clean_env.setenv("BYOK_KEY_KINDS", "reranker,embedding,llm")
+        assert _fresh(enable_byok=False).enable_byok is False

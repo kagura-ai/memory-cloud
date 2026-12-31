@@ -33,3 +33,9 @@ def require_default_profile(request: Request) -> None:
     """
     if request_profile_id(request) != DEFAULT_PROFILE_ID:
         raise SurfaceSwitchedOffError()
+
+
+def require_additional_profile(request: Request) -> None:
+    """404 a route that exists only on an additional host profile (#3401)."""
+    if request_profile_id(request) == DEFAULT_PROFILE_ID:
+        raise SurfaceSwitchedOffError()

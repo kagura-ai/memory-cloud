@@ -260,12 +260,29 @@ def _identity_with_amr(user_info: dict[str, Any], amr: SessionAmr | None) -> dic
 def _other_profile(container: dict[str, Any], expected_profile: str | None) -> bool:
     """Whether ``container`` belongs to another host profile than ``expected_profile`` (#3374).
 
-    ``None`` compares nothing (logout, the store's own steps).
+    ``None`` compares nothing (the store's own steps, a sign-in withdrawing
+    the session it wrote).
     """
     return (
         expected_profile is not None
         and record_profile_id(container.get(_HOST_PROFILE)) != expected_profile
     )
+
+
+def _stored_other_profile(raw: Any, expected_profile: str) -> bool:
+    """Whether the stored value ``raw`` is a readable record of another host profile (#3402).
+
+    False for a value that cannot be read as a record: it belongs to no
+    profile, and the caller treats it as before. Never raises.
+    """
+    try:
+        stored = json.loads(raw)
+        if not isinstance(stored, dict):
+            return False
+        container = stored if is_container(stored) else to_container(stored)
+        return _other_profile(container, expected_profile)
+    except Exception:
+        return False
 
 
 def _grant_differs(grant: SessionGrant, account_id: str, profile: str | None) -> bool:
@@ -754,14 +771,19 @@ class SessionManager:
             is not None
         )
 
-    def delete_session(self, session_id: str) -> bool:
+    def delete_session(self, session_id: str, *, expected_profile: str | None = None) -> bool:
         """Delete session (logout).
 
         Args:
             session_id: Session ID to delete
+            expected_profile: The host profile of the request (#3402). A
+                readable record of another profile is neither deleted nor
+                changed, and False is returned. None compares nothing; a
+                value that cannot be read as a record is deleted as before.
 
         Returns:
-            True if session was deleted, False if session didn't exist
+            True if session was deleted, False if session didn't exist or
+            belongs to another host profile
 
         Example:
             >>> manager.delete_session(session_id)
@@ -769,6 +791,15 @@ class SessionManager:
         """
         try:
             raw = self._redis.get(f"session:{session_id}")
+            if (
+                expected_profile is not None
+                and raw
+                and _stored_other_profile(raw, expected_profile)
+            ):
+                logger.warning(
+                    f"Not deleting a session of another host profile: {session_id[:10]}..."
+                )
+                return False
             deleted = self._redis.delete(f"session:{session_id}")
             if deleted:
                 logger.info(f"Deleted session: {session_id[:10]}...")

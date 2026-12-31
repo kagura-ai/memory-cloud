@@ -17,9 +17,10 @@ from uuid import UUID
 from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
-from auth.host_profile import request_profile_id
+from auth.host_profile import profile_entry, request_profile_id
 from auth.session_grant import handed_on_access
 from config.constants import APP_VERSION
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from mcp_server.auth import (
     MissingCredentialsError,
@@ -132,13 +133,19 @@ def _normalize_origin(value: str) -> str | None:
     return f"{scheme}://{host}:{port}"
 
 
-def _allowed_origins() -> set[str]:
+def _allowed_origins(host_profile: str = DEFAULT_PROFILE_ID) -> set[str]:
     """The browser origins ``/mcp`` serves (#1740).
 
-    ``CORS_ORIGINS`` (the web UI and whatever the deployment already trusts
-    cross-origin), the ``FRONTEND_URL`` origin and ``MCP_ALLOWED_ORIGINS``. A
-    ``*`` entry is not an origin and allows nothing here.
+    On the default profile: ``CORS_ORIGINS`` (the web UI and whatever the
+    deployment already trusts cross-origin), the ``FRONTEND_URL`` origin and
+    ``MCP_ALLOWED_ORIGINS``. A ``*`` entry is not an origin and allows nothing
+    here. On an additional profile (#3403): the origin of the profile's
+    ``base_url`` and nothing else; none of the three settings applies there.
     """
+    if host_profile != DEFAULT_PROFILE_ID:
+        entry = profile_entry(host_profile)
+        origin = _normalize_origin(entry.base_url) if entry is not None else None
+        return {origin} if origin else set()
     settings = get_settings()
     candidates = [
         *settings.cors_origins_list,
@@ -149,7 +156,11 @@ def _allowed_origins() -> set[str]:
 
 
 async def _reject_disallowed_origin(
-    headers: dict[bytes, bytes], send: Send, *, log_origin: bool = True
+    headers: dict[bytes, bytes],
+    send: Send,
+    *,
+    log_origin: bool = True,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> bool:
     """Answer 403 when the request carries an ``Origin`` that is not allow-listed.
 
@@ -166,6 +177,8 @@ async def _reject_disallowed_origin(
         log_origin: When False the refusal is logged as a fixed line without
             the ``Origin`` value (the custom-domain alias entry, #2809, writes
             no request text to the log).
+        host_profile: The host profile of the request; it decides the
+            allow-list.
 
     Returns:
         True when the refusal was sent and the request must go no further.
@@ -175,7 +188,7 @@ async def _reject_disallowed_origin(
         return False
     origin = raw.decode("latin-1")
     normalized = _normalize_origin(origin)
-    if normalized is not None and normalized in _allowed_origins():
+    if normalized is not None and normalized in _allowed_origins(host_profile=host_profile):
         return False
     if log_origin:
         logger.warning(f"MCP request refused: Origin {origin[:100]!r} is not allowed")
@@ -1224,7 +1237,13 @@ async def _send_auth_unavailable(send: Send, exc: BaseException) -> None:
 
 
 async def _end_session(
-    send: Send, manager: Any, session_id: str | None, user_id: str, workspace_id: "UUID | None"
+    send: Send,
+    manager: Any,
+    session_id: str | None,
+    user_id: str,
+    workspace_id: "UUID | None",
+    *,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> None:
     """``DELETE /mcp``: end the caller's session (MCP session management).
 
@@ -1233,7 +1252,8 @@ async def _end_session(
     without a session id. An ended id is tombstoned for the idle timeout, so a
     later request naming it is 404 rather than re-adopted (#1740). A failed
     session lookup is the JSON-RPC transport failure GET and POST send
-    (503 with ``Retry-After`` when retryable; #2074).
+    (503 with ``Retry-After`` when retryable; #2074). A session of another host
+    profile is answered like another user's (#3403).
     """
     if not session_id:
         await _send_json_error(
@@ -1246,7 +1266,9 @@ async def _end_session(
         )
         return
     try:
-        lookup, _session = await manager.get_owned_session(session_id, user_id, workspace_id)
+        lookup, _session = await manager.get_owned_session(
+            session_id, user_id, workspace_id, host_profile=host_profile
+        )
     except Exception as e:
         # #1742/#2074: same answer as a failed session lookup on POST and GET.
         logger.error(f"MCP DELETE /mcp session lookup failed: {e}", exc_info=True)
@@ -1284,6 +1306,8 @@ async def _refuse_get_stream(
     session_id: str | None,
     user_id: str,
     workspace_id: "UUID | None",
+    *,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> None:
     """``GET /mcp``: 405, since this server offers no server-initiated stream (#2057).
 
@@ -1297,11 +1321,14 @@ async def _refuse_get_stream(
     is the spec's 404, as on POST and DELETE. A server-minted id this server
     does not hold (lost on a restart or the idle timeout) gets 405, not 404:
     the client's next POST re-adopts it (#1686). No session id: 405, and no
-    session is opened.
+    session is opened. A session of another host profile is answered like
+    another user's (#3403).
     """
     if session_id:
         try:
-            lookup, _session = await manager.get_owned_session(session_id, user_id, workspace_id)
+            lookup, _session = await manager.get_owned_session(
+                session_id, user_id, workspace_id, host_profile=host_profile
+            )
         except Exception as e:
             # #1742: same answer as a failed session lookup on POST.
             logger.error(f"MCP GET /mcp session lookup failed: {e}", exc_info=True)
@@ -1897,10 +1924,14 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     # Debug: header names only — values carry credentials (Authorization, Cookie).
     logger.debug(f"MCP headers: {sorted(name.decode('latin-1')[:100] for name in headers)}")
 
+    # #3403: the host profile of the request, resolved once. The Origin
+    # check, the credentials and the MCP session all depend on it.
+    host_profile = request_profile_id(scope)
+
     # #1740: Origin before anything else — authentication included, so a
     # refused cross-origin request learns nothing about the credentials it
     # rode on.
-    if await _reject_disallowed_origin(headers, send):
+    if await _reject_disallowed_origin(headers, send, host_profile=host_profile):
         return
 
     # Authenticate request (Issue #155: Support both Authorization header and session cookie)
@@ -1918,7 +1949,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             authorization_header=auth_header,
             cookie_header=cookie_header,  # Issue #155: Add session cookie support
             # #3374: a session cookie counts only on its own host profile.
-            host_profile=request_profile_id(scope),
+            host_profile=host_profile,
             # #3390: decided by the session middleware in front of this endpoint.
             profile_access=handed_on_access(scope),
         )
@@ -2202,10 +2233,14 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     # Anything else — including the removed POST /messages/ and GET /sse
     # endpoints (410) — is answered without touching the session store.
     if method == "DELETE" and path in ("/mcp", "/mcp/"):
-        await _end_session(send, session_manager, session_id, user_id, workspace_id)
+        await _end_session(
+            send, session_manager, session_id, user_id, workspace_id, host_profile=host_profile
+        )
         return
     if method == "GET" and path in ("/mcp", "/mcp/"):
-        await _refuse_get_stream(send, session_manager, session_id, user_id, workspace_id)
+        await _refuse_get_stream(
+            send, session_manager, session_id, user_id, workspace_id, host_profile=host_profile
+        )
         return
     if method == "POST" and path in ("/mcp", "/mcp/"):
         # NEW: Streamable HTTP endpoint. ``/mcp/`` is what the FastAPI routes
@@ -2218,6 +2253,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
                 session = await session_manager.get_or_create_session(
                     user_id=user_id,
                     workspace_id=workspace_id,  # Issue #146
+                    host_profile=host_profile,
                 )
             except Exception as e:
                 logger.error(f"MCP {method} /mcp session creation failed: {e}", exc_info=True)
@@ -2229,7 +2265,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             # touched, so a rejected one still idles out.
             try:
                 lookup, session = await session_manager.get_owned_session(
-                    session_id, user_id, workspace_id
+                    session_id, user_id, workspace_id, host_profile=host_profile
                 )
             except Exception as e:
                 # #1742: same answer as a failure opening a session.
@@ -2257,6 +2293,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
                         user_id=user_id,
                         workspace_id=workspace_id,  # Issue #146
                         session_id=session_id,
+                        host_profile=host_profile,
                     )
                 except PermissionError:
                     # Adopted by another caller, or ended, in the meantime.
@@ -2273,9 +2310,9 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             elif session is not None:
                 logger.debug(f"MCP {method} /mcp: using existing session: {session.session_id}")
             if session is None:
-                # Another user's or workspace's session, a terminated one, or
-                # an id this server never minted: MCP session management —
-                # 404, and the client re-initializes.
+                # Another user's, workspace's or host profile's session, a
+                # terminated one, or an id this server never minted: MCP
+                # session management — 404, and the client re-initializes.
                 await _send_session_not_found(send, session_id)
                 return
 

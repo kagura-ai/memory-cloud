@@ -317,6 +317,22 @@ describe("ContextDetailPage deep-link tab guard (#398)", () => {
     },
   );
 
+  it.each(["member", "viewer"] as const)(
+    "tells a %s which external reranker is in use (#3393)",
+    async (role) => {
+      setupWithRole(role, "settings");
+      mockGetContext.mockResolvedValue({
+        ...makeContext(),
+        external_reranker_provider: "cohere",
+      });
+      render(<ContextDetailPage />);
+      expect(
+        await screen.findByText("externalRerankerInUse"),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId("search-settings")).toBeNull();
+    },
+  );
+
   it.each(["owner", "admin"] as const)(
     "does NOT snap URL away from ?tab=settings when %s lands on it",
     async (role) => {

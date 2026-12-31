@@ -501,6 +501,7 @@ async def test_a_sign_up_on_a_profile_end_to_end(
 ) -> None:
     manager, _recorder = route_store(monkeypatch)
     _read_from(monkeypatch, maker)
+    monkeypatch.setattr("api.routes.auth._prepare_profile_workspace", AsyncMock())
     email = address()
     token = token_of(await ask(maker, email, host_profile="second"))
     with StatementRecorder(async_engine) as recorded:

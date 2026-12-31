@@ -749,6 +749,8 @@ class SearchService:
                             context_id=primary_context_id,
                             workspace_id=workspace_id,  # NEW: Issue #146
                             outcome=rerank_outcome,
+                            # #3393: a key-based reranker needs every one.
+                            context_ids=context_id if isinstance(context_id, list) else None,
                         )
                     # A pool drawn from both legs is not a prefix of the fused
                     # list: when nothing was scored (no provider) the page comes

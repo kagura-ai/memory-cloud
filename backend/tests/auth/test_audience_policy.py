@@ -516,8 +516,20 @@ class TestTheTwoRoutesAskIt:
         monkeypatch.setattr(
             mcp_auth, "_verify_api_key", AsyncMock(return_value=("owner-1", None, None))
         )
-        answer = await authenticate_mcp_request("Bearer kagura_test", host_profile="second")
+        answer = await authenticate_mcp_request("Bearer kagura_test")
         assert answer == ("owner-1", None, None)
+        assert calls == []
+
+    async def test_an_api_key_is_refused_unjudged_on_an_additional_profile(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        refusing, calls = _spy(REFUSE)
+        monkeypatch.setattr(audience_policy, "verdict", refusing)
+        lookup = AsyncMock(return_value=("owner-1", None, None))
+        monkeypatch.setattr(mcp_auth, "_verify_api_key", lookup)
+        with pytest.raises(InvalidTokenError):
+            await authenticate_mcp_request("Bearer kagura_test", host_profile="second")
+        lookup.assert_not_awaited()
         assert calls == []
 
     @pytest.mark.parametrize("resource", REST_STORED, ids=repr)
@@ -558,12 +570,21 @@ class TestTheTwoRoutesAskIt:
             key_prefix="kagura_mine",
             public_id="akey_" + "a" * 22,
         )
-        with patch.object(APIKeyManager, "verify_key", new=AsyncMock(return_value=verified)):
-            by_key = _read(
-                _SpyDb(None), host=_SECOND_HOST, headers={"Authorization": "Bearer kagura_test"}
-            )
-        assert by_key.status_code == 200
+        verify_key = AsyncMock(return_value=verified)
+        by_key = {"Authorization": "Bearer kagura_test"}
+        with patch.object(APIKeyManager, "verify_key", new=verify_key):
+            # Refused there without a lookup (#3402), not by the audience.
+            refused = _read(_SpyDb(None), host=_SECOND_HOST, headers=by_key)
+            assert refused.status_code == 401
+            verify_key.assert_not_awaited()
+            accepted = _read(_SpyDb(None), host="app.example.com", headers=by_key)
+            assert accepted.status_code == 200
+            verify_key.assert_awaited_once()
 
+        # The current workspace of a session of the profile (#3400): not the subject.
+        monkeypatch.setattr(
+            "services.profile_workspace.owned_profile_workspace_id", AsyncMock(return_value=None)
+        )
         user = {"user_id": "user-9", "email": "u9@example.com", "role": "user"}
         client = TestClient(_app(_SpyDb(None), session_user=user), raise_server_exceptions=False)
         assert client.get("/_t/read", headers={"Host": _SECOND_HOST}).status_code == 200

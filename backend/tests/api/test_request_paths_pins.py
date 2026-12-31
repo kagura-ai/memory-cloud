@@ -28,6 +28,7 @@ from api.routes import oauth as oauth_routes
 from auth import sign_in_policy
 from auth.session import SESSION_COOKIE_NAME, SessionManager
 from mcp_server.auth import _verify_session_cookie
+from services import request_limits
 from tests.api.test_session_mfa_gate import (
     AGED_TTL,
     GATED,
@@ -495,6 +496,14 @@ async def test_the_log_lines_of_a_request_are_todays(monkeypatch, caplog, case):
 def test_the_events_of_a_route_that_needs_a_user_are_todays(monkeypatch, stack, case):  # noqa: F811
     client, sessions = stack
     _set_case(monkeypatch, case)
+    # The plan of the request limits is a database read; an admitted request
+    # writes no line for them.
+    monkeypatch.setattr(
+        request_limits,
+        "session_allowance",
+        AsyncMock(return_value=request_limits.RequestAllowance()),
+    )
+    monkeypatch.setattr(request_limits, "increment_counter", AsyncMock(return_value=1))
     if case != "anonymous":
         client.cookies.set(SESSION_COOKIE_NAME, sessions.create_session(GATED, amr="pwd"))
     with structlog.testing.capture_logs() as logs:

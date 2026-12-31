@@ -2382,9 +2382,8 @@ class Workspace(Base):
     def effective_rest_calls_per_day(self) -> int:
         """REST API calls/day: plan tier base + addon (Issue #238).
 
-        FREE has ``rest_calls_per_day == 0`` — the zero-base guard in
-        ``_zero_floor`` ensures a manual addon row cannot grant REST access
-        to a tier that excludes it (#569).
+        The zero-base guard in ``_zero_floor`` ensures a manual addon row
+        cannot grant REST access to a tier that excludes it (#569).
         """
         return _zero_floor(self._plan_tier.rest_calls_per_day, self.addon_rest_quota_bonus)
 

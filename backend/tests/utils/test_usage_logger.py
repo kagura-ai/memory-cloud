@@ -6,6 +6,7 @@ log_usage must preserve the usage/quota event (context attribution dropped)
 instead of dropping the whole row.
 """
 
+from datetime import date, datetime
 from unittest.mock import AsyncMock
 
 import pytest
@@ -31,6 +32,16 @@ async def test_success_returns_true():
     db = _db([None])
     assert await log_usage(db, "u", "mcp:recall", context_id="ctx") is True
     db.commit.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_row_written_later_keeps_the_time_and_day_of_the_request():
+    db = _db([None])
+    answered = datetime(2026, 1, 31, 23, 59, 59)
+    assert await log_usage(db, "u", "/api/v1/probe", created_at=answered) is True
+    values = db.execute.await_args.args[0].compile().params
+    assert values["created_at"] == answered
+    assert values["date"] == date(2026, 1, 31)
 
 
 @pytest.mark.asyncio

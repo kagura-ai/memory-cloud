@@ -50,6 +50,7 @@ from auth.dependencies import SessionUser
 from auth.flow_profile import OAUTH_STATE_PROFILE_KEY, remember_flow_profile
 from auth.host_profile import request_profile_id
 from auth.session import SESSION_COOKIE_NAME
+from auth.session_grant import profile_access, profile_access_in_force
 from auth.sign_in_policy import SessionVerdict, session_verdict, verdict_needed
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
 from db.base import get_db
@@ -65,6 +66,7 @@ from services.security_notification_service import (
 )
 from utils.datetime import to_utc_iso
 from utils.exceptions import (
+    HostProfileAccessUnavailableError,
     IdentityLinkSignInRequiredError,
     NotFoundException,
     SurfaceSwitchedOffError,
@@ -617,6 +619,22 @@ async def list_identity_links(
     providers = await _sign_in_providers(
         db, [user_id, *(account_id for account_id, _ in linkable_accounts)]
     )
+    # #3402: the request was admitted for the caller; each other account is
+    # decided on its own for this host profile. One that may not use it is
+    # not offered; one whose rows could not be read cannot be linked now.
+    # Asked only while a profile is listed, each read in a SAVEPOINT.
+    unreadable: set[str] = set()
+    if profile_access_in_force():
+        host_profile = request_profile_id(request)
+        offered = []
+        for account_id, account in linkable_accounts:
+            outcome = await profile_access(account_id, host_profile=host_profile, db=db)
+            if outcome == "unavailable":
+                unreadable.add(account_id)
+            elif outcome != "allow":
+                continue
+            offered.append((account_id, account))
+        linkable_accounts = offered
     # #3162: an account the sign-in policy does not take as full cannot be
     # linked now. Taken after the reads above, each in a SAVEPOINT: one failed
     # read marks that account only ("unavailable": neither flag), and the list
@@ -632,7 +650,8 @@ async def list_identity_links(
             user_id=account_id,
             email=account.get("email"),
             name=account.get("name"),
-            signed_in_recently=(account_id not in verdicts or verdicts[account_id].full)
+            signed_in_recently=account_id not in unreadable
+            and (account_id not in verdicts or verdicts[account_id].full)
             and auth_module._session_manager.proven_within(
                 session_id, account_id, IDENTITY_LINK_SIGN_IN_WINDOW
             ),
@@ -695,6 +714,18 @@ async def link_identity(
     if body.user_id != user_id:
         if not manager.session_holds_user(session_id, body.user_id):
             raise NotFoundException("Account")
+        # #3402: the request was admitted for the caller; the target is
+        # another account of the session and is decided on its own. One that
+        # may not use this host profile is answered like one that is not
+        # signed in here. Asked only while a profile is listed.
+        if profile_access_in_force():
+            host_profile = request_profile_id(request)
+            outcome = await profile_access(body.user_id, host_profile=host_profile, db=db)
+            if outcome == "unavailable":
+                raise HostProfileAccessUnavailableError()
+            if outcome != "allow":
+                logger.warning("host_profile_identity_link_refused", outcome=outcome)
+                raise NotFoundException("Account")
         # #3162: the caller is full (the middleware let it through), but the
         # target is another identity of this session and is judged on its
         # own: held at the gate, asked to sign in again, a failed read, or

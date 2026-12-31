@@ -29,17 +29,16 @@ own those gates; this file owns the VOCABULARY and the back-compat promise.
 from __future__ import annotations
 
 import ast
-import asyncio
 import json
 import pathlib
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+from typing import Literal
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
-from api.middleware.rate_limit import RateLimitMiddleware
 from config.constants import (
     GATE_ALLOWLIST,
     GATE_DEPLOYMENT,
@@ -115,18 +114,12 @@ _FREE = PlanName.FREE
 _ANALYSIS_REFUSAL = "Memory analysis is not yet enabled for this workspace."
 
 
-def _rate_limit_refusal(path: str) -> QuotaExceededError:
-    """Drive the real middleware into one of its zero-limit refusals.
+def _day_refusal(mode: Literal["mcp", "rest"], count: int, limit: int) -> QuotaExceededError:
+    """The refusal ``services.request_limits`` raises for a daily API quota."""
+    from services.request_limits import refuse_day
 
-    The free tier has no public and no REST daily allowance, so the raise
-    fires before the Redis counter is touched — the production code path,
-    not a reconstruction of it.
-    """
-    middleware = RateLimitMiddleware(MagicMock())
     with pytest.raises(QuotaExceededError) as exc:
-        asyncio.run(
-            middleware._check_daily_quota(user_id="u", path=path, plan=_FREE, workspace_id=None)
-        )
+        refuse_day(mode, _FREE, count, limit)
     return exc.value
 
 
@@ -695,13 +688,6 @@ REFUSALS: list[Refusal] = [
     ),
     # ---- The rate-limit family: a rolling per-day counter, no counts ----
     Refusal(
-        id="quota/api_public_daily",
-        site="api.middleware.rate_limit:RateLimitMiddleware._check_daily_quota",
-        exc=_rate_limit_refusal("/api/v1/public/x"),
-        site_literal="api_public_daily",
-        carries_counts=False,
-    ),
-    Refusal(
         id="quota/api_public_daily-suspended",
         site="services.plan_suspension:ensure_public_serving_allowed",
         exc=_public_serving_refusal(),
@@ -710,19 +696,16 @@ REFUSALS: list[Refusal] = [
     ),
     Refusal(
         id="quota/api_rest_daily",
-        site="api.middleware.rate_limit:RateLimitMiddleware._check_daily_quota",
-        exc=_rate_limit_refusal("/api/v1/contexts"),
+        site="services.request_limits:refuse_day",
+        exc=_day_refusal("rest", 0, 0),
         site_literal="api_rest_daily",
         carries_counts=False,
     ),
     Refusal(
         id="quota/api_mcp_daily",
-        site="api.middleware.rate_limit:RateLimitMiddleware._check_daily_quota",
-        exc=QuotaExceededError(
-            "Daily MCP quota exceeded.",
-            quota_type="api_mcp_daily",
-        ),
-        site_literal=None,
+        site="services.request_limits:refuse_day",
+        exc=_day_refusal("mcp", 1001, 1000),
+        site_literal="api_mcp_daily",
         carries_counts=False,
     ),
 ]
@@ -1859,11 +1842,8 @@ NOT_ON_MCP = {
     ),
     "quota/embedding_spend_daily": "no MCP handler maps it (dispatcher catch-all)",
     "quota/embedding_spend_monthly": "no MCP handler maps it (dispatcher catch-all)",
-    "quota/api_public_daily": "HTTP middleware; not an MCP path",
-    "quota/api_rest_daily": "HTTP middleware; not an MCP path",
-    "quota/api_mcp_daily": (
-        "HTTP middleware: the /mcp request is refused with the REST body itself"
-    ),
+    "quota/api_rest_daily": "REST requests only; not an MCP path",
+    "quota/api_mcp_daily": "REST memory routes only; MCP counts tool calls itself",
 }
 
 _MCP_CASES = [

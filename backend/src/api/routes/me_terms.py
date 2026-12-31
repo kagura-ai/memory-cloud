@@ -12,6 +12,10 @@ That step posts here.
 - ``200`` otherwise. Idempotent: accepting the version already on the user's
   newest row writes nothing and still answers ``200``.
 
+On an additional host profile (#3402) the version is the ``terms_version`` of
+the profile's entry in place of ``TERMS_VERSION``: the acceptance is recorded
+for that document, and the route answers ``404`` when the entry has none.
+
 Session auth only (``SessionUser``), like the rest of ``/me``: an API key or an
 OAuth bearer token cannot accept terms on a person's behalf. The body is JSON,
 so a cross-site form post cannot reach it, and the session cookie is
@@ -25,8 +29,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.dependencies import SessionUser
+from auth.host_profile import request_profile_id
 from db.base import get_db
-from services.terms_service import TermsService, current_terms_version
+from services.terms_service import TermsService, profile_terms_version
 
 router = APIRouter(prefix="/me", tags=["me-terms"])
 
@@ -58,7 +63,9 @@ async def accept_terms(
         HTTPException(404): ``TERMS_VERSION`` is not set.
         HTTPException(409): ``version`` is not the current terms version.
     """
-    current = current_terms_version()
+    # #3402: the terms document is the one of the host profile of the request.
+    host_profile = request_profile_id(request)
+    current = profile_terms_version(host_profile)
     if current is None:
         raise HTTPException(status_code=404, detail="Terms acceptance is not enabled")
     if payload.version != current:
@@ -77,6 +84,7 @@ async def accept_terms(
         source="reaccept",
         ip_address=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
+        host_profile=host_profile,
     )
     return TermsAcceptanceResponse(
         version=result.version, recorded=result.recorded, terms_acceptance_required=False

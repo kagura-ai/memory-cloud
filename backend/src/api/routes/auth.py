@@ -63,6 +63,7 @@ from auth.flow_profile import (
 from auth.host_profile import profile_entry, request_profile_id
 from auth.oauth2 import OAuth2Manager
 from auth.password import hash_password, verify_password
+from auth.profile_account_id import answered_account_id
 from auth.provider_link import provider_link_established
 from auth.recovery_codes import RecoveryClaim, claim_login_code, is_recovery_code, settle_login_code
 from auth.roles import get_role_manager
@@ -118,6 +119,12 @@ from services.password_account_service import (
     find_password_user_by_email,
     password_unchanged,
 )
+from services.profile_start import (
+    ProofMethod,
+    clear_start_cookie,
+    issue_start_ticket,
+    set_start_cookie,
+)
 from services.provider_link_confirmation_service import spawn_link_offer
 from services.security_notification_service import (
     PROVIDER_SIGN_IN_LABELS,
@@ -126,7 +133,7 @@ from services.security_notification_service import (
     spawn_security_notification,
 )
 from services.signup_gate_service import check_signup_access
-from services.terms_service import TermsService, current_terms_version
+from services.terms_service import TermsService, current_terms_version, profile_terms_version
 from services.workspace_service import WorkspaceService
 from services.workspace_slots import owner_selection_required
 from utils.datetime import to_utc_iso, utcnow
@@ -139,6 +146,7 @@ from utils.exceptions import (
     InvalidCredentialsError,
     PasswordLoginDisabledError,
     ProviderLinkConfirmable,
+    SignupSessionUnavailableError,
     SurfaceSwitchedOffError,
     UnlinkedProviderSignInError,
 )
@@ -782,6 +790,8 @@ async def _maybe_link_redirect(
       record expired (TTL) before the IdP round-trip returned, the callback
       did not come from the browser session that started the link, or that
       session no longer holds the account — we cannot attribute the link.
+    - ``error=link_failed`` also when the account may not use the host profile
+      of this request, or that could not be read (#3402).
     - ``error=provider_already_linked``: the returned identity is already
       bound to a different account (``AccountLinkingService.link`` raised
       ``ConflictError`` after writing the failed-attempt audit row), or a
@@ -887,6 +897,28 @@ async def _maybe_link_redirect(
                     _safe_redirect_url(f"{frontend_url}/profile?error=link_failed"),
                     status_code=303,
                 )
+            # #3402: the pinned account is decided for the host profile of
+            # this request, under the lock: the request that started the
+            # round trip was decided up to 300 s ago, on another request.
+            # Asked only while a profile is listed. Not allowed, or not
+            # readable: nothing is attached.
+            if profile_access_in_force():
+                host_profile = request_profile_id(request)
+                outcome = await profile_access(user_id, host_profile=host_profile, db=db)
+                if outcome != "allow":
+                    # Read before the rollback, which expires the row.
+                    account_id = session_user.id
+                    await db.rollback()
+                    logger.warning(
+                        "host_profile_link_refused",
+                        outcome=outcome,
+                        provider=provider,
+                        account_id=account_id,
+                    )
+                    return RedirectResponse(
+                        _safe_redirect_url(f"{frontend_url}/profile?error=link_failed"),
+                        status_code=303,
+                    )
             # #3162: the link was authorized by a request up to 300 s ago and
             # completes on a public path, so the pinned identity's verdict is
             # taken again here, under the lock. Not full (held at the gate,
@@ -972,12 +1004,15 @@ class ProvidersResponse(BaseModel):
 
 
 @router.get("/providers", response_model=ProvidersResponse)
-async def get_auth_providers() -> ProvidersResponse:
+async def get_auth_providers(request: Request) -> ProvidersResponse:
     """Return list of enabled OAuth providers for login page.
 
     Checks AUTH_PROVIDERS setting and configured credentials.
     Cached per process (env vars don't change at runtime).
     """
+    # #3402: no provider is listed where a provider sign-in cannot start.
+    if not profile_surfaces.provider_sign_in_offered(request_profile_id(request)):
+        return ProvidersResponse(providers=[])
     return ProvidersResponse(providers=_get_enabled_providers())
 
 
@@ -1924,6 +1959,12 @@ async def logout(
     if not _session_manager:
         raise HTTPException(status_code=500, detail="Session manager not initialized")
 
+    host_profile = request_profile_id(request)
+    if host_profile != DEFAULT_PROFILE_ID:
+        # #3401: a start of the profile that waits for its confirmation ends
+        # with the sign-out too: this browser forgets the ticket.
+        clear_start_cookie(response)
+
     # Read session_id from cookie (Issue #115: renamed to kagura_session)
     session_id = request.cookies.get(SESSION_COOKIE_NAME)
 
@@ -1936,8 +1977,14 @@ async def logout(
             "message": "Logged out successfully",
         }
 
+    # #3402: a sign-out ends only a session of the host profile the request
+    # came in on. A cookie that names a session of another profile ends
+    # nothing: the record stays as it is, and the answer and the cleared
+    # cookie are those of a session that is already gone.
     if scope == "current":
-        active = _session_manager.get_session(session_id, update_access=False)
+        active = _session_manager.get_session(
+            session_id, update_access=False, expected_profile=host_profile
+        )
         account_id = (active.get("user_id") or active.get("sub")) if active else None
 
         # No account_id means the session is already gone or unusable; that is
@@ -1950,7 +1997,9 @@ async def logout(
                 # "switched to the remaining account" from "that was the last
                 # one". Ask, rather than assume, so this stays correct if the
                 # promotion rule ever changes.
-                remaining = _session_manager.get_session(session_id, update_access=False)
+                remaining = _session_manager.get_session(
+                    session_id, update_access=False, expected_profile=host_profile
+                )
                 if remaining:
                     logger.info(f"Signed one account out of session {session_id[:8]}...")
                     # The session lives on, so the cookie MUST survive — clearing
@@ -1961,7 +2010,9 @@ async def logout(
                         "success": True,
                         "scope": "current",
                         "session_ended": False,
-                        "active_user_id": remaining.get("user_id") or remaining.get("sub"),
+                        "active_user_id": answered_account_id(
+                            host_profile, remaining.get("user_id") or remaining.get("sub")
+                        ),
                         "message": "Signed out of the active account",
                     }
             else:
@@ -1971,7 +2022,7 @@ async def logout(
                 )
 
     # Full sign-out: `scope="all"`, the last account, or the fail-safe above.
-    _session_manager.delete_session(session_id)
+    _session_manager.delete_session(session_id, expected_profile=host_profile)
     logger.info(f"User logged out: session={session_id[:8]}...")
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
 
@@ -2870,11 +2921,13 @@ async def list_signed_in_accounts(request: Request, user: SessionUser):
         raise HTTPException(status_code=401, detail="Not authenticated")
 
     accounts = _session_manager.list_accounts(session_id)
+    # #3402: the opaque ids on an additional host profile.
+    host_profile = request_profile_id(request)
     # Never ship anything but display fields — this is read by a menu.
     return {
         "accounts": [
             {
-                "user_id": a.get("user_id") or a.get("sub"),
+                "user_id": answered_account_id(host_profile, a.get("user_id") or a.get("sub")),
                 "email": a.get("email"),
                 "name": a.get("name"),
                 "picture": a.get("picture"),
@@ -3021,6 +3074,9 @@ async def get_current_user_info(
     from models.auth import User
 
     user_id = user.get("user_id")
+    # #3402: an additional host profile answers its own view of the account.
+    host_profile = request_profile_id(request)
+    on_default = host_profile == DEFAULT_PROFILE_ID
 
     # Fetch timezone from database
     result = await db.execute(select(User).where(User.user_id == user_id))
@@ -3029,7 +3085,8 @@ async def get_current_user_info(
     # Return wrapped in "user" object for frontend compatibility
     return {
         "user": {
-            "id": user_id,
+            # #3402: an opaque id on an additional host profile.
+            "id": answered_account_id(host_profile, user_id),
             "email": user.get("email"),
             "name": user.get("name"),
             "picture": user.get("picture"),
@@ -3058,8 +3115,11 @@ async def get_current_user_info(
             else 0,
             # Issue #1784: the other accounts counted as this owner, so the
             # web UI attributes their private contexts to the viewer.
+            # #3402: always empty on an additional host profile.
             "linked_user_ids": (
-                sorted((await linked_user_ids(db, user_id)) - {user_id}) if user_id else []
+                sorted((await linked_user_ids(db, user_id)) - {user_id})
+                if user_id and on_default
+                else []
             ),
             # Issue #953: surface the protected-initial-admin flag so the frontend
             # can hide the self-serve account-deletion control. The backend hard-
@@ -3069,37 +3129,48 @@ async def get_current_user_info(
             # Issue #1665: true only when TERMS_VERSION is set and this user's
             # latest accepted version differs; the web UI then blocks on an
             # "accept the updated terms" step (POST /me/terms-acceptance).
+            # #3402: about the terms of the profile on an additional host profile.
             "terms_acceptance_required": (
-                await TermsService(db).acceptance_required(user_id)
+                (
+                    await TermsService(db).acceptance_required(user_id)
+                    if on_default
+                    else await TermsService(db).acceptance_required(
+                        user_id, host_profile=host_profile
+                    )
+                )
                 if db_user and user_id
                 else False
             ),
             # The version to accept (null while TERMS_VERSION is empty), so the
             # re-acceptance step does not depend on a separate /system/info
             # fetch that may have failed.
-            "terms_version": current_terms_version(),
+            # #3402: the version of the profile on an additional host profile.
+            "terms_version": profile_terms_version(host_profile),
             # Issue #2918: true while a drop of this owner's workspace allowance
             # left workspaces suspended that they have not chosen; the web UI then
             # takes them to the workspace management page. Always false unless
             # WORKSPACE_SLOT_SUSPENSION=enforce (no statement runs then).
+            # #3402: always false on an additional host profile.
             "workspace_selection_required": (
-                await owner_selection_required(db, user_id) if user_id else False
+                await owner_selection_required(db, user_id) if user_id and on_default else False
             ),
             # Issue #3264: non-null when this account is to be asked once about
             # announcement emails (the feature is on, it never answered and has
             # not closed the prompt); the web UI sends this version back with
             # the answer (POST /me/announcement-emails/prompt). No statement
             # runs while ANNOUNCEMENT_EMAILS_ENABLED is off.
+            # #3402: always null on an additional host profile.
             "announcement_prompt_version": (
-                await announcement_prompt_version(db, db_user) if db_user else None
+                await announcement_prompt_version(db, db_user) if db_user and on_default else None
             ),
             # Issue #3324: non-null when this account is to be asked about
             # service notices in AI tools (offered, not asked about this wording
             # yet, and no answer or only a "yes" to an earlier wording); the
             # answer goes to POST /me/mcp-notices/prompt. No statement runs
             # while MCP_NOTICES_ENABLED is off or once the account was asked.
+            # #3402: always null on an additional host profile.
             "mcp_notice_prompt_version": (
-                await mcp_notice_prompt_version(db, db_user) if db_user else None
+                await mcp_notice_prompt_version(db, db_user) if db_user and on_default else None
             ),
             # Issue #3162: REQUIRE_MFA_FOR_PASSWORD. The web UI shows the
             # set-up page while ``mfa_enrolment_required``; all false while the
@@ -3942,6 +4013,33 @@ def _release_sweep_lock(redis: Any, lock_key: str, lock_token: str, user_id: str
         logger.warning("password_login_sweep_lock_expired", user_id=user_id)
 
 
+async def _prepare_profile_workspace(user_id: str, *, host_profile: str) -> None:
+    """Prepare the workspace of an additional host profile once its session stands (#3400).
+
+    Nothing on the default profile. Runs on a database session of its own
+    (the allocation commits and rolls back the session it is given) and never
+    raises: a result other than ``ready`` and any failure are logged, the
+    sign-in stands, and the next sign-in tries again.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return
+    try:
+        from services.profile_workspace import ProfileWorkspaceStatus, ensure_profile_workspace
+
+        async with asynccontextmanager(get_db)() as db:
+            result = await ensure_profile_workspace(db, user_id, host_profile)
+    except Exception as exc:
+        # No ``user_id`` and no message: either can name the account.
+        logger.error("profile_workspace_prepare_failed", error_class=type(exc).__name__)
+        return
+    log = logger.info if result.status is ProfileWorkspaceStatus.READY else logger.warning
+    log(
+        "profile_workspace_prepared",
+        status=result.status.value,
+        workspace_id=str(result.workspace_id) if result.workspace_id else None,
+    )
+
+
 async def _complete_password_sign_in(
     user_id: str, email: str, session_id: str, *, host_profile: str
 ) -> bool:
@@ -3953,7 +4051,11 @@ async def _complete_password_sign_in(
 
     ``host_profile`` is the host profile of the sign-in (#3389): only the
     account's sessions of that profile are swept. The personal workspace is
-    ensured on the default profile only.
+    ensured on the default profile only. On an additional profile the workspace
+    of that profile is prepared instead (#3400); a preparation that does not
+    finish never fails the sign-in. The second step settles a recovery code
+    after this: a code that cannot be settled then refuses the sign-in, and the
+    prepared workspace stays for the next one.
 
     Returns False, having stamped nothing, when ``session_id`` is no longer
     live: an overlapping sign-in of the account completed first, or a
@@ -4042,6 +4144,11 @@ async def _complete_password_sign_in(
         # own error line names the account.
         logger.error(f"Error ensuring personal workspace on a password sign-in: {e}", exc_info=True)
 
+    # #3400: the workspace of an additional host profile, once the session
+    # stands and the other sessions of the profile are gone. Never fails the
+    # sign-in; nothing on the default profile.
+    await _prepare_profile_workspace(user_id, host_profile=host_profile)
+
     return True
 
 
@@ -4064,7 +4171,40 @@ _ALLOWED_REDIRECT_SCHEMES = ("http", "https")
 _FORBIDDEN_REDIRECT_CHARS = ("\\", "\n", "\r", "\t", "\x00")
 
 
-def _safe_redirect_url(return_to: str | None) -> str:
+def _profile_redirect_url(return_to: str | None, base_url: str) -> str:
+    """The redirect target of a sign-in on an additional host profile (#3400).
+
+    ``base_url`` is the entry's base URL (an origin without a path). The
+    fallback is that origin's root. ``return_to`` is kept only when it stays on
+    that origin: a path with exactly one leading slash, or an absolute URL
+    whose scheme and host are the ones of ``base_url``. The default host, the
+    API host and the local development ports are other origins here.
+    """
+    from urllib.parse import urlparse
+
+    fallback = f"{base_url}/"
+    if not return_to:
+        return fallback
+    if any(ch in return_to for ch in _FORBIDDEN_REDIRECT_CHARS):
+        return fallback
+    if return_to != return_to.strip():
+        return fallback
+    try:
+        parsed = urlparse(return_to)
+    except ValueError:
+        return fallback
+    if not parsed.scheme and not parsed.netloc:
+        # A path of this host starts with exactly one slash.
+        if return_to.startswith("/") and not return_to.startswith("//"):
+            return return_to
+        return fallback
+    base = urlparse(base_url)
+    if (parsed.scheme, parsed.netloc) == (base.scheme, base.netloc):
+        return return_to
+    return fallback
+
+
+def _safe_redirect_url(return_to: str | None, *, host_profile: str = DEFAULT_PROFILE_ID) -> str:
     """Validate ``return_to`` to prevent CWE-601 open-redirect attacks.
 
     Layered defense (Issue #776):
@@ -4082,8 +4222,18 @@ def _safe_redirect_url(return_to: str | None) -> str:
     Any input that fails the checks above resolves to the configured
     frontend dashboard so the user lands somewhere sane instead of being
     routed to an attacker-controlled origin.
+
+    ``host_profile`` (#3400): on an additional host profile the target is
+    judged by :func:`_profile_redirect_url` against the entry's base URL; the
+    default profile, an unknown id and a listed entry that is not enabled are
+    judged as before.
     """
     from urllib.parse import urlparse
+
+    if host_profile != DEFAULT_PROFILE_ID:
+        entry = profile_entry(host_profile)
+        if entry is not None:
+            return _profile_redirect_url(return_to, entry.base_url)
 
     frontend_url = frontend_base_url()
     default = f"{frontend_url}/workspace/dashboard"
@@ -4555,6 +4705,58 @@ async def _open_password_session(
     return session_id
 
 
+class ProfileStartStep(BaseModel):
+    """What a password sign-in answers when the account first has to confirm
+    that it starts using the host profile (#3401). No route's response model."""
+
+    success: bool = True
+    mfa_required: bool = False
+    profile_start_required: bool = True
+
+
+async def _answer_profile_start(
+    request: Request,
+    user: User,
+    fingerprint: str | None,
+    *,
+    amr: Literal["pwd", "pwd+mfa"],
+    method: ProofMethod,
+    host_profile: str,
+) -> Response:
+    """Answer a proven identity that may start the host profile: a start ticket, no session (#3401).
+
+    The password is re-read first, as after a session write: at the second
+    step ``user`` was read again, so only ``fingerprint`` says whether the
+    password the first step verified is still the account's.
+    """
+    try:
+        still_current = await _password_still_current(user.user_id, fingerprint)
+    except Exception as exc:
+        logger.error(
+            "profile_start_recheck_failed", account_id=user.id, error_type=type(exc).__name__
+        )
+        raise SignupSessionUnavailableError(
+            "Sign-in is temporarily unavailable. Please try again."
+        ) from exc
+    if not still_current:
+        logger.warning("profile_start_superseded", account_id=user.id)
+        await _record_superseded_password(request, user.user_id, method)
+        raise InvalidCredentialsError()
+    try:
+        value = await issue_start_ticket(user, amr=amr, method=method, host_profile=host_profile)
+    except Exception as exc:
+        logger.error(
+            "profile_start_ticket_failed", account_id=user.id, error_type=type(exc).__name__
+        )
+        raise SignupSessionUnavailableError(
+            "Sign-in is temporarily unavailable. Please try again."
+        ) from exc
+    response = Response(content=ProfileStartStep().model_dump_json(), media_type="application/json")
+    set_start_cookie(response, value)
+    logger.info("profile_start_ticket_issued", account_id=user.id)
+    return response
+
+
 async def _record_superseded_password(
     request: Request, user_id: str, method: sign_in_records.SignInMethod
 ) -> None:
@@ -4753,11 +4955,12 @@ async def password_login(
     verified = credential_fingerprint(user.password_hash, getattr(user, "mfa_generation", None))
 
     host_profile = request_profile_id(request)
-    try:
-        await require_profile_access(user.user_id, host_profile=host_profile)
-    except HostProfileAccessRefusedError:
+    access = await profile_access(user.user_id, host_profile=host_profile)
+    if access == "unavailable":
+        raise HostProfileAccessUnavailableError()
+    if access not in ("allow", "start"):
         await _record_profile_refusal(request, user.user_id, "password")
-        raise
+        raise HostProfileAccessRefusedError()
 
     # MFA check. The budget is NOT cleared here: the second factor draws on it
     # (see ``_refuse_second_factor``), and a correct password must not refill
@@ -4787,6 +4990,15 @@ async def password_login(
         return PasswordLoginStep(
             success=True, mfa_required=True, mfa_session_token=mfa_token, mfa_methods=methods
         )
+
+    if access == "start":
+        # #3401: the identity is proven; the account confirms the start of
+        # the host profile before any session is written.
+        response = await _answer_profile_start(
+            request, user, verified, amr="pwd", method="password", host_profile=host_profile
+        )
+        _clear_login_failures(rate_key)
+        return response
 
     # No MFA — create session. The budget is cleared only once the sign-in
     # stands (a superseded password is refused above as a wrong one).
@@ -4819,7 +5031,9 @@ async def password_login(
 
     response = Response(
         content=PasswordLoginResponse(
-            success=True, mfa_required=False, redirect_url=_safe_redirect_url(return_to)
+            success=True,
+            mfa_required=False,
+            redirect_url=_safe_redirect_url(return_to, host_profile=host_profile),
         ).model_dump_json(),
         media_type="application/json",
     )
@@ -4863,11 +5077,12 @@ async def mfa_verify(
     )
     # #3389: decided again before the attempt is reserved. The pending step
     # lives five minutes; a refusal here consumes nothing.
-    try:
-        await require_profile_access(user_id, host_profile=host_profile)
-    except HostProfileAccessRefusedError:
+    access = await profile_access(user_id, host_profile=host_profile)
+    if access == "unavailable":
+        raise HostProfileAccessUnavailableError()
+    if access not in ("allow", "start"):
         await _record_profile_refusal(request, user_id, method)
-        raise
+        raise HostProfileAccessRefusedError()
 
     async for db in get_db():
         result = await db.execute(select(User).where(User.user_id == user_id))
@@ -4925,23 +5140,30 @@ async def mfa_verify(
     session_id: str | None = None
     try:
         _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
-        try:
-            session_id = await _open_password_session(
-                user, verified, amr="pwd+mfa", host_profile=host_profile
+        if access == "start":
+            response = await _answer_profile_start(
+                request, user, verified, amr="pwd+mfa", method=method, host_profile=host_profile
             )
-        except InvalidCredentialsError:
-            await _record_superseded_password(request, user.user_id, method)
-            raise
-        except HostProfileAccessRefusedError:
-            await _record_profile_refusal(request, user.user_id, method)
-            raise
-        response = Response(
-            content=PasswordLoginResponse(
-                success=True, mfa_required=False, redirect_url=_safe_redirect_url(return_to)
-            ).model_dump_json(),
-            media_type="application/json",
-        )
-        _set_session_cookie(response, session_id)
+        else:
+            try:
+                session_id = await _open_password_session(
+                    user, verified, amr="pwd+mfa", host_profile=host_profile
+                )
+            except InvalidCredentialsError:
+                await _record_superseded_password(request, user.user_id, method)
+                raise
+            except HostProfileAccessRefusedError:
+                await _record_profile_refusal(request, user.user_id, method)
+                raise
+            response = Response(
+                content=PasswordLoginResponse(
+                    success=True,
+                    mfa_required=False,
+                    redirect_url=_safe_redirect_url(return_to, host_profile=host_profile),
+                ).model_dump_json(),
+                media_type="application/json",
+            )
+            _set_session_cookie(response, session_id)
         if claim:
             audit = AuditLog(
                 user_id=user.user_id,
@@ -4975,6 +5197,9 @@ async def mfa_verify(
         spawn_security_notification(
             user_id=user.user_id, event=SecurityEvent.RECOVERY_CODE_USED, request=request
         )
+    if access == "start":
+        # #3401: no sign-in happened yet; the confirmation records it.
+        return response
     await _record_terms_acceptance(
         user_id=user.user_id,
         email=user.email,

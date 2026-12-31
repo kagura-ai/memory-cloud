@@ -26,13 +26,14 @@ from sqlalchemy.orm import Mapped, mapped_column
 from db.base import Base
 
 # Where an acceptance came from. Byte-identical to the CHECK below and to the
-# e85 migration (schema drift test).
-TermsAcceptanceSource = Literal["login", "join", "password", "reaccept"]
+# newest revision that sets it (schema drift test).
+TermsAcceptanceSource = Literal["login", "join", "password", "reaccept", "start"]
 TERMS_ACCEPTANCE_SOURCES: tuple[TermsAcceptanceSource, ...] = (
     "login",
     "join",
     "password",
     "reaccept",
+    "start",
 )
 
 
@@ -45,12 +46,14 @@ class TermsAcceptance(Base):
             the history goes with the account.
         version: The ``TERMS_VERSION`` string the user accepted.
         source: ``login`` (OAuth sign-in or sign-up), ``join`` (sign-up through
-            a beta invite link), ``password`` (password sign-in) or
-            ``reaccept`` (the in-app prompt after the version changed).
+            a beta invite link), ``password`` (password sign-in), ``reaccept``
+            (the in-app prompt after the version changed) or ``start`` (the
+            account started using a host profile itself, #3401).
         host_profile: The host profile whose terms document was accepted; NULL
-            is the default profile. Set only on the first acceptance of an
-            account created on an additional profile that has a terms version
-            of its own (#3389, #3391).
+            is the default profile. Set on the first acceptance of an account
+            created on an additional profile that has a terms version of its
+            own (#3389, #3391) and on the acceptance of a host profile start
+            (#3401).
         accepted_at: When the row was written (timezone-aware).
     """
 
@@ -75,7 +78,7 @@ class TermsAcceptance(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "source IN ('login', 'join', 'password', 'reaccept')",
+            "source IN ('login', 'join', 'password', 'reaccept', 'start')",
             name="valid_terms_acceptance_source",
         ),
         # Serves "newest row for this user" (ORDER BY accepted_at DESC LIMIT 1).

@@ -960,6 +960,23 @@ describe("resolveGate — the pending truth table (#1645)", () => {
     ).toBe("pending");
   });
 
+  it("reranking stays available without a platform reranker while owners can store a reranker key (#3393)", () => {
+    const at = (features: Record<string, boolean>) =>
+      resolveGate(input("reranking", { features, planName: "basic" })).state;
+    expect(at({ reranking: false, reranker_keys: true })).toBe("allowed");
+    expect(at({ reranking: false, reranker_keys: false })).toBe("deployment");
+    expect(at({ reranking: true, reranker_keys: false })).toBe("allowed");
+    // The plan answers as before.
+    expect(
+      resolveGate(
+        input("reranking", {
+          features: { reranking: false, reranker_keys: true },
+          planName: "free",
+        }),
+      ).state,
+    ).toBe("plan");
+  });
+
   it("row 8: an explicit false blocks a flag gate of either polarity", () => {
     expect(
       resolveGate(
