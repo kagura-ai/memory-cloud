@@ -3707,6 +3707,39 @@ occurred in the window:
   `/resource/api-mcp`: such a value is then a form of the MCP resource and
   counted as `mcp`.
 
+**Tokens and host profiles (Issue #3408).** A Bearer token is looked up
+within the host profile of the request: a token that belongs to another
+profile is answered as an unknown token on the REST API and on the MCP
+endpoint, and is not counted. While `HOST_PROFILES` lists an entry, the two
+checks know two more audience classes. `other_profile`: the token's audience
+names a host of a configured entry, enabled or not, that is not the host
+profile of the request (the host is compared in lower case without a trailing
+dot, whatever the scheme, port or path; a name under a listed host does not
+count). `profile_mcp`: the audience is the MCP resource of the request's own
+additional profile. No route accepts either class, so neither appears in
+`oauth_bearer_usage` and the values of `audience_class` above are unchanged.
+For the default profile this changes one answer: the REST API, which accepts a
+token whatever else its audience names, answers a token of class
+`other_profile` with the `401` of an invalid Bearer token. The request logs
+two warnings, `oauth_bearer_audience_refused` and
+`invalid_oauth_bearer_attempt`; with `AUDIT_REJECTED_CREDENTIALS` on it is
+recorded as a rejected credential like every invalid Bearer token; the refusal
+is not counted in `oauth_bearer_refusal`. The MCP endpoint refused such a
+token before, as `other`, and still counts it as `audience_mismatch`.
+
+**Check before the change takes effect.** Before listing an entry: run the
+audience report below once with the entry in `HOST_PROFILES` of the command's
+own environment (the command reads the settings of its process; while no host
+is listed it prints no second block and cannot name such tokens). Before
+upgrading a deployment that already lists an entry: run the report of the
+release in use. In both cases the total of the second block is the number of
+live tokens the REST API refuses from then on. When it is not zero, have the
+clients of those tokens authorize again, or let the tokens run out or revoke
+them, before the entry is listed or the upgrade is made; otherwise their
+requests to the REST API are answered `401`. Because no profile can be enabled
+in this release, every stored token belongs to the default profile and every
+request resolves to it; with `HOST_PROFILES` empty no answer changes.
+
 Two refusals are counted as well (Issue #3361), with the same setting, window
 and limits. The answer to the request does not change. One
 `oauth_bearer_refusal` event (level `info`) is written per combination that
@@ -3737,7 +3770,9 @@ when it is not revoked and its access token, or its refresh token, is not
 revoked. Expiry is not evaluated. Run it where the API runs (inside the API
 container, from `backend/`): the audience class depends on `FRONTEND_URL` and
 `MCP_BASE_PATH`, and with other values `mcp` and `surface` rows are reported
-as `other`.
+as `other`. Each row is classified for the host profile it belongs to. While
+`HOST_PROFILES` lists an entry, the table also has lines for `profile_mcp` and
+`other_profile` when rows of those classes exist.
 
 While `HOST_PROFILES` lists a host, the command prints a second block: the
 number of live rows of class `other` whose audience names a listed host, per
@@ -3747,7 +3782,9 @@ does not count. An audience stored with non-ASCII letters is compared in its
 IDNA 2003 form, so for the few characters that IDNA 2008 encodes differently
 (for example the German sharp s) the block can miss its row or count it for
 another listed name; an audience stored in ASCII, including an `xn--` name, is
-compared exactly. No host is printed. Without a listed host the output is
+compared exactly. No host is printed. The block counts by the classes of the
+counters: for tokens of the default profile it reports the rows the table
+above prints as `other_profile`. Without a listed host the output is
 unchanged.
 
 Set the variable the same way on every API process, then restart.
