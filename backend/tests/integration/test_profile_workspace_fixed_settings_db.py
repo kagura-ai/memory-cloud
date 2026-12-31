@@ -437,7 +437,7 @@ CONFIG_DEFAULTS = {
     "fetch_factor": 3,
     "use_rerank": False,
     "reranker_provider": "voyage",
-    "reranker_model": "rerank-2",
+    "reranker_model": "rerank-3",
     "reinforce_enabled": True,
     "reinforce_max_boost": 0.15,
     "reinforce_require_host_arbitration": False,
