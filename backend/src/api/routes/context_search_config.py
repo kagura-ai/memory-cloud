@@ -39,6 +39,7 @@ from services.permission_service import (
     log_user_fact_mark_change,
     user_facts_lane_owner_only,
 )
+from services.reranker_service import reported_key_reranker
 from services.search_diagnosis import diagnose_context, is_query_cancel
 from services.search_service import resolve_fusion
 from services.sleep_jobs_policy import (
@@ -86,6 +87,8 @@ async def build_search_config_response(
     lane caps and the Sleep job switches (``check_lane_settings_change``),
     asked as for a job switch, the stricter of the two rules: true only
     where a PUT changing any of the five would be accepted.
+    #3393 adds ``external_reranker_provider`` and ``reranker_key_provider``
+    (``reported_key_reranker``).
     """
     try:
         await check_content_chunks_change(perm_service, user_id, context_id)
@@ -128,8 +131,12 @@ async def build_search_config_response(
         if config.content_chunks_enabled is True
         else 0
     )
+    external_reranker, reranker_key = await reported_key_reranker(repo.db, context_id, config)
     return ContextSearchConfigResponse.model_validate(config).model_copy(
         update={
+            # #3393: the key-based reranker in use, and the key it would use.
+            "external_reranker_provider": external_reranker,
+            "reranker_key_provider": reranker_key,
             # #2980: the fusion a hybrid search of this context uses now.
             "fusion_effective": resolve_fusion(config, get_settings().hybrid_fusion),
             "content_chunks_can_change": can_change,
@@ -523,7 +530,7 @@ async def reset_context_search_config(
     - fetch_factor: 3
     - use_rerank / reranker_provider / reranker_model: the deployment default
       (DEFAULT_USE_RERANK / DEFAULT_RERANKER_PROVIDER / DEFAULT_RERANKER_MODEL,
-      #1572; unset: false / 'voyage' / 'rerank-2')
+      #1572; unset: false / 'voyage' / 'rerank-3')
     - content_chunks_enabled: false — while it is on, that is a change and takes
       the context owner or a workspace owner/admin (#2015)
     - fusion: 'auto' (#2980)

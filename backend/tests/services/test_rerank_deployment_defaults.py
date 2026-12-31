@@ -96,9 +96,9 @@ def _row_less_session() -> MagicMock:
 
 class TestDefaultRerankerModelFor:
     def test_remote_providers_use_the_fixed_map_without_settings(self):
-        assert default_reranker_model_for("voyage") == "rerank-2"
-        assert default_reranker_model_for("cohere") == "rerank-multilingual-v3.0"
-        assert default_reranker_model_for("weird") == "rerank-2"
+        assert default_reranker_model_for("voyage") == "rerank-3"
+        assert default_reranker_model_for("cohere") == "rerank-v5.0-pro"
+        assert default_reranker_model_for("weird") == "rerank-3"
 
     def test_self_hosted_with_rerank_base_url_is_rerank_model(self):
         s = _settings(rerank_base_url="http://gpu:8002", rerank_model="bge-reranker-v2-m3")
@@ -127,17 +127,17 @@ class TestDefaultRerankerModelFor:
 
 class TestSearchConfigDefaults:
     def test_unset_is_todays_values(self):
-        """Acceptance 4: defaults unset → off / voyage / rerank-2 — the ORM
+        """Acceptance 4: defaults unset → off / voyage / rerank-3 — the ORM
         column defaults (create_context used to write rerank-2-lite; unified)."""
         assert search_config_defaults(_settings()) == {
             "use_rerank": False,
             "reranker_provider": "voyage",
-            "reranker_model": "rerank-2",
+            "reranker_model": "rerank-3",
         }
         col = ContextSearchConfig.__table__.c
         assert col["use_rerank"].default.arg is False
         assert col["reranker_provider"].default.arg == "voyage"
-        assert col["reranker_model"].default.arg == "rerank-2"
+        assert col["reranker_model"].default.arg == "rerank-3"
 
     def test_self_hosted_default_derives_the_vllm_model(self):
         s = _settings(
@@ -260,7 +260,7 @@ class TestResetToDefault:
         assert (data.use_rerank, data.reranker_provider, data.reranker_model) == (
             False,
             "voyage",
-            "rerank-2",
+            "rerank-3",
         )
 
 
@@ -307,12 +307,12 @@ class TestCreateContext:
 
     async def test_unset_defaults_write_todays_values(self):
         """Deliberate change: the create path wrote rerank-2-lite before #1572;
-        it now writes the ORM default rerank-2 like every other site."""
+        it now writes the ORM default rerank-3 like every other site."""
         cfg = await self._create(_settings())
         assert (cfg.use_rerank, cfg.reranker_provider, cfg.reranker_model) == (
             False,
             "voyage",
-            "rerank-2",
+            "rerank-3",
         )
 
 

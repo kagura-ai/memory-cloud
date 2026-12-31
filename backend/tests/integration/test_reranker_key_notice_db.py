@@ -10,7 +10,7 @@ account. With ``BYOK_KEY_KINDS=reranker`` no other key can be stored or enabled.
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID
 
 import pytest
@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from api.routes.context_search_config import build_search_config_response
 from api.routes.external_keys import (
     ExternalKeyCreate,
     ExternalKeyToggle,
@@ -31,13 +32,17 @@ from api.routes.external_keys import (
     update_external_key,
 )
 from config.settings import Settings
-from models.auth import ExternalAPIKey, User, Workspace
+from models.auth import ExternalAPIKey, User, Workspace, WorkspaceMember, WorkspaceRole
+from models.config import ContextSearchConfig
 from models.reranker_key_notice import RerankerKeyNotice
+from repositories.config_repository import ContextSearchConfigRepository
+from services.permission_service import PermissionService
 from services.reranker_key_notice import COHERE_NOTICE_VERSION, VOYAGE_NOTICE_VERSION
+from services.reranker_service import RerankerService, reported_key_reranker
 from services.workspace_service import WorkspaceService
 from utils.exceptions import KeyKindNotAcceptedError, RerankerKeyNoticeRequiredError
 
-from ._admin_helpers import make_user, make_workspace
+from ._admin_helpers import make_context, make_user, make_workspace
 
 pytestmark = pytest.mark.asyncio
 
@@ -198,8 +203,6 @@ async def test_a_key_stored_before_keeps_working_until_the_next_change(world: _W
 
 async def test_the_record_of_a_scoped_key_names_its_context(world: _World) -> None:
     await world.store("voyage", enabled=False)
-    from ._admin_helpers import make_context
-
     context = make_context(workspace_id=world.ws_id, created_by=world.owner_id)
     world.db.add(context)
     await world.db.flush()
@@ -275,8 +278,6 @@ async def test_reranker_only_takes_no_other_key(world: _World, deployment: Any) 
 
 
 async def test_a_switched_off_kind_is_not_used(world: _World, deployment: Any) -> None:
-    from services.reranker_service import RerankerService
-
     await world.store("voyage", enabled=True)
     service = RerankerService(world.db)
 
@@ -302,3 +303,94 @@ async def test_the_list_says_what_can_be_stored(world: _World, deployment: Any) 
     assert (await list_external_keys(user=world.user, db=world.db)).accepted_key_kinds == [
         "reranker"
     ]
+
+
+@pytest_asyncio.fixture
+async def reranking_context(world: _World) -> ContextSearchConfig:
+    context = make_context(workspace_id=world.ws_id, created_by=world.owner_id)
+    world.db.add(context)
+    await world.db.flush()
+    config = ContextSearchConfig(
+        context_id=context.id,
+        use_rerank=True,
+        reranker_provider="voyage",
+        reranker_model="rerank-3",
+    )
+    world.db.add(config)
+    await world.db.commit()
+    return config
+
+
+async def test_the_search_config_names_the_external_reranker(
+    world: _World, deployment: Any, reranking_context: ContextSearchConfig
+) -> None:
+    """The response agrees with what a recall of the context would call."""
+    config = reranking_context
+    context_id = config.context_id
+
+    async def shown() -> tuple[str | None, str | None]:
+        return await reported_key_reranker(world.db, context_id, config)
+
+    async def set_plan(plan: str) -> None:
+        await world.db.execute(
+            update(Workspace).where(Workspace.id == world.ws_id).values(plan_name=plan)
+        )
+        await world.db.commit()
+
+    assert await shown() == (None, None)
+    await world.store("cohere", enabled=False)
+    assert await shown() == (None, None)
+    await world.toggle("cohere", True, COHERE_NOTICE_VERSION)
+    # The key decides the provider, not the context's stored choice.
+    assert await shown() == ("cohere", "cohere")
+    active = await RerankerService(world.db).get_active_provider(
+        "u", str(context_id), str(world.ws_id)
+    )
+    assert active is not None and active.provider_name == "cohere"
+
+    config.use_rerank = False
+    assert await shown() == (None, "cohere")
+    config.use_rerank, config.reranker_provider = True, "self_hosted"
+    assert await shown() == (None, "cohere")
+    config.reranker_provider = "voyage"
+    await world.db.commit()
+
+    await set_plan("free")
+    assert await shown() == (None, "cohere")
+    await set_plan("basic")
+    assert await shown() == ("cohere", "cohere")
+
+    for overrides in (
+        {"enable_reranking": False},
+        {"byok_key_kinds": "llm,embedding"},
+        {"enable_byok": False, "resolve_stored_byok_keys": False},
+    ):
+        deployment(**overrides)
+        assert await shown() == (None, None)
+
+
+async def test_the_response_carries_the_provider_and_no_key(
+    world: _World, reranking_context: ContextSearchConfig
+) -> None:
+    context_id = reranking_context.context_id
+    world.db.add(
+        WorkspaceMember(workspace_id=world.ws_id, user_id=world.owner_id, role=WorkspaceRole.OWNER)
+    )
+    await world.create("voyage", VOYAGE_NOTICE_VERSION)
+    repo = ContextSearchConfigRepository(world.db)
+    config = await repo.create_or_get(context_id)
+    response = await build_search_config_response(
+        repo, PermissionService(world.db), world.owner_id, context_id, config
+    )
+    assert response.external_reranker_provider == "voyage"
+    assert response.reranker_key_provider == "voyage"
+    assert "not-a-real-key" not in response.model_dump_json()
+
+
+async def test_a_failed_read_answers_null(reranking_context: ContextSearchConfig) -> None:
+    db = MagicMock()
+    db.execute = AsyncMock(side_effect=RuntimeError("down"))
+    assert await reported_key_reranker(db, reranking_context.context_id, reranking_context) == (
+        None,
+        None,
+    )

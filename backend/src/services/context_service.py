@@ -550,7 +550,7 @@ class ContextService:
             fetch_factor=3,  # Default
             # #1572: reranker fields follow the deployment default (DEFAULT_USE_RERANK /
             # DEFAULT_RERANKER_PROVIDER / DEFAULT_RERANKER_MODEL); unset they are
-            # today's values (off / voyage / rerank-2). #2015: content chunks
+            # today's values (off / voyage / rerank-3). #2015: content chunks
             # follow DEFAULT_CONTENT_CHUNKS_ENABLED (off unless set), #2103 with
             # the enable recorded.
             **new_search_config_row(settings, content_chunks_enabled=chunks_on),

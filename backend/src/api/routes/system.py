@@ -120,6 +120,7 @@ async def system_info():
     from config.settings import get_settings
     from repositories.config_repository import new_search_config_defaults
     from services.announcement_consent_service import ANNOUNCEMENT_CONSENT_WORDING_VERSION
+    from services.byok_resolution import accepted_key_kinds, reranker_keys_offered
 
     settings = get_settings()
 
@@ -127,9 +128,10 @@ async def system_info():
     # default provider can run at all — voyage/cohere may have a BYOK key per
     # workspace (unknowable here), self_hosted needs an endpoint. Same
     # model_fields_set idiom as the telemetry probe below.
-    rerank_configured = settings.default_reranker_provider != "self_hosted" or (
+    platform_reranker = (
         bool(settings.rerank_base_url) or "self_hosted_base_url" in settings.model_fields_set
     )
+    rerank_configured = settings.default_reranker_provider != "self_hosted" or platform_reranker
 
     return {
         "name": "Kagura Memory Cloud",
@@ -237,6 +239,13 @@ async def system_info():
             # Issue #1572: false when ENABLE_RERANKING is off or the self_hosted
             # default has no endpoint; the web UI then disables the reranker card.
             "reranking": settings.enable_reranking and rerank_configured,
+            # Issue #3393: the two ways to rerank, each on its own. The
+            # deployment's own (self-hosted) reranker has an endpoint; a
+            # workspace owner can store a Voyage AI or Cohere key. And the kinds
+            # of keys that can be stored now ([] with ENABLE_BYOK=false).
+            "platform_reranker": settings.enable_reranking and platform_reranker,
+            "reranker_keys": reranker_keys_offered(settings),
+            "byok_key_kinds": accepted_key_kinds(settings),
             # Issue #2103: default-off. When true, content chunk vectors are a
             # plan feature with a per-plan context cap (CONTENT_CHUNKS_REQUIRE_PLAN);
             # the search-config response says why a context's toggle is disabled.

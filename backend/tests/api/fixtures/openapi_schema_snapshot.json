@@ -3518,6 +3518,7 @@
           "embedding_dimensions": {},
           "embedding_model": {},
           "embedding_provider": {},
+          "external_reranker_provider": {},
           "fetch_factor": {},
           "fusion": {},
           "fusion_effective": {},
@@ -3525,6 +3526,7 @@
           "reinforce_enabled": {},
           "reinforce_max_boost": {},
           "reinforce_require_host_arbitration": {},
+          "reranker_key_provider": {},
           "reranker_model": {},
           "reranker_provider": {},
           "routing_mode": {},
@@ -5675,6 +5677,17 @@
       },
       "ExternalKeyCreate": {
         "properties": {
+          "acknowledged_notice_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "enabled": {
             "default": true,
             "type": "boolean"
@@ -5698,18 +5711,37 @@
       },
       "ExternalKeyListResponse": {
         "properties": {
+          "accepted_key_kinds": {
+            "items": {
+              "enum": [
+                "llm",
+                "embedding",
+                "reranker"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
           "keys": {
             "items": {
               "$ref": "#/components/schemas/ExternalKeyResponse"
             },
             "type": "array"
           },
+          "reranker_notices": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object"
+          },
           "total": {
             "type": "integer"
           }
         },
         "required": [
+          "accepted_key_kinds",
           "keys",
+          "reranker_notices",
           "total"
         ],
         "type": "object"
@@ -5755,6 +5787,17 @@
       },
       "ExternalKeyToggle": {
         "properties": {
+          "acknowledged_notice_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "enabled": {
             "type": "boolean"
           }
@@ -5766,6 +5809,17 @@
       },
       "ExternalKeyUpdate": {
         "properties": {
+          "acknowledged_notice_version": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "value": {
             "type": "string"
           }

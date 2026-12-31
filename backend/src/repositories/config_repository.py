@@ -50,7 +50,7 @@ def search_config_defaults(settings: Settings) -> dict[str, Any]:
     Returns:
         ``{"use_rerank", "reranker_provider", "reranker_model"}`` ready to
         splat into ``ContextSearchConfig(...)`` or ``ContextSearchConfigUpdate(...)``.
-        With the DEFAULT_* env unset this is ``False / "voyage" / "rerank-2"``.
+        With the DEFAULT_* env unset this is ``False / "voyage" / "rerank-3"``.
     """
     # Lazy: reranker_service imports this module at import time.
     from services.reranker_service import default_reranker_model_for
