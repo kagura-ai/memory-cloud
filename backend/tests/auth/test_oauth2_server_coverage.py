@@ -872,7 +872,7 @@ class TestServerConstruction:
         monkeypatch.setattr(mod, "get_settings", lambda: _SettingsStub(pkce_required=True))
         session = MagicMock()
 
-        wrapper = OAuth2AuthorizationServer(session)
+        wrapper = OAuth2AuthorizationServer(session, host_profile="default")
 
         assert wrapper.db_session is session
         # The inner server is a real Authlib AuthorizationServer subclass and
@@ -934,7 +934,7 @@ class TestServerConstruction:
         session = MagicMock()
         session.query.return_value.filter_by.return_value.first.return_value = client
 
-        wrapper = OAuth2AuthorizationServer(session)
+        wrapper = OAuth2AuthorizationServer(session, host_profile="default")
         # The closure assigned to server.query_client uses module ``query_client``.
         assert wrapper.server.query_client("oauth_test123") is client
 
@@ -942,7 +942,7 @@ class TestServerConstruction:
         monkeypatch.setattr(mod, "get_settings", _SettingsStub)
         session = MagicMock()
         session.execute.return_value.scalar_one.return_value = "hashed"
-        wrapper = OAuth2AuthorizationServer(session)
+        wrapper = OAuth2AuthorizationServer(session, host_profile="default")
 
         request = SimpleNamespace(client=_make_client(), user=SimpleNamespace(user_id="u-save"))
         wrapper.server.save_token({"access_token": "a", "refresh_token": "r"}, request)
@@ -1023,7 +1023,7 @@ class TestFactory:
         monkeypatch.setattr(mod, "get_settings", _SettingsStub)
         session = MagicMock()
 
-        server = create_authorization_server(session)
+        server = create_authorization_server(session, host_profile="default")
 
         assert isinstance(server, OAuth2AuthorizationServer)
         assert server.db_session is session
@@ -1261,7 +1261,7 @@ class TestCustomAuthorizationServerMethods:
 
     def _inner_server(self, monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(mod, "get_settings", _SettingsStub)
-        return OAuth2AuthorizationServer(MagicMock()).server
+        return OAuth2AuthorizationServer(MagicMock(), host_profile="default").server
 
     def test_create_oauth2_request_passthrough(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from authlib.oauth2 import OAuth2Request

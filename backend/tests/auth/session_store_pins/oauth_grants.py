@@ -29,6 +29,10 @@ RENEWING_READS: dict[tuple[str, str], int] = {}
 
 HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     # --- the server and its grants (#3407)
+    ("api/routes/oauth.py", "oauth_token", "to_thread"): 1,
+    ("api/routes/oauth.py", "oauth_authorize_post", "to_thread"): 1,
+    ("api/routes/oauth.py", "_run_oauth_sync", "create_authorization_server"): 1,
+    ("auth/oauth2_server.py", "create_authorization_server", "OAuth2AuthorizationServer"): 1,
     # --- the client loader (#3406)
     # --- the Bearer check (#3408)
 }

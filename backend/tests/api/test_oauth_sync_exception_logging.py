@@ -38,7 +38,7 @@ def test_run_oauth_sync_logs_exception_before_reraise(action: str) -> None:
         capture_logs() as captured,
     ):
         with pytest.raises(RuntimeError, match="simulated authlib failure"):
-            _run_oauth_sync(action, request=MagicMock())
+            _run_oauth_sync(action, request=MagicMock(), host_profile="default")
 
     log_events = [r for r in captured if r.get("event") == "oauth_sync_failed"]
     assert len(log_events) == 1

@@ -23,7 +23,7 @@ Usage:
     >>> from db.base import sync_session_maker
     >>>
     >>> session = sync_session_maker()
-    >>> server = create_authorization_server(session)
+    >>> server = create_authorization_server(session, host_profile=request_profile_id(request))
     >>> session.close()
 
 References:
@@ -36,7 +36,7 @@ import binascii
 import logging
 import secrets
 from datetime import timedelta
-from typing import Any, cast
+from typing import Any, Final, cast
 from urllib.parse import unquote_plus
 
 from authlib.oauth2 import OAuth2Request
@@ -70,6 +70,7 @@ from auth.mcp_resource import (
     is_surface_resource,
     mcp_resource_identifier,
 )
+from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN, oauth_profile
 from auth.oauth_scope import client_registered_scope, granted_scope
 from auth.oauth_token_storage import hash_oauth_token, issuance_storage_mode, token_lookup_values
 from auth.session import get_session_manager
@@ -1526,19 +1527,34 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
 # ============================================================================
 
 
+#: #3407: the grant types registered when none are named: the default host profile's.
+_DEFAULT_GRANT_TYPES: Final = (AUTHORIZATION_CODE, REFRESH_TOKEN, DEVICE_CODE)
+
+
 class OAuth2AuthorizationServer:
     """OAuth2 Authorization Server wrapper.
 
     Encapsulates Authlib's AuthorizationServer with SQLAlchemy session management.
     """
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, *, host_profile: str) -> None:
         """Initialize OAuth2 server.
 
         Args:
             session: SQLAlchemy session for database operations (sync)
+            host_profile: The id of the host profile the server answers for
+                (#3407): the profile of the request. What it issues carries
+                that profile, and it finds rows of that profile only.
+
+        Raises:
+            ValueError: ``host_profile`` has no OAuth settings (no request
+                can belong to it).
         """
+        profile = oauth_profile(host_profile)
+        if profile is None:
+            raise ValueError("No OAuth settings for this host profile")
         self.db_session = session
+        self.host_profile = host_profile
 
         # Import here to avoid circular dependency
         from authlib.oauth2 import AuthorizationServer
@@ -1549,6 +1565,9 @@ class OAuth2AuthorizationServer:
             # query_client / save_token hooks. Declared here so static analyzers
             # see them; Authlib's behavior is unchanged.
             db_session: Any = None
+            #: #3407: the host profile the server was created for; the grants
+            #: read it as they read the session.
+            host_profile: str
 
             def create_oauth2_request(self, request):
                 """Convert FastAPI/Starlette Request to OAuth2Request.
@@ -1646,6 +1665,7 @@ class OAuth2AuthorizationServer:
 
         # Set db_session for grant access
         self.server.db_session = session
+        self.server.host_profile = host_profile
 
         # Set query_client and save_token as attributes (Authlib v1.3+ style)
         self.server.query_client = query_client_func
@@ -1659,10 +1679,13 @@ class OAuth2AuthorizationServer:
         # No need to set server.generate_token - Grant methods take precedence
 
         # Register grants
-        self._register_grants()
+        self._register_grants(profile.grant_types)
 
-    def _register_grants(self) -> None:
+    def _register_grants(self, grant_types: tuple[str, ...] = _DEFAULT_GRANT_TYPES) -> None:
         """Register grant types with the server.
+
+        ``grant_types`` names the grants to register (#3407): those the host
+        profile of the server offers.
 
         Issue #513: register the RFC 7636 ``CodeChallenge`` extension on the
         Authorization Code Grant so that public clients (``token_endpoint_auth_method="none"``,
@@ -1686,28 +1709,32 @@ class OAuth2AuthorizationServer:
         """
         pkce_required = bool(get_settings().oauth_pkce_required)
 
-        if pkce_required:
-            self.server.register_grant(
-                AuthorizationCodeGrant,
-                [S256CodeChallenge(required=True)],
-            )
-        else:
-            # Emergency rollback: pre-#513 behavior with no PKCE enforcement.
-            self.server.register_grant(AuthorizationCodeGrant)
+        registered: list[str] = []
+
+        if AUTHORIZATION_CODE in grant_types:
+            if pkce_required:
+                self.server.register_grant(
+                    AuthorizationCodeGrant,
+                    [S256CodeChallenge(required=True)],
+                )
+            else:
+                # Emergency rollback: pre-#513 behavior with no PKCE enforcement.
+                self.server.register_grant(AuthorizationCodeGrant)
+            registered.append(AUTHORIZATION_CODE)
 
         # Refresh Token Grant
-        self.server.register_grant(RefreshTokenGrant)
+        if REFRESH_TOKEN in grant_types:
+            self.server.register_grant(RefreshTokenGrant)
+            registered.append(REFRESH_TOKEN)
 
         # Device Authorization Grant (RFC 8628, Issue #536) — no PKCE
-        self.server.register_grant(DeviceAuthorizationGrant)
+        if DEVICE_CODE in grant_types:
+            self.server.register_grant(DeviceAuthorizationGrant)
+            registered.append(DEVICE_CODE)
 
         logger.info(
             "oauth2_server_initialized",
-            grants=[
-                "authorization_code",
-                "refresh_token",
-                "urn:ietf:params:oauth:grant-type:device_code",
-            ],
+            grants=registered,
             pkce_required=pkce_required,
         )
 
@@ -1771,11 +1798,14 @@ class OAuth2AuthorizationServer:
         return cast(Any, self.server).validate_consent_request(request)
 
 
-def create_authorization_server(session: Session) -> OAuth2AuthorizationServer:
+def create_authorization_server(
+    session: Session, *, host_profile: str
+) -> OAuth2AuthorizationServer:
     """Factory function to create OAuth2 authorization server.
 
     Args:
         session: SQLAlchemy session (sync)
+        host_profile: The id of the host profile the server answers for (#3407)
 
     Returns:
         Configured OAuth2AuthorizationServer instance
@@ -1784,9 +1814,9 @@ def create_authorization_server(session: Session) -> OAuth2AuthorizationServer:
         >>> from db.base import sync_session_maker
         >>> session = sync_session_maker()
         >>> try:
-        >>>     server = create_authorization_server(session)
+        >>>     server = create_authorization_server(session, host_profile=request_profile_id(request))
         >>>     # Use server...
         >>> finally:
         >>>     session.close()
     """
-    return OAuth2AuthorizationServer(session)
+    return OAuth2AuthorizationServer(session, host_profile=host_profile)

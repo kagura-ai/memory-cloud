@@ -75,6 +75,7 @@ from auth.google_connected_apps import (
     is_google_connected_apps_redirect_uri,
     keeps_refresh_token,
 )
+from auth.host_profile import request_profile_id
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE
 from auth.oauth2_server import (
     AUTHORIZATION_REQUEST_SINGLE_VALUED,
@@ -2710,11 +2711,13 @@ async def _run_sync(fn: Callable[[], T]) -> T:
     return await loop.run_in_executor(_OAUTH_SYNC_EXECUTOR, contextvars.copy_context().run, fn)
 
 
-def _run_oauth_sync(action: str, request, **kwargs):
+def _run_oauth_sync(action: str, request, *, host_profile: str, **kwargs):
     """Run an OAuth2 server operation in a synchronous session.
 
     Shared helper for ``_handle_authorize_sync`` and ``_handle_token_sync``.
     Creates/closes the session internally so callers don't manage lifecycle.
+    ``host_profile`` is the profile of the HTTP request, resolved by the route:
+    ``request`` may be the wrapped request here (#3407).
 
     Any exception propagates to FastAPI's default handler which returns a
     plain-text 500 (``Internal Server Error``) — but without a logged
@@ -2724,7 +2727,7 @@ def _run_oauth_sync(action: str, request, **kwargs):
     """
     db_session = get_sync_session()
     try:
-        server = create_authorization_server(db_session)
+        server = create_authorization_server(db_session, host_profile=host_profile)
         result = getattr(server, action)(request, **kwargs)
         db_session.commit()
         return result
@@ -3050,7 +3053,11 @@ async def oauth_authorize_post(
     try:
         oauth_request = StarletteOAuth2Request(request, include_form=False)
         response = await asyncio.to_thread(
-            _run_oauth_sync, "create_authorization_response", oauth_request, grant_user=user
+            _run_oauth_sync,
+            "create_authorization_response",
+            oauth_request,
+            host_profile=request_profile_id(request),
+            grant_user=user,
         )
     except Exception as e:
         import traceback
@@ -3240,7 +3247,12 @@ async def oauth_token(request: Request):
     # the response so an unhandled exception in the Authlib stack returns an
     # RFC 6749 server_error JSON instead of Starlette's plain-text 500.
     try:
-        authlib_resp = await asyncio.to_thread(_run_oauth_sync, "create_token_response", request)
+        authlib_resp = await asyncio.to_thread(
+            _run_oauth_sync,
+            "create_token_response",
+            request,
+            host_profile=request_profile_id(request),
+        )
     except Exception:
         return rfc6749_error_response(
             error="server_error",
