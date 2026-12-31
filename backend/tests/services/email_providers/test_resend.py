@@ -620,6 +620,7 @@ async def test_setup_email_names_what_the_setup_ends() -> None:
     text = " ".join(m.call_args.args[0]["text"].split())
     assert "signs you out of every other browser session" in text
     assert "disconnects every app and MCP client connected to your account" in text
+    assert "API keys and other integration credentials keep working" in text
     assert "passkeys" not in text
 
 

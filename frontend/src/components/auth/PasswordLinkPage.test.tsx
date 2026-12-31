@@ -165,6 +165,12 @@ describe("PasswordLinkPage — setup", () => {
         /ほかのすべてのブラウザセッション.*接続中のアプリと MCP クライアントもすべて切断/,
       );
     }
+    expect(en.passwordRecovery.setup.successBody).toMatch(
+      /API keys and other integration credentials keep working/,
+    );
+    expect(ja.passwordRecovery.setup.successBody).toMatch(
+      /API キーなどの連携用の認証情報は引き続き有効です/,
+    );
   });
 
   it("sets the password and points at the profile", async () => {

@@ -5732,7 +5732,7 @@
       "submit": "Set password",
       "submitting": "Saving…",
       "successTitle": "Password set",
-      "successBody": "You can now sign in with your email address and this password. Every other browser session was signed out, and every connected app or MCP client was disconnected.",
+      "successBody": "You can now sign in with your email address and this password. Every other browser session was signed out, and every connected app or MCP client was disconnected. API keys and other integration credentials keep working — if someone else may have had access, review them in Settings.",
       "continue": "Go to your settings",
       "invalidTitle": "This link can't be used",
       "invalidBody": "The link is invalid, was already used, or has expired. Request a new one from your settings."
