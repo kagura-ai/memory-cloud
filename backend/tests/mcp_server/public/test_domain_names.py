@@ -313,3 +313,21 @@ def test_the_hosts_of_a_profile_are_never_claimable(configured, enabled: bool) -
             assert is_reserved(name), name
             assert claimable_hostname(name) is None, name
     assert claimable_hostname("mcp.customer.example.org") == "mcp.customer.example.org"
+
+
+def test_the_hosts_of_an_enabled_profile_are_application_hosts(configured) -> None:
+    serve_profiles(configured, _profile(True))
+    for host in PROFILE_HOSTS:
+        assert classify_request_host(host) == "application", host
+        # Matched exactly: a name under it is not served.
+        assert classify_request_host(f"x.{host}") == "foreign", host
+    assert application_hosts().names() == sorted(
+        [*PROFILE_HOSTS, *EXPECTED_APPLICATION_HOST_NAMES[:-1]]
+    ) + [".ops.example.org"]
+
+
+def test_the_hosts_of_a_profile_that_is_not_enabled_are_foreign(configured) -> None:
+    serve_profiles(configured, _profile(False))
+    for host in PROFILE_HOSTS:
+        assert classify_request_host(host) == "foreign", host
+    assert application_hosts().names() == EXPECTED_APPLICATION_HOST_NAMES

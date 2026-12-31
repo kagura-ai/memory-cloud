@@ -5,8 +5,9 @@ A verified custom domain is an alias of one public MCP endpoint
 what a request's Host is:
 
 - ``application``: a host of ``FRONTEND_URL``, ``API_URL``, ``OIDC_ISSUER``
-  or ``KMC_MCP_URL``, or an entry of ``MCP_PUBLIC_DOMAINS_APP_HOSTS``
-  (``name`` = that host, ``.name`` = that host and every name under it);
+  or ``KMC_MCP_URL``, an entry of ``MCP_PUBLIC_DOMAINS_APP_HOSTS``
+  (``name`` = that host, ``.name`` = that host and every name under it), or a
+  host of an enabled ``HOST_PROFILES`` entry (#3421);
 - ``internal``: an internal caller's shape (empty, an address literal, a
   single label, a pass-through name);
 - ``foreign``: anything else (an alias candidate).
@@ -156,6 +157,12 @@ def _host_sets(sources: tuple[str, ...]) -> _HostSets:
         name = normalize_hostname(entry[1:] if zone else entry)
         if name is not None:
             (zones if zone else exact).add(name)
+    # Names only: the settings decided whether an entry may be enabled.
+    profiles = parse_host_profiles(host_profiles, allow_enabled=True)
+    # #3421: the application serves the hosts of an enabled entry, exactly these.
+    for profile in profiles:
+        if profile.enabled:
+            exact.update(profile.hosts)
     # Internal-shaped hosts pass the guard anyway.
     application = HostSet(
         exact=frozenset(h for h in exact if not is_internal_shape(h)),
@@ -171,10 +178,9 @@ def _host_sets(sources: tuple[str, ...]) -> _HostSets:
     # #2979: the CNAME targets live in the zone; none of its names is a domain.
     reserved.update(_names(cname_proof_zone))
     # #3355: a listed additional host of the deployment is never a custom
-    # domain. Reserved only: it is not an application host, so the Host guard
-    # does not pass it through.
-    # Names only: the settings decided whether an entry may be enabled.
-    for profile in parse_host_profiles(host_profiles, allow_enabled=True):
+    # domain. While its entry is not enabled it is reserved only, so the Host
+    # guard does not pass it through.
+    for profile in profiles:
         reserved.update(profile.hosts)
     return _HostSets(application=application, reserved=HostSet(zones=frozenset(reserved)))
 

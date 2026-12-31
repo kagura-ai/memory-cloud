@@ -23,6 +23,7 @@ from api.middleware.request_logger import RequestLoggingMiddleware
 from config.settings import get_settings
 from mcp_server.public import transport as pt
 from mcp_server.public.transport import NOT_PUBLISHED_BODY
+from tests.config._host_profile_switch import serve_profiles
 
 APP_HOST = "app.example.com"
 ALIAS = "alias.example.org"
@@ -466,3 +467,21 @@ async def test_a_foreign_request_reaches_no_application_middleware(monkeypatch, 
         r = await c.get("/health")
     assert r.status_code == 200
     assert set(reached) == {cls.__name__ for cls in _wrapped_middleware()}
+
+
+# ----------------------------------------------------------------------------
+# Hosts of an enabled HOST_PROFILES entry (#3421)
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.usefixtures("domains_on")
+@pytest.mark.parametrize("path", ["/mcp", "/api/v1/auth/login"])
+async def test_a_host_of_an_enabled_profile_reaches_the_application(monkeypatch, path) -> None:
+    host = "second.example.org"
+    entry = {"id": "second", "hosts": [host], "base_url": f"https://{host}", "enabled": True}
+    serve_profiles(monkeypatch, entry)
+    inner, public, send = await _run(_scope(path, host.encode()))
+    assert (len(inner.scopes), len(public.scopes), send.status) == (1, 0, 200)
+    # A name under it is not the profile's.
+    inner, _public, _send = await _run(_scope(path, f"x.{host}".encode()))
+    assert inner.scopes == []
