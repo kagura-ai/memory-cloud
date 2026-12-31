@@ -437,6 +437,35 @@ describe("PlanFeatureMatrix and deployment flags (#1654)", () => {
     expect(rowLabels()).toHaveLength(23); // every row the matrix defines
   });
 
+  it("says what is sent with an API key where the deployment has no reranker of its own (#3393)", async () => {
+    mockFeatures = {
+      reranking: false,
+      platform_reranker: false,
+      reranker_keys: true,
+    };
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    expect(
+      await screen.findByText("planMatrix.row_reranking"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("planMatrix.rerankingOwnKeyDesc"),
+    ).toBeInTheDocument();
+  });
+
+  it("does not ask for an API key where the deployment reranks itself (#3393)", async () => {
+    mockFeatures = {
+      reranking: true,
+      platform_reranker: true,
+      reranker_keys: true,
+    };
+    render(<PlanFeatureMatrix currentTier="basic" />);
+    expect(
+      await screen.findByText("planMatrix.row_rerankingPlatform"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("planMatrix.row_reranking")).toBeNull();
+    expect(screen.queryByText("planMatrix.rerankingOwnKeyDesc")).toBeNull();
+  });
+
   it("an older backend with no reranking flag keeps the row (#1580 polarity)", async () => {
     mockFeatures = { managed_llm: true };
     render(<PlanFeatureMatrix currentTier="basic" />);

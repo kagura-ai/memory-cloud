@@ -179,6 +179,16 @@ export type SystemFeatures = Record<string, boolean> & {
    * (`SLEEP_EXPERIMENTAL_JOBS_ENABLED`). Absent ⇒ off.
    */
   sleep_experimental_jobs?: boolean;
+  /**
+   * #3393: the deployment's own (self-hosted) reranker has an endpoint. An
+   * older backend omits it: unknown.
+   */
+  platform_reranker?: boolean;
+  /**
+   * #3393: a workspace owner can store a Voyage AI or Cohere key and recalls
+   * use it. An older backend omits it: unknown.
+   */
+  reranker_keys?: boolean;
 };
 
 export interface SystemInfo {
