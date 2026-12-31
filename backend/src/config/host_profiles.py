@@ -64,6 +64,13 @@ profile (``auth.oauth_profile``):
 - ``oauth_issuer``: the origin that issues OAuth tokens for the profile, under
   the rules of ``base_url`` (an ``https`` origin of one of ``hosts``, stored
   without the port 443); empty (the default) means the issuer is ``base_url``.
+
+One further key is optional (#3412) and is shown to people
+(``auth.profile_display``):
+
+- ``display_name``: the name on the authorize pages and in the notices of the
+  profile: 1 to 60 printable characters without a space at either end; empty
+  (the default) means the host of ``base_url``.
 """
 
 from __future__ import annotations
@@ -162,6 +169,8 @@ class HostProfile:
     terms_version: str = ""
     # #3405: optional key, see the OAuth block.
     oauth_issuer: str = ""
+    # #3412: optional key, see the display block.
+    display_name: str = ""
 
 
 def entry_error(position: int, message: str) -> ValueError:
@@ -344,6 +353,38 @@ def _oauth_values(entry: dict[str, Any], hosts: tuple[str, ...], position: int) 
 # --- end of the OAuth keys ------------------------------------------------------
 
 
+# --- Display key (#3412) -----------------------------------------------------
+# An optional key of an entry. Read by ``auth.profile_display`` and by nothing else.
+
+#: The optional keys of this block.
+DISPLAY_KEYS = frozenset({"display_name"})
+_DISPLAY_NAME_MAX = 60
+
+
+def _display_name(entry: dict[str, Any], position: int) -> str:
+    """The name the entry gives itself; "" when the key is absent."""
+    value = entry.get("display_name", "")
+    if value == "":
+        return ""
+    # ``isprintable`` refuses control, format and separator characters and every
+    # space but U+0020.
+    if (
+        not isinstance(value, str)
+        or len(value) > _DISPLAY_NAME_MAX
+        or not value.isprintable()
+        or value != value.strip()
+    ):
+        raise entry_error(
+            position,
+            "has an invalid 'display_name' (empty, or 1 to 60 printable characters without a "
+            "space at either end)",
+        )
+    return value
+
+
+# --- end of the display key -----------------------------------------------------
+
+
 def _parse_entry(entry: Any, position: int) -> HostProfile:
     if not isinstance(entry, dict):
         raise entry_error(position, "is not a JSON object")
@@ -354,6 +395,7 @@ def _parse_entry(entry: Any, position: int) -> HostProfile:
         raise entry_error(position, f"is missing required key(s): {', '.join(missing)}")
     keys -= ACCESS_KEYS  # optional (#3385), validated below
     keys -= OAUTH_KEYS  # optional (#3405), validated below
+    keys -= DISPLAY_KEYS  # optional (#3412), validated below
     unknown = keys - _KEYS
     if unknown:
         named = sorted(k for k in unknown if _KEY_NAME_RE.fullmatch(k))
@@ -368,6 +410,7 @@ def _parse_entry(entry: Any, position: int) -> HostProfile:
         workspace=_workspace_allocation(entry, position),
         **_access_values(entry, position),
         **_oauth_values(entry, hosts, position),
+        display_name=_display_name(entry, position),
     )
 
 
