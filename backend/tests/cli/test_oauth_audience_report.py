@@ -8,18 +8,23 @@ or a user.
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import func, select
 
-from auth.mcp_resource import mcp_resource_identifier, surface_resource_identifier
+from auth.mcp_resource import (
+    PROFILE_AUDIENCE_CLASSES,
+    mcp_resource_identifier,
+    surface_resource_identifier,
+)
 from auth.oauth_usage_observation import AUDIENCE_CLASSES, CLIENT_CLASSES, ClientFacts
 from cli import oauth_audience_report as report_cli
 from cli.oauth_audience_report import TokenGroup
 from models.auth import OAuth2Client, OAuth2Token
-from tests.auth._host_profiles import LISTED, SECOND
+from tests.auth._host_profiles import LISTED, SECOND, use_profiles
 from utils.datetime import utcnow
 
 OTHER = "https://other.example/api"
@@ -354,3 +359,146 @@ def test_usage_errors_exit_2():
     with pytest.raises(SystemExit) as caught:
         report_cli.parse(["--apply"])
     assert caught.value.code == 2
+
+
+# ---------------------------------------------------------------------------
+# Rows per host profile (#3408)
+# ---------------------------------------------------------------------------
+
+ON_LISTED = "https://listed.example.org/aud"
+ON_SECOND = "https://second.example.org/mcp"
+
+
+def _of(group: TokenGroup, profile_id: str | None) -> TokenGroup:
+    return replace(group, profile_id=profile_id)
+
+
+def _groups(profile_id: str | None) -> list[TokenGroup]:
+    """One group per audience, each with a count of its own."""
+    audiences = [
+        None,
+        mcp_resource_identifier(),
+        surface_resource_identifier(),
+        OTHER,
+        ON_LISTED,
+        ON_SECOND,
+    ]
+    return [
+        _of(_group("c-1", "claude", audience, 10**position), profile_id)
+        for position, audience in enumerate(audiences)
+    ]
+
+
+def test_a_group_without_a_profile_is_one_of_the_default_profile():
+    assert _group("c-1", "claude", None, 1).profile_id is None
+
+
+def test_each_group_is_classified_for_the_profile_of_its_rows(monkeypatch):
+    use_profiles(monkeypatch, SECOND, LISTED)
+    assert report_cli.build_report(_groups(None)) == {
+        ("dcr_builtin", "none"): 1,
+        ("dcr_builtin", "mcp"): 10,
+        ("dcr_builtin", "surface"): 100,
+        ("dcr_builtin", "other"): 1000,
+        ("dcr_builtin", "other_profile"): 110000,
+    }
+    assert report_cli.build_report(_groups("second")) == {
+        ("dcr_builtin", "none"): 1,
+        ("dcr_builtin", "mcp"): 10,
+        ("dcr_builtin", "surface"): 100,
+        ("dcr_builtin", "other"): 1000,
+        ("dcr_builtin", "other_profile"): 10000,
+        ("dcr_builtin", "profile_mcp"): 100000,
+    }
+    # A stored value that names no enabled entry: no resource of its own.
+    assert report_cli.build_report(_groups("listed")) == {
+        ("dcr_builtin", "none"): 1,
+        ("dcr_builtin", "mcp"): 10,
+        ("dcr_builtin", "surface"): 100,
+        ("dcr_builtin", "other"): 11000,
+        ("dcr_builtin", "other_profile"): 100000,
+    }
+
+
+def test_the_text_with_the_two_classes():
+    text = report_cli.render(
+        Counter(
+            {
+                ("unknown", "profile_mcp"): 4,
+                ("dcr_builtin", "other_profile"): 3,
+                ("dcr_builtin", "profile_mcp"): 2,
+                ("dcr_builtin", "none"): 1,
+                ("unknown", "other_profile"): 0,
+            }
+        )
+    )
+    assert text == (
+        "Live OAuth token rows per client class and audience class\n"
+        "\n"
+        "client_class    audience_class      tokens\n"
+        "dcr_builtin     none                     1\n"
+        "dcr_builtin     profile_mcp              2\n"
+        "dcr_builtin     other_profile            3\n"
+        "unknown         profile_mcp              4\n"
+        "total                                   10"
+    )
+
+
+def test_without_a_configured_profile_the_profile_of_a_row_changes_nothing(monkeypatch):
+    use_profiles(monkeypatch)
+    plain = report_cli.build_report(_groups(None) + _groups(None))
+    assert report_cli.build_report(_groups(None) + _groups("second")) == plain
+    assert {audience for _client, audience in plain} == set(AUDIENCE_CLASSES)
+    text = report_cli.render(plain)
+    assert not [name for name in PROFILE_AUDIENCE_CLASSES if name in text]
+
+
+def test_the_second_block_does_not_look_at_the_profile():
+    assert report_cli.build_listed_report(_groups("second"), _HOSTS) == (
+        report_cli.build_listed_report(_groups(None), _HOSTS)
+    )
+    assert report_cli.build_listed_report(_groups("second"), _HOSTS) == {"dcr_builtin": 10000}
+
+
+@pytest.mark.asyncio
+async def test_stored_rows_are_grouped_by_their_profile(monkeypatch, db_session):
+    tag = uuid4().hex[:12]
+    db_session.add(
+        OAuth2Client(
+            client_id=tag,
+            client_secret_hash="x" * 64,
+            client_name="Client",
+            redirect_uris=["https://client.example/cb"],
+            grant_types=["authorization_code"],
+            response_types=["code"],
+            scope="memory:read",
+            token_endpoint_auth_method="none",
+            provider="claude",
+        )
+    )
+    await db_session.flush()
+    for profile_id in (None, "second", "second"):
+        row = OAuth2Token(
+            client_id=tag,
+            user_id=tag,
+            access_token=f"access-{uuid4().hex}",
+            scope="memory:read",
+            issued_at=utcnow(),
+            resource=ON_SECOND,
+        )
+        row.host_profile = profile_id
+        db_session.add(row)
+    await db_session.flush()
+
+    groups = [g for g in await report_cli.load_rows(db_session) if g.client_id == tag]
+    assert sorted((g.profile_id or "", g.resource, g.tokens) for g in groups) == [
+        ("", ON_SECOND, 1),
+        ("second", ON_SECOND, 2),
+    ]
+    use_profiles(monkeypatch)
+    assert report_cli.build_report(groups) == {("dcr_builtin", "other"): 3}
+    use_profiles(monkeypatch, SECOND)
+    assert report_cli.build_report(groups) == {
+        ("dcr_builtin", "other_profile"): 1,
+        ("dcr_builtin", "profile_mcp"): 2,
+    }

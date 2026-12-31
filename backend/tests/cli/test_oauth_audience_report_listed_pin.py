@@ -15,7 +15,7 @@ TEXT = (
     "\n"
     "client_class    audience_class      tokens\n"
     "dcr_builtin     none                     3\n"
-    "dcr_builtin     other                    2\n"
+    "dcr_builtin     other_profile            2\n"
     "legacy_unowned  other                    5\n"
     "total                                   10\n"
     "\n"

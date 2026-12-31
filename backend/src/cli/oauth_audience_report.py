@@ -7,8 +7,9 @@ from ``backend/``::
 
 It prints one line per client class and audience class that occurs, with the
 number of live token rows, and a total. The classes are the ones of the OAuth
-Bearer usage counters (``docs/deployment.md``). Nothing identifies a row, a
-client or a user, and nothing is written.
+Bearer usage counters (``docs/deployment.md``) and, beside a configured host
+profile, those two named below. Nothing identifies a row, a client or a user,
+and nothing is written.
 
 A row is live when it is not revoked and its access token, or its refresh
 token, is not revoked. Expiry is not evaluated: a row whose tokens ran out
@@ -17,6 +18,10 @@ without being revoked is counted.
 ``mcp`` and ``surface`` are decided with ``FRONTEND_URL`` and
 ``MCP_BASE_PATH`` of this process. With other values than the API has, their
 rows are reported as ``other``.
+
+Each row is classified for the host profile it belongs to (#3408). Beside a
+configured host profile two more classes can occur, ``profile_mcp`` and
+``other_profile``; a line for one of them is printed only when a row has it.
 
 While ``HOST_PROFILES`` lists a host, a second block counts, per client class,
 the rows of class ``other`` whose audience names a listed host (#3379). Hosts
@@ -41,7 +46,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from auth.mcp_resource import audience_host  # noqa: E402
+from auth.host_profile import record_profile_id  # noqa: E402
+from auth.mcp_resource import (  # noqa: E402
+    PROFILE_AUDIENCE_CLASSES,
+    audience_host,
+    request_audience_class,
+)
 from auth.oauth_usage_observation import (  # noqa: E402
     AUDIENCE_CLASSES,
     CLIENT_CLASSES,
@@ -56,17 +66,19 @@ from models.auth import OAuth2Client, OAuth2Token  # noqa: E402
 
 @dataclass(frozen=True)
 class TokenGroup:
-    """Live tokens of one client with one stored audience. Never printed."""
+    """Live tokens of one client and one host profile with one stored audience. Never printed."""
 
     client_id: str
     # ``None`` when the client row is gone.
     client: ClientFacts | None
     resource: str | None
     tokens: int
+    # #3408: the stored host profile of the rows; ``None`` is the default profile.
+    profile_id: str | None = None
 
 
 async def load_rows(db: AsyncSession) -> list[TokenGroup]:
-    """The live token rows, counted per client and stored audience."""
+    """The live token rows, counted per client, stored audience and host profile."""
     columns = (
         OAuth2Token.client_id,
         OAuth2Client.client_id,
@@ -74,6 +86,7 @@ async def load_rows(db: AsyncSession) -> list[TokenGroup]:
         OAuth2Client.owner_id,
         OAuth2Client.token_endpoint_auth_method,
         OAuth2Token.resource,
+        OAuth2Token.host_profile,
     )
     rows = await db.execute(
         select(*columns, func.count())
@@ -97,16 +110,21 @@ async def load_rows(db: AsyncSession) -> list[TokenGroup]:
             client=None if known_id is None else ClientFacts(known_id, provider, owner_id, method),
             resource=resource,
             tokens=tokens,
+            profile_id=profile_id,
         )
-        for client_id, known_id, provider, owner_id, method, resource, tokens in rows
+        for client_id, known_id, provider, owner_id, method, resource, profile_id, tokens in rows
     ]
 
 
 def build_report(groups: Iterable[TokenGroup]) -> Counter[tuple[str, str]]:
-    """Live tokens per ``(client_class, audience_class)``."""
+    """Live tokens per ``(client_class, audience_class)``.
+
+    Each group is classified for the host profile its rows belong to (#3408).
+    """
     counts: Counter[tuple[str, str]] = Counter()
     for group in groups:
-        counts[classify_client(group.client), classify_audience(group.resource)] += group.tokens
+        audience = request_audience_class(group.resource, record_profile_id(group.profile_id))
+        counts[classify_client(group.client), audience] += group.tokens
     return counts
 
 
@@ -149,7 +167,7 @@ def render(counts: Mapping[tuple[str, str], int], listed: Mapping[str, int] | No
         f"{'client_class':<16}{'audience_class':<16}{'tokens':>10}",
     ]
     for client_class in CLIENT_CLASSES:
-        for audience in AUDIENCE_CLASSES:
+        for audience in (*AUDIENCE_CLASSES, *PROFILE_AUDIENCE_CLASSES):
             tokens = counts.get((client_class, audience), 0)
             if tokens:
                 lines.append(f"{client_class:<16}{audience:<16}{tokens:>10}")
