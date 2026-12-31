@@ -15,8 +15,8 @@ export const FREE = {
   memories_per_day: 50, // Issue #1549
   mcp_calls_per_day: 1000,
   mcp_calls_per_week: 5000,
-  rest_calls_per_day: 0,
-  rest_calls_per_week: 0,
+  rest_calls_per_day: 100,
+  rest_calls_per_week: 500,
   public_calls_per_day: 0,
   public_calls_per_week: 0,
   bound_public_calls_per_minute: 0,

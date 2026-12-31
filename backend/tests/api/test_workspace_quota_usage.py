@@ -135,7 +135,8 @@ async def test_ungated_context_features_have_no_ceiling(dependencies, monkeypatc
         )
     }
     assert result["content_chunks"].limit is None
-    assert result["rest_day"].limit == 0
+    assert (result["rest_day"].limit, result["rest_week"].limit) == (100, 500)
+    assert result["public_day"].limit == 0
 
 
 @pytest.mark.asyncio

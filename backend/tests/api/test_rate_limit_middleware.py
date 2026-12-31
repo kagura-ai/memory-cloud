@@ -136,6 +136,12 @@ def test_the_daily_quotas_of_each_plan() -> None:
         )
         for plan in PlanName
     } == quotas
+    assert {plan.value: rest for plan, (_mcp, rest) in quotas.items()} == {
+        "free": 100,
+        "basic": 1000,
+        "pro": 5000,
+        "promax": 25000,
+    }
 
 
 @pytest.mark.parametrize(

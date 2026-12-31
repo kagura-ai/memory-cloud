@@ -9708,7 +9708,7 @@ without a workspace has the Free numbers.
 
 | Plan | Requests/minute per account | Memory requests/day per workspace | Other REST requests/day per workspace |
 |------|------|------|------|
-| S (Free) | 100 | 1,000 | 0 (not included) |
+| S (Free) | 100 | 1,000 | 100 |
 | M (Basic) | 300 | 10,000 | 1,000 |
 | L (Pro) | 1,000 | 50,000 | 5,000 |
 | XL (Pro Max) | 5,000 | 250,000 | 25,000 |
@@ -9745,9 +9745,9 @@ A counted answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
 deployment: run it for a few days and read the warnings. Each has `quota`
 (`per_minute`, `daily_mcp`, `daily_rest`), `count`, `limit`, `caller` (`session`,
 `api_key`, `oauth_bearer`), `plan`, `user_id`, `workspace_id` and `path`.
-`quota=daily_rest` with `limit=0` is an API key or access token of a Free
-workspace on a route other than memory, for example an SDK or CLI call; a
-workspace that needs those calls takes another plan. With `enforce` the lines are
+`quota=daily_rest` is an API key or access token on a route other than memory, for
+example an SDK or CLI call; a workspace that needs more of those calls a day takes
+another plan. With `enforce` the lines are
 `rate_limit_exceeded` and `daily_quota_exceeded`, with the same fields.
 
 ## Redis Connection Pool (rate limits and daily quotas) — Issue #1556

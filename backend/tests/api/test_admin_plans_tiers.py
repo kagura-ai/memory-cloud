@@ -130,7 +130,7 @@ def test_list_plan_tiers_exposes_new_quota_fields(client: TestClient) -> None:
     assert pro["max_resource_tokens"] == 30
 
     # REST + public + bound-public PRO-only rate-limits
-    assert free["rest_calls_per_day"] == 0
+    assert (free["rest_calls_per_day"], free["rest_calls_per_week"]) == (100, 500)
     assert pro["rest_calls_per_day"] == 5000
     assert pro["public_calls_per_day"] == 1000
     assert pro["bound_public_calls_per_minute"] == 100

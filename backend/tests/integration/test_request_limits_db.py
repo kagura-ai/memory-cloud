@@ -9,6 +9,7 @@ their limit instead of being walked up to it.
 
 from __future__ import annotations
 
+import dataclasses
 import secrets
 from collections import Counter
 from collections.abc import AsyncIterator, Callable
@@ -27,7 +28,7 @@ from api.main import app
 from auth.api_keys import APIKeyManager
 from auth.oauth2_server import hash_oauth_token
 from config import rate_limits
-from config.plan_tiers import PlanName
+from config.plan_tiers import PLAN_TIERS, PlanName
 from config.settings import get_settings
 from db.base import get_db
 from db.redis import get_redis_client
@@ -298,7 +299,9 @@ async def test_the_signed_in_account_can_be_read_more_often_than_sign_in_writes(
 
 
 @pytest.mark.parametrize("credential", ["key", "oauth"])
-@pytest.mark.parametrize(("plan", "limit"), [("basic", 1000), ("pro", 5000), ("promax", 25000)])
+@pytest.mark.parametrize(
+    ("plan", "limit"), [("free", 100), ("basic", 1000), ("pro", 5000), ("promax", 25000)]
+)
 async def test_the_rest_quota_of_the_day(limits, credential, plan, limit):
     await limits.plan(plan)
     await limits.set_day("rest", limit - 1)
@@ -323,6 +326,14 @@ async def test_an_add_on_raises_the_quota_of_the_day(limits):
     assert (await limits.get(GENERAL, limits.key)).status_code == 429
 
 
+@pytest.fixture
+def no_rest_calls(monkeypatch):
+    """A Free plan without REST calls outside the memory routes."""
+    tier = dataclasses.replace(PLAN_TIERS[PlanName.FREE], rest_calls_per_day=0)
+    monkeypatch.setitem(PLAN_TIERS, PlanName.FREE, tier)
+
+
+@pytest.mark.usefixtures("no_rest_calls")
 @pytest.mark.parametrize("credential", ["key", "oauth"])
 async def test_a_plan_without_rest_calls_refuses_a_bearer_caller(limits, credential):
     refused = await limits.get(GENERAL, getattr(limits, credential))
@@ -392,7 +403,7 @@ async def test_report_mode_logs_a_request_with_two_credentials_once(limits, smal
     assert [(line["quota"], line["caller"]) for line in would] == [("per_minute", "session")]
 
 
-@pytest.mark.usefixtures("report")
+@pytest.mark.usefixtures("report", "no_rest_calls")
 async def test_report_mode_logs_a_plan_without_rest_calls(limits):
     with structlog.testing.capture_logs() as logs:
         assert (await limits.get(GENERAL, limits.key)).status_code == 200

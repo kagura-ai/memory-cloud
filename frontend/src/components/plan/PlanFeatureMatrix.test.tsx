@@ -76,7 +76,7 @@ const TIERS = [
     memories_per_day: 50,
     storage_limit_bytes: 100 * 1024 * 1024,
     mcp_calls_per_day: 1000,
-    rest_calls_per_day: 0,
+    rest_calls_per_day: 100,
     public_calls_per_day: 0,
     max_resource_tokens: 0,
     max_connectors: 0,
@@ -278,6 +278,19 @@ describe("PlanFeatureMatrix (#1138)", () => {
     expect(labels.indexOf("planMatrix.row_memoriesPerDay")).toBe(
       labels.indexOf("planMatrix.row_memories") + 1,
     );
+  });
+
+  it("renders the daily REST calls of every plan", async () => {
+    render(<PlanFeatureMatrix currentTier="free" />);
+    await screen.findByText("planMatrix.row_restPerDay");
+    const cells = rowOf("planMatrix.row_restPerDay").getAllByRole("cell");
+    expect(cells.map((cell) => cell.textContent)).toEqual([
+      "planMatrix.row_restPerDay",
+      "100",
+      "1,000",
+      "5,000",
+      "25,000",
+    ]);
   });
 
   it("renders ✗ (not a crash) for a tier payload that predates memories_per_day", async () => {
