@@ -9694,8 +9694,9 @@ session, and alert on:
 
 Every account has a per-minute limit, and every workspace daily quotas, on the
 REST API. The numbers come from the plan of the workspace the request acts in:
-the account's current workspace, or the workspace an API key is scoped to. An
-account without a workspace has the Free numbers.
+the account's current workspace (on an additional host profile, the account's
+workspace of that profile), or the workspace an API key is scoped to. An account
+without a workspace has the Free numbers.
 
 | Plan | Requests/minute per account | Memory requests/day per workspace | Other REST requests/day per workspace |
 |------|------|------|------|
@@ -9709,7 +9710,8 @@ account without a workspace has the Free numbers.
   smaller limit on every plan and a counter of their own: writes under
   `/api/v1/contexts` 50; `/api/v1/config/api-keys*`, `/api/v1/oauth/token`,
   `/oauth/authorize`, `/oauth/introspect`, `/oauth/clients*` and writes under
-  `/api/v1/auth/` 10 each. Reads under those two prefixes use the plan's limit.
+  `/api/v1/auth/` 10 each. Reads under `/api/v1/contexts` and `/api/v1/auth/` use
+  the plan's limit.
 - **Memory requests/day** (`/api/v1/memory/*`): every caller. The number is the
   plan's MCP calls per day (`PLAN_<KEY>_MCP_CALLS_PER_DAY` and add-ons apply). MCP
   tool calls have a count of their own against the same number.
@@ -9718,8 +9720,8 @@ account without a workspace has the Free numbers.
 - **Not counted**: requests without an accepted credential; `/`, `/health`,
   `/docs`, `/redoc`, `/openapi.json` and `/static*`; the MCP endpoints (`/mcp*`)
   and the public API (`/api/v1/public/*`), which have limits of their own;
-  resource tokens, share keys and service credentials, also with a session cookie
-  beside a service credential; a web session of a system admin
+  resource tokens, share keys and service credentials (a session cookie sent with
+  a service credential is not counted either); a web session of a system admin
   (`SYSTEM_ADMIN_MODE=session`).
 
 A counted answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
