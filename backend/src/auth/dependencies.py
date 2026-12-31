@@ -32,6 +32,7 @@ from auth.system_admin_mode import (
 from config.host_profiles import DEFAULT_PROFILE_ID
 from db.base import get_db
 from models.auth import User
+from services.request_limits import limit_bearer_request
 from services.workspace_slot_gate import SlotPolicy
 from utils.exceptions import (
     AuthorizationError,
@@ -616,7 +617,8 @@ async def verify_api_key_user(
 ) -> dict:
     """Verify API key and return user info. Raises 401 if missing/invalid.
 
-    401 for an API key on an additional host profile too (#3402).
+    401 for an API key on an additional host profile too (#3402). 429 over a
+    request limit of the account (``services.request_limits``).
 
     #2929: a connector key is accepted only on the routes
     ``auth.connector_key_scope`` lists (the REST list is empty): elsewhere 403
@@ -677,9 +679,11 @@ async def verify_api_key_user(
         scope_workspace_id=result.workspace_id,
     )
 
-    return await _build_api_key_user_dict(
+    user = await _build_api_key_user_dict(
         result.user_id, result.workspace_id, db, api_key_prefix=result.key_prefix
     )
+    await limit_bearer_request(request, db, user, "api_key")
+    return user
 
 
 async def require_session_auth(
@@ -785,6 +789,9 @@ async def get_user_from_api_key_or_session(
     Raises:
         HTTPException: 401 if not authenticated, and 401 for an API key on an
             additional host profile (#3402)
+        RateLimitError, QuotaExceededError: 429 for an API key or access token
+            over a request limit (``services.request_limits``); a web session
+            is counted by the middleware
 
     Example:
         @app.post("/api/v1/memory/remember")
@@ -842,6 +849,7 @@ async def get_user_from_api_key_or_session(
             )
 
         oauth_user = await _build_oauth_user_dict(user_id, granted_scope, db)
+        await limit_bearer_request(request, db, oauth_user, "oauth_bearer")
         # #3356: the request is accepted; count it (no I/O, never raises).
         observe_rest_oauth_accept(granted_scope)
         return oauth_user
@@ -887,9 +895,11 @@ async def get_user_from_api_key_or_session(
                 scope_workspace_id=result.workspace_id,
             )
 
-            return await _build_api_key_user_dict(
+            key_user = await _build_api_key_user_dict(
                 result.user_id, result.workspace_id, db, api_key_prefix=result.key_prefix
             )
+            await limit_bearer_request(request, db, key_user, "api_key")
+            return key_user
 
         logger.warning("invalid_api_key_attempt", key_prefix=api_key[:16])
         await _record_rejected(request, "api_key", api_key)

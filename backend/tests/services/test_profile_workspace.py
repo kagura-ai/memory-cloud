@@ -133,11 +133,13 @@ def _identifiers(tree: ast.AST) -> set[str]:
 
 
 # File -> the functions that use the module (#3400): the helper that prepares
-# the workspace after a sign-in, and the reader for a session of the profile.
-# Both import it inside the function, after the default profile has returned.
+# the workspace after a sign-in, the reader for a session of the profile, and
+# the plan the request limits read for such a session.
+# Each imports it inside the function, after the default profile has returned.
 USERS = {
     "api/routes/auth.py": {"_prepare_profile_workspace"},
     "auth/dependencies.py": {"_session_workspace_id"},
+    "services/request_limits.py": {"session_allowance"},
 }
 
 

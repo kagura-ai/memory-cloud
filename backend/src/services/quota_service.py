@@ -422,7 +422,7 @@ class QuotaService:
         actually added — and, when it rolls back, returns exactly that with
         ``release_memories_per_day``.
         Redis unavailable → fail-open with a warning log, exactly like
-        ``RateLimitMiddleware._check_daily_quota`` (``RedisError`` caught).
+        the request limits (``services.request_limits``; ``RedisError`` caught).
 
         Args:
             workspace_id: Workspace ID

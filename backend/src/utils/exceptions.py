@@ -1239,7 +1239,11 @@ class RateLimitError(MemoryCloudException):
     more than one (#3035: the REST public search's ``anonymous_limit``,
     ``pre_auth_limit``, ``key_limit``, ``key_not_provisioned``); it is in
     ``details`` only when given.
+
+    ``response_headers``: set by a raiser that sends headers with the body.
     """
+
+    response_headers: dict[str, str] | None = None
 
     def __init__(
         self,
@@ -1319,7 +1323,11 @@ class QuotaExceededError(MemoryCloudException):
     ``status_code`` exists only so the two caps that have always answered 403
     (resource tokens, connector seats) can carry the details block without
     their status moving under existing clients. New caps use 429.
+
+    ``response_headers``: set by a raiser that sends headers with the body.
     """
+
+    response_headers: dict[str, str] | None = None
 
     def __init__(
         self,

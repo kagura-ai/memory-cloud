@@ -17,6 +17,7 @@ from sqlalchemy import delete, func, update
 from auth.dependencies import get_user_from_api_key_or_session, require_session_auth
 from models.auth import Workspace, WorkspaceMember, WorkspaceRole
 from services.profile_workspace import owned_profile_workspace_id
+from services.request_limits import session_allowance
 from tests.api._profile_requests import DEFAULT_HOST, SECOND_HOST, profile_request
 from tests.integration._slot_world import StatementRecorder
 
@@ -185,3 +186,18 @@ async def test_the_default_host_reads_the_account_while_a_profile_is_enabled(
         user = await _ask(dependency, maker, user_id, DEFAULT_HOST)
     assert user["current_workspace_id"] == standard
     assert recorded.statements == SESSION_WORKSPACE_STATEMENTS
+
+
+# --- the request limits ---
+
+
+@pytest.mark.parametrize(("host_profile", "own"), [("second", True), ("default", False)])
+async def test_the_request_limits_read_the_plan_of_the_same_workspace(
+    maker, user_id, host_profile, own
+) -> None:
+    workspace_id = await _prepared(maker, user_id)
+    await _run(maker, update(Workspace).where(Workspace.id == workspace_id).values(plan_name="pro"))
+    async with maker() as db:
+        allowance = await session_allowance(db, user_id, host_profile)
+    assert (allowance.workspace_id == str(workspace_id)) is own
+    assert (allowance.plan == "pro") is own

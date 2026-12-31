@@ -735,6 +735,14 @@ app = FastAPI(
 # Get settings
 settings = get_settings()
 
+# Request limits per account (Issue #251). Added first, so it is the innermost
+# middleware: the session is resolved before it runs, and its answers pass
+# through the CORS middleware.
+from api.middleware.rate_limit import RateLimitMiddleware  # noqa: E402
+
+app.add_middleware(RateLimitMiddleware)
+logger.info("rate_limit_middleware_registered")
+
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
@@ -766,19 +774,11 @@ class SessionMiddlewareWrapper(BaseHTTPMiddleware):
 
 app.add_middleware(SessionMiddlewareWrapper)
 
-# Rate Limiting Middleware (Issue #251)
-# Must be added AFTER SessionMiddleware (so it runs BEFORE session auth)
-# Execution order: RateLimit → Session → Route handler
-from api.middleware.rate_limit import RateLimitMiddleware  # noqa: E402
-
-app.add_middleware(RateLimitMiddleware)
-logger.info("rate_limit_middleware_registered")
-
 # Request Logging Middleware (Issue #48, #50)
-# Added after RateLimit (so it runs outside it) but BEFORE CorrelationMiddleware,
+# Added after Session (so it runs outside it) but BEFORE CorrelationMiddleware,
 # so the correlation context is already set when request/response logging runs.
 # It is no longer the outermost layer — CorrelationMiddleware (added last) is.
-# Execution order (outermost→inner): Correlation → RequestLogger → RateLimit → Session → Route handler
+# Execution order (outermost→inner): Correlation → RequestLogger → Session → CORS → RateLimit → Route handler
 from api.middleware.request_logger import RequestLoggingMiddleware  # noqa: E402
 
 app.add_middleware(RequestLoggingMiddleware)
@@ -799,7 +799,7 @@ logger.info("correlation_middleware_registered")
 # (on /mcp) or a 404, never the session, rate-limit, logging, correlation or
 # CORS layers. While MCP_PUBLIC_DOMAINS_ENABLED is off it applies no Host rule.
 # Execution order (outermost→inner): HostGuard → Correlation → RequestLogger
-# → RateLimit → Session → CORS → Route handler. Keep this the last add_middleware.
+# → Session → CORS → RateLimit → Route handler. Keep this the last add_middleware.
 from api.middleware.public_mcp_domain_host import PublicMcpDomainHostGuard  # noqa: E402
 
 app.add_middleware(PublicMcpDomainHostGuard)

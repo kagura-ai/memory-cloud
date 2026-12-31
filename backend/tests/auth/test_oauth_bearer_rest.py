@@ -97,8 +97,13 @@ class TestScopeGranted:
 
 
 @pytest.fixture
-def app_with_oauth_route():
-    """Mount a single test route protected by ``get_user_from_api_key_or_session``."""
+def app_with_oauth_route(monkeypatch):
+    """Mount a single test route protected by ``get_user_from_api_key_or_session``.
+
+    The caller has no workspace, so no plan with REST calls: the request limits
+    are left out here (``tests/integration/test_request_limits_db.py``).
+    """
+    monkeypatch.setattr("auth.dependencies.limit_bearer_request", AsyncMock())
     app = FastAPI()
 
     from fastapi import Depends

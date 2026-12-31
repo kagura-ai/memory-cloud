@@ -90,7 +90,7 @@ class RequestLoggingMiddleware:
                 if user_id:
                     row = _UsageRow(
                         user_id=user_id,
-                        # Issue #50: set by RateLimitMiddleware
+                        # Issue #50: the workspace on the request state, if any.
                         workspace_id=getattr(state, "workspace_id", None),
                         # #1581: this PERSISTS the path. The public invite
                         # preview carries its plaintext token in the path, and

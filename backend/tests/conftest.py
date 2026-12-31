@@ -305,6 +305,28 @@ def _capacity_gated_routes_need_a_session(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _bearer_limits_need_a_session(monkeypatch):
+    """Count an API key's or access token's request only with a real session.
+
+    The REST dependencies read the plan of the caller's workspace with one
+    statement on the request's session. Unit tests drive them with mocks that
+    answer a scripted sequence, which that statement would consume. The rules
+    run on real sessions in ``tests/integration/test_request_limits_db.py``.
+    """
+    from unittest.mock import Mock
+
+    import auth.dependencies as dependencies
+
+    real = dependencies.limit_bearer_request
+
+    async def _gated(request, db, *args, **kwargs):
+        if isinstance(db, AsyncSession) and not isinstance(db, Mock):
+            await real(request, db, *args, **kwargs)
+
+    monkeypatch.setattr(dependencies, "limit_bearer_request", _gated)
+
+
+@pytest.fixture(autouse=True)
 def _clear_pricing_cache():
     """Reset the process-local ``llm_pricing`` cache around every test (#713).
 

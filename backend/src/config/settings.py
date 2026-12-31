@@ -1184,6 +1184,16 @@ class Settings(BaseSettings):
         description="Seconds a caller waits for a free pooled Redis connection (Issue #1556)",
     )
 
+    # Per-account request limits of the REST API (``services.request_limits``).
+    request_limits_mode: Literal["enforce", "report"] = Field(
+        default="enforce",
+        description=(
+            "Per-account per-minute limits and daily quotas of the REST API: enforce "
+            "(default) answers 429 over a limit; report counts the same way, logs "
+            "request_limit_would_refuse and refuses nothing"
+        ),
+    )
+
     # PostgreSQL connection pool (Issue #1980). Both ``db.base`` engines — the
     # async application engine and the sync OAuth2 engine — use these values,
     # so one process can hold up to ``2 * (db_pool_size + db_max_overflow)``
