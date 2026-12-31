@@ -3148,7 +3148,7 @@ and nothing more is read.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`; optional: `self_signup`, `self_start`, `terms_version`, `workspace_plan`, `initial_context_name`, `oauth_issuer` (described below the table). Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`; optional: `self_signup`, `self_start`, `terms_version`, `workspace_plan`, `initial_context_name`, `oauth_issuer`, `display_name` (described below the table). Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
 
 The keys:
 
@@ -3197,9 +3197,18 @@ it. A release before this one refuses it as an unknown key: remove it before
 starting an older release. See
 [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
 
-**OAuth on an additional profile (Issues #3405, #3411).** An additional
-profile serves seven OAuth routes, on its issuer host only, which is the host of
-`oauth_issuer`, else of `base_url` (the port is not compared):
+**Optional key for the name of a profile (Issue #3412).** An entry accepts the
+optional key `display_name`: the name of the service on the authorize pages of
+the profile and in the notice of a connected app. It is 1 to 60 printable
+characters without a space at either end (letters of any script and inner spaces
+are fine) and is shown as it is written. Absent or empty, the host of `base_url`
+is shown. It does not enable a profile. A release before this one refuses it as
+an unknown key: remove it before starting an older release.
+
+**OAuth on an additional profile (Issues #3405, #3411, #3412).** An additional
+profile serves the authorize page and seven more OAuth routes. The seven are on
+its issuer host only, which is the host of `oauth_issuer`, else of `base_url`
+(the port is not compared):
 
 | Route | On the issuer host |
 |-------|--------------------|
@@ -3219,11 +3228,30 @@ the client authentication method `none`, because every client of an additional
 profile is defined in `OAUTH_DEPLOYMENT_CLIENTS` and has a secret. The three
 documents carry `Vary: Host` there.
 
+The authorize page, `GET` and `POST /api/v1/oauth/authorize`, is on the host of
+`base_url` only, where the web sessions of the profile are:
+
+- A browser without a session of the profile is sent to `<base_url>/login`, and
+  back to the page after the sign-in. The addresses are built from `base_url`,
+  not from the headers of the request. A submission without a session answers
+  `401`.
+- An account that is signed in but may not use the profile gets an error page:
+  `403`, or `503` when that could not be read.
+- The pages show the name of the profile and offer no default context.
+- `resource` may be left out; when it is sent, it must name the MCP resource of
+  the profile, or a path under it (`invalid_target` otherwise).
+- Every approval is a connection of its own and mails the account a notice, also
+  when the client was approved before. The notice names the profile and links to
+  `base_url`. Its window (see the security notices above) is separate from the
+  one of any other profile. When the entry is removed while a window is open,
+  what is left of the window is sent in the default wording.
+
 Every other OAuth route (`/api/v1/oauth/...`) and the identity provider
 (`/oidc/...`) belong to the default host profile. On a host of an additional
 profile each of them answers `404` with the body of an unknown path, before
 anything is read, and so do the seven routes on a host of the profile that is
-not its issuer host; a route that takes a JSON body answers `422` to a body that
+not its issuer host and the authorize page on a host other than that of
+`base_url`; a route that takes a JSON body answers `422` to a body that
 is not JSON first. The `401` challenge of the MCP endpoint
 names no `resource_metadata` there. The other documents under `/.well-known/`
 are served as on the default profile. No profile can be enabled in this
@@ -3530,11 +3558,12 @@ takes that outcome (on an additional profile the endpoint reads no cookie).
 - API keys and OAuth access tokens are not part of this decision.
 
 **Routes a session of an additional profile reaches.** On an additional
-profile a web session is a credential on four routes only:
-`GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts`
-and `POST /api/v1/me/terms-acceptance`, each compared exactly with the method and
+profile a web session is a credential on six routes only:
+`GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts`,
+`POST /api/v1/me/terms-acceptance`, and `GET` and `POST /api/v1/oauth/authorize`
+(Issue #3412), each compared exactly with the method and
 the path of the request as the server hands them over (a root path the server
-is started with is not taken off, so none of the four is reached under one). On every other route of that host the session cookie
+is started with is not taken off, so none of the six is reached under one). On every other route of that host the session cookie
 is not read: the request is handled as one without a session (each route's own
 `401`; a route with an optional user sees none), nothing is read from the
 session store, the session is not renewed and no access decision is asked. The
