@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -366,5 +367,8 @@ async def test_the_name_reaches_the_text_and_no_log_line(monkeypatch) -> None:
     await ResendEmailService.send_security_notification(SimpleNamespace(_send=send), **given)  # type: ignore[arg-type]
     kwargs = send.await_args.kwargs
     assert kwargs["subject"] == "An app was connected to your Second Notes account"
-    assert "https://second.example.org" in kwargs["text"]
+    assert any(
+        link == "https://second.example.org"
+        for link in re.findall(r"https://[^\s<>\"]+", kwargs["text"])
+    )
     assert "Second Notes" not in json.dumps(kwargs["log_context"])
