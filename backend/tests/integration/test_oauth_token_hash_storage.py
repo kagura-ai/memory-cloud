@@ -130,7 +130,7 @@ async def _bearer(value):
     engine = create_async_engine(to_async_database_url(TEST_DATABASE_URL))
     try:
         async with async_sessionmaker(engine)() as db:
-            return await find_active_oauth_token(value, db)
+            return await find_active_oauth_token(value, db, host_profile="default")
     finally:
         await engine.dispose()
 

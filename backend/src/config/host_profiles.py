@@ -57,6 +57,13 @@ decision which host profiles an account may use
 - ``terms_version``: the version of the terms document of the profile, in the
   form of ``TERMS_VERSION``; empty (the default) means the profile has no
   terms document of its own.
+
+One further key is optional (#3405) and belongs to the OAuth settings of the
+profile (``auth.oauth_profile``):
+
+- ``oauth_issuer``: the origin that issues OAuth tokens for the profile, under
+  the rules of ``base_url`` (an ``https`` origin of one of ``hosts``, stored
+  without the port 443); empty (the default) means the issuer is ``base_url``.
 """
 
 from __future__ import annotations
@@ -153,6 +160,8 @@ class HostProfile:
     self_signup: bool = False
     self_start: bool = False
     terms_version: str = ""
+    # #3405: optional key, see the OAuth block.
+    oauth_issuer: str = ""
 
 
 def entry_error(position: int, message: str) -> ValueError:
@@ -228,23 +237,31 @@ def _origin_problem(url: Any) -> str | None:
     return None
 
 
-def _base_url(value: Any, hosts: tuple[str, ...], position: int) -> str:
+def _https_origin(key: str, value: Any, hosts: tuple[str, ...], position: int) -> str:
+    """``value`` as an https origin of one of ``hosts``, in its normal form.
+
+    ``key`` is the name of the entry key in the refusal; always a literal of this module.
+    """
     problem = _origin_problem(value)
     if problem is not None:
         raise entry_error(
             position,
-            f"has an invalid 'base_url' ({problem}; an https origin without path is required)",
+            f"has an invalid '{key}' ({problem}; an https origin without path is required)",
         )
     parts = urlsplit(value)
     host = normalize_hostname(parts.hostname or "")
     if host is None or host not in hosts:
         raise entry_error(
-            position, "has an invalid 'base_url' (its host is not one of the entry's 'hosts')"
+            position, f"has an invalid '{key}' (its host is not one of the entry's 'hosts')"
         )
     port = parts.port
     if port is None or port == _DEFAULT_HTTPS_PORT:
         return f"https://{host}"
     return f"https://{host}:{port}"
+
+
+def _base_url(value: Any, hosts: tuple[str, ...], position: int) -> str:
+    return _https_origin("base_url", value, hosts, position)
 
 
 def _enabled(value: Any, position: int) -> bool:
@@ -304,6 +321,29 @@ def _access_values(entry: dict[str, Any], position: int) -> dict[str, Any]:
 # --- end of the account access keys ---------------------------------------------
 
 
+# --- OAuth keys (#3405) ------------------------------------------------------
+# Optional keys of an entry. Read by ``auth.oauth_profile`` and
+# ``auth.mcp_resource``, and by nothing else.
+
+#: The optional keys of this block.
+OAUTH_KEYS = frozenset({"oauth_issuer"})
+
+
+def _oauth_issuer(entry: dict[str, Any], hosts: tuple[str, ...], position: int) -> str:
+    """The issuer origin of the entry in its normal form; "" when the key is absent."""
+    value = entry.get("oauth_issuer", "")
+    if value == "":
+        return ""
+    return _https_origin("oauth_issuer", value, hosts, position)
+
+
+def _oauth_values(entry: dict[str, Any], hosts: tuple[str, ...], position: int) -> dict[str, Any]:
+    return {"oauth_issuer": _oauth_issuer(entry, hosts, position)}
+
+
+# --- end of the OAuth keys ------------------------------------------------------
+
+
 def _parse_entry(entry: Any, position: int) -> HostProfile:
     if not isinstance(entry, dict):
         raise entry_error(position, "is not a JSON object")
@@ -313,6 +353,7 @@ def _parse_entry(entry: Any, position: int) -> HostProfile:
     if missing:
         raise entry_error(position, f"is missing required key(s): {', '.join(missing)}")
     keys -= ACCESS_KEYS  # optional (#3385), validated below
+    keys -= OAUTH_KEYS  # optional (#3405), validated below
     unknown = keys - _KEYS
     if unknown:
         named = sorted(k for k in unknown if _KEY_NAME_RE.fullmatch(k))
@@ -326,6 +367,7 @@ def _parse_entry(entry: Any, position: int) -> HostProfile:
         enabled=_enabled(entry["enabled"], position),
         workspace=_workspace_allocation(entry, position),
         **_access_values(entry, position),
+        **_oauth_values(entry, hosts, position),
     )
 
 

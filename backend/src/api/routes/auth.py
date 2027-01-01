@@ -327,7 +327,7 @@ async def _check_registration_allowed(
         # carry stranded PII.
         from utils.hashing import hmac_sha256_hex
 
-        frontend_url = frontend_base_url()
+        frontend_url = frontend_base_url(strip_trailing_slash=True)
         logger.warning(
             "registration_blocked",
             email_hmac=hmac_sha256_hex(email, settings.audit_hmac_key),
@@ -360,7 +360,7 @@ def _email_in_use_redirect() -> RedirectResponse:
     URL is built from the fixed ``FRONTEND_URL`` origin and passed through
     ``_safe_redirect_url`` (CWE-601 defense-in-depth, edge case 5).
     """
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     return RedirectResponse(
         _safe_redirect_url(f"{frontend_url}/login?error=email_in_use&link_hint=true"),
         status_code=303,
@@ -597,7 +597,7 @@ async def _offer_link_confirmation(
 
 def _refresh_expired_answer() -> RedirectResponse:
     """A refresh whose starting account record is gone (``refresh_state_expired``)."""
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     return RedirectResponse(f"{frontend_url}/profile?error=refresh_state_expired", status_code=303)
 
 
@@ -608,7 +608,7 @@ def _refresh_mismatch_answer(*, expected_user_id: str, user_id: str) -> Redirect
     empty when the identity owns nothing here.
     """
     logger.warning("refresh_user_mismatch", expected_user_id=expected_user_id, user_id=user_id)
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     return RedirectResponse(f"{frontend_url}/profile?error=refresh_user_mismatch", status_code=303)
 
 
@@ -663,7 +663,7 @@ async def _maybe_refresh_redirect(
     if return_to_url:
         redis.delete(f"oauth2_return_to:{state}")
 
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
 
     if not expected_user_id:
         # The originating user_id record expired (TTL ran out between
@@ -819,7 +819,7 @@ async def _maybe_link_redirect(
     if return_to_url:
         redis.delete(f"oauth2_return_to:{state}")
 
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
 
     if not user_id:
         # The initiating session's user_id record expired (TTL ran out between
@@ -4177,8 +4177,9 @@ def _profile_redirect_url(return_to: str | None, base_url: str) -> str:
     ``base_url`` is the entry's base URL (an origin without a path). The
     fallback is that origin's root. ``return_to`` is kept only when it stays on
     that origin: a path with exactly one leading slash, or an absolute URL
-    whose scheme and host are the ones of ``base_url``. The default host, the
-    API host and the local development ports are other origins here.
+    whose scheme and host are the ones of ``base_url`` and whose path does not
+    start with ``//``. The default host, the API host and the local development
+    ports are other origins here.
     """
     from urllib.parse import urlparse
 
@@ -4197,6 +4198,8 @@ def _profile_redirect_url(return_to: str | None, base_url: str) -> str:
         # A path of this host starts with exactly one slash.
         if return_to.startswith("/") and not return_to.startswith("//"):
             return return_to
+        return fallback
+    if parsed.path.startswith("//"):
         return fallback
     base = urlparse(base_url)
     if (parsed.scheme, parsed.netloc) == (base.scheme, base.netloc):
@@ -4217,7 +4220,8 @@ def _safe_redirect_url(return_to: str | None, *, host_profile: str = DEFAULT_PRO
        header-injection style smuggling.
     3. Allow only same-origin absolute URLs (matched against
        ``FRONTEND_URL``/``API_URL`` or the dev localhost ports). ``https`` is
-       also accepted for an origin configured with ``http``.
+       also accepted for an origin configured with ``http``. The path of an
+       absolute URL does not start with ``//``.
 
     Any input that fails the checks above resolves to the configured
     frontend dashboard so the user lands somewhere sane instead of being
@@ -4235,7 +4239,7 @@ def _safe_redirect_url(return_to: str | None, *, host_profile: str = DEFAULT_PRO
         if entry is not None:
             return _profile_redirect_url(return_to, entry.base_url)
 
-    frontend_url = frontend_base_url()
+    frontend_url = frontend_base_url(strip_trailing_slash=True)
     default = f"{frontend_url}/workspace/dashboard"
 
     if not return_to:
@@ -4261,6 +4265,8 @@ def _safe_redirect_url(return_to: str | None, *, host_profile: str = DEFAULT_PRO
     try:
         target = urlparse(return_to)
     except ValueError:
+        return default
+    if target.path.startswith("//"):
         return default
 
     # Same-origin absolute URLs only.

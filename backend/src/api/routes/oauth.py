@@ -44,7 +44,7 @@ from urllib.parse import (
     urlsplit,
     urlunsplit,
 )
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from authlib.oauth2.rfc6749.errors import InvalidRequestError, OAuth2Error
 from fastapi import (
@@ -75,6 +75,7 @@ from auth.google_connected_apps import (
     is_google_connected_apps_redirect_uri,
     keeps_refresh_token,
 )
+from auth.host_profile import request_profile_id, stored_profile
 from auth.mcp_scopes import DCR_DEFAULT_SCOPE
 from auth.oauth2_server import (
     AUTHORIZATION_REQUEST_SINGLE_VALUED,
@@ -88,6 +89,7 @@ from auth.oauth2_server import (
     share_lock_owner,
     validate_authorization_parameters,
 )
+from auth.oauth_client_profile import load_client_sync
 from auth.oauth_registration_clients import (
     OPERATOR_REGISTERED_PROVIDER,
     enabled_registration_redirect_uris,
@@ -95,6 +97,7 @@ from auth.oauth_registration_clients import (
 )
 from auth.oauth_scope import client_registered_scope, granted_scope, registration_scope
 from auth.oauth_token_storage import token_lookup_values, token_matches
+from auth.profile_surfaces import require_default_profile
 from auth.session import SESSION_COOKIE_NAME
 from auth.sign_in_policy import refuse_gated_request
 from auth.starlette_oauth2_request import StarletteOAuth2Payload, StarletteOAuth2Request
@@ -207,7 +210,13 @@ async def preload_form(request: Request) -> Request:
 
 logger = get_logger(__name__)
 
-router = APIRouter(prefix="/oauth", tags=["oauth2-server"])
+# #3405: the OAuth routes belong to the default host profile; on another one the whole
+# prefix answers like a path that does not exist.
+router = APIRouter(
+    prefix="/oauth",
+    tags=["oauth2-server"],
+    dependencies=[Depends(require_default_profile)],
+)
 
 # RFC 8628 §3.4 grant type of the device code at the token endpoint.
 _DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
@@ -1438,6 +1447,8 @@ async def get_oauth2_client(
 ) -> OAuth2ClientResponse:
     """Get OAuth2 client details.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
 
@@ -1453,7 +1464,9 @@ async def get_oauth2_client(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(
@@ -1520,6 +1533,8 @@ async def update_oauth2_client(
 ) -> OAuth2ClientResponse:
     """Update OAuth2 client.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
         data: Update data
@@ -1544,7 +1559,9 @@ async def update_oauth2_client(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(
@@ -1639,6 +1656,8 @@ async def hide_oauth2_client_secret(
 
     Sets hidden_at timestamp and deletes plaintext_secret_encrypted.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
 
@@ -1651,7 +1670,9 @@ async def hide_oauth2_client_secret(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(
@@ -1717,6 +1738,8 @@ async def regenerate_oauth2_client_secret(
 
     WARNING: This immediately invalidates the old secret. Update all applications.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
 
@@ -1732,7 +1755,9 @@ async def regenerate_oauth2_client_secret(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(
@@ -1838,6 +1863,8 @@ async def delete_oauth2_client(
 ):
     """Delete OAuth2 client.
 
+    A client of another host profile is answered like an id that does not exist (#3406).
+
     Args:
         client_id: OAuth2 client ID
 
@@ -1857,7 +1884,9 @@ async def delete_oauth2_client(
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
 
             if not client:
                 raise HTTPException(
@@ -2158,6 +2187,8 @@ def _validate_authorize_redirect_uri(
     db_session,
     client_id: str | None,
     redirect_uri: str | None,
+    *,
+    host_profile: str,
 ) -> bool:
     """Return ``True`` iff the client exists and accepts ``redirect_uri``.
 
@@ -2171,6 +2202,8 @@ def _validate_authorize_redirect_uri(
         db_session: Synchronous SQLAlchemy session.
         client_id: ``client_id`` from the request, or ``None``.
         redirect_uri: Incoming ``redirect_uri`` from the request, or ``None``.
+        host_profile: The profile of the request; a client of another profile
+            is no client (#3406).
 
     Returns:
         ``True`` if the client is registered and the redirect_uri matches at
@@ -2178,7 +2211,7 @@ def _validate_authorize_redirect_uri(
     """
     if not client_id or not redirect_uri:
         return False
-    client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+    client = load_client_sync(db_session, client_id, host_profile=host_profile)
     if not client:
         return False
     return client.check_redirect_uri(redirect_uri)
@@ -2529,7 +2562,7 @@ async def oauth_authorize_get(
         from urllib.parse import quote
 
         return_to = quote(str(request.url), safe="")
-        frontend_url = frontend_base_url()
+        frontend_url = frontend_base_url(strip_trailing_slash=True)
         return RedirectResponse(f"{frontend_url}/login?return_to={return_to}")
 
     csrf_token = consent_csrf_token(user.session_id)
@@ -2557,7 +2590,9 @@ async def oauth_authorize_get(
                     request, locale, _repeated_parameter_error(repeated)
                 )
 
-            client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+            client = load_client_sync(
+                db_session, client_id, host_profile=request_profile_id(request)
+            )
             if not client:
                 raise HTTPException(status_code=404, detail="Client not found")
 
@@ -2703,11 +2738,13 @@ async def _run_sync(fn: Callable[[], T]) -> T:
     return await loop.run_in_executor(_OAUTH_SYNC_EXECUTOR, contextvars.copy_context().run, fn)
 
 
-def _run_oauth_sync(action: str, request, **kwargs):
+def _run_oauth_sync(action: str, request, *, host_profile: str, **kwargs):
     """Run an OAuth2 server operation in a synchronous session.
 
     Shared helper for ``_handle_authorize_sync`` and ``_handle_token_sync``.
     Creates/closes the session internally so callers don't manage lifecycle.
+    ``host_profile`` is the profile of the HTTP request, resolved by the route:
+    ``request`` may be the wrapped request here (#3407).
 
     Any exception propagates to FastAPI's default handler which returns a
     plain-text 500 (``Internal Server Error``) — but without a logged
@@ -2717,7 +2754,7 @@ def _run_oauth_sync(action: str, request, **kwargs):
     """
     db_session = get_sync_session()
     try:
-        server = create_authorization_server(db_session)
+        server = create_authorization_server(db_session, host_profile=host_profile)
         result = getattr(server, action)(request, **kwargs)
         db_session.commit()
         return result
@@ -2822,7 +2859,9 @@ def _render_loopback_interstitial(
     """
     db_session = get_sync_session()
     try:
-        client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+        client = load_client_sync(
+            db_session, client_id or "", host_profile=request_profile_id(request)
+        )
         if client is None:
             return None
         locale = _resolve_oauth_locale(request, db_session, user_email)
@@ -2993,7 +3032,9 @@ async def oauth_authorize_post(
                 return _render_authorization_request_error(
                     request, locale, _repeated_parameter_error(repeated)
                 )
-            if not _validate_authorize_redirect_uri(pre_check_session, client_id, redirect_uri):
+            if not _validate_authorize_redirect_uri(
+                pre_check_session, client_id, redirect_uri, host_profile=request_profile_id(request)
+            ):
                 logger.warning(
                     "oauth_authorize_post_rejected_redirect_uri: "
                     f"client_id={client_id!r}, "
@@ -3043,7 +3084,11 @@ async def oauth_authorize_post(
     try:
         oauth_request = StarletteOAuth2Request(request, include_form=False)
         response = await asyncio.to_thread(
-            _run_oauth_sync, "create_authorization_response", oauth_request, grant_user=user
+            _run_oauth_sync,
+            "create_authorization_response",
+            oauth_request,
+            host_profile=request_profile_id(request),
+            grant_user=user,
         )
     except Exception as e:
         import traceback
@@ -3233,7 +3278,12 @@ async def oauth_token(request: Request):
     # the response so an unhandled exception in the Authlib stack returns an
     # RFC 6749 server_error JSON instead of Starlette's plain-text 500.
     try:
-        authlib_resp = await asyncio.to_thread(_run_oauth_sync, "create_token_response", request)
+        authlib_resp = await asyncio.to_thread(
+            _run_oauth_sync,
+            "create_token_response",
+            request,
+            host_profile=request_profile_id(request),
+        )
     except Exception:
         return rfc6749_error_response(
             error="server_error",
@@ -3604,7 +3654,9 @@ async def device_authorize(request: Request) -> DeviceAuthorizationResponse | JS
         db_session = get_sync_session()
 
         try:
-            client = db_session.query(OAuth2Client).filter_by(client_id=body.client_id).first()
+            client = load_client_sync(
+                db_session, body.client_id, host_profile=request_profile_id(request)
+            )
             if not client:
                 # RFC 8628 §3.2 answers with RFC 6749 §5.2 errors, which name an
                 # unknown client ``invalid_client``.
@@ -3643,6 +3695,9 @@ async def device_authorize(request: Request) -> DeviceAuthorizationResponse | JS
                 scope=scope,
                 expires_at=expires_at_val,
             )
+            # #3407: the profile the device code was started on; None is the
+            # default profile.
+            device.host_profile = stored_profile(request_profile_id(request))
             db_session.add(device)
             db_session.commit()
 
@@ -3705,9 +3760,15 @@ async def device_verify(request: Request, body: DeviceVerifyRequest) -> DeviceVe
         db_session = get_sync_session()
 
         try:
+            # #3407: a row of another host profile is not found.
             device = (
                 db_session.query(OAuth2DeviceCode)
                 .filter_by(user_code=body.user_code.upper())
+                .filter(
+                    OAuth2DeviceCode.host_profile.is_not_distinct_from(
+                        stored_profile(request_profile_id(request))
+                    )
+                )
                 .first()
             )
 
@@ -3717,7 +3778,9 @@ async def device_verify(request: Request, body: DeviceVerifyRequest) -> DeviceVe
                     detail="Invalid user code",
                 )
 
-            client = db_session.query(OAuth2Client).filter_by(client_id=device.client_id).first()
+            client = load_client_sync(
+                db_session, device.client_id, host_profile=request_profile_id(request)
+            )
             client_name = client.client_name if client else "Unknown"
 
             is_expired = device.is_expired()
@@ -3810,13 +3873,21 @@ def _get_user_from_session(request: Request) -> dict | None:
 
 
 def _confirm_device_sync(
-    *, user_id: str | None, session_id: str | None, user_code: str, approve: bool
+    *,
+    user_id: str | None,
+    session_id: str | None,
+    user_code: str,
+    approve: bool,
+    host_profile: str,
 ) -> tuple[str, str | None, str]:
     """Approve or deny a device code; the sync body of ``device_confirm``.
 
     Runs in a worker thread: the owner lock below may wait on a password
     reset that is itself an ``await``-ing coroutine on the event loop, so
     blocking the loop here would hold the lock the reset needs to finish.
+
+    ``host_profile`` is the profile of the request (#3407): a device code of
+    another profile is an unknown user code.
 
     Returns ``(status, approving user id, client id)``; raises HTTPException.
     """
@@ -3857,9 +3928,13 @@ def _confirm_device_sync(
                     detail="Authentication required",
                 )
 
+        # #3407: a row of another host profile is not found.
         device = (
             db_session.query(OAuth2DeviceCode)
             .filter_by(user_code=user_code.upper())
+            .filter(
+                OAuth2DeviceCode.host_profile.is_not_distinct_from(stored_profile(host_profile))
+            )
             .with_for_update()
             .first()
         )
@@ -3892,6 +3967,8 @@ def _confirm_device_sync(
             # user_id is set here: an approval without one was refused above.
             device.user_id = user_id
             device.authorized_at = utcnow()
+            # #3407: the id of this approval; the token of the code carries it.
+            device.grant_id = uuid4()
             status_str = "approved"
         else:
             device.denied_at = utcnow()
@@ -3949,6 +4026,7 @@ async def device_confirm(
                 session_id=user.get("session_id"),
                 user_code=body.user_code,
                 approve=body.approve,
+                host_profile=request_profile_id(request),
             )
         )
     except HTTPException as exc:
@@ -4050,7 +4128,7 @@ def _authenticate_endpoint_client(
     if not client_id:
         return _invalid_client_response("Client authentication is required.")
 
-    client = db_session.query(OAuth2Client).filter_by(client_id=client_id).first()
+    client = load_client_sync(db_session, client_id, host_profile=request_profile_id(request))
     if client is None:
         return _invalid_client_response("Client authentication failed.")
     if client.is_public_client():
@@ -4224,9 +4302,15 @@ async def introspect_token(request: Request) -> TokenIntrospectionResponse | JSO
                 logger.info("oauth_introspect_unauthenticated", caller_ip=caller_ip)
                 return caller
 
+            # #3407: a row of another host profile is not found.
             oauth_token = (
                 db_session.query(OAuth2Token)
-                .filter(OAuth2Token.access_token.in_(token_lookup_values(token)))
+                .filter(
+                    OAuth2Token.access_token.in_(token_lookup_values(token)),
+                    OAuth2Token.host_profile.is_not_distinct_from(
+                        stored_profile(request_profile_id(request))
+                    ),
+                )
                 .first()
             )
 
@@ -4371,12 +4455,16 @@ async def oauth_revoke(request: Request) -> dict[str, str] | JSONResponse:
             # COALESCE(existing, now) on whatever the refresh committed, so
             # the revocation wins either way. No lock is taken beyond the
             # UPDATE's own row lock on oauth_tokens.
+            # A row of another host profile is not found (#3407).
             candidates = token_lookup_values(token)
             oauth_token = (
                 db_session.query(OAuth2Token)
                 .filter(
                     OAuth2Token.access_token.in_(candidates)
-                    | OAuth2Token.refresh_token.in_(candidates)
+                    | OAuth2Token.refresh_token.in_(candidates),
+                    OAuth2Token.host_profile.is_not_distinct_from(
+                        stored_profile(request_profile_id(request))
+                    ),
                 )
                 .first()
             )

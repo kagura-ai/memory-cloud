@@ -1086,6 +1086,9 @@ class OAuth2Client(Base):
     # operator added at runtime — #3298)
     provider: Mapped[str] = mapped_column(String(50), nullable=False, server_default="custom")
 
+    #: #3405: the host profile the row belongs to; NULL is the default profile.
+    host_profile: Mapped[str | None] = mapped_column("host_profile_id", String(64), nullable=True)
+
     # Relationships
     tokens: Mapped[list["OAuth2Token"]] = relationship(
         "OAuth2Token", back_populates="client", cascade="all, delete"
@@ -1379,6 +1382,11 @@ class OAuth2AuthorizationCode(Base):
     auth_time: Mapped[datetime] = mapped_column(DateTime, nullable=False, server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
 
+    #: #3405: the host profile the row belongs to; NULL is the default profile.
+    host_profile: Mapped[str | None] = mapped_column("host_profile_id", String(64), nullable=True)
+    #: #3405: the approval the row descends from; NULL for one made before the column existed.
+    grant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+
     # Indexes
     __table_args__ = (
         Index("idx_oauth_codes_client_user", "client_id", "user_id"),
@@ -1508,6 +1516,12 @@ class OAuth2DeviceCode(Base):
     denied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     authorized_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+    #: #3405: the host profile the row belongs to; NULL is the default profile.
+    host_profile: Mapped[str | None] = mapped_column("host_profile_id", String(64), nullable=True)
+    #: #3405: the approval of this device code; NULL while it is not approved, and for an
+    #: approval made before the column existed.
+    grant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
@@ -1612,6 +1626,11 @@ class OAuth2Token(Base):
 
     # RFC 8707 Resource Indicators (Issue #157)
     resource: Mapped[str | None] = mapped_column(String(512), nullable=True)  # Audience claim (aud)
+
+    #: #3405: the host profile the row belongs to; NULL is the default profile.
+    host_profile: Mapped[str | None] = mapped_column("host_profile_id", String(64), nullable=True)
+    #: #3405: the approval the row descends from; NULL for one made before the column existed.
+    grant_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
 
     # Relationships
     client: Mapped["OAuth2Client"] = relationship("OAuth2Client", back_populates="tokens")

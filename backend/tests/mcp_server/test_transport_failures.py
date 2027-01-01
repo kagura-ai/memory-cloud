@@ -108,7 +108,7 @@ def app(monkeypatch):
     async def verify_api_key(_token):
         return None
 
-    async def verify_oauth2_token(_token):
+    async def verify_oauth2_token(_token, *, host_profile: str):
         if state.oauth_error is not None:
             raise state.oauth_error
         return state.grant
@@ -249,19 +249,19 @@ async def test_the_token_lookup_raises_on_a_database_error():
             raise DB_DOWN
 
     with pytest.raises(ConnectionRefusedError):
-        await bearer.find_active_oauth_token("tok", _FailingDb())
+        await bearer.find_active_oauth_token("tok", _FailingDb(), host_profile="default")
 
     class _SqlFailingDb:
         async def execute(self, _stmt):
             raise OperationalError("SELECT 1", {}, Exception("down"))
 
     with pytest.raises(OperationalError):
-        await bearer.find_active_oauth_token("tok", _SqlFailingDb())
+        await bearer.find_active_oauth_token("tok", _SqlFailingDb(), host_profile="default")
 
 
 @pytest.mark.asyncio
 async def test_the_mcp_verifier_propagates_a_lookup_failure(monkeypatch):
-    async def find(_token, _db):
+    async def find(_token, _db, *, host_profile: str):
         raise DB_DOWN
 
     async def get_db():
@@ -270,7 +270,7 @@ async def test_the_mcp_verifier_propagates_a_lookup_failure(monkeypatch):
     monkeypatch.setattr(bearer, "find_active_oauth_token", find)
     monkeypatch.setattr("db.base.get_db", get_db)
     with pytest.raises(ConnectionRefusedError):
-        await mcp_auth._verify_oauth2_token("tok")
+        await mcp_auth._verify_oauth2_token("tok", host_profile="default")
 
 
 @pytest.mark.asyncio

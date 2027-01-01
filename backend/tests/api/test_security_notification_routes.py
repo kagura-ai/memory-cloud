@@ -446,6 +446,7 @@ class TestOAuthRoutes:
             owner_id="owner-1",
             workspace_id=None,
             provider="custom",
+            host_profile=None,
             created_at=utcnow(),
             client_secret_hash="",
             plaintext_secret_encrypted=None,
@@ -479,7 +480,7 @@ class TestOAuthRoutes:
 
     def _device_session(self, monkeypatch, device) -> MagicMock:
         session = MagicMock()
-        query = session.query.return_value.filter_by.return_value
+        query = session.query.return_value.filter_by.return_value.filter.return_value
         query.with_for_update.return_value.first.return_value = device
         monkeypatch.setattr(oauth_routes, "get_sync_session", lambda: session)
         monkeypatch.setattr(

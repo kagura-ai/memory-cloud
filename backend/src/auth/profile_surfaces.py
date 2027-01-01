@@ -25,7 +25,7 @@ def provider_sign_in_offered(host_profile: str) -> bool:
     return host_profile == DEFAULT_PROFILE_ID
 
 
-def require_default_profile(request: Request) -> None:
+async def require_default_profile(request: Request) -> None:
     """FastAPI dependency: 404 unless the request belongs to the default profile.
 
     Raises:
@@ -35,7 +35,7 @@ def require_default_profile(request: Request) -> None:
         raise SurfaceSwitchedOffError()
 
 
-def require_additional_profile(request: Request) -> None:
+async def require_additional_profile(request: Request) -> None:
     """404 a route that exists only on an additional host profile (#3401)."""
     if request_profile_id(request) == DEFAULT_PROFILE_ID:
         raise SurfaceSwitchedOffError()

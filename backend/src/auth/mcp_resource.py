@@ -14,8 +14,14 @@ It is assigned by the server (to the clients the deployment lists, #3360),
 never requested by a client, and matches by exact path only. This module
 defines and recognises it; a grant takes the value from
 ``assignable_surface_audience``. ``audience_class`` is the one classifier of a
-stored audience. ``audience_host`` gives the host a stored audience names, for
-the audience report; it decides nothing.
+stored audience. ``request_audience_class`` is its form for a request of a host
+profile (#3408). ``audience_host`` gives the host a stored audience names, for
+that form and for the audience report.
+
+A host profile (``config.host_profiles``) has an MCP resource of its own: its
+issuer origin followed by ``MCP_BASE_PATH``. ``profile_mcp_resource_identifier``
+and ``is_profile_mcp_resource`` are the two functions above with the profile as
+an argument; the surface value exists for the default profile only (#3405).
 """
 
 from __future__ import annotations
@@ -23,6 +29,8 @@ from __future__ import annotations
 import os
 from urllib.parse import SplitResult, unquote, urlsplit
 
+from auth.host_profile import configured_profiles, profile_entry
+from config.host_profiles import DEFAULT_PROFILE_ID
 from utils.public_base_url import frontend_base_url
 
 # Ports that a URL may leave out for its scheme.
@@ -79,6 +87,25 @@ def _origin(parts: SplitResult) -> tuple[str, str, int | None]:
     return scheme, _normalise_host(parts.hostname or ""), port
 
 
+def _names_resource(value: str, identifier: str) -> bool:
+    """Whether ``value`` names the resource ``identifier``: the rule of :func:`is_same_mcp_resource`."""
+    try:
+        candidate = urlsplit(value)
+        published = urlsplit(identifier)
+        if candidate.username is not None or candidate.password is not None:
+            return False
+        if not candidate.hostname or _origin(candidate) != _origin(published):
+            return False
+    except ValueError:  # an invalid port, a malformed IPv6 host or an invalid IDNA name
+        return False
+
+    path = candidate.path
+    if any(segment in (".", "..") for segment in unquote(path).split("/")):
+        return False
+    base = published.path.rstrip("/")
+    return path == base or path.startswith(f"{base}/")
+
+
 def is_same_mcp_resource(value: str) -> bool:
     """Whether a resource indicator names this server's MCP resource.
 
@@ -96,21 +123,7 @@ def is_same_mcp_resource(value: str) -> bool:
     Returns:
         True when ``value`` names the MCP resource.
     """
-    try:
-        candidate = urlsplit(value)
-        published = urlsplit(mcp_resource_identifier())
-        if candidate.username is not None or candidate.password is not None:
-            return False
-        if not candidate.hostname or _origin(candidate) != _origin(published):
-            return False
-    except ValueError:  # an invalid port, a malformed IPv6 host or an invalid IDNA name
-        return False
-
-    path = candidate.path
-    if any(segment in (".", "..") for segment in unquote(path).split("/")):
-        return False
-    base = published.path.rstrip("/")
-    return path == base or path.startswith(f"{base}/")
+    return _names_resource(value, mcp_resource_identifier())
 
 
 def surface_resource_identifier() -> str | None:
@@ -204,6 +217,32 @@ def assignable_surface_audience_is_built_from(base_url: str) -> bool:
     return assignable_surface_audience() == f"{base_url.rstrip('/')}{SURFACE_RESOURCE_PATH}"
 
 
+def profile_mcp_resource_identifier(host_profile: str) -> str | None:
+    """The MCP resource identifier of a host profile; None for an id no request can have.
+
+    ``default``: :func:`mcp_resource_identifier`. An enabled entry: its issuer origin
+    (``oauth_issuer``, else ``base_url``) followed by :func:`mcp_base_path`.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return mcp_resource_identifier()
+    entry = profile_entry(host_profile)
+    if entry is None:
+        return None
+    return f"{entry.oauth_issuer or entry.base_url}{mcp_base_path()}"
+
+
+def is_profile_mcp_resource(value: str, host_profile: str) -> bool:
+    """Whether ``value`` names the MCP resource of ``host_profile``.
+
+    ``default``: exactly :func:`is_same_mcp_resource`. An enabled entry: the same comparison
+    against that profile's identifier. Any other id: False.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return is_same_mcp_resource(value)
+    identifier = profile_mcp_resource_identifier(host_profile)
+    return identifier is not None and _names_resource(value, identifier)
+
+
 def audience_class(value: object) -> str:
     """The class of the audience stored on a token.
 
@@ -243,3 +282,35 @@ def audience_host(value: object) -> str | None:
         return _normalise_host(host) if host else None
     except ValueError:  # a malformed URL or an invalid IDNA name
         return None
+
+
+#: Classes that exist only beside a configured host profile (#3408).
+PROFILE_AUDIENCE_CLASSES = ("profile_mcp", "other_profile")
+
+
+def request_audience_class(value: str | None, host_profile: str) -> str:
+    """The audience class of ``value`` for a request of ``host_profile``.
+
+    With no host profile configured this is exactly :func:`audience_class`.
+    Beside a configured one, two more classes exist: ``profile_mcp`` for the
+    MCP resource of the request's own additional profile, and
+    ``other_profile`` for a value that names a host of a configured entry,
+    enabled or not, that is not the request's profile. ``none``, ``mcp`` and
+    ``surface`` mean the default profile's values on every profile.
+
+    Returns:
+        One of ``AUDIENCE_CLASSES`` or ``PROFILE_AUDIENCE_CLASSES``. Never raises.
+    """
+    known = audience_class(value)
+    profiles = configured_profiles()
+    if not profiles or not value or not isinstance(value, str):
+        return known
+    if host_profile == DEFAULT_PROFILE_ID:
+        if known != "other":
+            return known
+    elif is_profile_mcp_resource(value, host_profile):
+        return "profile_mcp"
+    host = audience_host(value)
+    if any(host in entry.hosts for entry in profiles if entry.id != host_profile):
+        return "other_profile"
+    return known

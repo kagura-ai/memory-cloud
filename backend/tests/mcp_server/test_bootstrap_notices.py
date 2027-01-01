@@ -823,7 +823,7 @@ def credential(monkeypatch):
     def _use(kind: str) -> bytes:
         if kind == "oauth":
 
-            async def grant(_token):
+            async def grant(_token, *, host_profile: str):
                 return mcp_auth.OAuthGrant(user_id=USER, scope="memory:read", resource=None)
 
             monkeypatch.setattr(mcp_auth, "_verify_oauth2_token", grant)

@@ -51,6 +51,13 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     # #3390: the same decision on the MCP endpoint's cookie path.
     ("mcp_server/auth.py", "_verify_session_cookie", "request_profile_access"): 1,
     ("mcp_server/auth.py", "authenticate_mcp_request", "_verify_session_cookie"): 1,
+    # #3408: an OAuth access token on the MCP endpoint, within the request's profile.
+    ("mcp_server/auth.py", "authenticate_mcp_request", "_verify_oauth2_token"): 1,
+    ("mcp_server/auth.py", "_verify_oauth2_token", "find_active_oauth_token"): 1,
+    ("mcp_server/auth.py", "_verify_oauth2_token", "OAuthGrant"): 1,
+    # #3406: the registered scope of the token's client, read within the same profile.
+    ("mcp_server/auth.py", "_verify_oauth2_token", "_registered_client_scope"): 1,
+    ("mcp_server/auth.py", "_registered_client_scope", "load_registered_scope"): 1,
     # #3390: accepting an invitation needs access to the default profile.
     (
         "services/invitation_service.py",

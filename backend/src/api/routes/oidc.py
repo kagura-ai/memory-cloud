@@ -40,6 +40,7 @@ from auth.oidc_server import (
     credential_hash,
     profile,
 )
+from auth.profile_surfaces import require_default_profile
 from auth.session import SESSION_COOKIE_NAME, get_session_manager
 from config.settings import get_settings
 from db.base import get_db, get_sync_session
@@ -54,7 +55,9 @@ from utils.oidc_messages import get_oidc_messages
 from utils.text_guard import has_nul
 from utils.user_prefs import SUPPORTED_LOCALES, negotiate_locale
 
-router = APIRouter(tags=["oidc"])
+# #3405: the identity provider belongs to the default host profile; on another one every
+# route answers like a path that does not exist.
+router = APIRouter(tags=["oidc"], dependencies=[Depends(require_default_profile)])
 logger = get_logger(__name__)
 _TEMPLATES = Jinja2Templates(directory=Path(__file__).resolve().parents[3] / "templates")
 _EXECUTOR = ThreadPoolExecutor(max_workers=10, thread_name_prefix="oidc-sync")

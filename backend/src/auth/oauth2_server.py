@@ -23,7 +23,7 @@ Usage:
     >>> from db.base import sync_session_maker
     >>>
     >>> session = sync_session_maker()
-    >>> server = create_authorization_server(session)
+    >>> server = create_authorization_server(session, host_profile=request_profile_id(request))
     >>> session.close()
 
 References:
@@ -35,8 +35,9 @@ import base64
 import binascii
 import logging
 import secrets
+import uuid
 from datetime import timedelta
-from typing import Any, cast
+from typing import Any, Final, cast
 from urllib.parse import unquote_plus
 
 from authlib.oauth2 import OAuth2Request
@@ -64,15 +65,22 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from auth.deployment_clients import deployment_check
 from auth.google_connected_apps import keeps_refresh_token
+from auth.host_profile import stored_profile
 from auth.mcp_resource import (
     assignable_surface_audience,
+    is_profile_mcp_resource,
     is_same_mcp_resource,
     is_surface_resource,
     mcp_resource_identifier,
+    profile_mcp_resource_identifier,
 )
+from auth.oauth_client_profile import load_client_sync
+from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN, oauth_profile
 from auth.oauth_scope import client_registered_scope, granted_scope
 from auth.oauth_token_storage import hash_oauth_token, issuance_storage_mode, token_lookup_values
 from auth.session import get_session_manager
+from auth.session_grant import profile_access_sync
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from models.auth import (
     OAuth2AuthorizationCode,
@@ -156,7 +164,12 @@ def repeated_parameter(payload: Any, names: tuple[str, ...]) -> str | None:
     return None
 
 
-def requested_resource(payload: Any) -> str | None:
+_UNKNOWN_RESOURCE = (
+    "Unknown resource. Use the resource published at /.well-known/oauth-protected-resource."
+)
+
+
+def requested_resource(payload: Any, host_profile: str = DEFAULT_PROFILE_ID) -> str | None:
     """Read the RFC 8707 ``resource`` of an authorization or token request.
 
     Every ``resource`` value must name this server's MCP resource
@@ -170,27 +183,39 @@ def requested_resource(payload: Any) -> str | None:
 
     Args:
         payload: The request payload (``data`` and ``datalist``).
+        host_profile: The id of the host profile the request belongs to (#3407).
+            An additional profile: every ``resource`` value must name that
+            profile's own MCP resource.
 
     Returns:
         The MCP resource identifier, or ``None`` when no ``resource`` was sent.
+        On an additional profile that profile's identifier, also when no
+        ``resource`` was sent.
 
     Raises:
-        InvalidTargetError: A ``resource`` names anything else.
+        InvalidTargetError: A ``resource`` names anything else, or the profile
+            has no MCP resource.
     """
     values = [value for value in payload.datalist.get("resource", []) if value]
+    if host_profile != DEFAULT_PROFILE_ID:
+        # #3407: a code and a token of an additional profile always carry
+        # that profile's own MCP resource, also when the request names none.
+        identifier = profile_mcp_resource_identifier(host_profile)
+        if identifier is None or not all(
+            is_profile_mcp_resource(value, host_profile) for value in values
+        ):
+            raise InvalidTargetError(description=_UNKNOWN_RESOURCE)
+        return identifier
     if not values:
         return None
     if not all(is_same_mcp_resource(value) for value in values):
-        raise InvalidTargetError(
-            description=(
-                "Unknown resource. Use the resource published at "
-                "/.well-known/oauth-protected-resource."
-            )
-        )
+        raise InvalidTargetError(description=_UNKNOWN_RESOURCE)
     return mcp_resource_identifier()
 
 
-def settle_audience(requested: str | None, bound: str | None) -> str | None:
+def settle_audience(
+    requested: str | None, bound: str | None, host_profile: str = DEFAULT_PROFILE_ID
+) -> str | None:
     """Audience of a token issued for an authorization code or a refresh token.
 
     Args:
@@ -198,6 +223,10 @@ def settle_audience(requested: str | None, bound: str | None) -> str | None:
             :func:`requested_resource` (the published identifier or ``None``).
         bound: The ``resource`` the code or the refreshed token carries. It
             may have been stored before these rules, in any form.
+        host_profile: The id of the host profile the request belongs to (#3407).
+            An additional profile: ``bound`` must name that profile's own MCP
+            resource, and so must ``requested`` when it is set; the answer is
+            that profile's identifier.
 
     Returns:
         The published identifier when ``bound`` names the MCP resource in any
@@ -210,8 +239,22 @@ def settle_audience(requested: str | None, bound: str | None) -> str | None:
 
     Raises:
         InvalidTargetError: ``bound`` is the surface value or names another
-            resource, and the request names a resource.
+            resource, and the request names a resource. On an additional
+            profile, ``bound`` is empty or either value names another resource.
     """
+    if host_profile != DEFAULT_PROFILE_ID:
+        # #3407: only the profile's own MCP resource can be bound there.
+        identifier = profile_mcp_resource_identifier(host_profile)
+        if (
+            identifier is None
+            or not bound
+            or not is_profile_mcp_resource(bound, host_profile)
+            or (requested is not None and not is_profile_mcp_resource(requested, host_profile))
+        ):
+            raise InvalidTargetError(
+                description="The resource differs from the one this grant is bound to."
+            )
+        return identifier
     if not bound:
         return requested
     if is_same_mcp_resource(bound):
@@ -234,11 +277,13 @@ def settle_audience(requested: str | None, bound: str | None) -> str | None:
     return bound
 
 
-def default_surface_audience(client: Any) -> str | None:
+def default_surface_audience(client: Any, host_profile: str = DEFAULT_PROFILE_ID) -> str | None:
     """The audience of a client's token when neither the request nor the grant names one.
 
     Args:
         client: The authenticated client.
+        host_profile: The id of the host profile the request belongs to (#3407).
+            An additional profile: ``None`` for every client.
 
     Returns:
         The value that names the REST API and the MCP endpoint together
@@ -246,6 +291,9 @@ def default_surface_audience(client: Any) -> str | None:
         id is in ``OAUTH_SURFACE_AUDIENCE_CLIENTS`` (#3360); ``None`` for every
         other client. Nothing but the client id is considered.
     """
+    if host_profile != DEFAULT_PROFILE_ID:
+        # #3407: never assigned on an additional profile.
+        return None
     if getattr(client, "client_id", None) not in get_settings().oauth_surface_audience_client_ids:
         return None
     return assignable_surface_audience()
@@ -328,7 +376,9 @@ def check_code_challenge(payload: Any, client: OAuth2Client, required: bool) -> 
         raise InvalidRequestError("Unsupported 'code_challenge_method'. Only S256 is supported.")
 
 
-def validate_authorization_parameters(client: OAuth2Client, payload: Any) -> str:
+def validate_authorization_parameters(
+    client: OAuth2Client, payload: Any, host_profile: str = DEFAULT_PROFILE_ID
+) -> str:
     """Apply the authorization request rules before the consent page is shown.
 
     The consent submission runs the same rules through the grant (scope, then
@@ -338,6 +388,9 @@ def validate_authorization_parameters(client: OAuth2Client, payload: Any) -> str
     Args:
         client: The requesting client (its ``redirect_uri`` already checked).
         payload: The authorization request payload.
+        host_profile: The id of the host profile the request belongs to (#3407).
+            An additional profile: ``resource`` must name that profile's own
+            MCP resource when it is sent (:func:`requested_resource`).
 
     Returns:
         The granted scope.
@@ -350,7 +403,7 @@ def validate_authorization_parameters(client: OAuth2Client, payload: Any) -> str
     _raise_if_no_scope(scope)
     if get_settings().oauth_pkce_required:
         check_code_challenge(payload, client, required=True)
-    requested_resource(payload)
+    requested_resource(payload, host_profile)
     return scope
 
 
@@ -427,7 +480,11 @@ def browser_session_is_live(session_id: str | None, user_id: str) -> bool:
 
 
 class TemporarilyUnavailableError(OAuth2Error):
-    """RFC 6749 §4.1.2.1 ``temporarily_unavailable``: the owner row was held too long."""
+    """RFC 6749 §4.1.2.1 ``temporarily_unavailable``.
+
+    Raised when the owner row was held too long, and when the access rows of an
+    additional host profile could not be read at a refresh (#3407).
+    """
 
     error = "temporarily_unavailable"
 
@@ -586,7 +643,7 @@ def authenticate_client_secret_basic(query_client: Any, request: Any) -> Any:
     return None
 
 
-def query_client(session: Session, client_id: str) -> OAuth2Client | None:
+def query_client(session: Session, client_id: str, *, host_profile: str) -> OAuth2Client | None:
     """Query OAuth2 client by client_id.
 
     Required by Authlib.
@@ -594,6 +651,8 @@ def query_client(session: Session, client_id: str) -> OAuth2Client | None:
     Args:
         session: SQLAlchemy session
         client_id: Client identifier
+        host_profile: The profile the server was created for; a client of another
+            profile is None and is logged as an unknown id (#3406).
 
     Returns:
         OAuth2Client or None (also for a ``client_id`` holding a NUL, which no
@@ -601,7 +660,7 @@ def query_client(session: Session, client_id: str) -> OAuth2Client | None:
     """
     if "\x00" in client_id:
         return None
-    client = session.query(OAuth2Client).filter_by(client_id=client_id).first()
+    client = load_client_sync(session, client_id, host_profile=host_profile)
     # An unmatched ``client_id`` is client free text, so it is not logged (#3208).
     known_id = client.client_id if client is not None else "<unknown>"
     logger.info(f"query_client: client_id={known_id}, found={client is not None}")
@@ -641,6 +700,8 @@ def save_token(
     session: Session,
     resource: str | None = None,
     grant_type: str | None = None,
+    grant_id: uuid.UUID | None = None,
+    row_profile: str | None = None,
 ) -> None:
     """Save access token to database.
 
@@ -653,6 +714,11 @@ def save_token(
         resource: The token's audience (RFC 8707), as settled by the grant
             while it validated the token request; ``None`` for no audience.
         grant_type: The grant that issues the token, for its audit row (#3164).
+        grant_id: The id of the approval the token descends from (#3407);
+            ``None`` for a token whose code, device code or refreshed token has
+            none.
+        row_profile: What the row stores for the host profile of the server
+            (#3407): ``None`` for the default profile.
     """
     # Extract client and user from request. Authlib types request.client as
     # ClientMixin; the runtime object is our OAuth2Client.
@@ -689,6 +755,10 @@ def save_token(
         resource=resource,  # RFC 8707 audience (Issue #157, #1686)
         revoked=False,
     )
+    # #3407: the host profile the token was issued on (None is the default
+    # profile) and the approval it descends from.
+    oauth_token.host_profile = row_profile
+    oauth_token.grant_id = grant_id
 
     session.add(oauth_token)
     _add_issuance_row(
@@ -756,6 +826,10 @@ class _ResourceBoundGrant:
     #: (:func:`deployment_scope_cap`); ``None`` keeps the grant's.
     token_scope: str | None = None
 
+    #: #3407: the grant id of the code, device code or token being exchanged;
+    #: the issued token carries it. ``None`` when that row has none.
+    token_grant_id: uuid.UUID | None = None
+
     def save_token(self, token: dict[str, Any]) -> None:
         grant = cast(Any, self)
         save_token(
@@ -764,6 +838,8 @@ class _ResourceBoundGrant:
             grant.server.db_session,
             resource=self.token_resource,
             grant_type=getattr(grant, "GRANT_TYPE", None),
+            grant_id=self.token_grant_id,
+            row_profile=stored_profile(grant.server.host_profile),
         )
 
 
@@ -829,7 +905,7 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         """
         redirect_uri = super().validate_authorization_request()
         try:
-            requested_resource(self.request.payload)
+            requested_resource(self.request.payload, self.server.host_profile)
         except OAuth2Error as error:
             error.redirect_uri = redirect_uri
             raise
@@ -850,8 +926,11 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         super().validate_token_request()
         code = cast(OAuth2AuthorizationCode, self.request.authorization_code)
         self.token_resource = settle_audience(
-            requested_resource(self.request.payload), code.resource
+            requested_resource(self.request.payload, self.server.host_profile),
+            code.resource,
+            self.server.host_profile,
         )
+        self.token_grant_id = code.grant_id
         self.token_scope = deployment_scope_cap(
             cast(OAuth2Client, self.request.client), code.get_scope(), requested=False
         )
@@ -898,7 +977,7 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         scope = granted_scope(request_data.get("scope"), client_registered_scope(client))
         code_challenge = request_data.get("code_challenge")
         code_challenge_method = request_data.get("code_challenge_method")
-        resource = requested_resource(payload)
+        resource = requested_resource(payload, self.server.host_profile)
 
         logger.info(
             "authorization_code_data",
@@ -964,6 +1043,9 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
             auth_time=utcnow(),
             expires_at=utcnow() + timedelta(seconds=600),  # 10 min
         )
+        # #3407: the profile the code was issued on, and the id of this approval.
+        auth_code.host_profile = stored_profile(self.server.host_profile)
+        auth_code.grant_id = uuid.uuid4()
 
         self.server.db_session.add(auth_code)
         self.server.db_session.commit()
@@ -988,9 +1070,15 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         Returns:
             OAuth2AuthorizationCode or None
         """
+        # #3407: a row of another host profile is not found.
         auth_code = (
             self.server.db_session.query(OAuth2AuthorizationCode)
             .filter_by(code=code, client_id=client.client_id)
+            .filter(
+                OAuth2AuthorizationCode.host_profile.is_not_distinct_from(
+                    stored_profile(self.server.host_profile)
+                )
+            )
             .with_for_update()
             .first()
         )
@@ -1056,6 +1144,36 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
 # ============================================================================
 
 
+def _refuse_refresh_without_profile_access(
+    session: Session, credential: OAuth2Token, host_profile: str
+) -> None:
+    """Refuse a refresh whose account may not use the additional host profile (#3407).
+
+    Nothing is asked on the default profile or with
+    ``OAUTH_REFRESH_PROFILE_ACCESS_CHECK`` off. The caller holds the row locks
+    of the refresh and has written nothing: a refusal changes no row.
+
+    Raises:
+        InvalidGrantError: The decision is ``refuse`` or ``start``.
+        TemporarilyUnavailableError: The access rows could not be read.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return
+    if not get_settings().oauth_refresh_profile_access_check:
+        return
+    outcome = profile_access_sync(credential.user_id, host_profile=host_profile, db=session)
+    if outcome == "allow":
+        return
+    logger.warning(
+        "oauth_refresh_profile_access_refused",
+        outcome=outcome,
+        client_id=credential.client_id,
+    )
+    if outcome == "unavailable":
+        raise TemporarilyUnavailableError()
+    raise InvalidGrantError()
+
+
 class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
     """Refresh Token Grant implementation.
 
@@ -1105,21 +1223,30 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         Raises:
             OAuth2Error: The request is invalid; ``invalid_target`` when the
                 ``resource`` is not this server's MCP resource or differs from
-                the refreshed token's audience.
+                the refreshed token's audience; ``invalid_grant`` or
+                ``temporarily_unavailable`` when the token's account may not
+                use the additional host profile, or its access rows cannot be
+                read (#3407).
         """
         super().validate_token_request()
         credential = cast(OAuth2Token, self.request.refresh_token)
+        _refuse_refresh_without_profile_access(
+            self.server.db_session, credential, self.server.host_profile
+        )
         client = cast(OAuth2Client, self.request.client)
-        requested_audience = requested_resource(self.request.payload)
-        audience = settle_audience(requested_audience, credential.resource)
+        requested_audience = requested_resource(self.request.payload, self.server.host_profile)
+        audience = settle_audience(
+            requested_audience, credential.resource, self.server.host_profile
+        )
         if (
             audience is None
             and not credential.resource
             and requested_audience is None
             and credential.client_id == client.client_id
         ):
-            audience = default_surface_audience(client)
+            audience = default_surface_audience(client, self.server.host_profile)
         self.token_resource = audience
+        self.token_grant_id = credential.grant_id
         self.keep_refresh_token = keeps_refresh_token(self.request.client)
         requested = self.request.payload.scope
         self.token_scope = deployment_scope_cap(
@@ -1175,6 +1302,10 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         reset, and account erasure before it sweeps the tokens), so none of
         them can deadlock with this one.
 
+        Only a token of the server's host profile is found (#3407); one of
+        another profile is answered as an unknown token, with no lock and no
+        log line.
+
         Args:
             refresh_token: Refresh token value
 
@@ -1185,9 +1316,13 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         candidates = token_lookup_values(refresh_token)
         if not candidates:
             return None
+        # #3407: a row of another host profile is not found.
+        within = OAuth2Token.host_profile.is_not_distinct_from(
+            stored_profile(self.server.host_profile)
+        )
         owner = (
             session.query(OAuth2Token.user_id)
-            .filter(OAuth2Token.refresh_token.in_(candidates))
+            .filter(OAuth2Token.refresh_token.in_(candidates), within)
             .scalar()
         )
         if owner is not None:
@@ -1196,7 +1331,7 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
             ).first()
         token = (
             session.query(OAuth2Token)
-            .filter(OAuth2Token.refresh_token.in_(candidates))
+            .filter(OAuth2Token.refresh_token.in_(candidates), within)
             .with_for_update()
             .first()
         )
@@ -1294,7 +1429,8 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         database clock as the INSERT default), lifetime, scope and audience
         are rewritten. The previous access token of the row stops working at
         once, as its digest is replaced; that is accepted (the client was
-        asking for a new one).
+        asking for a new one). The row keeps its host profile and its grant id
+        (#3407): neither is rewritten.
 
         The row is still locked ``FOR UPDATE`` by
         :meth:`authenticate_refresh_token` (after the owner's ``users`` row),
@@ -1389,9 +1525,12 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
                 resource.
         """
         # Checked first so a polling client learns of it before approval.
-        resource = requested_resource(self.request.payload)
+        resource = requested_resource(self.request.payload, self.server.host_profile)
         super().validate_token_request()
-        self.token_resource = resource or default_surface_audience(self.request.client)
+        self.token_grant_id = cast(OAuth2DeviceCode, self.request.credential).grant_id
+        self.token_resource = resource or default_surface_audience(
+            self.request.client, self.server.host_profile
+        )
 
     def generate_token(
         self,
@@ -1475,16 +1614,30 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
         transaction ends, so a concurrent poll of the same code waits for it
         and, once a token was issued, finds no code.
         """
+        # #3407: a row of another host profile is not found.
         return (
             self.server.db_session.query(OAuth2DeviceCode)
             .filter_by(device_code=device_code)
+            .filter(
+                OAuth2DeviceCode.host_profile.is_not_distinct_from(
+                    stored_profile(self.server.host_profile)
+                )
+            )
             .with_for_update()
             .first()
         )
 
     def query_user_grant(self, user_code: str) -> tuple[Any, bool] | None:
+        # #3407: a row of another host profile is not found.
         device = (
-            self.server.db_session.query(OAuth2DeviceCode).filter_by(user_code=user_code).first()
+            self.server.db_session.query(OAuth2DeviceCode)
+            .filter_by(user_code=user_code)
+            .filter(
+                OAuth2DeviceCode.host_profile.is_not_distinct_from(
+                    stored_profile(self.server.host_profile)
+                )
+            )
+            .first()
         )
         if device is None or device.is_expired():
             return None
@@ -1526,19 +1679,34 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
 # ============================================================================
 
 
+#: #3407: the grant types registered when none are named: the default host profile's.
+_DEFAULT_GRANT_TYPES: Final = (AUTHORIZATION_CODE, REFRESH_TOKEN, DEVICE_CODE)
+
+
 class OAuth2AuthorizationServer:
     """OAuth2 Authorization Server wrapper.
 
     Encapsulates Authlib's AuthorizationServer with SQLAlchemy session management.
     """
 
-    def __init__(self, session: Session):
+    def __init__(self, session: Session, *, host_profile: str) -> None:
         """Initialize OAuth2 server.
 
         Args:
             session: SQLAlchemy session for database operations (sync)
+            host_profile: The id of the host profile the server answers for
+                (#3407): the profile of the request. What it issues carries
+                that profile, and it finds rows of that profile only.
+
+        Raises:
+            ValueError: ``host_profile`` has no OAuth settings (no request
+                can belong to it).
         """
+        profile = oauth_profile(host_profile)
+        if profile is None:
+            raise ValueError("No OAuth settings for this host profile")
         self.db_session = session
+        self.host_profile = host_profile
 
         # Import here to avoid circular dependency
         from authlib.oauth2 import AuthorizationServer
@@ -1549,6 +1717,9 @@ class OAuth2AuthorizationServer:
             # query_client / save_token hooks. Declared here so static analyzers
             # see them; Authlib's behavior is unchanged.
             db_session: Any = None
+            #: #3407: the host profile the server was created for; the grants
+            #: read it as they read the session.
+            host_profile: str
 
             def create_oauth2_request(self, request):
                 """Convert FastAPI/Starlette Request to OAuth2Request.
@@ -1635,17 +1806,18 @@ class OAuth2AuthorizationServer:
         # Base × Authlib mixin metaclass conflict). Returning `Any` keeps the
         # assignment to AuthorizationServer.query_client well-typed.
         def query_client_func(client_id: str) -> Any:
-            return query_client(session, client_id)
+            return query_client(session, client_id, host_profile=host_profile)
 
         # Create save_token function
         def save_token_func(token: dict, request: OAuth2Request) -> None:
-            save_token(token, request, session)
+            save_token(token, request, session, row_profile=stored_profile(host_profile))
 
         # Create Authlib server using custom subclass
         self.server = CustomAuthorizationServer()
 
         # Set db_session for grant access
         self.server.db_session = session
+        self.server.host_profile = host_profile
 
         # Set query_client and save_token as attributes (Authlib v1.3+ style)
         self.server.query_client = query_client_func
@@ -1659,10 +1831,13 @@ class OAuth2AuthorizationServer:
         # No need to set server.generate_token - Grant methods take precedence
 
         # Register grants
-        self._register_grants()
+        self._register_grants(profile.grant_types)
 
-    def _register_grants(self) -> None:
+    def _register_grants(self, grant_types: tuple[str, ...] = _DEFAULT_GRANT_TYPES) -> None:
         """Register grant types with the server.
+
+        ``grant_types`` names the grants to register (#3407): those the host
+        profile of the server offers.
 
         Issue #513: register the RFC 7636 ``CodeChallenge`` extension on the
         Authorization Code Grant so that public clients (``token_endpoint_auth_method="none"``,
@@ -1686,28 +1861,32 @@ class OAuth2AuthorizationServer:
         """
         pkce_required = bool(get_settings().oauth_pkce_required)
 
-        if pkce_required:
-            self.server.register_grant(
-                AuthorizationCodeGrant,
-                [S256CodeChallenge(required=True)],
-            )
-        else:
-            # Emergency rollback: pre-#513 behavior with no PKCE enforcement.
-            self.server.register_grant(AuthorizationCodeGrant)
+        registered: list[str] = []
+
+        if AUTHORIZATION_CODE in grant_types:
+            if pkce_required:
+                self.server.register_grant(
+                    AuthorizationCodeGrant,
+                    [S256CodeChallenge(required=True)],
+                )
+            else:
+                # Emergency rollback: pre-#513 behavior with no PKCE enforcement.
+                self.server.register_grant(AuthorizationCodeGrant)
+            registered.append(AUTHORIZATION_CODE)
 
         # Refresh Token Grant
-        self.server.register_grant(RefreshTokenGrant)
+        if REFRESH_TOKEN in grant_types:
+            self.server.register_grant(RefreshTokenGrant)
+            registered.append(REFRESH_TOKEN)
 
         # Device Authorization Grant (RFC 8628, Issue #536) — no PKCE
-        self.server.register_grant(DeviceAuthorizationGrant)
+        if DEVICE_CODE in grant_types:
+            self.server.register_grant(DeviceAuthorizationGrant)
+            registered.append(DEVICE_CODE)
 
         logger.info(
             "oauth2_server_initialized",
-            grants=[
-                "authorization_code",
-                "refresh_token",
-                "urn:ietf:params:oauth:grant-type:device_code",
-            ],
+            grants=registered,
             pkce_required=pkce_required,
         )
 
@@ -1771,11 +1950,14 @@ class OAuth2AuthorizationServer:
         return cast(Any, self.server).validate_consent_request(request)
 
 
-def create_authorization_server(session: Session) -> OAuth2AuthorizationServer:
+def create_authorization_server(
+    session: Session, *, host_profile: str
+) -> OAuth2AuthorizationServer:
     """Factory function to create OAuth2 authorization server.
 
     Args:
         session: SQLAlchemy session (sync)
+        host_profile: The id of the host profile the server answers for (#3407)
 
     Returns:
         Configured OAuth2AuthorizationServer instance
@@ -1784,9 +1966,9 @@ def create_authorization_server(session: Session) -> OAuth2AuthorizationServer:
         >>> from db.base import sync_session_maker
         >>> session = sync_session_maker()
         >>> try:
-        >>>     server = create_authorization_server(session)
+        >>>     server = create_authorization_server(session, host_profile=request_profile_id(request))
         >>>     # Use server...
         >>> finally:
         >>>     session.close()
     """
-    return OAuth2AuthorizationServer(session)
+    return OAuth2AuthorizationServer(session, host_profile=host_profile)

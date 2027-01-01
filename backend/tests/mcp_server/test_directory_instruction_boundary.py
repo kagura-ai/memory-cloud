@@ -477,7 +477,7 @@ def directory_connector(monkeypatch):
     async def not_an_api_key(_token):
         return None
 
-    async def oauth_user(_token):
+    async def oauth_user(_token, *, host_profile: str):
         return mcp_auth.OAuthGrant("oauth-user", "memory:read memory:write", None)
 
     async def no_workspace(_user_id):

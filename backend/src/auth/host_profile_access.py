@@ -1,6 +1,7 @@
 """Which host profiles an account may use (#3385).
 
-One decision table, one reader and one writer of ``account_host_profiles``.
+One decision table, one reader in two forms (async, and sync for code that runs
+in a worker thread) and one writer of ``account_host_profiles``.
 The reader is asked through ``auth/session_grant.py`` only, and the writer is
 called at the sites ``tests/auth/test_session_store_ratchet.py`` pins (#3388).
 No profile can be enabled in this release; with none listed the reader answers
@@ -53,9 +54,10 @@ from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
-from sqlalchemy import String, literal, select, union_all
+from sqlalchemy import Select, String, literal, select, union_all
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from auth.host_profile import configured_profiles
 from config.host_profiles import DEFAULT_PROFILE_ID, HostProfile
@@ -133,13 +135,16 @@ def _access_db() -> Any:
     return asynccontextmanager(get_db)()
 
 
+def _rows_statement(user_id: str) -> Select[str, str]:
+    """The read of every row of the account: one statement for both readers."""
+    return select(AccountHostProfile.host_profile, AccountHostProfile.state).where(
+        AccountHostProfile.user_id == user_id
+    )
+
+
 async def _account_rows(db: AsyncSession, user_id: str) -> dict[str, str]:
     """Profile id -> state of every row of the account."""
-    result = await db.execute(
-        select(AccountHostProfile.host_profile, AccountHostProfile.state).where(
-            AccountHostProfile.user_id == user_id
-        )
-    )
+    result = await db.execute(_rows_statement(user_id))
     return {row.host_profile: row.state for row in result.all()}
 
 
@@ -189,6 +194,37 @@ async def host_profile_access(
         await db.flush()
     try:
         rows = await _read_rows(db, user_id)
+    except Exception as exc:
+        logger.error("host_profile_access_read_failed", error_type=type(exc).__name__)
+        return "unavailable"
+    return _settled_by_rows(host_profile, profiles, rows)
+
+
+def host_profile_access_sync(user_id: str, host_profile: str, *, db: Session) -> AccessOutcome:
+    """The sync form of :func:`host_profile_access` for an existing account.
+
+    For code that runs in a worker thread on a synchronous session (#3407).
+    The same decision table and the same read, inside a SAVEPOINT on ``db`` so
+    a failed read leaves the caller's transaction usable; what the caller has
+    pending is flushed before that. It never opens a session of its own.
+
+    Returns:
+        The outcome of the decision table; ``unavailable`` when the read failed.
+
+    Raises:
+        Exception: The flush of what the caller has pending failed.
+    """
+    profiles = configured_profiles()
+    settled = _settled_by_settings(host_profile, profiles, new_account=False)
+    if settled is not None:
+        return settled
+    if not isinstance(user_id, str) or not user_id:
+        return "refuse"
+    db.flush()
+    try:
+        with db.begin_nested():
+            result = db.execute(_rows_statement(user_id))
+            rows = {row.host_profile: row.state for row in result.all()}
     except Exception as exc:
         logger.error("host_profile_access_read_failed", error_type=type(exc).__name__)
         return "unavailable"

@@ -125,6 +125,7 @@ def _make_authz_code(**overrides: Any) -> OAuth2AuthorizationCode:
 def _make_authz_grant() -> AuthorizationCodeGrant:
     grant = AuthorizationCodeGrant.__new__(AuthorizationCodeGrant)
     grant.server = MagicMock()
+    grant.server.host_profile = "default"
     grant.server.db_session = MagicMock()
     grant.server.db_session.execute.return_value.scalar_one.return_value = "hashed"
     return grant
@@ -133,6 +134,7 @@ def _make_authz_grant() -> AuthorizationCodeGrant:
 def _make_refresh_grant() -> RefreshTokenGrant:
     grant = RefreshTokenGrant.__new__(RefreshTokenGrant)
     grant.server = MagicMock()
+    grant.server.host_profile = "default"
     grant.server.db_session = MagicMock()
     grant.server.db_session.execute.return_value.scalar_one.return_value = "hashed"
     return grant
@@ -141,6 +143,7 @@ def _make_refresh_grant() -> RefreshTokenGrant:
 def _make_device_grant() -> DeviceAuthorizationGrant:
     grant = DeviceAuthorizationGrant.__new__(DeviceAuthorizationGrant)
     grant.server = MagicMock()
+    grant.server.host_profile = "default"
     grant.server.db_session = MagicMock()
     grant.server.db_session.execute.return_value.scalar_one.return_value = "hashed"
     # should_slow_down records the poll with an update that matches the row.
@@ -177,7 +180,7 @@ class TestQueryClient:
         client = _make_client()
         session.query.return_value.filter_by.return_value.first.return_value = client
 
-        result = query_client(session, "oauth_test123")
+        result = query_client(session, "oauth_test123", host_profile="default")
 
         assert result is client
         session.query.return_value.filter_by.assert_called_once_with(client_id="oauth_test123")
@@ -186,7 +189,7 @@ class TestQueryClient:
         session = MagicMock()
         session.query.return_value.filter_by.return_value.first.return_value = None
 
-        assert query_client(session, "nope") is None
+        assert query_client(session, "nope", host_profile="default") is None
 
 
 # ===========================================================================
@@ -658,14 +661,14 @@ class TestAuthorizationCodeQueryDelete:
         # The row is read with SELECT ... FOR UPDATE (#1686).
         grant = _make_authz_grant()
         code = _make_authz_code()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = code
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = code
 
         result = grant.query_authorization_code("the-code-1234567890", _make_client())
         assert result is code
 
     def test_query_authorization_code_not_found(self) -> None:
         grant = _make_authz_grant()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = None
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = None
 
         result = grant.query_authorization_code("missing", _make_client())
         assert result is None
@@ -673,7 +676,7 @@ class TestAuthorizationCodeQueryDelete:
     def test_query_authorization_code_expired_returns_none(self) -> None:
         grant = _make_authz_grant()
         expired = _make_authz_code(expires_at=utcnow() - timedelta(seconds=1))
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = expired
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = expired
 
         result = grant.query_authorization_code("the-code-1234567890", _make_client())
         assert result is None
@@ -872,7 +875,7 @@ class TestServerConstruction:
         monkeypatch.setattr(mod, "get_settings", lambda: _SettingsStub(pkce_required=True))
         session = MagicMock()
 
-        wrapper = OAuth2AuthorizationServer(session)
+        wrapper = OAuth2AuthorizationServer(session, host_profile="default")
 
         assert wrapper.db_session is session
         # The inner server is a real Authlib AuthorizationServer subclass and
@@ -934,7 +937,7 @@ class TestServerConstruction:
         session = MagicMock()
         session.query.return_value.filter_by.return_value.first.return_value = client
 
-        wrapper = OAuth2AuthorizationServer(session)
+        wrapper = OAuth2AuthorizationServer(session, host_profile="default")
         # The closure assigned to server.query_client uses module ``query_client``.
         assert wrapper.server.query_client("oauth_test123") is client
 
@@ -942,7 +945,7 @@ class TestServerConstruction:
         monkeypatch.setattr(mod, "get_settings", _SettingsStub)
         session = MagicMock()
         session.execute.return_value.scalar_one.return_value = "hashed"
-        wrapper = OAuth2AuthorizationServer(session)
+        wrapper = OAuth2AuthorizationServer(session, host_profile="default")
 
         request = SimpleNamespace(client=_make_client(), user=SimpleNamespace(user_id="u-save"))
         wrapper.server.save_token({"access_token": "a", "refresh_token": "r"}, request)
@@ -1023,7 +1026,7 @@ class TestFactory:
         monkeypatch.setattr(mod, "get_settings", _SettingsStub)
         session = MagicMock()
 
-        server = create_authorization_server(session)
+        server = create_authorization_server(session, host_profile="default")
 
         assert isinstance(server, OAuth2AuthorizationServer)
         assert server.db_session is session
@@ -1180,20 +1183,20 @@ class TestDeviceAuthorizationGrant:
     def test_query_device_credential_found(self) -> None:
         grant = _make_device_grant()
         device = _make_device()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = device
 
         assert grant.query_device_credential("dev-code-abc") is device
 
     def test_query_device_credential_not_found(self) -> None:
         grant = _make_device_grant()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = None
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = None
 
         assert grant.query_device_credential("missing") is None
 
     def test_query_user_grant_authorized(self) -> None:
         grant = _make_device_grant()
         device = _make_device(authorized_at=utcnow() - timedelta(seconds=10), user_id="user-ok")
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         user, approved = grant.query_user_grant("ABCD1234")
         assert approved is True
@@ -1202,7 +1205,7 @@ class TestDeviceAuthorizationGrant:
     def test_query_user_grant_denied(self) -> None:
         grant = _make_device_grant()
         device = _make_device(denied_at=utcnow() - timedelta(seconds=5))
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         _user, approved = grant.query_user_grant("ABCD1234")
         assert approved is False
@@ -1210,20 +1213,20 @@ class TestDeviceAuthorizationGrant:
     def test_query_user_grant_pending_returns_none(self) -> None:
         grant = _make_device_grant()
         device = _make_device()  # neither authorized nor denied
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         assert grant.query_user_grant("ABCD1234") is None
 
     def test_query_user_grant_expired_returns_none(self) -> None:
         grant = _make_device_grant()
         device = _make_device(expires_at=utcnow() - timedelta(seconds=1))
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         assert grant.query_user_grant("ABCD1234") is None
 
     def test_query_user_grant_not_found(self) -> None:
         grant = _make_device_grant()
-        grant.server.db_session.query().filter_by().first.return_value = None
+        grant.server.db_session.query().filter_by().filter().first.return_value = None
 
         assert grant.query_user_grant("NONEXIST") is None
 
@@ -1261,7 +1264,7 @@ class TestCustomAuthorizationServerMethods:
 
     def _inner_server(self, monkeypatch: pytest.MonkeyPatch) -> Any:
         monkeypatch.setattr(mod, "get_settings", _SettingsStub)
-        return OAuth2AuthorizationServer(MagicMock()).server
+        return OAuth2AuthorizationServer(MagicMock(), host_profile="default").server
 
     def test_create_oauth2_request_passthrough(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from authlib.oauth2 import OAuth2Request

@@ -350,24 +350,24 @@ def test_provider_sign_in_is_offered_on_the_default_profile_only(monkeypatch):
         assert provider_sign_in_offered("") is False
 
 
-def test_the_default_profile_dependency(monkeypatch):
+async def test_the_default_profile_dependency(monkeypatch):
     use_profiles(monkeypatch)
-    require_default_profile(Request(http_scope(b"second.example.org")))
+    await require_default_profile(Request(http_scope(b"second.example.org")))
 
     use_profiles(monkeypatch, SECOND)
-    require_default_profile(Request(http_scope(b"app.example.org")))
+    await require_default_profile(Request(http_scope(b"app.example.org")))
     with pytest.raises(SurfaceSwitchedOffError) as refused:
-        require_default_profile(Request(http_scope(b"second.example.org")))
+        await require_default_profile(Request(http_scope(b"second.example.org")))
     error = refused.value
     assert (error.status_code, error.error_code, error.message) == (404, "HTTP-404", "Not Found")
 
 
 @pytest.mark.parametrize("profiles", [(), (LISTED,)], ids=["empty", "listed"])
-def test_the_additional_profile_dependency_without_an_enabled_profile(monkeypatch, profiles):
+async def test_the_additional_profile_dependency_without_an_enabled_profile(monkeypatch, profiles):
     use_profiles(monkeypatch, *profiles)
     nothing_to_read: Any = object()
     with pytest.raises(SurfaceSwitchedOffError) as refused:
-        require_additional_profile(nothing_to_read)
+        await require_additional_profile(nothing_to_read)
     error = refused.value
     assert (error.status_code, error.error_code, error.message) == (404, "HTTP-404", "Not Found")
 
@@ -382,28 +382,34 @@ HOSTS = [
 
 
 @pytest.mark.parametrize(("host", "additional"), HOSTS)
-def test_the_additional_profile_dependency(monkeypatch, host, additional):
+async def test_the_additional_profile_dependency(monkeypatch, host, additional):
     use_profiles(monkeypatch, SECOND)
     if additional:
-        assert require_additional_profile(profile_request(host)) is None
+        assert await require_additional_profile(profile_request(host)) is None
         return
     with pytest.raises(SurfaceSwitchedOffError) as refused:
-        require_additional_profile(profile_request(host))
+        await require_additional_profile(profile_request(host))
     error = refused.value
     assert (error.status_code, error.error_code, error.message) == (404, "HTTP-404", "Not Found")
 
 
 @pytest.mark.parametrize("profiles", [(), (LISTED,), (SECOND,)])
 @pytest.mark.parametrize("host", [host for host, _additional in HOSTS])
-def test_the_two_dependencies_are_mirrors(monkeypatch, profiles, host):
+async def test_the_two_dependencies_are_mirrors(monkeypatch, profiles, host):
     use_profiles(monkeypatch, *profiles)
     refused = []
     for dependency in (require_default_profile, require_additional_profile):
         try:
-            dependency(profile_request(host))
+            await dependency(profile_request(host))
         except SurfaceSwitchedOffError:
             refused.append(dependency)
     assert len(refused) == 1
+
+
+def test_the_dependencies_run_on_the_event_loop():
+    """They read settings and the request only, so no request waits for a worker thread."""
+    for dependency in (require_default_profile, require_additional_profile):
+        assert inspect.iscoroutinefunction(dependency)
 
 
 def test_the_entry_of_a_profile(monkeypatch):

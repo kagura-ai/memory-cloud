@@ -240,6 +240,39 @@ class TestAbsoluteTargetsNameAListedOrigin:
     @pytest.mark.parametrize(
         "value",
         [
+            "http://localhost:3000//x",
+            "http://localhost:3000//",
+            "http://localhost:3000///x",
+            "https://localhost:3000//x",
+            "http://localhost:8080//other.example/x",
+            "HTTP://localhost:8080//other.example/x",
+        ],
+    )
+    def test_a_path_with_more_than_one_leading_slash_falls_back(self, value):
+        assert _safe_redirect_url(value) == DEFAULT
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "http://localhost:3000/x//y",
+            "http://localhost:3000/?next=//y",
+            "http://localhost:3000/#//y",
+            "http://localhost:3000?next=//y",
+        ],
+    )
+    def test_two_slashes_further_on_are_kept(self, value):
+        assert _safe_redirect_url(value) == value
+
+    @pytest.mark.parametrize("frontend", ["https://app.example/", "https://app.example//"])
+    def test_a_trailing_slash_of_the_configured_origin_is_not_repeated(self, monkeypatch, frontend):
+        monkeypatch.setenv("FRONTEND_URL", frontend)
+        assert _safe_redirect_url(None) == "https://app.example/workspace/dashboard"
+        assert _safe_redirect_url("https://app.example/x") == "https://app.example/x"
+        assert _safe_redirect_url("https://app.example//x") == _safe_redirect_url(None)
+
+    @pytest.mark.parametrize(
+        "value",
+        [
             "http:other.example",
             "https:other.example",
             "HTTP:other.example",

@@ -19,6 +19,8 @@ profile (``auth.host_profile_access``) and the one place that builds a grant;
   behind the middleware, takes it from there (``handed_on_access``).
 - ``profile_access``: the outcome itself, for a caller that answers in its own
   way.
+- ``profile_access_sync``: the outcome for code that runs on a synchronous
+  session (the refresh of an OAuth token, #3407).
 
 ``start`` is answered like ``refuse`` by every function that raises; the
 password sign-in asks ``profile_access`` and answers it with a start ticket
@@ -38,9 +40,10 @@ from dataclasses import dataclass, field
 from typing import Any, Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
 
 from auth.host_profile import configured_profiles
-from auth.host_profile_access import AccessOutcome, host_profile_access
+from auth.host_profile_access import AccessOutcome, host_profile_access, host_profile_access_sync
 from utils.exceptions import HostProfileAccessRefusedError, HostProfileAccessUnavailableError
 
 #: The routes a session whose active account may not use the profile still
@@ -107,6 +110,19 @@ async def profile_access(
         ``allow``, ``start``, ``refuse`` or ``unavailable``.
     """
     return await _outcome(user_id, host_profile, db)
+
+
+def profile_access_sync(user_id: str, *, host_profile: str, db: Session) -> AccessOutcome:
+    """The sync form of :func:`profile_access` for an existing account (#3407).
+
+    For code that runs in a worker thread on a synchronous session: the read
+    runs in a SAVEPOINT on ``db``. The reader is looked up by its name in this
+    module at each call.
+
+    Returns:
+        ``allow``, ``start``, ``refuse`` or ``unavailable``.
+    """
+    return host_profile_access_sync(user_id, host_profile, db=db)
 
 
 async def require_profile_access(

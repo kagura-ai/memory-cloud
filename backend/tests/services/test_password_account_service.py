@@ -406,7 +406,7 @@ class TestResetRevokesOAuthGrants:
         await service.complete_reset(raw_token=_token_from(pending.reset_url), new_password=NEW)
 
         db_session.expire_all()
-        assert await find_active_oauth_token(access, db_session) is None
+        assert await find_active_oauth_token(access, db_session, host_profile="default") is None
         revoked = (
             await db_session.execute(select(OAuth2Token).where(OAuth2Token.access_token == access))
         ).scalar_one()
@@ -416,7 +416,7 @@ class TestResetRevokesOAuthGrants:
         assert not revoked.is_refresh_token_active()
         assert await _pending_grants(db_session, uid) == (0, 0)
         # Another account's grants are untouched.
-        assert await find_active_oauth_token(theirs, db_session) is not None
+        assert await find_active_oauth_token(theirs, db_session, host_profile="default") is not None
         assert await _pending_grants(db_session, other_uid) == (1, 1)
 
     async def test_reset_forgets_the_accounts_known_devices(
@@ -573,7 +573,7 @@ class TestResetRevokesOAuthGrants:
             )
 
         db_session.expire_all()
-        assert await find_active_oauth_token(token, db_session) is not None
+        assert await find_active_oauth_token(token, db_session, host_profile="default") is not None
         assert await _pending_grants(db_session, uid) == (1, 1)
         passkeys = await db_session.scalar(
             select(func.count())
@@ -702,7 +702,10 @@ class TestResetRevokesOAuthGrants:
         await asyncio.wait_for(reset, timeout=10)
 
         db_session.expire_all()
-        assert await find_active_oauth_token(f"at-race-{suffix}", db_session) is None
+        assert (
+            await find_active_oauth_token(f"at-race-{suffix}", db_session, host_profile="default")
+            is None
+        )
 
     async def test_a_refresh_racing_the_reset_is_revoked(
         self, db_session: AsyncSession, made: _Made, oauth_client: str, async_engine
@@ -754,7 +757,10 @@ class TestResetRevokesOAuthGrants:
         await asyncio.wait_for(reset, timeout=10)
 
         db_session.expire_all()
-        assert await find_active_oauth_token(f"at-new-{suffix}", db_session) is None
+        assert (
+            await find_active_oauth_token(f"at-new-{suffix}", db_session, host_profile="default")
+            is None
+        )
 
     async def test_remove_keeps_oauth_tokens(
         self, db_session: AsyncSession, made: _Made, oauth_client: str
@@ -765,7 +771,7 @@ class TestResetRevokesOAuthGrants:
         await PasswordAccountService(db_session).remove(user_id=user.user_id, current_password=OLD)
 
         db_session.expire_all()
-        assert await find_active_oauth_token(token, db_session) is not None
+        assert await find_active_oauth_token(token, db_session, host_profile="default") is not None
 
     async def test_change_keeps_oauth_tokens(
         self, db_session: AsyncSession, made: _Made, oauth_client: str
@@ -778,7 +784,7 @@ class TestResetRevokesOAuthGrants:
         )
 
         db_session.expire_all()
-        assert await find_active_oauth_token(token, db_session) is not None
+        assert await find_active_oauth_token(token, db_session, host_profile="default") is not None
 
 
 def _fake_session_store(monkeypatch, uid: str) -> dict[str, dict]:
@@ -976,7 +982,7 @@ class TestGrantWritersRacingTheReset:
 
         def consent(sync) -> str:
             grant = AuthorizationCodeGrant.__new__(AuthorizationCodeGrant)
-            grant.server = SimpleNamespace(db_session=sync)
+            grant.server = SimpleNamespace(db_session=sync, host_profile="default")
             request = SimpleNamespace(
                 client=client,
                 user=_OAuthUser(user_id=uid, email=user.email, session_id="sid-1"),
@@ -1029,7 +1035,11 @@ class TestGrantWritersRacingTheReset:
             monkeypatch.setattr("api.routes.oauth.get_sync_session", lambda: sync)
             try:
                 status_str, _, _ = _confirm_device_sync(
-                    user_id=uid, session_id="sid-1", user_code=user_code, approve=True
+                    user_id=uid,
+                    session_id="sid-1",
+                    user_code=user_code,
+                    approve=True,
+                    host_profile="default",
                 )
                 return status_str
             except HTTPException as exc:
@@ -1185,13 +1195,13 @@ class TestSetup:
         await service.request_setup(user_id=uid)
         token = _token_from(email.send_password_setup.await_args.kwargs["setup_url"])
         # Asking for the link ends nothing; following it does.
-        assert await find_active_oauth_token(access, db_session) is not None
+        assert await find_active_oauth_token(access, db_session, host_profile="default") is not None
 
         with structlog.testing.capture_logs() as logs:
             await service.complete_setup(raw_token=token, new_password=NEW)
 
         db_session.expire_all()
-        assert await find_active_oauth_token(access, db_session) is None
+        assert await find_active_oauth_token(access, db_session, host_profile="default") is None
         ended = (
             await db_session.execute(select(OAuth2Token).where(OAuth2Token.access_token == access))
         ).scalar_one()
@@ -1200,7 +1210,7 @@ class TestSetup:
         assert not ended.is_refresh_token_active()
         assert await _pending_grants(db_session, uid) == (0, 0)
         # Another account's grants are untouched.
-        assert await find_active_oauth_token(theirs, db_session) is not None
+        assert await find_active_oauth_token(theirs, db_session, host_profile="default") is not None
         assert await _pending_grants(db_session, other_uid) == (1, 1)
         (completed,) = [e for e in logs if e["event"] == "password_setup_completed"]
         assert completed["user_id"] == uid
@@ -1224,7 +1234,7 @@ class TestSetup:
             await service.complete_setup(raw_token=token, new_password=NEW, revoke_sessions=fail)
 
         db_session.expire_all()
-        assert await find_active_oauth_token(access, db_session) is not None
+        assert await find_active_oauth_token(access, db_session, host_profile="default") is not None
         assert await _pending_grants(db_session, uid) == (1, 1)
 
     async def test_a_consent_racing_the_set_up_is_deleted(

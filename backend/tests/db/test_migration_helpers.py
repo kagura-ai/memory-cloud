@@ -9,6 +9,7 @@ from types import ModuleType
 from unittest.mock import MagicMock, call
 
 import pytest
+import sqlalchemy as sa
 
 from alembic import op
 from db import migration_helpers
@@ -729,7 +730,6 @@ def test_the_terms_source_start_floor_is_what_the_revision_refuses_with() -> Non
     assert f'revision: str = "{G01}"' in source
     assert len(G01) <= 32
     assert G01 in migration_helpers.TERMS_SOURCE_START_DOWNGRADE_REFUSAL
-    assert migration_helpers.DOWNGRADE_FLOOR_REVISIONS[0] == G01
 
 
 def _g01_module() -> ModuleType:
@@ -802,6 +802,166 @@ def test_the_terms_source_revision_downgrades_under_the_table_lock(
     assert validated == call.validate_constraint(
         "terms_acceptances", "valid_terms_acceptance_source"
     )
+
+
+G03 = migration_helpers.OAUTH_HOST_PROFILE_REVISION
+G03_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{G03}.py"
+
+
+@pytest.mark.parametrize(
+    ("destination", "rows", "refusal", "probes"),
+    [
+        # Below g03: is the column there, and does a row have a value.
+        ("g02_3393_reranker_key_notice", [(1,), (1,)], "cannot go below g03_", 2),
+        (G01, [(1,), (1,)], "cannot go below g03_", 2),
+        (G01, [(1,), None], None, 2),
+        # g03's own downgrade dropped the columns already: the rows are not read.
+        (G01, [None], None, 1),
+        # Below g01 too: g03's two probes, then g01's one.
+        (G00, [(1,), None, None], None, 3),
+        (G00, [(1,), None, (1,)], "cannot go below g01_", 3),
+        # Below g00 too: g03's, g01's, then g00's two.
+        (F99, [(1,), None, None, (1,), None], None, 5),
+        # At g03: its downgrade does not run; nothing is read.
+        (G03, [], None, 0),
+    ],
+)
+def test_the_oauth_host_profile_floor(monkeypatch, destination, rows, refusal, probes) -> None:
+    """#3405: a client, code or token of a host profile stops a downgrade below
+    g03 before any revision above it changes anything."""
+
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (G03,)), (G03,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    assert [statement for statement, _ in bind.calls] == [
+        migration_helpers._OAUTH_HOST_PROFILE_COLUMN_EXISTS,
+        migration_helpers._OAUTH_HOST_PROFILE_ROW_EXISTS,
+        migration_helpers._TERMS_SOURCE_START_ROW_EXISTS,
+        migration_helpers._ACCOUNT_HOST_PROFILES_EXISTS,
+        migration_helpers._HOST_PROFILE_ACCESS_ROW_EXISTS,
+    ][:probes]
+
+
+def test_the_oauth_host_profile_floor_is_what_the_revision_refuses_with() -> None:
+    source = G03_PATH.read_text(encoding="utf-8")
+    assert "raise RuntimeError(OAUTH_HOST_PROFILE_DOWNGRADE_REFUSAL)" in source
+    assert "if oauth_host_profile_rows_exist():" in source
+    assert 'revision: str = "g03_3405_oauth_host_profile"' in source
+    assert G03 == "g03_3405_oauth_host_profile"
+    assert len(G03) <= 32
+    assert G03 in migration_helpers.OAUTH_HOST_PROFILE_DOWNGRADE_REFUSAL
+    assert migration_helpers.DOWNGRADE_FLOOR_REVISIONS[:2] == (G03, G01)
+    probe = migration_helpers._OAUTH_HOST_PROFILE_ROW_EXISTS
+    for table in _g03_module()._TABLES:
+        assert f"FROM {table} WHERE host_profile_id IS NOT NULL" in probe
+    # A grant id does not hold the downgrade.
+    assert "grant_id" not in probe
+
+
+def _g03_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("_oauth_host_profile_migration", G03_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_oauth_profile_revision_upgrades_one_table_at_a_time(monkeypatch) -> None:
+    """A commit point first and after each table: one table is locked at a time."""
+    module = _g03_module()
+    steps = MagicMock()
+    for name in ("op", "commit_point"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    module.upgrade()
+
+    seen: list[tuple] = []
+    for name, args, kwargs in steps.mock_calls:
+        if name == "commit_point":
+            seen.append(("commit",))
+            continue
+        assert name == "op.add_column"
+        table, column = args
+        assert kwargs == {"if_not_exists": True}
+        assert column.nullable is True
+        assert column.server_default is None and column.default is None
+        if column.name == "host_profile_id":
+            assert isinstance(column.type, sa.String) and column.type.length == 64
+        else:
+            assert isinstance(column.type, sa.UUID)
+        seen.append((table, column.name))
+    assert seen == [
+        ("commit",),
+        ("oauth_clients", "host_profile_id"),
+        ("commit",),
+        ("oauth_authorization_codes", "host_profile_id"),
+        ("oauth_authorization_codes", "grant_id"),
+        ("commit",),
+        ("oauth_device_codes", "host_profile_id"),
+        ("oauth_device_codes", "grant_id"),
+        ("commit",),
+        ("oauth_tokens", "host_profile_id"),
+        ("oauth_tokens", "grant_id"),
+        ("commit",),
+    ]
+
+
+def test_the_oauth_profile_revision_upgrades_offline() -> None:
+    """The script adds the columns if they are missing and commits after each table."""
+    commit = ["COMMIT;", "BEGIN;"]
+    profile = "ADD COLUMN IF NOT EXISTS host_profile_id VARCHAR(64);"
+    grant = "ADD COLUMN IF NOT EXISTS grant_id UUID;"
+    expected = [*commit, f"ALTER TABLE oauth_clients {profile}", *commit]
+    for table in ("oauth_authorization_codes", "oauth_device_codes", "oauth_tokens"):
+        expected += [f"ALTER TABLE {table} {profile}", f"ALTER TABLE {table} {grant}", *commit]
+    assert _offline(_g03_module().upgrade) == expected
+
+
+@pytest.mark.parametrize("found_under_the_lock", [False, True])
+def test_the_oauth_profile_revision_downgrades_in_one_transaction(
+    monkeypatch, found_under_the_lock
+) -> None:
+    """The second probe runs under the table locks, before anything is dropped."""
+    module = _g03_module()
+    steps = MagicMock()
+    steps.oauth_host_profile_rows_exist.return_value = found_under_the_lock
+    for name in ("op", "check_downgrade_floors", "oauth_host_profile_rows_exist", "commit_point"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    up_to_the_probe = [
+        call.check_downgrade_floors(),
+        call.op.execute(
+            "LOCK TABLE oauth_clients, oauth_authorization_codes, oauth_device_codes, "
+            "oauth_tokens IN ACCESS EXCLUSIVE MODE"
+        ),
+        call.oauth_host_profile_rows_exist(),
+    ]
+    if found_under_the_lock:
+        with pytest.raises(RuntimeError, match="cannot go below g03_"):
+            module.downgrade()
+        assert steps.mock_calls == up_to_the_probe
+        return
+    module.downgrade()
+    # No ``op.get_context()`` and no commit point: nothing commits early.
+    assert steps.mock_calls == [
+        *up_to_the_probe,
+        call.op.drop_column("oauth_tokens", "grant_id", if_exists=True),
+        call.op.drop_column("oauth_tokens", "host_profile_id", if_exists=True),
+        call.op.drop_column("oauth_device_codes", "grant_id", if_exists=True),
+        call.op.drop_column("oauth_device_codes", "host_profile_id", if_exists=True),
+        call.op.drop_column("oauth_authorization_codes", "grant_id", if_exists=True),
+        call.op.drop_column("oauth_authorization_codes", "host_profile_id", if_exists=True),
+        call.op.drop_column("oauth_clients", "host_profile_id", if_exists=True),
+    ]
 
 
 @pytest.mark.parametrize("revision", migration_helpers.DOWNGRADE_FLOOR_REVISIONS)

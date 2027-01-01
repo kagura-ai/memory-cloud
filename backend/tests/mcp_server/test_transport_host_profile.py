@@ -33,11 +33,9 @@ from tests.mcp_server.test_mcp_host_profile_pins import (
     LONG_AGO,
     MINTED,
     NO_CREDENTIAL,
-    NO_CREDENTIAL_CHALLENGE,
     ORIGIN_REFUSED,
     TOKEN,
     UNKNOWN_BEARER,
-    UNKNOWN_BEARER_CHALLENGE,
     UNKNOWN_KEY_WARNINGS,
     Answer,
     Endpoint,
@@ -52,6 +50,12 @@ from tests.mcp_server.test_mcp_host_profile_pins import (
 SRC = Path(__file__).resolve().parents[2] / "src"
 SECOND_HOST = b"second.example.org"
 THIRD_HOST = b"third.example.net"
+# #3405: on an additional profile the challenge names no metadata document.
+NO_CREDENTIAL_CHALLENGE_HERE = b'Bearer realm="Kagura Memory Cloud"'
+UNKNOWN_BEARER_CHALLENGE_HERE = (
+    b'Bearer realm="Kagura Memory Cloud", error="invalid_token", '
+    b'error_description="Invalid or expired Bearer token"'
+)
 
 
 def _id(value: Any) -> str:
@@ -390,7 +394,7 @@ async def test_a_session_cookie_is_no_credential_on_an_additional_profile(
 ) -> None:
     # The answer of a request without credentials.
     assert await credentials.send(era_name, {b"cookie": COOKIE}) == Answer(
-        401, [JSON_TYPE, [b"www-authenticate", NO_CREDENTIAL_CHALLENGE]], NO_CREDENTIAL
+        401, [JSON_TYPE, [b"www-authenticate", NO_CREDENTIAL_CHALLENGE_HERE]], NO_CREDENTIAL
     )
     assert credentials.cookies == []
 
@@ -407,7 +411,7 @@ async def test_an_api_key_is_refused_without_a_lookup_on_an_additional_profile(
     monkeypatch.setattr("services.sign_in_records.record_rejected_credential", rejected)
     # The answer of an unknown key.
     assert await credentials.send(era_name, bearer(KEY)) == Answer(
-        401, [JSON_TYPE, [b"www-authenticate", UNKNOWN_BEARER_CHALLENGE]], UNKNOWN_BEARER
+        401, [JSON_TYPE, [b"www-authenticate", UNKNOWN_BEARER_CHALLENGE_HERE]], UNKNOWN_BEARER
     )
     assert credentials.endpoint.lookups == []
     rejected.assert_awaited_once_with(None, kind="api_key", credential=KEY, surface="mcp")
@@ -434,7 +438,7 @@ async def test_an_unknown_token_is_refused_on_an_additional_profile(
 ) -> None:
     credentials.endpoint.token_known = False
     assert await credentials.send(era_name, bearer(TOKEN)) == Answer(
-        401, [JSON_TYPE, [b"www-authenticate", UNKNOWN_BEARER_CHALLENGE]], UNKNOWN_BEARER
+        401, [JSON_TYPE, [b"www-authenticate", UNKNOWN_BEARER_CHALLENGE_HERE]], UNKNOWN_BEARER
     )
     assert credentials.endpoint.lookups == [("oauth", TOKEN)]
 

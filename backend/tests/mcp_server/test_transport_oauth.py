@@ -161,7 +161,7 @@ def app(monkeypatch):
     async def verify_api_key(_token):
         return ("user-1", None, None) if state.api_key else None
 
-    async def verify_oauth2_token(_token):
+    async def verify_oauth2_token(_token, *, host_profile: str):
         return state.grant
 
     async def no_workspace(_user_id):
@@ -387,7 +387,7 @@ async def test_a_miss_in_either_credential_store_is_the_same_401_on_the_wire(app
         looked_up.append(("api_key", token))
         return None
 
-    async def no_grant(token):
+    async def no_grant(token, *, host_profile: str):
         looked_up.append(("oauth", token))
         return None
 
@@ -414,7 +414,7 @@ async def test_each_token_shape_is_looked_up_in_one_store_on_the_wire(app, monke
         looked_up.append(("api_key", token))
         return ("user-1", None, None)
 
-    async def verify_oauth2_token(token):
+    async def verify_oauth2_token(token, *, host_profile: str):
         looked_up.append(("oauth", token))
         return app.grant
 
@@ -460,7 +460,7 @@ async def test_missing_and_invalid_credentials_raise_distinct_errors(monkeypatch
 async def test_the_bearer_scheme_is_case_insensitive_and_whitespace_is_trimmed(monkeypatch, header):
     seen: list[str] = []
 
-    async def verify(token):
+    async def verify(token, *, host_profile: str):
         seen.append(token)
         return OAuthGrant("user-1", "memory:read", None)
 
@@ -584,13 +584,26 @@ async def test_the_client_scope_is_read_only_when_the_token_names_no_memory_scop
     import auth.oauth2_bearer as bearer
     import db.base
 
-    row = SimpleNamespace(user_id="u-1", scope=stored, resource=None, client_id="client-1")
+    row = SimpleNamespace(
+        user_id="u-1", scope=stored, resource=None, client_id="client-1", grant_id=None
+    )
     queries: list = []
 
     class _Db:
         async def execute(self, stmt):
             queries.append(stmt)
-            return _ScalarResult("memory:read")
+            if "FROM oauth_clients" not in str(stmt):
+                return _ScalarResult(None)
+            return _ScalarResult(
+                SimpleNamespace(
+                    client_id="client-1",
+                    provider="custom",
+                    owner_id=None,
+                    workspace_id=None,
+                    host_profile=None,
+                    scope="memory:read",
+                )
+            )
 
     async def get_db():
         yield _Db()
@@ -601,7 +614,7 @@ async def test_the_client_scope_is_read_only_when_the_token_names_no_memory_scop
     monkeypatch.setattr(db.base, "get_db", get_db)
     monkeypatch.setattr(bearer, "find_active_oauth_token", find)
 
-    grant = await mcp_auth._verify_oauth2_token("tok")
+    grant = await mcp_auth._verify_oauth2_token("tok", host_profile="default")
 
     assert grant.user_id == "u-1"
     # #2129: the grant's default-context lookup runs on every token; only the
@@ -623,7 +636,9 @@ async def test_the_db_session_is_closed_when_the_lookup_returns(monkeypatch, cas
 
     state = {"closed": False}
     scope = "memory:read" if case == "grant" else "claudeai"
-    row = SimpleNamespace(user_id="u-1", scope=scope, resource=None, client_id="client-1")
+    row = SimpleNamespace(
+        user_id="u-1", scope=scope, resource=None, client_id="client-1", grant_id=None
+    )
 
     class _Db:
         async def execute(self, _stmt):
@@ -641,7 +656,7 @@ async def test_the_db_session_is_closed_when_the_lookup_returns(monkeypatch, cas
     monkeypatch.setattr(db.base, "get_db", get_db)
     monkeypatch.setattr(bearer, "find_active_oauth_token", find)
 
-    grant = await mcp_auth._verify_oauth2_token("tok")
+    grant = await mcp_auth._verify_oauth2_token("tok", host_profile="default")
 
     assert state["closed"] is True
     if case == "no_token":
@@ -658,7 +673,9 @@ async def test_a_failed_client_lookup_grants_no_memory_scope(monkeypatch):
     import auth.oauth2_bearer as bearer
     import db.base
 
-    row = SimpleNamespace(user_id="u-1", scope="claudeai", resource=None, client_id="client-1")
+    row = SimpleNamespace(
+        user_id="u-1", scope="claudeai", resource=None, client_id="client-1", grant_id=None
+    )
 
     class _Db:
         async def execute(self, _stmt):
@@ -673,7 +690,7 @@ async def test_a_failed_client_lookup_grants_no_memory_scope(monkeypatch):
     monkeypatch.setattr(db.base, "get_db", get_db)
     monkeypatch.setattr(bearer, "find_active_oauth_token", find)
 
-    grant = await mcp_auth._verify_oauth2_token("tok")
+    grant = await mcp_auth._verify_oauth2_token("tok", host_profile="default")
 
     assert grant.client_scope_unavailable is True
     assert grant.client_scope is None

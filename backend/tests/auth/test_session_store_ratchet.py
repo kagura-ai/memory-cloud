@@ -77,8 +77,8 @@ account and profile it is given.
 
 **Access decision (#3388).** Whether an account may use a host profile is
 asked through ``auth/session_grant.py`` alone: no other module under ``src``
-names ``host_profile_access`` or ``decide_host_profile_access``, imports the
-access module as a whole, or imports anything from it but the writer and the
+names ``host_profile_access``, its sync form ``host_profile_access_sync`` or
+``decide_host_profile_access``, imports the access module as a whole, or imports anything from it but the writer and the
 outcome type. The writer of access rows, ``add_account_host_profile``, is
 called only at the pinned sites (``ACCESS_WRITES``).
 
@@ -893,7 +893,11 @@ def test_the_walk_sees_a_decision_taken_from_an_object():
 
 _ACCESS_MODULE = "auth/host_profile_access.py"
 # The reader and the pure table: asked through ``auth/session_grant.py`` only.
-_ACCESS_DECISIONS = {"host_profile_access", "decide_host_profile_access"}
+_ACCESS_DECISIONS = {
+    "host_profile_access",
+    "host_profile_access_sync",
+    "decide_host_profile_access",
+}
 _ACCESS_WRITER = "add_account_host_profile"
 # What any other module may import from the access module, by name.
 _ACCESS_EXPORTS = {_ACCESS_WRITER, "AccessOutcome"}
@@ -952,7 +956,8 @@ def test_the_access_decision_is_asked_through_the_grant_module_only():
 
 
 def test_the_grant_module_asks_the_reader_by_its_module_name():
-    """One name to replace in a test: ``auth.session_grant.host_profile_access``."""
+    """One name to replace in a test for each form of the reader:
+    ``auth.session_grant.host_profile_access`` and ``.host_profile_access_sync``."""
     tree = ast.parse((SRC_ROOT / _GRANT_MODULE).read_text(encoding="utf-8"))
     imported = [
         alias.asname or alias.name
@@ -960,28 +965,31 @@ def test_the_grant_module_asks_the_reader_by_its_module_name():
         if isinstance(node, ast.ImportFrom) and node.module == "auth.host_profile_access"
         for alias in node.names
     ]
-    assert sorted(imported) == ["AccessOutcome", "host_profile_access"]
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call) and _callee(node) == "host_profile_access"
+    assert sorted(imported) == [
+        "AccessOutcome",
+        "host_profile_access",
+        "host_profile_access_sync",
     ]
-    # Called by its bare name, looked up in the module at each call.
-    assert len(calls) == 1 and isinstance(calls[0].func, ast.Name)
-    # Never bound again, never captured as a default or handed on as a value.
-    assert _bindings(tree, "host_profile_access") == [
-        alias
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        for alias in node.names
-        if alias.name == "host_profile_access"
-    ]
-    loads = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Name) and node.id == "host_profile_access"
-    ]
-    assert loads == [calls[0].func]
+    for reader in ("host_profile_access", "host_profile_access_sync"):
+        calls = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and _callee(node) == reader
+        ]
+        # Called by its bare name, looked up in the module at each call.
+        assert len(calls) == 1 and isinstance(calls[0].func, ast.Name)
+        # Never bound again, never captured as a default or handed on as a value.
+        assert _bindings(tree, reader) == [
+            alias
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.name == reader
+        ]
+        loads = [
+            node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == reader
+        ]
+        assert loads == [calls[0].func]
     assert "decide_host_profile_access" not in {
         node.id for node in ast.walk(tree) if isinstance(node, ast.Name)
     }
@@ -1110,6 +1118,6 @@ def test_the_readers_without_a_decision_are_the_pinned_set():
     assert stated_as_missing == []
 
 
-def test_the_shared_module_states_its_eight_rows():
+def test_the_shared_module_states_its_seven_rows():
     shared = next(module for module in MODULES if module.FILES is None)
-    assert len(shared.ACCESS_TREATMENT) == 8
+    assert len(shared.ACCESS_TREATMENT) == 7

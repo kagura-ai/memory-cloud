@@ -49,6 +49,7 @@ def _fake_client(client_name: str = "Claude Code"):
         client_name=client_name,
         scope="memory:read memory:write",
         token_endpoint_auth_method="none",
+        host_profile=None,
     )
     fake.check_redirect_uri = MagicMock(return_value=True)
     return fake

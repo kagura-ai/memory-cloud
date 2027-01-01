@@ -14,9 +14,9 @@ Authentication is always required. No anonymous access is allowed.
 OAuth2 access tokens (#1686): a token bound to an RFC 8707 resource must be
 bound to this server's MCP resource or to the surface value that names the REST
 API and the MCP endpoint together. ``auth.audience_policy`` holds the table and
-``auth.mcp_resource.audience_class`` classifies the stored value. The token's
-granted scopes are recorded per request for the ``tools/call`` scope check
-(``mcp_server.tools._scopes``).
+``auth.mcp_resource.request_audience_class`` classifies the stored value. The
+token's granted scopes are recorded per request for the ``tools/call`` scope
+check (``mcp_server.tools._scopes``).
 
 Adapted from v4.4.0 mcp_auth.py for memory-cloud architecture.
 """
@@ -31,7 +31,7 @@ from uuid import UUID
 
 # In this form for the type checker: here ``from auth import ...`` names this file.
 import auth.audience_policy as audience_policy
-from auth.mcp_resource import audience_class
+from auth.mcp_resource import request_audience_class
 from auth.oauth_usage_observation import (
     observe_oauth_accept,
     observe_oauth_refusal,
@@ -71,6 +71,10 @@ class OAuthGrant:
     # #2129: the grant's MCP default context (``oauth_grant_settings``).
     default_context_id: "UUID | None" = None
     client_id: str | None = None
+    # #3408: the host profile the token was found within, and the approval
+    # the token descends from (None for one made before the column existed).
+    host_profile: str = DEFAULT_PROFILE_ID
+    grant_id: "UUID | None" = None
 
 
 # The OAuth scopes of the current request's access token; ``None`` when the
@@ -186,9 +190,10 @@ def granted_scopes(
     offline_access`` or a client-specific value) gets the ``memory:*`` scopes
     its client registered, or the DCR default scope when the client is
     unknown or registered none. When the client's registration could not be
-    read, such a token grants no ``memory:*`` scope (fail closed: every
-    ``tools/call`` is refused with ``insufficient_scope``). The token's other
-    scopes are kept, so they reappear in an ``insufficient_scope`` challenge.
+    read, or the client is not one of the token's host profile, such a token
+    grants no ``memory:*`` scope (fail closed: every ``tools/call`` is refused
+    with ``insufficient_scope``). The token's other scopes are kept, so they
+    reappear in an ``insufficient_scope`` challenge.
     """
     stored = _scope_set(scope)
     if _memory_scopes(stored):
@@ -339,7 +344,7 @@ async def authenticate_mcp_request(
         # Retain diagnostic events without writing any credential characters.
         logger.debug("MCP auth attempt: method=oauth2")
         # OAuth2 access token (Issue #33)
-        grant = await _verify_oauth2_token(token)
+        grant = await _verify_oauth2_token(token, host_profile=host_profile)
         if grant:
             # #1686: RFC 8707 audience — any form of this server's MCP resource
             # (``/mcp``, ``/mcp/w/<id>``, default port, host case; query ignored).
@@ -352,7 +357,7 @@ async def authenticate_mcp_request(
                 audience_policy.verdict(
                     "mcp",
                     audience_policy.profile_kind(host_profile),
-                    audience_class(grant.resource),
+                    request_audience_class(grant.resource, host_profile),
                 )
                 != audience_policy.ACCEPT
             ):
@@ -485,7 +490,7 @@ async def _verify_api_key(api_key: str) -> tuple[str, "UUID | None", "UUID | Non
     return None
 
 
-async def _verify_oauth2_token(access_token: str) -> OAuthGrant | None:
+async def _verify_oauth2_token(access_token: str, *, host_profile: str) -> OAuthGrant | None:
     """Verify an OAuth2 access token and return what it grants.
 
     Uses the verifier REST shares (``auth.oauth2_bearer``), reading the
@@ -494,7 +499,8 @@ async def _verify_oauth2_token(access_token: str) -> OAuthGrant | None:
     called for a token without the ``kagura_`` prefix (#1994). MCP's
     transport entry point has no FastAPI-injected session, so this shim opens
     its own short-lived async session — symmetric with ``_verify_api_key``
-    above, which also calls a session-managing wrapper.
+    above, which also calls a session-managing wrapper. The token is looked up
+    within ``host_profile``, the host profile of the request (#3408).
     """
     from auth.oauth2_bearer import find_active_oauth_token
     from db.base import get_db
@@ -505,14 +511,16 @@ async def _verify_oauth2_token(access_token: str) -> OAuthGrant | None:
     async with contextlib.aclosing(get_db()) as sessions:
         async for db in sessions:
             # #1742: a failed lookup raises (→ 503), never "no such token".
-            token = await find_active_oauth_token(access_token, db)
+            token = await find_active_oauth_token(access_token, db, host_profile=host_profile)
             if token is None:
                 return None
             client_scope = None
             client_scope_unavailable = False
             if not names_memory_scope(token.scope):
                 try:
-                    client_scope = await _registered_client_scope(token.client_id, db)
+                    client_scope = await _registered_client_scope(
+                        token.client_id, db, host_profile=host_profile
+                    )
                 except Exception as e:  # noqa: BLE001 - fail closed, see granted_scopes
                     logger.warning(f"MCP OAuth client scope lookup failed: {type(e).__name__}")
                     client_scope_unavailable = True
@@ -524,6 +532,8 @@ async def _verify_oauth2_token(access_token: str) -> OAuthGrant | None:
                 client_scope_unavailable=client_scope_unavailable,
                 default_context_id=await _grant_default_context(token.user_id, token.client_id, db),
                 client_id=token.client_id,
+                host_profile=host_profile,
+                grant_id=token.grant_id,
             )
     return None
 
@@ -553,18 +563,21 @@ async def _grant_default_context(user_id: str, client_id: str, db: "AsyncSession
     return result.scalar_one_or_none()
 
 
-async def _registered_client_scope(client_id: str, db: "AsyncSession") -> str | None:
+async def _registered_client_scope(
+    client_id: str, db: "AsyncSession", *, host_profile: str
+) -> str | None:
     """The scope the OAuth client registered, or ``None`` for an unknown client.
 
+    ``None`` also for a client that registered no scope. The client is read
+    within ``host_profile`` (#3406).
+
     Raises:
+        LookupError: The client belongs to another host profile.
         Exception: Whatever the lookup raises; the caller fails closed.
     """
-    from sqlalchemy import select
+    from auth.oauth_client_profile import load_registered_scope
 
-    from models.auth import OAuth2Client
-
-    result = await db.execute(select(OAuth2Client.scope).where(OAuth2Client.client_id == client_id))
-    return result.scalar_one_or_none()
+    return await load_registered_scope(db, client_id, host_profile=host_profile)
 
 
 def _session_cookie_id(cookie_header: bytes | str) -> str | None:

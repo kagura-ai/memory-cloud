@@ -2955,7 +2955,7 @@ connector. Empty (the default) defines none, and nothing changes.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `OAUTH_DEPLOYMENT_CLIENTS` | *(empty)* | JSON array, one object per client. Required keys: `client_id`, `client_name`, `redirect_uris`, `client_secret_sha256`; optional: `token_endpoint_auth_method`, `scope`. Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+| `OAUTH_DEPLOYMENT_CLIENTS` | *(empty)* | JSON array, one object per client. Required keys: `client_id`, `client_name`, `redirect_uris`, `client_secret_sha256`; optional: `token_endpoint_auth_method`, `scope`, `host_profile`. Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
 
 The keys:
 
@@ -2988,10 +2988,17 @@ The keys:
   memory:admin memory:delete offline_access` with at least one `memory:`
   scope. Default `openid memory:read memory:write memory:delete
   offline_access`, the default of a client created on the credentials page.
+- `host_profile`: the id of the host profile the client belongs to: `default`,
+  or the `id` of an entry of `HOST_PROFILES` (listed or enabled). Absent means
+  the default profile, the host of `FRONTEND_URL`. An id that no entry has
+  fails startup. A client is known on its own profile only: on every other one
+  the authorization, token, device, revocation and introspection endpoints and
+  the client routes answer exactly as for a `client_id` that does not exist.
 
 The grant types (`authorization_code`, `refresh_token`) and the response type
 (`code`) are fixed; the device authorization endpoint answers the client
-`unauthorized_client`. PKCE works as for every confidential client: optional,
+`unauthorized_client` (on the client's own profile; elsewhere `invalid_client`,
+as for an unknown id). PKCE works as for every confidential client: optional,
 `S256` only, verified when the authorization request sent a challenge. Tokens,
 refresh-token rotation, resource indicators, consent and the
 `oauth_token_issued` audit rows are those of any client; the audit rows name the
@@ -3015,8 +3022,9 @@ that run is written; so does a database error during this step.
 
 - **No API changes the client.** It appears in no credentials or OAuth apps
   list; the client routes (`/api/v1/oauth/clients/{client_id}` and its
-  `hide`, `regenerate-secret` and `DELETE`) answer `403`, and the member
-  credential routes cannot address it. Deleting an account or a workspace, or
+  `hide`, `regenerate-secret` and `DELETE`) answer `403` (`404`, as for an
+  unknown id, when the client's entry names another host profile), and the
+  member credential routes cannot address it. Deleting an account or a workspace, or
   removing a member, leaves it in place. Each user's own grant is listed
   under Connected apps, where the user can disconnect it
   (`DELETE /api/v1/me/oauth/grants/{client_id}`).
@@ -3032,11 +3040,30 @@ that run is written; so does a database error during this step.
   the restart keep their scope until they expire (`3600` s). A wider `scope`
   does not widen existing grants: a user gets the added scopes by connecting
   again.
+- **Changing the host profile.** Edit `host_profile` and restart. The stored
+  row is updated like any other field, and users who consent afterwards get the
+  new-authorization email once. From then on the client is unknown on its
+  previous profile. Authorization codes and refresh tokens issued under the
+  previous profile keep that profile and stop working; they are neither moved
+  nor revoked. Setting the key back and restarting makes those that have not
+  expired usable again, without the users consenting again. On the new profile
+  users connect again, once that profile is served; no additional profile is
+  served in this release.
+  One limit: an access token issued before the restart stays accepted on the
+  profile it was issued for until it expires (`3600` s); on the MCP endpoint
+  such a token keeps the scopes it names itself, and one that names no
+  `memory:*` scope is given none. Set the key to the same value on every API
+  process: while instances run with different values, a request is answered by
+  the settings of the instance that serves it. A client whose entry names a
+  profile that is listed but not enabled is unknown on every host. The stored
+  value also counts for a schema downgrade: see the notes on the revision that
+  added the column.
 - **Removing a client.** Delete its entry and restart. Sign-ins, code
   exchanges, refreshes, revocation and introspection through it stop at once;
   access tokens already issued run out within their hour (`3600` s). The
   stored row and the users' Connected apps entries stay, and so do the stored
-  refresh tokens: removing a client revokes no grant. Configuring the same
+  refresh tokens: removing a client revokes no grant. The stored row keeps its
+  host profile. Configuring the same
   `client_id` again later makes those refresh tokens usable again with the
   configured secret, without the users consenting again. To start without
   the earlier grants, give the client a new `client_id`.
@@ -3107,9 +3134,11 @@ refusals: [API reference](api-reference.md#oauth-registration-clients).
 A deployment has one public base URL, `FRONTEND_URL`: every link, redirect and
 discovery document is built from it. `HOST_PROFILES` lists further host names
 the deployment is reachable under. **No listed host can be enabled in this
-release.** Listing a host does two things. The API answers every request for it
+release.** Listing a host does three things. The API answers every request for it
 with a constant `404`, so such a request is never handled as a request for the
-default host. And the decision whether an account may use a host profile is in
+default host. The REST API refuses an OAuth access token whose audience names a
+listed host ([Tokens and host profiles](#oauth-bearer-usage-counters-issue-3356),
+Issue #3408). And the decision whether an account may use a host profile is in
 force: every sign-in and every request with a web session reads the account's
 rows in `account_host_profiles`, and is refused when that read fails (`503
 AUTH-304` on the REST API); every account is still admitted
@@ -3119,7 +3148,7 @@ and nothing more is read.
 
 | Variable | Default | Effect |
 |----------|---------|--------|
-| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`; optional: `self_signup`, `self_start`, `terms_version`, `workspace_plan`, `initial_context_name` (described below the table). Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
+| `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`; optional: `self_signup`, `self_start`, `terms_version`, `workspace_plan`, `initial_context_name`, `oauth_issuer` (described below the table). Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
 
 The keys:
 
@@ -3155,6 +3184,33 @@ start and a re-acceptance on the profile record
 No profile can be enabled in this release, so they have no effect yet. A
 release before v0.233.0 refuses them as unknown keys: remove them before
 starting such a release. See [Host profiles of an account](#host-profiles-of-an-account--issue-3385).
+
+**Optional key for OAuth (Issue #3405).** An entry accepts one more optional
+key, `oauth_issuer`: the origin that issues OAuth tokens for the profile. It
+follows the rules of `base_url`: an `https` origin (`https://host` or
+`https://host:port`) without user info, path, query or fragment, whose host is
+one of the entry's `hosts`, stored without the port 443. Absent or empty, the
+issuer is `base_url`. The MCP resource of the profile is that origin followed
+by `MCP_BASE_PATH`. No profile can be enabled in this release, so the key has
+no effect yet: it is validated at startup and nothing a request reaches reads
+it. A release before this one refuses it as an unknown key: remove it before
+starting an older release. See
+[Host profiles of an account](#host-profiles-of-an-account--issue-3385).
+
+**OAuth on an additional profile (Issue #3405).** The OAuth routes
+(`/api/v1/oauth/...`), the OAuth discovery documents
+(`/.well-known/oauth-protected-resource`,
+`/.well-known/oauth-protected-resource/mcp`,
+`/.well-known/openid-configuration`, `/.well-known/oauth-authorization-server`)
+and the identity provider (`/oidc/...`) belong to the default host profile. On
+the host of an additional profile each answers `404` with the body of an
+unknown path, before anything is read; a route that takes a JSON body answers
+`422` to a body that is not JSON first. The `401` challenge of the MCP endpoint
+names no `resource_metadata` there. The other documents under `/.well-known/`
+are served as on the default profile. No profile can be enabled in this
+release, so no deployment serves such a host, and these routes and documents
+stay open on the default profile, whether `HOST_PROFILES` is empty or lists
+entries.
 
 The setting holds no secret. Startup also fails when a listed host is equal to
 or under a name the deployment already uses: the host of `FRONTEND_URL`,
@@ -3232,13 +3288,14 @@ working.
 
 **OAuth access tokens (Issue #3379).** Which token audiences a route accepts
 is one table (`auth.audience_policy`), asked by the REST API and by the MCP
-endpoint with the host profile the request resolves to. For the default profile
-the table is what both did before: the REST API accepts a token whatever its
-audience, the MCP endpoint accepts a token without an audience, one bound to
-its MCP resource and one bound to the API and MCP audience. An additional
-profile accepts no OAuth access token. Because no profile can be enabled in
-this release, no request is answered differently. API keys and web sessions are
-not part of the table.
+endpoint with the host profile the request resolves to. On the default profile
+the REST API accepts a token whatever its audience, except one whose audience
+names a host of a configured entry (Issue #3408), and the MCP endpoint accepts
+a token without an audience, one bound to its MCP resource and one bound to the
+API and MCP audience. An additional profile accepts no OAuth access token.
+Because no profile can be enabled in this release, every request resolves to
+the default profile; with `HOST_PROFILES` empty no token is refused for the
+host its audience names. API keys and web sessions are not part of the table.
 
 No migration. Removing an entry and restarting removes its effect.
 
@@ -3319,7 +3376,7 @@ refused. Only tests exercise it.
 
 **Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, and how and when the identity was proven; no address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The Google, GitHub and passkey routes answer `404` on an additional profile and the account switch answers `401` there, whichever account asks. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. No profile can be enabled in this release, so no deployment issues a ticket or confirms a start.
 
-The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK (the validation commits on its own): run the downgrade again, or stamp the revision before this one and upgrade. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
+The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK and without the columns of `g03_3405_oauth_host_profile` and the table of `g02_3393_reranker_key_notice`, whose downgrades ran first (the step commits around its validation): run the downgrade again, or stamp the revision before this one and upgrade before this release serves again. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
 
 The refusal names no account and no profile and does not say whether an
 account exists. A sign-in gives it only after the credential of its path was
@@ -3548,10 +3605,10 @@ profile; it is never taken from `users.current_workspace_id`, the current
 workspace of the default side, and a sign-in or sign-up there does not write
 that column. After a sign-in or sign-up completed there, `redirect_url` is
 built from the entry's `base_url`: a `return_to` is kept when it is a path
-with one leading `/` or a URL on the origin of `base_url`, and is `base_url`
-followed by `/` otherwise. The session cookie belongs to the host name that
-answered the sign-in, so an entry with several `hosts` serves its sign-in page
-on the host of `base_url`. With `HOST_PROFILES` empty, and with entries that
+with one leading `/`, or a URL on the origin of `base_url` whose path does not
+start with `//`, and is `base_url` followed by `/` otherwise. The session
+cookie belongs to the host name that answered the sign-in, so an entry with
+several `hosts` serves its sign-in page on the host of `base_url`. With `HOST_PROFILES` empty, and with entries that
 are not enabled, none of this runs: no statement, Redis command or answer
 differs.
 
@@ -3590,10 +3647,16 @@ rejected key. Because an additional profile accepts no OAuth access token yet
 all in this release. A request that carries an `Origin` header is served there
 only for the origin of the profile's `base_url`; `CORS_ORIGINS`, `FRONTEND_URL`
 and `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply. The
-`WWW-Authenticate` challenge and the discovery documents are still those of
-the default profile. With `HOST_PROFILES` empty, and with an entry that is not
-enabled, the endpoint resolves every request to the default profile: the same
-answers, database statements and Redis commands as before (Issue #3403).
+`WWW-Authenticate` challenge names no `resource_metadata` there, and the OAuth
+discovery documents are not served on such a host (Issue #3405). With
+`HOST_PROFILES` empty, and with an entry that is not enabled, the endpoint
+resolves every request to the default profile: the same answers, the same
+number of database statements and the same Redis commands as before (Issue
+#3403); the statements that read an OAuth token or its client name the
+columns Issue #3405 adds. One answer differs for
+a client whose entry in `OAUTH_DEPLOYMENT_CLIENTS` names a listed profile: see
+"Changing the host profile" in
+[Deployment-defined OAuth clients](#deployment-defined-oauth-clients-issue-3262).
 
 **Not in this release.** Enabling a profile; ending or re-opening a row of
 `account_host_profiles`, and any operator command for rows; provider settings
@@ -3656,6 +3719,39 @@ occurred in the window:
   `/resource/api-mcp`: such a value is then a form of the MCP resource and
   counted as `mcp`.
 
+**Tokens and host profiles (Issue #3408).** A Bearer token is looked up
+within the host profile of the request: a token that belongs to another
+profile is answered as an unknown token on the REST API and on the MCP
+endpoint, and is not counted. While `HOST_PROFILES` lists an entry, the two
+checks know two more audience classes. `other_profile`: the token's audience
+names a host of a configured entry, enabled or not, that is not the host
+profile of the request (the host is compared in lower case without a trailing
+dot, whatever the scheme, port or path; a name under a listed host does not
+count). `profile_mcp`: the audience is the MCP resource of the request's own
+additional profile. No route accepts either class, so neither appears in
+`oauth_bearer_usage` and the values of `audience_class` above are unchanged.
+For the default profile this changes one answer: the REST API, which accepts a
+token whatever else its audience names, answers a token of class
+`other_profile` with the `401` of an invalid Bearer token. The request logs
+two warnings, `oauth_bearer_audience_refused` and
+`invalid_oauth_bearer_attempt`; with `AUDIT_REJECTED_CREDENTIALS` on it is
+recorded as a rejected credential like every invalid Bearer token; the refusal
+is not counted in `oauth_bearer_refusal`. The MCP endpoint refused such a
+token before, as `other`, and still counts it as `audience_mismatch`.
+
+**Check before the change takes effect.** Before listing an entry: run the
+audience report below once with the entry in `HOST_PROFILES` of the command's
+own environment (the command reads the settings of its process; while no host
+is listed it prints no second block and cannot name such tokens). Before
+upgrading a deployment that already lists an entry: run the report of the
+release in use. In both cases the total of the second block is the number of
+live tokens the REST API refuses from then on. When it is not zero, have the
+clients of those tokens authorize again, or let the tokens run out or revoke
+them, before the entry is listed or the upgrade is made; otherwise their
+requests to the REST API are answered `401`. Because no profile can be enabled
+in this release, every stored token belongs to the default profile and every
+request resolves to it; with `HOST_PROFILES` empty no answer changes.
+
 Two refusals are counted as well (Issue #3361), with the same setting, window
 and limits. The answer to the request does not change. One
 `oauth_bearer_refusal` event (level `info`) is written per combination that
@@ -3686,7 +3782,9 @@ when it is not revoked and its access token, or its refresh token, is not
 revoked. Expiry is not evaluated. Run it where the API runs (inside the API
 container, from `backend/`): the audience class depends on `FRONTEND_URL` and
 `MCP_BASE_PATH`, and with other values `mcp` and `surface` rows are reported
-as `other`.
+as `other`. Each row is classified for the host profile it belongs to. While
+`HOST_PROFILES` lists an entry, the table also has lines for `profile_mcp` and
+`other_profile` when rows of those classes exist.
 
 While `HOST_PROFILES` lists a host, the command prints a second block: the
 number of live rows of class `other` whose audience names a listed host, per
@@ -3696,7 +3794,9 @@ does not count. An audience stored with non-ASCII letters is compared in its
 IDNA 2003 form, so for the few characters that IDNA 2008 encodes differently
 (for example the German sharp s) the block can miss its row or count it for
 another listed name; an audience stored in ASCII, including an `xn--` name, is
-compared exactly. No host is printed. Without a listed host the output is
+compared exactly. No host is printed. The block counts by the classes of the
+counters: for tokens of the default profile it reports the rows the table
+above prints as `other_profile`. Without a listed host the output is
 unchanged.
 
 Set the variable the same way on every API process, then restart.
@@ -3760,6 +3860,54 @@ OAUTH_SURFACE_AUDIENCE_CLIENTS=example-cli,another-cli
 ```
 
 No migration. Restart every API process after a change.
+
+## OAuth codes and tokens of a host profile (Issue #3407)
+
+An authorization code, a device code and a token record the host profile they
+were issued on in `host_profile_id` (`NULL` for the default profile). Codes,
+approved device codes and tokens also record a grant id in `grant_id`: a UUID
+made when an account approves a client, copied to every token issued from that
+approval and to every token a refresh writes. A token approved before the
+upgrade has none, and its refreshes keep none. The columns come with the
+revision `g03_3405_oauth_host_profile` (Issue #3405); this change adds none.
+
+With `HOST_PROFILES` empty, and with entries listed, this changes no answer; new
+codes, approvals and the tokens issued from them carry a grant id. No profile
+can be enabled in this release, and the OAuth routes are not served on an
+additional profile.
+
+The rules for the rows of an additional profile:
+
+- A code or a token is found within the host profile of the request only. One of
+  another profile is answered as an unknown one, and is neither locked, used,
+  revoked nor changed:
+
+  | Request | Answer |
+  |---------|--------|
+  | Authorization code at the token endpoint | `400 invalid_grant` |
+  | Refresh token at the token endpoint | `400 invalid_grant` |
+  | Device code at the token endpoint | `400 invalid_request` |
+  | User code at the device verification or approval | `404` |
+  | Introspection | `{"active": false}` |
+  | Revocation | `{"status": "ok"}`, nothing is revoked |
+
+- The device grant type is not offered on an additional profile: the token
+  request is answered `400 unsupported_grant_type`.
+- A code and a token of an additional profile are always bound to the MCP
+  resource of that profile, also when the request names no `resource`. Any other
+  `resource` is `400 invalid_target`, and `OAUTH_SURFACE_AUDIENCE_CLIENTS`
+  assigns nothing there.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `OAUTH_REFRESH_PROFILE_ACCESS_CHECK` | `true` | When a token issued on an additional host profile is refreshed, the server asks whether the token's account may still use that profile (`account_host_profiles`). Any answer but "allowed" refuses the refresh with `invalid_grant` (`temporarily_unavailable` when the rows cannot be read); the token is neither rotated nor revoked and works again once the account may use the profile. `false` skips the question. Never asked on the default host profile. |
+
+A password reset, the set-up of a first password, the erasure of an account, the
+recovery command, the deletion of a client and the removal of a member's
+credentials act on the grants of every host profile alike.
+
+No migration of its own. Restart every API process after a change of the
+setting.
 
 ## Supersede suggestions and k-NN seeding: log events (Issue #2023)
 
@@ -9095,6 +9243,18 @@ the new objects and keeps working on the migrated schema.
   profile" in
   [Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391),
   which has its locks and its rollback.
+- A later revision, `g03_3405_oauth_host_profile` (Issue #3405; after
+  `g02_3393_reranker_key_notice`), adds `host_profile_id` (`VARCHAR(64)`,
+  nullable) to `oauth_clients`, `oauth_authorization_codes`,
+  `oauth_device_codes` and `oauth_tokens`, and
+  `grant_id` (`UUID`, nullable) to the last three: no default, no rewrite, no
+  index, no constraint, a short `ACCESS EXCLUSIVE` lock on one table at a time,
+  bounded by the [migration lock timeout](#migration-lock-timeout--issue-2300).
+  `NULL` in `host_profile_id` is the default profile and every existing row
+  stays `NULL`; `NULL` in `grant_id` is an approval recorded before the column
+  existed or by an instance of the previous release, or a device code that is
+  not approved. Nothing is backfilled. An interrupted upgrade is finished by
+  running it again.
 - Three optional keys of a `HOST_PROFILES` entry are accepted (`self_signup`,
   `self_start`, `terms_version`).
 - No profile can be enabled: sign-in, sign-up and the terms prompt answer as
@@ -9113,8 +9273,11 @@ the new objects and keeps working on the migrated schema.
   `self_signup`, `self_start`, `terms_version`, `workspace_plan` and
   `initial_context_name`. It refuses each of them as an unknown key at startup,
   so remove them first. `alembic downgrade f99_3378_workspace_kind` first runs
-  the downgrade of the next revision, which commits (see "Starting a
-  profile"), and then drops the table and the two columns in one transaction.
+  the downgrades of the three later revisions: `g03_3405_oauth_host_profile`
+  (its rollback is described below), `g02_3393_reranker_key_notice` (which
+  drops `reranker_key_notices`) and `g01_3401_terms_source_start`, which
+  commits all three (see "Starting a profile"). It then drops the table and the two
+  columns in one transaction.
   It refuses, before changing
   anything, while `account_host_profiles` has a row or a `terms_acceptances`
   row has a `host_profile`: without them such an account would read as one
@@ -9124,18 +9287,71 @@ the new objects and keeps working on the migrated schema.
   `email_signup_requests.host_profile` is dropped with the column (those
   requests expire within the sign-up link lifetime).
 
-  The downgrade takes `ACCESS EXCLUSIVE` on `users` first, then on
+  The command first takes `ACCESS EXCLUSIVE` on the four OAuth tables, then on
+  `users`, `workspaces` and `reranker_key_notices`, then on
+  `terms_acceptances`, and releases them when the downgrade of
+  `g01_3401_terms_source_start` commits. This revision's own step takes
+  `ACCESS EXCLUSIVE` on `users` first, then on
   `account_host_profiles`, `terms_acceptances` and `email_signup_requests`, and
   holds them until the command ends: requests that read an account wait that
   long. With a target below `f99_3378_workspace_kind` the same transaction
   then waits for `workspaces` while it holds `users`, and a request that read
   `workspaces` and next reads `users` closes a lock cycle. Run such a downgrade
-  in a quiet window or with the API stopped: it can stop with
-  `deadlock detected`. The table, the columns and the rows of this revision are
-  unchanged then, but the downgrade of the next revision has already put the
-  previous CHECK on `terms_acceptances.source` back. Run the command again; to
-  keep the new release instead, stamp `g00_3385_host_profile_access` and
-  upgrade.
+  in a quiet window or with the API stopped: it can stop at the lock timeout or
+  with `deadlock detected`. When it stops in this revision's step or a later
+  one, or while the downgrade of `g01_3401_terms_source_start` validates its
+  CHECK, the table, the columns and the rows of this revision are unchanged,
+  but the earlier steps are committed: the database is stamped
+  `g01_3401_terms_source_start`, the previous CHECK on
+  `terms_acceptances.source` is back (not yet validated in the last case), and
+  the seven columns of
+  `g03_3405_oauth_host_profile` and the table `reranker_key_notices` are
+  dropped, with every grant id and every recorded acknowledgement. This release
+  cannot read or issue an OAuth client, code or token in that state. Run the
+  command again; to keep the new release instead, stamp
+  `g00_3385_host_profile_access` and upgrade before it serves again: the
+  columns and the table come back empty.
+- **Rollback of `g03_3405_oauth_host_profile`.**
+
+  **Order.** Apply the revision before starting this release. This release
+  names the new columns of a table whenever it loads or inserts a row of
+  `oauth_clients`, `oauth_authorization_codes`, `oauth_device_codes` or
+  `oauth_tokens`; the previous release names none of them, so the revision can
+  be applied while the previous release serves.
+
+  **While both releases serve.** An instance of the previous release writes
+  authorization codes, device approvals and tokens without a grant id, and a
+  token it refreshes does not carry the grant id of the row it replaces. A row
+  without a grant id is valid; it is treated as one approved before the column
+  existed, for good.
+
+  **Rolling back the code alone.** First remove the key `oauth_issuer` from
+  every `HOST_PROFILES` entry and the key `host_profile` from every
+  `OAUTH_DEPLOYMENT_CLIENTS` entry: the previous release refuses both at
+  start-up as unknown keys. The previous release then reads every client, code
+  and token as one of the default profile and ignores both columns. Rows this
+  release wrote stay valid: a grant id is ignored; a deployment-defined client
+  whose row carries a profile id is a client of the default profile again, as
+  its entry without the key says. No code or token row can carry a profile id
+  in this release, because no additional profile can be served.
+
+  **Downgrading the schema.** `alembic downgrade` to
+  `g02_3393_reranker_key_notice` or lower refuses, before changing anything,
+  while a row of the four tables has a `host_profile_id`. In this release only
+  the start-up sync writes one, for a deployment-defined client whose entry
+  names a listed profile. To clear it, remove the key `host_profile` from the
+  entry but keep the entry, start this release once (the sync resets the row),
+  then downgrade. An entry that was removed whole leaves its row as it is: the
+  client stays unknown on the default profile and the downgrade keeps refusing.
+  Put the entry back without the key `host_profile`, start this release once,
+  and remove the entry again afterwards if it is not wanted. The grant ids are
+  dropped with their column. The downgrade checks the four tables and then
+  locks them together until it ends; while it holds the lock, every request
+  that reads or writes an OAuth client, code or token waits. Run it in a quiet
+  window or with the API stopped, and run it again if it stops at a lock or
+  with "deadlock detected": when it stops in this revision's own step it has
+  changed nothing. With a target below `g01_3401_terms_source_start` a later
+  step can stop after this one is committed: see the rollback above.
 
 ## Workspace kind — Issue #3378
 

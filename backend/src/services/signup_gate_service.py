@@ -1596,7 +1596,7 @@ class SignupGateService:
         # are URL-safe, but a future provider whose ``sub`` could include
         # ``&`` / ``#`` / ``+`` / non-ASCII would silently corrupt the URL
         # if we hand-concatenated (Copilot review #5 on PR #657).
-        frontend_url = frontend_base_url()
+        frontend_url = frontend_base_url(strip_trailing_slash=True)
         params: dict[str, str] = {}
         if provider is not None:
             params["provider"] = provider

@@ -163,7 +163,7 @@ async def test_a_refusal_without_a_client_id_is_counted(monkeypatch):
     observer = _install(monkeypatch, "on")
     assert observer is not None
 
-    async def verify(_token):
+    async def verify(_token, *, host_profile: str):
         return OAuthGrant("user-1", "memory:read", _OTHER)
 
     monkeypatch.setattr(mcp_auth, "_verify_oauth2_token", verify)

@@ -199,30 +199,30 @@ _SITES = [
     (
         "signup_blocked",
         _signup_blocked,
-        False,
+        True,
         f"{_PLAIN}/signup-blocked?provider=google",
-        f"{_PLAIN}//signup-blocked?provider=google",
+        f"{_PLAIN}/signup-blocked?provider=google",
     ),
     (
         "email_in_use",
         _email_in_use,
-        False,
+        True,
         f"{_PLAIN}/login?error=email_in_use&link_hint=true",
-        f"{_PLAIN}//login?error=email_in_use&link_hint=true",
+        f"{_PLAIN}/login?error=email_in_use&link_hint=true",
     ),
     (
         "refresh_expired",
         _refresh_expired,
-        False,
+        True,
         f"{_PLAIN}/profile?error=refresh_state_expired",
-        f"{_PLAIN}//profile?error=refresh_state_expired",
+        f"{_PLAIN}/profile?error=refresh_state_expired",
     ),
     (
         "refresh_mismatch",
         _refresh_mismatch,
-        False,
+        True,
         f"{_PLAIN}/profile?error=refresh_user_mismatch",
-        f"{_PLAIN}//profile?error=refresh_user_mismatch",
+        f"{_PLAIN}/profile?error=refresh_user_mismatch",
     ),
     (
         "oauth_error",
@@ -248,9 +248,9 @@ _SITES = [
     (
         "safe_redirect_default",
         _safe_redirect_default,
-        False,
+        True,
         f"{_PLAIN}/workspace/dashboard",
-        f"{_PLAIN}//workspace/dashboard",
+        f"{_PLAIN}/workspace/dashboard",
     ),
 ]
 _SITE_IDS = [site[0] for site in _SITES]
@@ -304,13 +304,13 @@ def test_site_follows_a_change_of_the_environment(
 def test_safe_redirect_allows_the_configured_origin_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The same-origin list is built from the value as it is set."""
+    """A trailing slash of the value changes no answer."""
     from api.routes.auth import _safe_redirect_url
 
     monkeypatch.setenv("FRONTEND_URL", _SLASH)
     assert _safe_redirect_url(f"{_PLAIN}/profile") == f"{_PLAIN}/profile"
     assert _safe_redirect_url("https://elsewhere.example.org/profile") == (
-        f"{_SLASH}/workspace/dashboard"
+        f"{_PLAIN}/workspace/dashboard"
     )
 
 
@@ -401,24 +401,25 @@ def test_the_helper_reads_the_variable_once_and_imports_only_os() -> None:
 _CALL_SITES = {
     ("auth/mcp_resource.py", "mcp_resource_identifier"): True,
     ("auth/mcp_resource.py", "surface_resource_identifier"): True,
+    ("auth/oauth_profile.py", "oauth_profile"): True,
     ("services/invitation_service.py", "build_invitation_url"): False,
     ("services/beta_invite_service.py", "build_beta_invite_url"): True,
-    ("services/signup_gate_service.py", "_blocked_response"): False,
+    ("services/signup_gate_service.py", "_blocked_response"): True,
     ("api/routes/well_known.py", "oauth_protected_resource"): True,
     ("api/routes/well_known.py", "openid_configuration"): True,
     ("api/routes/well_known.py", "oauth_authorization_server"): True,
-    ("api/routes/oauth.py", "oauth_authorize_get"): False,
-    ("api/routes/auth.py", "_check_registration_allowed._run"): False,
-    ("api/routes/auth.py", "_email_in_use_redirect"): False,
-    ("api/routes/auth.py", "_refresh_expired_answer"): False,
-    ("api/routes/auth.py", "_refresh_mismatch_answer"): False,
-    ("api/routes/auth.py", "_maybe_refresh_redirect"): False,
-    ("api/routes/auth.py", "_maybe_link_redirect"): False,
+    ("api/routes/oauth.py", "oauth_authorize_get"): True,
+    ("api/routes/auth.py", "_check_registration_allowed._run"): True,
+    ("api/routes/auth.py", "_email_in_use_redirect"): True,
+    ("api/routes/auth.py", "_refresh_expired_answer"): True,
+    ("api/routes/auth.py", "_refresh_mismatch_answer"): True,
+    ("api/routes/auth.py", "_maybe_refresh_redirect"): True,
+    ("api/routes/auth.py", "_maybe_link_redirect"): True,
     ("api/routes/auth.py", "_oauth_error_redirect"): True,
     ("api/routes/auth.py", "_oauth_cancel_redirect"): True,
     ("api/routes/auth.py", "_invite_terms_bounce"): True,
     ("api/routes/auth.py", "_terms_required_redirect"): True,
-    ("api/routes/auth.py", "_safe_redirect_url"): False,
+    ("api/routes/auth.py", "_safe_redirect_url"): True,
 }
 
 
@@ -461,8 +462,8 @@ def test_the_call_sites_and_their_slash_handling_are_the_known_ones() -> None:
             assert key not in found, f"two calls in {key}"
             found[key] = strips
     assert found == _CALL_SITES
-    assert len(found) == 20
-    assert sum(found.values()) == 10
+    assert len(found) == 21
+    assert sum(found.values()) == 20
 
 
 def test_no_call_site_strips_the_value_again() -> None:

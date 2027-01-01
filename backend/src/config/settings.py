@@ -23,9 +23,18 @@ from config.google_connected_apps import (
 from config.google_connected_apps import (
     parse_verification_tokens as parse_google_connected_apps_verification_tokens,
 )
-from config.host_profiles import HostProfile, entry_error, parse_host_profiles
+from config.host_profiles import (
+    DEFAULT_PROFILE_ID,
+    HostProfile,
+    entry_error,
+    parse_host_profiles,
+)
 from config.muse_challenge import parse_challenge_tokens as parse_muse_challenge_tokens
-from config.oauth_deployment_clients import DeploymentClient, parse_deployment_clients
+from config.oauth_deployment_clients import (
+    DeploymentClient,
+    client_entry_error,
+    parse_deployment_clients,
+)
 from config.oauth_surface_clients import parse_surface_audience_clients
 from config.retention import (
     AUDIT_LOG_MIN_RETENTION_DAYS,
@@ -267,6 +276,19 @@ class Settings(BaseSettings):
         description="Enforce PKCE (RFC 7636) at /token for public clients",
     )
 
+    # OAuth2 - access decision at a refresh on an additional host profile (#3407)
+    # When True, a refresh of a token issued on an additional host profile asks
+    # whether the token's account may still use that profile; any answer but
+    # "allow" refuses the refresh and changes nothing. Never asked on the
+    # default host profile.
+    oauth_refresh_profile_access_check: bool = Field(
+        default=True,
+        description=(
+            "Ask the host profile access decision when a token of an additional "
+            "host profile is refreshed"
+        ),
+    )
+
     # OAuth2 - Device Authorization Grant (RFC 8628, Issue #536)
     oauth_device_code_expires_in: int = Field(
         default=600,
@@ -418,10 +440,12 @@ class Settings(BaseSettings):
         description=(
             "JSON array of deployment-defined OAuth clients (#3262), each "
             '{"client_id", "client_name", "redirect_uris", "client_secret_sha256"'
-            '[, "token_endpoint_auth_method"][, "scope"]}. Static confidential '
+            '[, "token_endpoint_auth_method"][, "scope"][, "host_profile"]}. Static confidential '
             "clients owned by no user or workspace: exact https redirect URIs, "
             "client_secret_post (default) or client_secret_basic, and the SHA-256 "
-            "hex digest of the secret (never the secret). Empty defines none."
+            "hex digest of the secret (never the secret). host_profile names the "
+            "HOST_PROFILES entry the client belongs to (default: the default "
+            "profile). Empty defines none."
         ),
     )
 
@@ -1920,6 +1944,26 @@ class Settings(BaseSettings):
                         "MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE or an entry of "
                         "MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES",
                     )
+        return self
+
+    @model_validator(mode="after")
+    def _deployment_clients_name_configured_profiles(self) -> "Settings":
+        """#3406: the ``host_profile`` of an ``OAUTH_DEPLOYMENT_CLIENTS`` entry is configured.
+
+        ``default``, or the id of a ``HOST_PROFILES`` entry (listed or enabled).
+        The message names the entry and the key, never a value.
+        """
+        clients = self.oauth_deployment_client_list
+        if not clients:
+            return self
+        known = {DEFAULT_PROFILE_ID, *(profile.id for profile in self.host_profile_list)}
+        for position, client in enumerate(clients, start=1):
+            if client.host_profile not in known:
+                raise client_entry_error(
+                    position,
+                    "has a 'host_profile' that no HOST_PROFILES entry has (the id of an "
+                    "entry or 'default' is required)",
+                )
         return self
 
     @model_validator(mode="after")

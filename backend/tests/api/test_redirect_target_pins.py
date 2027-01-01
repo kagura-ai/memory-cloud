@@ -3,7 +3,8 @@
 Written before the redirect target depended on the host profile. Each row is a
 ``return_to`` and the answer recorded for it; the caller names no profile, as
 every caller did. The answers are the same with no host profile configured and
-with one listed that is not enabled.
+with one listed that is not enabled. The path of an absolute target starts with one
+slash, like a target without an origin.
 """
 
 from __future__ import annotations
@@ -30,6 +31,10 @@ TARGETS: list[tuple[str | None, str]] = [
     ),
     ("http://localhost:3000/x", "http://localhost:3000/x"),
     ("http://localhost:8080/x", "http://localhost:8080/x"),
+    ("https://app.example.org//x", DASHBOARD),
+    ("https://app.example.org/x//y", "https://app.example.org/x//y"),
+    ("http://localhost:8080//other.example/x", DASHBOARD),
+    ("http://localhost:3000//x", DASHBOARD),
     ("https://other.example/x", DASHBOARD),
     ("//other.example/x", DASHBOARD),
     ("https://listed.example.org/x", DASHBOARD),

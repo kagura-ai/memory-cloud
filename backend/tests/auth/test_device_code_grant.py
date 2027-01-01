@@ -38,6 +38,7 @@ def _make_device(**overrides):
 def _make_grant():
     grant = DeviceAuthorizationGrant.__new__(DeviceAuthorizationGrant)
     grant.server = MagicMock()
+    grant.server.host_profile = "default"
     grant.server.db_session = MagicMock()
     # should_slow_down records the poll with an update that matches the row.
     grant.server.db_session.query().filter_by().update.return_value = 1
@@ -57,14 +58,14 @@ class TestDeviceAuthorizationGrant:
     def test_query_device_credential_found(self):
         grant = _make_grant()
         device = _make_device()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = device
 
         result = grant.query_device_credential("test-device-code-abc123")
         assert result is device
 
     def test_query_device_credential_not_found(self):
         grant = _make_grant()
-        grant.server.db_session.query().filter_by().with_for_update().first.return_value = None
+        grant.server.db_session.query().filter_by().filter().with_for_update().first.return_value = None
 
         result = grant.query_device_credential("nonexistent")
         assert result is None
@@ -75,7 +76,7 @@ class TestDeviceAuthorizationGrant:
             authorized_at=utcnow() - timedelta(seconds=30),
             user_id="test_user_123",
         )
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         user, approved = grant.query_user_grant("ABCD1234")
         assert user.get_user_id() == "test_user_123"
@@ -84,7 +85,7 @@ class TestDeviceAuthorizationGrant:
     def test_query_user_grant_denied(self):
         grant = _make_grant()
         device = _make_device(denied_at=utcnow() - timedelta(seconds=30))
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         _user, approved = grant.query_user_grant("ABCD1234")
         assert approved is False
@@ -93,14 +94,14 @@ class TestDeviceAuthorizationGrant:
     def test_query_user_grant_pending(self):
         grant = _make_grant()
         device = _make_device()
-        grant.server.db_session.query().filter_by().first.return_value = device
+        grant.server.db_session.query().filter_by().filter().first.return_value = device
 
         result = grant.query_user_grant("ABCD1234")
         assert result is None
 
     def test_query_user_grant_not_found(self):
         grant = _make_grant()
-        grant.server.db_session.query().filter_by().first.return_value = None
+        grant.server.db_session.query().filter_by().filter().first.return_value = None
 
         result = grant.query_user_grant("NONEXIST")
         assert result is None

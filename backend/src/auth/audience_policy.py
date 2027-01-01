@@ -5,24 +5,29 @@ token is bound to. ``verdict`` is one table over three plain values: the route
 family, the kind of host profile the request arrived on, and the class of the
 stored audience. It reads nothing else: no setting, no environment variable,
 no database, no clock. The caller classifies the stored value first
-(``auth.mcp_resource.audience_class``).
+(``auth.mcp_resource.request_audience_class``).
 
 Two functions ask it: ``mcp_server.auth.authenticate_mcp_request`` for the MCP
 endpoint and ``auth.oauth2_bearer.verify_oauth_bearer_token`` for the REST API.
 Each passes the kind of the request's host profile (``profile_kind``) and the
 class of the stored audience. The rows of the default profile are what the two
-did before they asked this module: the MCP endpoint decided inline, the REST
-API did not look at the audience.
+did before they asked this module (the MCP endpoint decided inline, the REST
+API did not look at the audience), but for the two classes that exist only
+beside a configured host profile, which no row accepts (#3408).
 
-=====  ==========  ===================  =======
-route  profile     audience             verdict
-=====  ==========  ===================  =======
-rest   default     any                  accept
-mcp    default     none, mcp, surface   accept
-mcp    default     other                refuse
-rest   additional  any                  refuse
-mcp    additional  any                  refuse
-=====  ==========  ===================  =======
+=====  ==========  ====================================  =======
+route  profile     audience                              verdict
+=====  ==========  ====================================  =======
+rest   default     none, mcp, surface, other             accept
+rest   default     profile_mcp, other_profile            refuse
+mcp    default     none, mcp, surface                    accept
+mcp    default     other, profile_mcp, other_profile     refuse
+rest   additional  any                                   refuse
+mcp    additional  any                                   refuse
+=====  ==========  ====================================  =======
+
+``profile_mcp`` and ``other_profile`` exist only beside a configured host
+profile (#3408); no row accepts them.
 
 ``default`` is the host of the public base URL. ``additional`` is a host
 listed in ``HOST_PROFILES`` (``config.host_profiles``): none can be enabled,
@@ -39,8 +44,10 @@ from __future__ import annotations
 
 ROUTES = ("rest", "mcp")
 PROFILE_KINDS = ("default", "additional")
-# The classes ``auth.mcp_resource.audience_class`` returns.
-AUDIENCE_CLASSES = ("none", "mcp", "surface", "other")
+# The classes ``auth.mcp_resource.request_audience_class`` returns: the four of
+# ``audience_class`` and the two that exist only beside a configured host
+# profile (#3408).
+AUDIENCE_CLASSES = ("none", "mcp", "surface", "other", "profile_mcp", "other_profile")
 
 ACCEPT = "accept"
 REFUSE = "refuse"

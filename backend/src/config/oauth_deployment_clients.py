@@ -34,6 +34,10 @@ Keys:
   :data:`auth.mcp_scopes.DCR_DEFAULT_SCOPE`): space-separated scopes this
   server advertises, at least one ``memory:*`` scope, none repeated, at most
   255 characters.
+- ``host_profile`` (optional): the id of a ``HOST_PROFILES`` entry, or
+  ``default``; absent: the default profile (#3406). Whether an entry with that
+  id is configured is checked in ``config/settings.py``, which sees both
+  settings.
 
 Grant types (``authorization_code``, ``refresh_token``) and the response type
 (``code``) are fixed. A malformed value refuses startup; the error names the
@@ -52,6 +56,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from auth.mcp_scopes import ALL_ADVERTISED_SCOPES, DCR_DEFAULT_SCOPE
+from config.host_profiles import DEFAULT_PROFILE_ID
 
 ENV_NAME = "OAUTH_DEPLOYMENT_CLIENTS"
 
@@ -75,12 +80,15 @@ MAX_SCOPE_LENGTH = 255
 
 _CLIENT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{2,47}")
 _DIGEST_RE = re.compile(r"[0-9a-f]{64}")
+# The id pattern of a HOST_PROFILES entry. A literal: pinned equal to that
+# module's by tests/config/test_oauth_deployment_client_profile.py.
+_PROFILE_ID_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _EMPTY_SECRET_DIGEST = hashlib.sha256(b"").hexdigest()
 # Unknown key names are echoed only when they look like a key name.
 _KEY_NAME_RE = re.compile(r"[A-Za-z0-9_]{1,40}")
 
 _REQUIRED_KEYS = frozenset({"client_id", "client_name", "redirect_uris", "client_secret_sha256"})
-_OPTIONAL_KEYS = frozenset({"token_endpoint_auth_method", "scope"})
+_OPTIONAL_KEYS = frozenset({"token_endpoint_auth_method", "scope", "host_profile"})
 
 
 @dataclass(frozen=True)
@@ -88,7 +96,9 @@ class DeploymentClient:
     """One validated ``OAUTH_DEPLOYMENT_CLIENTS`` entry.
 
     ``client_secret_sha256`` is left out of the ``repr`` so that logging an
-    entry never writes the digest.
+    entry never writes the digest. ``host_profile``: the id of the host profile
+    the client belongs to (#3406); the default profile unless the entry names
+    one.
     """
 
     client_id: str
@@ -97,6 +107,7 @@ class DeploymentClient:
     token_endpoint_auth_method: str
     client_secret_sha256: str = field(repr=False)
     scope: str
+    host_profile: str = DEFAULT_PROFILE_ID
 
 
 def _error(position: int, message: str) -> ValueError:
@@ -224,6 +235,25 @@ def _scope(value: Any, position: int) -> str:
     return normalized
 
 
+def _profile_values(entry: dict[str, Any], position: int) -> dict[str, str]:
+    """The ``host_profile`` field of an entry, as a mapping for the constructor."""
+    if "host_profile" not in entry:
+        return {"host_profile": DEFAULT_PROFILE_ID}
+    value = entry["host_profile"]
+    if not isinstance(value, str) or not _PROFILE_ID_RE.fullmatch(value):
+        raise _error(
+            position,
+            "has an invalid 'host_profile' (the id of a HOST_PROFILES entry or 'default' "
+            "is required)",
+        )
+    return {"host_profile": value}
+
+
+def client_entry_error(position: int, message: str) -> ValueError:
+    """The refusal of entry ``position`` (counted from 1), for a check outside this module."""
+    return _error(position, message)
+
+
 def _parse_entry(entry: Any, position: int) -> DeploymentClient:
     if not isinstance(entry, dict):
         raise _error(position, "is not a JSON object")
@@ -247,6 +277,7 @@ def _parse_entry(entry: Any, position: int) -> DeploymentClient:
         ),
         client_secret_sha256=_digest(entry["client_secret_sha256"], position),
         scope=_scope(entry["scope"], position) if "scope" in entry else DCR_DEFAULT_SCOPE,
+        **_profile_values(entry, position),
     )
 
 

@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import audience_policy
 from auth.api_keys import API_KEY_PREFIX
-from auth.mcp_resource import audience_class
+from auth.host_profile import stored_profile
+from auth.mcp_resource import request_audience_class
 from auth.oauth_token_storage import token_lookup_values
 from auth.oauth_usage_observation import note_accepted_oauth_token
 from config.host_profiles import DEFAULT_PROFILE_ID
@@ -30,6 +31,8 @@ logger = get_logger(__name__)
 async def find_active_oauth_token(
     access_token: str,
     db: AsyncSession,
+    *,
+    host_profile: str,
 ) -> OAuth2Token | None:
     """Look up an OAuth 2.0 Bearer access token that is neither revoked nor expired.
 
@@ -43,6 +46,9 @@ async def find_active_oauth_token(
     ``(user_id, scope)`` through ``verify_oauth_bearer_token``; MCP also
     reads the RFC 8707 ``resource`` (audience) from the row.
 
+    A token that belongs to another host profile is not found and reads as an
+    unknown token (#3408).
+
     The async query uses the caller's request-scoped session so this
     function does not contend with the smaller sync pool that Authlib's
     grant endpoints depend on, and avoids the per-request thread hop
@@ -52,11 +58,24 @@ async def find_active_oauth_token(
     Args:
         access_token: The Bearer token.
         db: The caller's session.
+        host_profile: The host profile of the request
+            (``auth.host_profile.request_profile_id``).
+
+    Raises:
+        ValueError: ``host_profile`` is no profile id.
     """
+    # #3408: ``stored_profile`` reads None as the default profile; a lookup
+    # that was given no profile must fail, not read the default profile's tokens.
+    if not isinstance(host_profile, str):
+        raise ValueError("Invalid host profile id")
     candidates = token_lookup_values(access_token)
     if not candidates:
         return None
-    stmt = select(OAuth2Token).where(OAuth2Token.access_token.in_(candidates))
+    stmt = select(OAuth2Token).where(
+        OAuth2Token.access_token.in_(candidates),
+        # #3408: within the host profile of the request; NULL is the default profile.
+        OAuth2Token.host_profile.is_not_distinct_from(stored_profile(host_profile)),
+    )
     token = (await db.execute(stmt)).scalar_one_or_none()
 
     if token is None:
@@ -84,8 +103,9 @@ async def verify_oauth_bearer_token(
     §3.3 string and may be ``None`` for tokens issued without scope
     (legacy / non-CLI clients) — or ``None`` otherwise. ``None`` is also the
     answer for an active token whose audience the REST API does not accept on
-    the request's host profile (``auth.audience_policy``, #3379); that never
-    happens on the default profile.
+    the request's host profile (``auth.audience_policy``, #3379); on the
+    default profile that is an audience that names a host of a configured
+    host profile entry (#3408).
 
     Args:
         access_token: The Bearer token.
@@ -93,17 +113,18 @@ async def verify_oauth_bearer_token(
         host_profile: The host profile of the request
             (``auth.host_profile.request_profile_id``).
     """
-    token = await find_active_oauth_token(access_token, db)
+    token = await find_active_oauth_token(access_token, db, host_profile=host_profile)
     if token is None:
         return None
     # #3379: the audience table of the REST API for the request's host
-    # profile. The default profile accepts every class. ``resource`` is read
-    # with getattr, like the counters below.
+    # profile. The default profile accepts every class but one that names
+    # another configured host profile (#3408). ``resource`` is read with
+    # getattr, like the counters below.
     if (
         audience_policy.verdict(
             "rest",
             audience_policy.profile_kind(host_profile),
-            audience_class(getattr(token, "resource", None)),
+            request_audience_class(getattr(token, "resource", None), host_profile),
         )
         != audience_policy.ACCEPT
     ):

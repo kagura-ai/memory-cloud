@@ -49,6 +49,7 @@ KEPT = [
     "https://second.example.org",
     "https://second.example.org/notes?tab=1",
     "HTTPS://second.example.org/notes",
+    "https://second.example.org/notes//x",
     "/%2F%2Fother.example",
     "/..//other.example",
 ]
@@ -75,6 +76,9 @@ REPLACED = [
     "https://second.example.org@other.example/",
     "https://second.example.org.other.example/",
     "https://www.second.example.org/notes",
+    "https://second.example.org//x",
+    "https://second.example.org//other.example/x",
+    "https://second.example.org//",
     "https://app.example.org/workspace/dashboard",
     "https://api.example.org/x",
     "http://localhost:3000/x",

@@ -61,6 +61,8 @@ def _origin(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # (route, profile, audience, verdict). Rows 1 to 8: today. Rows 9 to 16: declared.
+# Rows 17 to 24: the two classes that exist only beside a configured host
+# profile (#3408); no route accepts them.
 TABLE: list[tuple[str, str, str, str]] = [
     ("rest", "default", "none", ACCEPT),
     ("rest", "default", "mcp", ACCEPT),
@@ -78,6 +80,14 @@ TABLE: list[tuple[str, str, str, str]] = [
     ("mcp", "additional", "mcp", REFUSE),
     ("mcp", "additional", "surface", REFUSE),
     ("mcp", "additional", "other", REFUSE),
+    ("rest", "default", "profile_mcp", REFUSE),
+    ("rest", "default", "other_profile", REFUSE),
+    ("mcp", "default", "profile_mcp", REFUSE),
+    ("mcp", "default", "other_profile", REFUSE),
+    ("rest", "additional", "profile_mcp", REFUSE),
+    ("rest", "additional", "other_profile", REFUSE),
+    ("mcp", "additional", "profile_mcp", REFUSE),
+    ("mcp", "additional", "other_profile", REFUSE),
 ]
 
 # Stored audiences: the accepted and the refused values of
@@ -149,17 +159,28 @@ class TestTheTable:
     def test_the_values_of_each_argument(self) -> None:
         assert ROUTES == ("rest", "mcp")
         assert PROFILE_KINDS == ("default", "additional")
-        assert AUDIENCE_CLASSES == ("none", "mcp", "surface", "other")
+        assert AUDIENCE_CLASSES == (
+            "none",
+            "mcp",
+            "surface",
+            "other",
+            "profile_mcp",
+            "other_profile",
+        )
         assert (ACCEPT, REFUSE) == ("accept", "refuse")
 
     def test_the_values_are_the_ones_the_code_already_uses(self) -> None:
         assert ROUTES == oauth_usage_observation.ROUTE_FAMILIES
-        assert AUDIENCE_CLASSES == mcp_resource.AUDIENCE_CLASSES
+        assert mcp_resource.AUDIENCE_CLASSES == ("none", "mcp", "surface", "other")
+        assert (
+            AUDIENCE_CLASSES
+            == mcp_resource.AUDIENCE_CLASSES + mcp_resource.PROFILE_AUDIENCE_CLASSES
+        )
         assert PROFILE_KINDS[0] == DEFAULT_PROFILE_ID
 
     def test_the_table_has_every_combination_once(self) -> None:
         rows = [row[:3] for row in TABLE]
-        assert len(rows) == len(set(rows)) == 16
+        assert len(rows) == len(set(rows)) == 24
         assert set(rows) == set(itertools.product(ROUTES, PROFILE_KINDS, AUDIENCE_CLASSES))
 
     @pytest.mark.parametrize(("route", "profile", "audience", "expected"), TABLE)
@@ -233,7 +254,7 @@ async def _mcp_bearer_check(
     async def _unreachable(token: str) -> None:
         raise AssertionError("an OAuth token was looked up as an API key")
 
-    async def _grant(token: str) -> OAuthGrant:
+    async def _grant(token: str, *, host_profile: str) -> OAuthGrant:
         return OAuthGrant("user-1", "memory:read", resource)
 
     monkeypatch.setattr(mcp_auth, "_verify_api_key", _unreachable)
@@ -252,7 +273,7 @@ async def _mcp_bearer_check(
 
 class TestTheDefaultProfileIsTodaysMcpCheck:
     def test_the_stored_values_cover_every_class(self) -> None:
-        assert {audience_class(value) for value in STORED} == set(AUDIENCE_CLASSES)
+        assert {audience_class(value) for value in STORED} == set(mcp_resource.AUDIENCE_CLASSES)
         assert len(MCP_ACCEPTED_TODAY) == 11
         assert set(MCP_ACCEPTED_TODAY) < set(STORED)
 
@@ -289,7 +310,9 @@ class TestTheDefaultProfileIsTodaysMcpCheck:
 
 class TestTheDefaultProfileIsTodaysRestApi:
     def test_the_stored_values_cover_every_class(self) -> None:
-        assert {audience_class(value) for value in REST_STORED} == set(AUDIENCE_CLASSES)
+        assert {audience_class(value) for value in REST_STORED} == set(
+            mcp_resource.AUDIENCE_CLASSES
+        )
 
     @pytest.mark.parametrize("resource", REST_STORED, ids=repr)
     def test_the_rest_api_accepts_every_class(self, resource: str | None) -> None:
@@ -346,7 +369,8 @@ def _verdict_form(call: ast.Call) -> str:
     """The route literal of a ``verdict`` call in the pinned form.
 
     The form is ``audience_policy.verdict("<route>",
-    audience_policy.profile_kind(host_profile), audience_class(...))``.
+    audience_policy.profile_kind(host_profile),
+    request_audience_class(<stored value>, host_profile))``.
     """
     if len(call.args) != 3 or call.keywords:
         return _NOT_THE_FORM
@@ -360,7 +384,12 @@ def _verdict_form(call: ast.Call) -> str:
         and not kind.keywords
         and isinstance(kind.args[0], ast.Name)
         and kind.args[0].id == "host_profile"
-        and _is_call_of(audience, "audience_class")
+        and isinstance(audience, ast.Call)
+        and _is_call_of(audience, "request_audience_class")
+        and len(audience.args) == 2
+        and not audience.keywords
+        and isinstance(audience.args[1], ast.Name)
+        and audience.args[1].id == "host_profile"
     ):
         return route.value
     return _NOT_THE_FORM
@@ -444,7 +473,19 @@ class TestTheTwoRoutesAskIt:
         sample = (
             "def good(host_profile, value):\n"
             "    return audience_policy.verdict(\n"
+            "        'mcp',\n"
+            "        audience_policy.profile_kind(host_profile),\n"
+            "        request_audience_class(value, host_profile),\n"
+            "    )\n"
+            "def four_classes(host_profile, value):\n"
+            "    return audience_policy.verdict(\n"
             "        'mcp', audience_policy.profile_kind(host_profile), audience_class(value)\n"
+            "    )\n"
+            "def literal_profile(host_profile, value):\n"
+            "    return audience_policy.verdict(\n"
+            "        'mcp',\n"
+            "        audience_policy.profile_kind(host_profile),\n"
+            "        request_audience_class(value, 'default'),\n"
             "    )\n"
             "def literal_kind(value):\n"
             "    return audience_policy.verdict('mcp', 'default', audience_class(value))\n"
@@ -456,6 +497,8 @@ class TestTheTwoRoutesAskIt:
         )
         assert _verdict_calls(ast.parse(sample), "sample.py") == [
             ("sample.py", "good", "mcp"),
+            ("sample.py", "four_classes", _NOT_THE_FORM),
+            ("sample.py", "literal_profile", _NOT_THE_FORM),
             ("sample.py", "literal_kind", _NOT_THE_FORM),
             ("sample.py", "computed_class", _NOT_THE_FORM),
         ]
