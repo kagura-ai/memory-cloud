@@ -34,7 +34,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import (
     parse_qsl,
@@ -59,7 +58,6 @@ from fastapi import (
     status,
 )
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field, ValidationError, field_validator
 from python_multipart.exceptions import MultipartParseError
 from sqlalchemy import func, literal
@@ -68,6 +66,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
 
+from api.oauth_pages import (
+    CONSENT_PAGE_HEADERS,
+    page_and_texts,
+    resolve_page_locale,
+    templates,
+)
 from auth.consent_csrf import (
     ConsentState,
     consent_csrf_token,
@@ -109,7 +113,6 @@ from auth.oauth_registration_clients import (
 )
 from auth.oauth_scope import client_registered_scope, granted_scope, registration_scope
 from auth.oauth_token_storage import token_lookup_values, token_matches
-from auth.profile_display import profile_display_name
 from auth.profile_surfaces import require_oauth_surface
 from auth.session import SESSION_COOKIE_NAME
 from auth.sign_in_policy import profile_gate_outcome, refuse_gated_request
@@ -123,7 +126,7 @@ from config.settings import get_settings
 from db.base import get_sync_session
 from db.redis import increment_counter
 from models.api_base import TZAwareBaseModel
-from models.auth import OAuth2Client, OAuth2DeviceCode, OAuth2Token, User, generate_user_code
+from models.auth import OAuth2Client, OAuth2DeviceCode, OAuth2Token, generate_user_code
 from models.schemas import TokenIntrospectionResponse
 from services import sign_in_records
 from services.oauth_client_state import client_state_digest
@@ -141,7 +144,6 @@ from utils.exceptions import (
 )
 from utils.logger import get_logger
 from utils.oauth_errors import rfc6749_error_response
-from utils.oauth_messages import get_oauth_messages, get_profile_oauth_messages
 from utils.public_base_url import frontend_base_url
 from utils.redirect_uri import (
     is_loopback_redirect_uri,
@@ -167,10 +169,6 @@ def _check_redirect_uri_patterns(value: list[str]) -> list[str]:
             )
     return value
 
-
-# Initialize Jinja2 templates
-TEMPLATES_DIR = Path(__file__).parent.parent.parent.parent / "templates"
-templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 # ============================================================================
 # Dependencies
@@ -2172,38 +2170,6 @@ def _redact_dcr_redirect_uris_for_log(redirect_uris: list[str]) -> list[str]:
     ]
 
 
-def _resolve_oauth_locale(request: Request, db_session, user_email: str | None) -> str:
-    """Resolve the locale for OAuth authorize/error pages.
-
-    Priority: ``?locale=`` query param > ``User.locale`` > ``Accept-Language``
-    header > ``"en"``. ``db_session`` is the sync OAuth session and may be
-    queried for the user's stored preference.
-
-    Args:
-        request: FastAPI request whose query params and headers are inspected.
-        db_session: Synchronous SQLAlchemy session used for the optional
-            ``User.locale`` lookup. May be ``None`` to skip the DB lookup.
-        user_email: Email of the authenticated user, or ``None`` if not
-            available. Used as the lookup key for ``User.locale``.
-
-    Returns:
-        Locale code such as ``"en"`` or ``"ja"``. Always returns a non-empty
-        string.
-    """
-    locale = request.query_params.get("locale")
-    if not locale and db_session is not None and user_email:
-        db_user = db_session.query(User).filter_by(email=user_email).first()
-        if db_user and db_user.locale:
-            locale = db_user.locale
-    if not locale:
-        accept_lang = request.headers.get("Accept-Language", "")
-        if accept_lang.startswith("ja"):
-            locale = "ja"
-    if not locale:
-        locale = "en"
-    return locale
-
-
 def _validate_authorize_redirect_uri(
     db_session,
     client_id: str | None,
@@ -2238,37 +2204,6 @@ def _validate_authorize_redirect_uri(
     return client.check_redirect_uri(redirect_uri)
 
 
-# #3412: the page of an additional host profile for each page of the default one.
-_PROFILE_TEMPLATES = {
-    "oauth_authorize.html": "oauth_profile_authorize.html",
-    "oauth_authorize_error.html": "oauth_profile_error.html",
-    "oauth_authorize_loopback.html": "oauth_profile_loopback.html",
-}
-
-
-def _page_and_texts(request: Request, template: str, locale: str) -> tuple[str, dict[str, Any]]:
-    """The template of a page and its texts, for the host profile of the request (#3412).
-
-    Settings only, so it may run on the event loop.
-
-    Args:
-        request: The ``/authorize`` request.
-        template: The page of the default host profile.
-        locale: Resolved locale code (``"en"``/``"ja"``).
-
-    Returns:
-        The template name and the context keys ``messages`` and, on an additional
-        profile, ``service_name``.
-    """
-    service = profile_display_name(request_profile_id(request))
-    if service is None:
-        return template, {"messages": get_oauth_messages(locale)}
-    return _PROFILE_TEMPLATES[template], {
-        "messages": get_profile_oauth_messages(locale, service),
-        "service_name": service,
-    }
-
-
 def _render_profile_access_error(request: Request) -> HTMLResponse | None:
     """The page for a session held for the host profile of the request (#3412).
 
@@ -2291,14 +2226,14 @@ def _render_profile_access_error(request: Request) -> HTMLResponse | None:
         method=request.method,
         outcome=outcome,
     )
-    locale = _resolve_oauth_locale(request, None, None)
-    template, texts = _page_and_texts(request, "oauth_authorize_error.html", locale)
+    locale = resolve_page_locale(request, None, None)
+    template, texts = page_and_texts(request, "oauth_authorize_error.html", locale)
     return templates.TemplateResponse(
         request,
         template,
         {**texts, "locale": locale, "access": outcome},
         status_code=403 if outcome == "refused" else 503,
-        headers=_CONSENT_PAGE_HEADERS,
+        headers=CONSENT_PAGE_HEADERS,
     )
 
 
@@ -2347,7 +2282,7 @@ def _render_invalid_redirect_uri_error(
         ``HTMLResponse`` with ``status_code=400`` and the rendered error
         template.
     """
-    template, texts = _page_and_texts(request, "oauth_authorize_error.html", locale)
+    template, texts = page_and_texts(request, "oauth_authorize_error.html", locale)
     return templates.TemplateResponse(
         request,
         template,
@@ -2357,7 +2292,7 @@ def _render_invalid_redirect_uri_error(
             "redirect_uri": incoming_redirect_uri or "",
         },
         status_code=400,
-        headers=_CONSENT_PAGE_HEADERS,
+        headers=CONSENT_PAGE_HEADERS,
     )
 
 
@@ -2410,7 +2345,7 @@ def _render_authorization_request_error(
     Returns:
         ``HTMLResponse`` with ``status_code=400``.
     """
-    template, texts = _page_and_texts(request, "oauth_authorize_error.html", locale)
+    template, texts = page_and_texts(request, "oauth_authorize_error.html", locale)
     if body_key is not None:
         messages = texts["messages"]
         texts = {**texts, "messages": {**messages, "error_request_body": messages[body_key]}}
@@ -2424,7 +2359,7 @@ def _render_authorization_request_error(
             "oauth_error_description": str(error.description or ""),
         },
         status_code=400,
-        headers=_CONSENT_PAGE_HEADERS,
+        headers=CONSENT_PAGE_HEADERS,
     )
 
 
@@ -2609,21 +2544,6 @@ async def _save_consent_default_context(
         logger.warning("oauth_consent_default_context_failed", error_type=type(e).__name__)
 
 
-# #2199: the consent page carries the session's CSRF token, so it is neither
-# stored by a cache nor framed by another page (framing would let a page click
-# Approve with a valid token).
-# #3207: there is no ``form-action`` here on purpose. Browsers apply it to the
-# redirect after a form POST (see #2909), so adding one must allow every
-# registered callback, the ``cursor://`` native callback included, or the
-# approve 303 is blocked without an error the user can see.
-_CONSENT_PAGE_HEADERS = {
-    "Cache-Control": "no-store",
-    "Pragma": "no-cache",
-    "X-Frame-Options": "DENY",
-    "Content-Security-Policy": "frame-ancestors 'none'",
-}
-
-
 def _consent_state(
     request: Request,
     user: _OAuthUser,
@@ -2728,7 +2648,7 @@ async def oauth_authorize_get(
                     reason="repeated_parameter",
                     param=repeated,
                 )
-                locale = _resolve_oauth_locale(request, db_session, user.email)
+                locale = resolve_page_locale(request, db_session, user.email)
                 return _render_authorization_request_error(
                     request, locale, _repeated_parameter_error(repeated)
                 )
@@ -2740,7 +2660,7 @@ async def oauth_authorize_get(
                 raise HTTPException(status_code=404, detail="Client not found")
 
             # Issue #221: Detect locale for i18n
-            locale = _resolve_oauth_locale(request, db_session, user.email)
+            locale = resolve_page_locale(request, db_session, user.email)
 
             # Issue #218: Reject unregistered redirect_uri *before* rendering the
             # consent screen. Without this guard, an attacker can craft a link
@@ -2773,7 +2693,7 @@ async def oauth_authorize_get(
                 return _render_authorization_request_error(request, locale, error)
 
             # Get i18n messages
-            _, texts = _page_and_texts(request, "oauth_authorize.html", locale)
+            _, texts = page_and_texts(request, "oauth_authorize.html", locale)
 
             # Build query string for POST action (maintain OAuth2 params in query)
             query_params = {
@@ -2857,9 +2777,9 @@ async def oauth_authorize_get(
     # ``TemplateResponse(name, context_with_request)`` causes
     # ``TypeError: unhashable type: 'dict'`` deep inside Jinja2's cache
     # because Starlette interprets the dict as the template name.
-    template, _ = _page_and_texts(request, "oauth_authorize.html", page["locale"])
+    template, _ = page_and_texts(request, "oauth_authorize.html", page["locale"])
     response = templates.TemplateResponse(request, template, page)
-    response.headers.update(_CONSENT_PAGE_HEADERS)
+    response.headers.update(CONSENT_PAGE_HEADERS)
     return response
 
 
@@ -3020,11 +2940,11 @@ def _render_loopback_interstitial(
         )
         if client is None:
             return None
-        locale = _resolve_oauth_locale(request, db_session, user_email)
+        locale = resolve_page_locale(request, db_session, user_email)
         client_name = client.client_name or client_id or ""
         # Rendered here so a template error also falls back to the 303
         # (the code is stored).
-        template, texts = _page_and_texts(request, "oauth_authorize_loopback.html", locale)
+        template, texts = page_and_texts(request, "oauth_authorize_loopback.html", locale)
         response = templates.TemplateResponse(
             request,
             template,
@@ -3196,7 +3116,7 @@ async def oauth_authorize_post(
                     reason="repeated_parameter",
                     param=repeated,
                 )
-                locale = _resolve_oauth_locale(request, pre_check_session, user.email)
+                locale = resolve_page_locale(request, pre_check_session, user.email)
                 return _render_authorization_request_error(
                     request, locale, _repeated_parameter_error(repeated)
                 )
@@ -3214,7 +3134,7 @@ async def oauth_authorize_post(
                     f"client_id={client_id!r}, "
                     f"redirect_uri={_redact_redirect_uri_for_log(redirect_uri)!r}"
                 )
-                locale = _resolve_oauth_locale(request, pre_check_session, user.email)
+                locale = resolve_page_locale(request, pre_check_session, user.email)
                 return _render_invalid_redirect_uri_error(request, locale, redirect_uri)
             rejection, body_key = csrf_rejection, None
             if client is not None:
@@ -3235,7 +3155,7 @@ async def oauth_authorize_post(
                     client_id=client_id,
                     reason=rejection,
                 )
-                locale = _resolve_oauth_locale(request, pre_check_session, user.email)
+                locale = resolve_page_locale(request, pre_check_session, user.email)
                 return _render_authorization_request_error(
                     request,
                     locale,
