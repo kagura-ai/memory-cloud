@@ -627,6 +627,8 @@ WRONG: list[tuple[str, Any]] = [
     ("append_memory", {**APPEND, "observed_at": "2026-01-01" + " " * 31}),
     ("append_memory", {**APPEND, "observations": [{"metric": "m"}]}),
     ("append_memory", {**APPEND, "observations": [{"metric": "m", "value": True}]}),
+    ("append_memory", {**APPEND, "observations": [{"metric": "m", "value": "10"}]}),
+    ("append_memory", {**APPEND, "observations": '[{"metric": "m", "value": "10"}]'}),
     ("append_memory", {**APPEND, "observations": [{"metric": "m", "value": 1}] * 51}),
     ("search_memories", {}),
     ("search_memories", {"query": ""}),

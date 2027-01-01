@@ -63,13 +63,19 @@ class Arguments(BaseModel):
         return value
 
 
+class AppendObservation(ObservationItem):
+    """The stored observation, with a value that has to be a JSON number."""
+
+    value: float = Field(strict=True)
+
+
 class AppendArguments(Arguments):
     content: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1, max_length=KEY_MAX_CHARS, pattern=KEY_PATTERN)
     summary: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_LENGTH)
     tags: Tags = Field(default_factory=list)
     observed_at: str | None = Field(default=None, max_length=OBSERVED_AT_MAX_CHARS)
-    observations: list[ObservationItem] = Field(
+    observations: list[AppendObservation] = Field(
         default_factory=list, max_length=MAX_OBSERVATIONS_PER_MEMORY
     )
     context_id: UUID | None = None
@@ -91,7 +97,7 @@ class AppendArguments(Arguments):
 
     @field_validator("observations")
     @classmethod
-    def _are_observations(cls, value: list[ObservationItem]) -> list[ObservationItem]:
+    def _are_observations(cls, value: list[AppendObservation]) -> list[AppendObservation]:
         for index, item in enumerate(value):
             try:
                 validate_observation(
@@ -356,7 +362,7 @@ def parse_arguments(model: type[Arguments], arguments: Any) -> Arguments:
         errors = exc.errors(include_url=False, include_context=False, include_input=False)
         for error in errors:
             if error["type"] == "extra_forbidden":
-                known = ObservationItem if len(error["loc"]) > 1 else model
+                known = AppendObservation if len(error["loc"]) > 1 else model
                 raise ArgumentError(UNKNOWN_ARGUMENT, accepted=list(known.model_fields)) from None
         first = errors[0]
         if len(errors) == 1 and first["type"].startswith("uuid"):
