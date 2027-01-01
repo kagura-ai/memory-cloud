@@ -44,6 +44,7 @@ from services.plan_seats import (
     member_seat_suspended,
 )
 from services.workspace_service import WorkspaceService
+from services.workspace_side import id_in_scope, row_in_scope
 from services.workspace_slot_gate import (
     SlotPolicy,
     active_workspace_predicate,
@@ -137,6 +138,8 @@ async def reachable_memory_filter(
     open_workspaces: list[UUID] = []
     clauses: list[ColumnElement[bool]] = []
     for member, workspace in (await db.execute(stmt)).all():
+        if not row_in_scope(workspace):  # #3423: of another host profile
+            continue
         reachable = reachable_context_ids(member.role, member.allowed_context_ids)
         if reachable == frozenset() or await member_seat_suspended(db, workspace, member):
             continue
@@ -285,11 +288,16 @@ class PermissionService:
                 reason="workspace_deleted",
             )
 
-        # Get membership
-        member = await self.workspace_service.get_member(
-            workspace_id,
-            user_id,
-            raise_if_not_found=False,
+        # Get membership. #3423: a workspace the request does not reach answers
+        # like one the caller does not belong to.
+        member = (
+            await self.workspace_service.get_member(
+                workspace_id,
+                user_id,
+                raise_if_not_found=False,
+            )
+            if row_in_scope(workspace)
+            else None
         )
 
         if not member:
@@ -743,14 +751,15 @@ class PermissionService:
             workspace_id: Workspace ID
 
         Returns:
-            True if member, False otherwise
+            True if member, False otherwise. False also for a workspace the
+            request does not reach (``services.workspace_side``).
         """
         member = await self.workspace_service.get_member(
             workspace_id,
             user_id,
             raise_if_not_found=False,
         )
-        return member is not None
+        return member is not None and await id_in_scope(self.db, workspace_id)
 
     async def is_read_only_member(self, user_id: str, workspace_id: UUID) -> bool:
         """True when the caller's role in ``workspace_id`` is ``viewer``.
@@ -1049,6 +1058,11 @@ class PermissionService:
                 user_id=user_id,
             )
             return NotFoundException("Context")
+
+        # #3423: before the creator branch, which falls back to the owner of
+        # the workspace when there is no membership row.
+        if not await id_in_scope(self.db, context.workspace_id):
+            raise _not_found("not_a_member")
 
         linked_owner = False
         if context.is_private:
@@ -1591,6 +1605,19 @@ class PermissionService:
                 memory_id=str(memory_id) if memory_id is not None else None,
                 memory_workspace_id=str(workspace_id),
                 key_workspace_id=str(key_workspace_id),
+                user_id=str(user_id),
+            )
+            await _emit_rbac_denied()
+            return False
+
+        # #3423: a workspace the request does not reach, before the author
+        # branch, which falls back to the owner of the workspace.
+        if not await id_in_scope(self.db, workspace_id):
+            logger.info(
+                "memory_access_denied",
+                reason="not_a_member",
+                memory_id=str(memory_id) if memory_id is not None else None,
+                context_id=str(context_id),
                 user_id=str(user_id),
             )
             await _emit_rbac_denied()

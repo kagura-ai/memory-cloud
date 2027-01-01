@@ -60,6 +60,7 @@ from models.memory import DELETED_BY_SLEEP_MERGE, Memory, NeuralMemoryEdge
 from models.sleep import SLEEP_REPORT_SOURCES, SleepReport
 from repositories.neural_edge import one_row_per_pair
 from services.identity_link_service import linked_user_ids
+from services.workspace_side import in_scope_clause
 from services.workspace_slot_gate import active_workspace_predicate
 from utils.datetime import to_utc_iso, utcnow
 from utils.logger import get_logger
@@ -258,6 +259,7 @@ class MemoryHealthService:
         owners = await linked_user_ids(self.db, user_id)
         predicate = active_workspace_predicate()
         slot_active = [predicate] if predicate is not None else []
+        in_scope = in_scope_clause()  # #3423: the workspaces the request reaches
         rows = await self.db.execute(
             select(
                 WorkspaceMember.workspace_id,
@@ -271,6 +273,7 @@ class MemoryHealthService:
                 # #2918: a slot-suspended workspace shows nothing (nothing is
                 # added unless the mode is enforce).
                 *slot_active,
+                *in_scope,
             )
         )
         open_workspaces: set[uuid.UUID] = set()
@@ -290,7 +293,10 @@ class MemoryHealthService:
         member_of = {workspace_id for workspace_id, _ in whitelists} | open_workspaces
         owned_rows = await self.db.execute(
             select(Workspace.id).where(
-                Workspace.owner_user_id == user_id, Workspace.deleted_at.is_(None), *slot_active
+                Workspace.owner_user_id == user_id,
+                Workspace.deleted_at.is_(None),
+                *slot_active,
+                *in_scope,
             )
         )
         for (workspace_id,) in owned_rows.all():

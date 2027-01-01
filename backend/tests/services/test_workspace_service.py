@@ -1291,22 +1291,22 @@ class TestEnsurePersonalWorkspace:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("deleted", [False, True])
-    async def test_a_profile_current_workspace_with_standard_history_is_left_alone(
-        self, db_session, monkeypatch, deleted: bool
+    async def test_a_profile_current_workspace_gives_way_to_the_standard_history(
+        self, db_session, deleted: bool
     ) -> None:
-        """The account made it current; that is kept, and no lock is taken."""
+        """A live standard membership is selected; with deleted ones only,
+        nothing is created and no workspace is the current one (#3423)."""
         user = await self._account(db_session)
         uid = user.user_id
         standard_id = await self._workspace(db_session, user, deleted=deleted)
         profile_id = await self._workspace(db_session, user, host_profile_id="second", current=True)
         await db_session.commit()
-        lock = AsyncMock(side_effect=AssertionError)
-        monkeypatch.setattr("services.workspace_slots.owner_slot_lock", lock)
 
-        assert await WorkspaceService(db_session).ensure_personal_workspace(uid, "x") is None
+        found = await WorkspaceService(db_session).ensure_personal_workspace(uid, "x")
 
-        lock.assert_not_awaited()
-        assert await self._current_of(db_session, uid) == profile_id
+        expected = None if deleted else standard_id
+        assert (found.id if found else None) == expected
+        assert await self._current_of(db_session, uid) == expected
         assert await self._owned(db_session, uid) == {
             standard_id: (None, deleted),
             profile_id: ("second", False),

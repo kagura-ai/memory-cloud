@@ -40,8 +40,12 @@ _request_side: ContextVar[str | None] = ContextVar("workspace_request_side", def
 
 
 @contextmanager
-def request_side(profile_id: str) -> Iterator[None]:
-    """Run the block as a request of ``profile_id``; the value before is restored."""
+def request_side(profile_id: str | None) -> Iterator[None]:
+    """Run the block as a request of ``profile_id``; the value before is restored.
+
+    ``None`` runs it without a side: a part of a request that acts for no
+    member, as an administrator's view of an account or an internal service.
+    """
     token = _request_side.set(profile_id)
     try:
         yield

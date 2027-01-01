@@ -38,7 +38,7 @@ from mcp_server.profile_connection import (
     resolve_profile_connection,
 )
 from mcp_server.session import get_session_manager, is_server_minted_session_id
-from services.workspace_side import request_side
+from services.workspace_side import id_in_scope, request_side
 from utils.exceptions import AuthenticationError
 
 if TYPE_CHECKING:
@@ -364,7 +364,8 @@ async def _get_user_workspace_id(user_id: str) -> "UUID | None":
         user_id: User ID (varchar, e.g., Google OAuth2 ID)
 
     Returns:
-        Workspace UUID or None if user has no current workspace
+        Workspace UUID or None if user has no current workspace, or one the
+        request does not reach (``services.workspace_side``, #3423)
     """
     from sqlalchemy import select
 
@@ -378,6 +379,8 @@ async def _get_user_workspace_id(user_id: str) -> "UUID | None":
                     select(User.current_workspace_id).where(User.user_id == user_id)
                 )
                 workspace_id = result.scalar_one_or_none()
+                if workspace_id is not None and not await id_in_scope(db, workspace_id):
+                    return None
                 return workspace_id
     except Exception as e:
         logger.warning(f"Failed to get user workspace_id: {e}")
@@ -2269,7 +2272,9 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
                         )
                         member = result.scalar_one_or_none()
 
-                        if member:
+                        # #3423: a workspace of another host profile answers
+                        # like one the account does not belong to.
+                        if member and await id_in_scope(db, workspace_uuid):
                             workspace_id = workspace_uuid
                             logger.debug(f"MCP OAuth2 workspace switch: {workspace_id_from_url}")
                         else:

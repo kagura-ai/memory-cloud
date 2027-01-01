@@ -74,12 +74,14 @@ async def account_workspaces(
 ) -> list[AccountWorkspace]:
     """The workspaces ``user_id`` is a member of, by name, each with its usability.
 
-    A workspace that is soft-deleted is left out. ``only`` narrows the list to
+    A workspace that is soft-deleted is left out, and one the request does not
+    reach (``services.workspace_side``). ``only`` narrows the list to
     one workspace (a workspace-scoped key's).
     """
     from sqlalchemy import select
 
     from models.auth import Workspace, WorkspaceMember
+    from services.workspace_side import row_in_scope
 
     query = (
         select(Workspace, WorkspaceMember)
@@ -89,7 +91,8 @@ async def account_workspaces(
     )
     if only is not None:
         query = query.where(Workspace.id == only)
-    rows = (await db.execute(query)).all()
+    # #3423: only the workspaces the request reaches.
+    rows = [row for row in (await db.execute(query)).all() if row_in_scope(row[0])]
     return [
         AccountWorkspace(
             id=workspace.id,

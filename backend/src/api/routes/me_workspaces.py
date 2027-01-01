@@ -23,6 +23,7 @@ from services.capacity_lock import CapacityPolicy, capacity_lock_state
 from services.permission_service import PermissionService
 from services.plan_seats import context_writes_suspended
 from services.workspace_kind import is_standard
+from services.workspace_side import in_scope_clause
 from services.workspace_slot_gate import slot_suspended
 from utils.exceptions import (
     AuthorizationError,
@@ -199,7 +200,12 @@ async def list_workspaces(
     stmt = (
         select(Workspace.id, Workspace.name, WorkspaceMember.role)
         .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
-        .where(WorkspaceMember.user_id == principal.user_id, Workspace.deleted_at.is_(None))
+        .where(
+            WorkspaceMember.user_id == principal.user_id,
+            Workspace.deleted_at.is_(None),
+            # #3423: in the statement, so that it filters before the page is cut.
+            *in_scope_clause(),
+        )
         .order_by(Workspace.id)
         .limit(limit + 1)
     )

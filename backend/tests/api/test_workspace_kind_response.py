@@ -82,7 +82,9 @@ def test_the_list_reports_each_rows_kind(list_client) -> None:
 
 
 def test_switching_has_no_kind_condition() -> None:
-    """A member may switch to a workspace of either kind."""
+    """The route asks nothing itself: the access check before it refuses a
+    workspace the request does not reach like one the caller is no member of."""
     source = inspect.getsource(switch_workspace)
     assert "kind" not in source
     assert "host_profile" not in source
+    assert "check_workspace_access" in source

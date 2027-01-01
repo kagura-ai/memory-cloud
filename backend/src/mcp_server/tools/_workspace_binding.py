@@ -118,6 +118,7 @@ async def default_context_workspace(
     from auth.workspace_roles import reaches_context
     from models.auth import Context, Workspace, WorkspaceMember
     from services.identity_link_service import private_context_visible
+    from services.workspace_side import row_in_scope
 
     row = (
         await db.execute(
@@ -145,7 +146,7 @@ async def default_context_workspace(
     if row is None:
         return None, "not_found"
     workspace, member, readable = row
-    if member is None:
+    if member is None or not row_in_scope(workspace):
         return None, "not_a_member"
     if not readable:
         return None, "private"
@@ -221,6 +222,7 @@ async def charge_workspace(
 
     from db.base import get_db
     from models.auth import Context, Workspace, WorkspaceMember
+    from services.workspace_side import in_scope_clause
 
     if context_id is not None:
         query = (
@@ -233,7 +235,7 @@ async def charge_workspace(
     query = query.join(
         WorkspaceMember,
         and_(WorkspaceMember.workspace_id == Workspace.id, WorkspaceMember.user_id == user_id),
-    ).where(Workspace.deleted_at.is_(None))
+    ).where(Workspace.deleted_at.is_(None), *in_scope_clause())
 
     try:
         async with contextlib.aclosing(get_db()) as sessions:

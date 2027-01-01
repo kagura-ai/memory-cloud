@@ -21,6 +21,7 @@ from models.management_grant import ManagementGrant
 from models.management_schemas import digest, public_fields
 from models.public_mcp import PublicMcpEndpoint
 from models.resource import Resource, ResourceSchema, WorkspaceConnector
+from services.workspace_side import row_in_scope
 from services.workspace_slot_gate import ensure_slot_active
 from utils.datetime import utcnow
 from utils.exceptions import AuthenticationError, AuthorizationError, BadRequestError, ConflictError
@@ -53,6 +54,7 @@ async def current_binding(
         workspace is None
         or workspace.deleted_at is not None
         or not has_feature(workspace.plan_name or "", "resources")
+        or not row_in_scope(workspace)
     ):
         raise AuthorizationError("Resource management unavailable")
     member = (

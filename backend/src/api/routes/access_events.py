@@ -50,6 +50,7 @@ from services.memory_access_event_reader import (
     record_access_events_read,
 )
 from services.permission_service import PermissionService
+from services.workspace_side import in_scope_clause
 from utils.exceptions import AuthorizationError, NotFoundException
 from utils.logger import get_logger
 from utils.query_bounds import NO_NUL_PATTERN
@@ -164,6 +165,7 @@ async def _admin_of_deleted_workspace(db: AsyncSession, user_id: str, workspace_
             WorkspaceMember.user_id == user_id,
             WorkspaceMember.role.in_([WorkspaceRole.OWNER, WorkspaceRole.ADMIN]),
             Workspace.deleted_at.isnot(None),
+            *in_scope_clause(),
         )
     )
     return found is not None

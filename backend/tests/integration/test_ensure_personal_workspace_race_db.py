@@ -357,31 +357,26 @@ async def test_two_concurrent_first_calls_beside_a_profile_workspace_create_one_
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_profile_current_workspace_with_standard_history_takes_no_lock(
+async def test_a_profile_current_workspace_is_replaced_under_the_lock(
     async_engine, maker, user_id
 ) -> None:
+    """The standard workspace of the account is selected (#3423)."""
     personal = await _ensure(maker, user_id)
     profile_id = await _profile_workspace(maker, user_id, current=True)
     with StatementRecorder(async_engine) as recorded:
-        assert await _ensure(maker, user_id) is None
-    # Two statements: the read of the account with its current workspace, then
-    # the probe for a standard membership.
-    assert len(recorded.statements) == 2, recorded.statements
-    account_read, probe = recorded.statements
-    assert "FROM users" in account_read
-    assert probe.startswith("SELECT EXISTS") and "FROM workspace_members" in probe
-    assert "workspaces.host_profile_id IS NULL" in probe
-    for unwanted in ("advisory_xact_lock", "FOR UPDATE", "SAVEPOINT", "INSERT", "UPDATE users"):
-        assert not [s for s in recorded.statements if unwanted in s], unwanted
-    assert await _current(maker, user_id) == profile_id
-    assert await _live_standard_workspaces(maker, user_id) == {personal}
+        assert await _ensure(maker, user_id) == personal
+    lock = _index(recorded.statements, "advisory_xact_lock")
+    assert lock < _index(recorded.statements, "UPDATE users")
+    assert not [s for s in recorded.statements if "INSERT" in s]
+    assert await _current(maker, user_id) == personal
+    assert await _live_workspaces(maker, user_id) == {personal, profile_id}
 
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_a_standard_membership_added_while_waiting_keeps_the_profile_current_workspace(
+async def test_a_standard_membership_added_while_waiting_is_selected(
     maker, user_id, monkeypatch
 ) -> None:
-    profile_id = await _profile_workspace(maker, user_id, current=True)
+    await _profile_workspace(maker, user_id, current=True)
     joined = uuid4()
     waited = False
 
@@ -398,7 +393,7 @@ async def test_a_standard_membership_added_while_waiting_keeps_the_profile_curre
         return True
 
     monkeypatch.setattr(workspace_slots, "owner_slot_lock", _lock_after_another_call)
-    assert await _ensure(maker, user_id) is None
+    assert await _ensure(maker, user_id) == joined
     assert waited
-    assert await _current(maker, user_id) == profile_id
+    assert await _current(maker, user_id) == joined
     assert await _live_standard_workspaces(maker, user_id) == {joined}

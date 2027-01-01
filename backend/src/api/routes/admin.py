@@ -660,6 +660,7 @@ async def get_user_detail(
 
         # 3. Get accessible contexts
         from services.permission_service import PermissionService
+        from services.workspace_side import request_side
 
         perm_service = PermissionService(db)
         accessible_contexts = []
@@ -670,7 +671,9 @@ async def get_user_detail(
 
         for member, workspace in workspace_memberships:
             try:
-                contexts = await perm_service.get_accessible_contexts(user_id, workspace.id)
+                # #3423: an operator's view of the account, whatever the host.
+                with request_side(None):
+                    contexts = await perm_service.get_accessible_contexts(user_id, workspace.id)
                 for ctx in contexts:
                     all_contexts.append(ctx)
                     context_workspace_map[ctx.id] = (workspace, member.role)

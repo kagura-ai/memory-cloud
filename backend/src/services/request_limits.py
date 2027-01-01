@@ -47,6 +47,7 @@ from config.rate_limits import get_endpoint_limit, should_rate_limit_path
 from config.settings import get_settings
 from db.redis import increment_counter
 from models.auth import User, Workspace
+from services.workspace_side import in_scope_clause
 from utils.datetime import utcnow
 from utils.exceptions import QuotaExceededError, RateLimitError, RedisError
 from utils.logger import get_logger
@@ -123,8 +124,10 @@ async def session_allowance(db: AsyncSession, user_id: str, host_profile: str) -
         )
     return await _read_allowance(
         db,
+        # #3423: a current workspace the request does not reach gives no row,
+        # so the allowance of an account without one.
         _ALLOWANCE.join(User, User.current_workspace_id == Workspace.id).where(
-            User.user_id == user_id
+            User.user_id == user_id, *in_scope_clause()
         ),
     )
 

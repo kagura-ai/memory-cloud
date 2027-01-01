@@ -261,6 +261,8 @@ async def world(async_engine, monkeypatch) -> AsyncIterator[World]:
 # ------------------------------------------------------- the default host profile
 
 TOKEN_READ = ["SELECT oauth_tokens", "SELECT oauth_grant_settings"]
+#: The kind of the workspace, known by id only (#3423).
+KIND_READ = "SELECT workspaces"
 #: The check of a default context: one statement, whose text begins with the subquery
 #: that reads the linked accounts, then the seat of a member of a shared workspace.
 CONTEXT_CHECK = ["SELECT identity_links", "SELECT workspace_members"]
@@ -292,7 +294,7 @@ async def test_a_request_without_a_default_reads_the_current_workspace(
     """While a profile is enabled; the other two states are recorded in
     ``test_oauth_bearer_audience_pins_db.py``."""
     use_profiles(monkeypatch, SECOND)
-    await _statements_on_the_default_host(world, era, [*TOKEN_READ, "SELECT users"])
+    await _statements_on_the_default_host(world, era, [*TOKEN_READ, "SELECT users", KIND_READ])
 
 
 @STATES
@@ -319,7 +321,13 @@ async def test_a_workspace_in_the_url_on_the_default_host(
     await _statements_on_the_default_host(
         world,
         era,
-        [*TOKEN_READ, "SELECT users", "SELECT workspace_members"],
+        [
+            *TOKEN_READ,
+            "SELECT users",
+            *([KIND_READ] if profiles else []),  # of the current workspace
+            "SELECT workspace_members",
+            *([KIND_READ] if profiles else []),  # of the one in the URL
+        ],
         workspace_id_from_url=str(world.shared.workspace),
     )
 
@@ -806,7 +814,7 @@ async def test_the_account_on_the_default_host_keeps_its_workspace(
         assert answer["status"] == status, args
     with world.recording() as recorder:
         assert (await world.ask(era, "ping")).status == 200
-    assert shapes(recorder.statements) == [*TOKEN_READ, "SELECT users"]
+    assert shapes(recorder.statements) == [*TOKEN_READ, "SELECT users", KIND_READ]
     # A token belongs to the profile it was issued on.
     assert (await world.ask(era, "ping", host=SECOND_HOST)).status == 401
     assert (await world.ask(era, "ping", token=confined.token)).status == 401
