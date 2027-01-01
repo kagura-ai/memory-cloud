@@ -680,6 +680,31 @@ def _token(rows: dict, *, scope: str | None = "memory:read", **kwargs) -> OAuth2
     )
 
 
+def _code(rows: dict, **kwargs) -> OAuth2AuthorizationCode:
+    return OAuth2AuthorizationCode(
+        code=f"code-{uuid4().hex}",
+        client_id=rows["client_id"],
+        user_id=rows["user_id"],
+        redirect_uri="https://cb.example/cb",
+        scope="memory:read",
+        expires_at=utcnow(),
+        **kwargs,
+    )
+
+
+def _approved_device_code(rows: dict, **kwargs) -> OAuth2DeviceCode:
+    return OAuth2DeviceCode(
+        device_code=f"dc-{uuid4().hex}",
+        user_code=uuid4().hex[:8].upper(),
+        client_id=rows["client_id"],
+        user_id=rows["user_id"],
+        scope="memory:read",
+        expires_at=utcnow(),
+        authorized_at=utcnow(),
+        **kwargs,
+    )
+
+
 class TestFirstClientAuthorization:
     pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -805,6 +830,36 @@ class TestFirstClientAuthorization:
         await revoke_user_client_grants(db_session, oauth_rows["user_id"], oauth_rows["client_id"])
         await db_session.commit()
         assert await _is_first(db_session, oauth_rows) is True
+
+    @pytest.mark.parametrize("build", [_token, _code, _approved_device_code])
+    async def test_a_grant_of_another_host_profile_does_not_count(
+        self, db_session: AsyncSession, oauth_rows, build
+    ) -> None:
+        db_session.add(build(oauth_rows, host_profile="second", grant_id=uuid4()))
+        await db_session.commit()
+        assert await _is_first(db_session, oauth_rows) is True
+
+        db_session.add(build(oauth_rows))
+        await db_session.commit()
+        assert await _is_first(db_session, oauth_rows) is False
+
+    async def test_a_consent_after_a_disconnect_is_new_beside_another_profile(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        from services.oauth_grant_revocation import revoke_user_client_grants
+
+        db_session.add(_token(oauth_rows))
+        db_session.add(_token(oauth_rows, host_profile="second", grant_id=uuid4()))
+        await db_session.commit()
+        assert await _is_first(db_session, oauth_rows) is False
+
+        await revoke_user_client_grants(db_session, oauth_rows["user_id"], oauth_rows["client_id"])
+        await db_session.commit()
+        assert await _is_first(db_session, oauth_rows) is True
+        left = select(OAuth2Token.host_profile).where(
+            OAuth2Token.client_id == oauth_rows["client_id"]
+        )
+        assert (await db_session.scalars(left)).all() == ["second"]
 
     async def test_another_users_disconnect_leaves_the_grant_counted(
         self, db_session: AsyncSession, oauth_rows
@@ -948,6 +1003,24 @@ class TestIsFirstAuthorization:
         db_session.add(
             OAuthGrantSetting(user_id=oauth_rows["user_id"], client_id=oauth_rows["client_id"])
         )
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is False
+
+        await revoke_user_client_grants(db_session, oauth_rows["user_id"], oauth_rows["client_id"])
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is True
+
+    async def test_the_rows_of_another_host_profile_do_not_count(
+        self, db_session: AsyncSession, oauth_rows
+    ) -> None:
+        from services.oauth_grant_revocation import revoke_user_client_grants
+
+        for build in (_token, _code, _approved_device_code):
+            db_session.add(build(oauth_rows, host_profile="second", grant_id=uuid4()))
+        await db_session.commit()
+        assert await self._first(db_session, oauth_rows) is True
+
+        db_session.add(_token(oauth_rows))
         await db_session.commit()
         assert await self._first(db_session, oauth_rows) is False
 
