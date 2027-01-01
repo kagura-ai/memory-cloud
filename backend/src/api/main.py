@@ -765,18 +765,24 @@ _session_middleware_manager = None
 
 
 # Wrapper middleware to use global SessionManager
+from auth.host_profile import request_profile_id  # noqa: E402
+from services.workspace_side import request_side  # noqa: E402
+
+
 class SessionMiddlewareWrapper(BaseHTTPMiddleware):
     """Wrapper to inject SessionManager after lifespan initialization."""
 
     async def dispatch(self, request: Request, call_next):
-        if _session_middleware_manager:
-            from api.middleware.session import SessionMiddleware
+        # #3423: the workspaces the request reaches, for everything it runs.
+        with request_side(request_profile_id(request)):
+            if _session_middleware_manager:
+                from api.middleware.session import SessionMiddleware
 
-            middleware = SessionMiddleware(app, _session_middleware_manager)
-            return await middleware.dispatch(request, call_next)
-        else:
-            # Before initialization, skip session check
-            return await call_next(request)
+                middleware = SessionMiddleware(app, _session_middleware_manager)
+                return await middleware.dispatch(request, call_next)
+            else:
+                # Before initialization, skip session check
+                return await call_next(request)
 
 
 app.add_middleware(SessionMiddlewareWrapper)

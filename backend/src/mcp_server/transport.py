@@ -8,6 +8,7 @@ are handed to ``mcp_server.transport_stateless`` before any session handling.
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Literal
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from starlette.responses import Response
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from auth.host_profile import profile_entry, request_profile_id
 from auth.mcp_resource import mcp_base_path
@@ -37,6 +38,7 @@ from mcp_server.profile_connection import (
     resolve_profile_connection,
 )
 from mcp_server.session import get_session_manager, is_server_minted_session_id
+from services.workspace_side import request_side
 from utils.exceptions import AuthenticationError
 
 if TYPE_CHECKING:
@@ -1995,6 +1997,22 @@ def _authorization_count(scope: Scope) -> int:
     return sum(name == b"authorization" for name, _value in scope.get("headers", []))
 
 
+def _on_its_side(app: ASGIApp) -> ASGIApp:
+    """Run each call on the workspace side of its host profile (#3423).
+
+    The session middleware sets the same side for a mounted endpoint; an
+    embedder may call it without that middleware.
+    """
+
+    @functools.wraps(app)
+    async def call(scope: Scope, receive: Receive, send: Send) -> None:
+        with request_side(request_profile_id(scope)):
+            await app(scope, receive, send)
+
+    return call
+
+
+@_on_its_side
 async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     """ASGI app for MCP over Streamable HTTP with multi-client support.
 

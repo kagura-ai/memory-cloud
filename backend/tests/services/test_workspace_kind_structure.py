@@ -115,6 +115,8 @@ KIND_READS: dict[tuple[str, str], tuple[int, str]] = {
     ("services/workspace_kind.py", "is_profile_workspace_id"): (1, "The kind module: the id form, the one read."),
     ("services/workspace_kind.py", "is_standard"): (1, "The kind module: the SQL form."),
     ("services/workspace_service.py", "ensure_personal_workspace"): (2, "The personal workspace is a standard one."),
+    ("services/workspace_side.py", "in_scope_clause"): (1, "The workspaces of the one profile a request belongs to (#3423)."),
+    ("services/workspace_side.py", "row_in_scope"): (1, "A loaded row against the profile of the request (#3423)."),
 }
 # fmt: on
 
