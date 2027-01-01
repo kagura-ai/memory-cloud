@@ -16,7 +16,8 @@ from tests.auth._host_profiles import LISTED, SECOND, http_scope, recording_stor
 
 pytestmark = pytest.mark.asyncio
 
-PROBE = "/health/side-probe"
+#: A path every profile serves (#3425); the probe stands before its route.
+PROBE = "/health"
 
 
 @pytest.fixture
