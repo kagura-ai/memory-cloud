@@ -442,6 +442,35 @@ async def test_logging_password_emails_redact_url_and_recipient(
     assert len(kwargs["recipient_hash"]) == 16
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "arguments"),
+    [
+        ("send_password_reset", {"reset_url": _SECRET_URL, "expires_in_minutes": 30}),
+        (
+            "send_signup_verification",
+            {"verify_url": _SECRET_URL, "expires_in_minutes": 30, "locale": None},
+        ),
+        (
+            "send_signup_account_exists",
+            {"sign_in_url": _SECRET_URL, "reset_url": _SECRET_URL, "locale": None},
+        ),
+    ],
+)
+async def test_logging_emails_take_the_name_of_a_host_profile(
+    method: str, arguments: dict[str, object]
+) -> None:
+    """#3427: neither the name nor the link is logged."""
+    lines = []
+    for named in ({}, {"service_name": "Second Notes"}):
+        with patch.object(email_service_module, "logger") as mock_logger:
+            sent = getattr(LoggingEmailService(), method)
+            assert await sent(to_email="a@example.com", **arguments, **named) is True
+        lines.append(mock_logger.mock_calls)
+    assert lines[0] == lines[1]
+    assert "Second Notes" not in repr(lines) and _SECRET_TOKEN not in repr(lines)
+
+
 def test_redact_recipient_differs_per_address() -> None:
     assert email_service_module.redact_recipient(
         "a@example.com"

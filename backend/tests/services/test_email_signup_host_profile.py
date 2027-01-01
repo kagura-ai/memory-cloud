@@ -13,6 +13,7 @@ from config.settings import get_settings
 from services.email_signup_service import (
     AccountExistsNotice,
     EmailSignupService,
+    PendingSignupEmail,
     SignupConsents,
     process_signup_request,
 )
@@ -69,6 +70,27 @@ async def test_the_notice_links_are_built_on_the_profile(monkeypatch, base_url, 
         reset_url=f"{expected}/password/forgot",
         locale=None,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", [None, "Second Notes"])
+async def test_a_mail_gets_the_name_only_when_there_is_one(name: str | None) -> None:
+    mails = MagicMock(
+        send_signup_account_exists=AsyncMock(return_value=True),
+        send_signup_verification=AsyncMock(return_value=True),
+    )
+    service = EmailSignupService(MagicMock(), email_service=mails)
+    await service.send(AccountExistsNotice(to_email="a", locale=None, service_name=name))
+    await service.send(
+        PendingSignupEmail(
+            to_email="a", verify_url="u", expires_in_minutes=60, locale=None, service_name=name
+        )
+    )
+    expected = {} if name is None else {"service_name": name}
+    for sent in (mails.send_signup_account_exists, mails.send_signup_verification):
+        sent.assert_awaited_once()
+        handed = sent.await_args.kwargs
+        assert {k: v for k, v in handed.items() if k == "service_name"} == expected
 
 
 @pytest.mark.asyncio

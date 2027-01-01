@@ -310,6 +310,17 @@ async def test_the_task_sends_no_mail_for_an_account_without_access(maker, verif
     mails.send_signup_verification.assert_not_awaited()
 
 
+async def test_the_mails_name_the_profile_they_were_asked_on(monkeypatch, maker, verified) -> None:
+    """#3427: both mails of ``second`` get its name, those of the default host none."""
+    await _give_access(maker, verified.user_id, "second")
+    use_profiles(monkeypatch, replace(SECOND_OPEN, display_name="Second Notes"), THIRD_OPEN)
+    for email in (address(), verified.email):
+        assert (await ask(maker, email, host_profile="second")).service_name == "Second Notes"
+        assert (await ask(maker, email)).service_name is None
+    unnamed = await ask(maker, address(), host_profile="third")
+    assert unnamed.service_name == "third.example.net"
+
+
 # --- the link ---------------------------------------------------------------------------
 
 

@@ -46,6 +46,7 @@ PAGES: dict[str, tuple[str, dict[str, Any]]] = {
     "request": (ERROR, {"oauth_error": "invalid_scope", "oauth_error_description": "No."}),
     "refused": (ERROR, {"access": "refused"}),
     "unavailable": (ERROR, {"access": "unavailable"}),
+    "busy": (ERROR, {"access": "busy"}),
     "loopback": (
         LOOPBACK,
         {"client_name": "Some <App>", "location": "http://localhost:1/cb?code=a&state=b"},
@@ -84,6 +85,7 @@ def test_the_service_is_named_and_nothing_else_is_filled_in(locale: str) -> None
         "error_request_body",
         "access_refused_body",
         "access_unavailable_body",
+        "access_busy_body",
     ):
         assert str(messages[key]).count(SERVICE) == 1, key
     for key, text in messages.items():
@@ -155,6 +157,7 @@ def test_the_consent_page(locale: str) -> None:
         ("request", "error_request_heading"),
         ("refused", "access_refused_heading"),
         ("unavailable", "access_unavailable_heading"),
+        ("busy", "access_busy_heading"),
     ],
 )
 def test_each_error_has_its_own_heading(page: str, heading: str, locale: str) -> None:

@@ -7,18 +7,24 @@ before them, which must not import the routes (#3427).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from fastapi import Request
+from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from auth.host_profile import request_profile_id
 from auth.profile_display import profile_display_name
+from config.host_profiles import DEFAULT_PROFILE_ID
 from models.auth import User
+from utils.exceptions import QuotaExceededError, RateLimitError
 from utils.oauth_messages import get_oauth_messages, get_profile_oauth_messages
 
 TEMPLATES_DIR = Path(__file__).parent.parent.parent / "templates"
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
+
+#: The address a browser shows while an app asks for access.
+_CONSENT_PATH: Final = "/api/v1/oauth/authorize"
 
 # #2199: the consent page carries the session's CSRF token, so it is neither
 # stored by a cache nor framed by another page (framing would let a page click
@@ -96,3 +102,32 @@ def page_and_texts(request: Request, template: str, locale: str) -> tuple[str, d
         "messages": get_profile_oauth_messages(locale, service),
         "service_name": service,
     }
+
+
+def request_limit_page(
+    request: Request, refusal: RateLimitError | QuotaExceededError
+) -> HTMLResponse | None:
+    """The 429 of the consent page on an additional host profile (#3427).
+
+    A person sees this answer, so it is a page there, whatever ``Accept`` says. It names
+    neither the client nor the account. Settings only: no statement, no Redis command,
+    so the language the account stored is not read.
+
+    Args:
+        request: The refused request.
+        refusal: The limit that refused it, with the headers of the answer.
+
+    Returns:
+        The page, or None on the default profile and on every other path.
+    """
+    if request.scope["path"] != _CONSENT_PATH or request_profile_id(request) == DEFAULT_PROFILE_ID:
+        return None
+    locale = resolve_page_locale(request, None, None)
+    template, texts = page_and_texts(request, "oauth_authorize_error.html", locale)
+    return templates.TemplateResponse(
+        request,
+        template,
+        {**texts, "locale": locale, "access": "busy"},
+        status_code=refusal.status_code,
+        headers={**CONSENT_PAGE_HEADERS, **(refusal.response_headers or {})},
+    )

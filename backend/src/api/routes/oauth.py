@@ -113,6 +113,7 @@ from auth.oauth_registration_clients import (
 )
 from auth.oauth_scope import client_registered_scope, granted_scope, registration_scope
 from auth.oauth_token_storage import token_lookup_values, token_matches
+from auth.profile_display import challenge_realm
 from auth.profile_surfaces import require_oauth_surface
 from auth.session import SESSION_COOKIE_NAME
 from auth.sign_in_policy import profile_gate_outcome, refuse_gated_request
@@ -3338,6 +3339,22 @@ def _token_failure_fields(status_code: Any, body: Any, form_data: Any) -> dict[s
     }
 
 
+def _name_profile_in_challenge(request: Request, headers: dict[str, str]) -> None:
+    """Put the realm of an additional host profile into a Basic challenge (#3427).
+
+    Authlib's challenge has no realm, which RFC 7617 §2 asks for. The default profile keeps
+    the header as it is.
+
+    Args:
+        request: The token request.
+        headers: The headers of Authlib's answer, changed in place.
+    """
+    challenge = headers.get("WWW-Authenticate", "")
+    realm = challenge_realm(request_profile_id(request))
+    if realm is not None and challenge.startswith("Basic "):
+        headers["WWW-Authenticate"] = f'Basic realm="{realm}", {challenge.removeprefix("Basic ")}'
+
+
 # Canonical token endpoint is the no-trailing-slash form — it is what the
 # well-known metadata advertises (token_endpoint=.../oauth/token). Expose THAT
 # one in OpenAPI and keep the trailing-slash alias as a hidden compatibility
@@ -3407,6 +3424,7 @@ async def oauth_token(request: Request):
     if isinstance(authlib_resp, tuple) and len(authlib_resp) == 3:
         status_code, body, headers = authlib_resp
         headers_dict = dict(headers) if headers else {}
+        _name_profile_in_challenge(request, headers_dict)
 
         logger.info(
             "token_response",
@@ -3430,6 +3448,7 @@ async def oauth_token(request: Request):
     # Response-like object
     status_code = getattr(authlib_resp, "status_code", 200)
     headers_dict = dict(getattr(authlib_resp, "headers", []))
+    _name_profile_in_challenge(request, headers_dict)
     body = getattr(authlib_resp, "body", {})
 
     logger.info(
@@ -4181,14 +4200,20 @@ async def device_confirm(
 _CLIENT_AUTH_CHALLENGE = 'Basic realm="Kagura Memory Cloud OAuth"'
 
 
-def _invalid_client_response(description: str) -> JSONResponse:
-    """401 ``invalid_client`` with a Basic challenge (RFC 6749 §5.2)."""
+def _invalid_client_response(request: Request, description: str) -> JSONResponse:
+    """401 ``invalid_client`` with a Basic challenge (RFC 6749 §5.2).
+
+    On an additional host profile the realm is the name of the profile (#3427).
+    """
     response = rfc6749_error_response(
         error="invalid_client",
         description=description,
         status_code=status.HTTP_401_UNAUTHORIZED,
     )
-    response.headers["WWW-Authenticate"] = _CLIENT_AUTH_CHALLENGE
+    realm = challenge_realm(request_profile_id(request))
+    response.headers["WWW-Authenticate"] = (
+        _CLIENT_AUTH_CHALLENGE if realm is None else f'Basic realm="{realm}"'
+    )
     return response
 
 
@@ -4237,7 +4262,7 @@ def _authenticate_endpoint_client(
         try:
             basic = decode_basic_client_credentials(header)
         except ValueError:
-            return _invalid_client_response("Malformed client credentials.")
+            return _invalid_client_response(request, "Malformed client credentials.")
         if basic is not None:
             if form_client_secret is not None or (
                 form_client_id is not None and form_client_id != basic[0]
@@ -4249,19 +4274,19 @@ def _authenticate_endpoint_client(
             client_id, secret = basic
 
     if not client_id:
-        return _invalid_client_response("Client authentication is required.")
+        return _invalid_client_response(request, "Client authentication is required.")
 
     client = load_client_sync(db_session, client_id, host_profile=request_profile_id(request))
     if client is None:
-        return _invalid_client_response("Client authentication failed.")
+        return _invalid_client_response(request, "Client authentication failed.")
     if client.is_public_client():
         if not allow_public:
             return _invalid_client_response(
-                "This endpoint requires a confidential client's credentials."
+                request, "This endpoint requires a confidential client's credentials."
             )
         return client
     if not secret or not client.check_client_secret(secret):
-        return _invalid_client_response("Client authentication failed.")
+        return _invalid_client_response(request, "Client authentication failed.")
     return client
 
 

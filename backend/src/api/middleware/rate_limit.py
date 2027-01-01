@@ -18,6 +18,7 @@ from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from api.oauth_pages import request_limit_page
 from auth.audit_reader import match_audit_reader_token
 from auth.single_authorization import sole_authorization
 from auth.system_admin_mode import (
@@ -82,8 +83,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             response.headers[name] = value
         return response
 
-    async def _refuse_session(self, request: Request) -> JSONResponse | None:
-        """Count a session's request; the 429 when it is over a limit."""
+    async def _refuse_session(self, request: Request) -> Response | None:
+        """Count a session's request; the 429 when it is over a limit.
+
+        JSON, but a page where a browser shows it (``request_limit_page``, #3427).
+        """
         user_id = getattr(request.state, "user_id", None)
         if not user_id:
             return None
@@ -98,7 +102,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 async for db in sessions:
                     await limit_session_request(request, db, user_id)
         except (RateLimitError, QuotaExceededError) as exc:
-            return JSONResponse(
+            return request_limit_page(request, exc) or JSONResponse(
                 status_code=exc.status_code,
                 content={"error": exc.error_code, "message": exc.message, "details": exc.details},
                 headers=exc.response_headers,

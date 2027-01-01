@@ -26,7 +26,6 @@ from config.settings import get_settings
 from mcp_server.transport import (
     MODERN_PROTOCOL_VERSIONS,
     PROTOCOL_VERSION_META_KEY,
-    SERVER_INFO,
     SERVER_INFO_META_KEY,
     SUPPORTED_PROTOCOL_VERSIONS,
     TOOLS_LIST_TTL_MS,
@@ -36,6 +35,7 @@ from mcp_server.transport import (
     _send_jsonrpc_result,
     _tool_call_result,
     build_instructions,
+    server_info,
 )
 
 logger = logging.getLogger(__name__)
@@ -224,12 +224,15 @@ def _validate(body: dict, headers: dict[bytes, bytes]) -> tuple[str, dict, list[
 validate_modern_envelope = _validate
 
 
-def _complete(result: dict) -> dict:
-    """Wrap a result in the 2026-07-28 envelope: ``resultType`` + server identity."""
+def _complete(result: dict, *, host_profile: str = DEFAULT_PROFILE_ID) -> dict:
+    """Wrap a result in the 2026-07-28 envelope: ``resultType`` + server identity.
+
+    The identity is that of the request's ``host_profile`` (#3427).
+    """
     return {
         "resultType": "complete",
         **result,
-        "_meta": {SERVER_INFO_META_KEY: SERVER_INFO},
+        "_meta": {SERVER_INFO_META_KEY: server_info(host_profile)},
     }
 
 
@@ -248,7 +251,13 @@ async def _send_error(
 
 
 async def _call_tool(
-    send: Send, request_id: Any, params: dict, user_id: str, workspace_id: "UUID | None"
+    send: Send,
+    request_id: Any,
+    params: dict,
+    user_id: str,
+    workspace_id: "UUID | None",
+    *,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> None:
     from mcp_server.tools import execute_tool_call
 
@@ -283,7 +292,11 @@ async def _call_tool(
         await _send_error(send, 200, request_id, code, failure.message, failure.jsonrpc_data())
         return
 
-    await _send_result(send, request_id, _complete(_tool_call_result(result, tool=tool_name)))
+    await _send_result(
+        send,
+        request_id,
+        _complete(_tool_call_result(result, tool=tool_name), host_profile=host_profile),
+    )
 
 
 async def handle_stateless_post(
@@ -311,7 +324,8 @@ async def handle_stateless_post(
         query_string: The raw ASGI query string: ``tools/list`` reads the tool
             profile from it (#1601), ``server/discover`` the ``?guardrails=``
             selection (#1621).
-        host_profile: The host profile of the request, for the scope challenge.
+        host_profile: The host profile of the request, for the scope challenge and the
+            name of the server.
     """
     request_id = body.get("id")
     method = body.get("method")
@@ -396,10 +410,14 @@ async def handle_stateless_post(
             key_workspace_id=get_mcp_key_workspace_scope(),
             era="stateless",
         )
-        await _send_result(send, request_id, _discover_result(instructions, private=private))
+        await _send_result(
+            send,
+            request_id,
+            _discover_result(instructions, private=private, host_profile=host_profile),
+        )
 
     elif method == "ping":
-        await _send_result(send, request_id, _complete({}))
+        await _send_result(send, request_id, _complete({}, host_profile=host_profile))
 
     elif method == "tools/list":
         from mcp_server.tools._profiles import ToolProfileError, select_tool_definitions
@@ -416,7 +434,8 @@ async def handle_stateless_post(
                         "tools": restricted_definitions(),
                         "ttlMs": TOOLS_LIST_TTL_MS,
                         "cacheScope": "private",
-                    }
+                    },
+                    host_profile=host_profile,
                 ),
             )
             return
@@ -451,7 +470,8 @@ async def handle_stateless_post(
                     "tools": tools,
                     "ttlMs": TOOLS_LIST_TTL_MS,
                     "cacheScope": "private" if narrowed else "public",
-                }
+                },
+                host_profile=host_profile,
             ),
         )
 
@@ -462,7 +482,7 @@ async def handle_stateless_post(
             send, request_id, params["name"], jsonrpc_code=-32603, host_profile=host_profile
         ):
             return
-        await _call_tool(send, request_id, params, user_id, workspace_id)
+        await _call_tool(send, request_id, params, user_id, workspace_id, host_profile=host_profile)
 
     else:
         # The modern contract is 404 AND a -32601 body: the body is what tells

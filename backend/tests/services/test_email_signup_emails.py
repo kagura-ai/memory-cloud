@@ -87,3 +87,110 @@ async def test_resend_account_exists_has_no_token_and_names_every_way_in(
     assert "Google" in text and "GitHub" in text
     assert "token" not in text
     assert "user@example.com" not in repr(log.mock_calls)
+
+
+# --- on an additional host profile (#3427) ---------------------------------------------------
+
+_NAME = "{Second} Notes"
+_SIGN_IN = "https://second.example.org/login"
+_FORGOT = "https://second.example.org/password/forgot"
+
+#: (mail, language) -> the subject and the text.
+_OF_A_PROFILE = {
+    ("verification", "en"): (
+        "Finish creating your {Second} Notes account",
+        f"""\
+Someone asked to create a {{Second}} Notes account with this
+email address.
+
+Open the link below and choose a password to create the account:
+
+  {_URL}
+
+The link expires in 60 minutes and works once.
+
+If you did not ask for this, ignore this email — no account is
+created.
+""",
+    ),
+    ("verification", "ja"): (
+        "{Second} Notes アカウントの登録を完了してください",
+        f"""\
+{{Second}} Notes へのアカウント登録を受け付けました。
+
+下のリンクを開いてパスワードを設定すると、アカウントが作成されます。
+
+  {_URL}
+
+リンクの有効期限は 60 分で、1 回だけ使えます。
+
+心当たりがない場合は、このメールを無視してください。アカウントは作成されません。
+""",
+    ),
+    ("exists", "en"): (
+        "You already have an account for {Second} Notes",
+        f"""\
+Someone asked to create a {{Second}} Notes account with this
+email address, but the address already has an account.
+
+Sign in with this email address and your password:
+
+  {_SIGN_IN}
+
+If you forgot your password, you can reset it here:
+
+  {_FORGOT}
+
+If you did not ask for this, ignore this email — nothing changes.
+""",
+    ),
+    ("exists", "ja"): (
+        "{Second} Notes で使えるアカウントはすでにあります",
+        f"""\
+このメールアドレスで {{Second}} Notes のアカウント登録が
+申し込まれましたが、このアドレスのアカウントはすでにあります。
+
+このメールアドレスとパスワードでサインインしてください:
+
+  {_SIGN_IN}
+
+パスワードを忘れた場合は、こちらから再設定できます:
+
+  {_FORGOT}
+
+心当たりがない場合は、このメールを無視してください。何も変更されません。
+""",
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mail", "locale"), _OF_A_PROFILE)
+async def test_resend_mails_name_the_profile(mail: str, locale: str) -> None:
+    svc = ResendEmailService(api_key="re_test", from_email="noreply@example.com")
+    with (
+        patch.object(resend_module.resend.Emails, "send", return_value={"id": "re_3"}) as send,
+        patch.object(resend_module, "logger") as log,
+    ):
+        if mail == "verification":
+            ok = await svc.send_signup_verification(
+                to_email="user@example.com",
+                verify_url=_URL,
+                expires_in_minutes=60,
+                locale=locale,
+                service_name=_NAME,
+            )
+        else:
+            ok = await svc.send_signup_account_exists(
+                to_email="user@example.com",
+                sign_in_url=_SIGN_IN,
+                reset_url=_FORGOT,
+                locale=locale,
+                service_name=_NAME,
+            )
+    assert ok is True
+    (params,), _ = send.call_args
+    assert (params["subject"], params["text"]) == _OF_A_PROFILE[mail, locale]
+    for absent in ("Kagura", "Google", "GitHub"):
+        assert absent not in params["subject"] + params["text"]
+    assert _TOKEN not in repr(log.mock_calls)

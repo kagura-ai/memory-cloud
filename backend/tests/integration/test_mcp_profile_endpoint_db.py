@@ -32,11 +32,13 @@ import mcp_server.transport_stateless as transport_stateless
 from auth.host_profile_access import add_account_host_profile
 from auth.oauth_token_storage import hash_oauth_token
 from auth.session import SESSION_COOKIE_NAME
+from config.constants import APP_VERSION
 from mcp_server.session import MCPSessionManager
 from mcp_server.tools import invalidate_rate_limit_cache
 from mcp_server.tools._capacity_gate import invalidate_capacity_candidate_cache
 from mcp_server.tools.restricted import RESTRICTED_TOOLS
 from mcp_server.tools.restricted._handlers import caller_scope_of
+from mcp_server.transport import SERVER_INFO_META_KEY
 from models.auth import OAuth2Token, UsageStats
 from models.memory import Memory
 from models.memory_write_receipt import MemoryWriteReceipt
@@ -298,7 +300,9 @@ async def walk(served: Served, era: str) -> None:
 
     # --- the endpoint
     client.token = issued["access_token"]
-    await client.open()
+    hello = await client.open()
+    named = hello["serverInfo"] if era == "session" else hello["_meta"][SERVER_INFO_META_KEY]
+    assert named == {"name": urlsplit(issuer).hostname, "version": APP_VERSION}
     listed = (await client.ask("tools/list")).json()["result"]["tools"]
     assert [tool["name"] for tool in listed] == list(RESTRICTED_TOOLS)
 

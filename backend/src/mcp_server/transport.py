@@ -21,7 +21,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from auth.host_profile import profile_entry, request_profile_id
 from auth.mcp_resource import mcp_base_path
 from auth.oauth_profile import oauth_profile, profile_origins
-from auth.profile_display import profile_display_name
+from auth.profile_display import challenge_realm
 from auth.session_grant import handed_on_access
 from config.constants import APP_VERSION
 from config.host_profiles import DEFAULT_PROFILE_ID
@@ -67,21 +67,6 @@ def _sanitize_challenge_attr_value(value: str) -> str:
 _DEFAULT_REALM = "Kagura Memory Cloud"
 
 
-def _challenge_realm(host_profile: str) -> str:
-    """The realm of a challenge: on an additional host profile, the name of that profile (#3420).
-
-    A name that cannot stand in a quoted ASCII header value as it is gives way
-    to the host of the profile.
-    """
-    entry = profile_entry(host_profile) if host_profile != DEFAULT_PROFILE_ID else None
-    if entry is None:
-        return _DEFAULT_REALM
-    name = profile_display_name(host_profile)
-    if name and name.isascii() and not set(name) & {'"', "\\"}:
-        return name
-    return urlsplit(entry.base_url).hostname or _DEFAULT_REALM
-
-
 def _challenge_metadata(host_profile: str) -> str | None:
     """Where the protected resource metadata of ``host_profile`` is served; None for an unknown id."""
     document = "/.well-known/oauth-protected-resource"
@@ -113,7 +98,7 @@ def _bearer_challenge(
     but a typo or stale value with a stray quote / CR / LF would corrupt the header
     just as effectively as user-controlled token bytes. Defense in depth.
     """
-    attrs = [("realm", _challenge_realm(host_profile))]
+    attrs = [("realm", challenge_realm(host_profile) or _DEFAULT_REALM)]
     if error:
         attrs.append(("error", error))
     if error_description:
@@ -441,6 +426,26 @@ TOOLS_LIST_TTL_MS = 5 * 60 * 1000
 SERVER_INFO = {"name": "kagura-memory-cloud", "version": APP_VERSION}
 SERVER_CAPABILITIES: dict[str, dict] = {"tools": {}}
 
+
+def server_info(host_profile: str) -> dict[str, str]:
+    """What the endpoint calls itself on ``host_profile`` (#3427).
+
+    On an additional host profile ``name``, an identifier, is the host of the issuer, and
+    ``title`` the name the profile shows, when its entry gives one.
+
+    Returns:
+        ``SERVER_INFO`` itself on the default profile and for an id without an enabled entry.
+    """
+    entry = profile_entry(host_profile)
+    settings = oauth_profile(host_profile) if entry is not None else None
+    if entry is None or settings is None:
+        return SERVER_INFO
+    info = {"name": urlsplit(settings.issuer).hostname or host_profile}
+    if entry.display_name:
+        info["title"] = entry.display_name
+    return {**info, "version": APP_VERSION}
+
+
 # The static half of the server ``instructions`` (#1621): at most 240
 # characters, pinned by ``tests/mcp_server/test_instructions_budget.py``.
 # ChatGPT / Codex read the first 512 characters as the part that matters, and a
@@ -554,7 +559,10 @@ def instructions_howto(query_string: bytes | str | None) -> str:
 
 
 def _discover_result(
-    instructions: str = SERVER_INSTRUCTIONS_BASE, *, private: bool = False
+    instructions: str = SERVER_INSTRUCTIONS_BASE,
+    *,
+    private: bool = False,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> dict:
     """Build the ``server/discover`` result (MCP 2026-07-28 DiscoverResult).
 
@@ -572,12 +580,14 @@ def _discover_result(
     ``tools/list`` TTL. The defaults keep the no-selection result static per
     deployment — identical for every caller, ``public`` for one hour as
     before; only the base text itself was reworded in #1621.
+
+    #3427: ``host_profile`` is the profile of the request, which names the server.
     """
     return {
         "resultType": "complete",
         "supportedVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
         "capabilities": SERVER_CAPABILITIES,
-        "_meta": {SERVER_INFO_META_KEY: SERVER_INFO},
+        "_meta": {SERVER_INFO_META_KEY: server_info(host_profile)},
         "instructions": instructions,
         "ttlMs": TOOLS_LIST_TTL_MS if private else DISCOVER_TTL_MS,
         "cacheScope": "private" if private else "public",
@@ -1761,7 +1771,7 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
             {
                 "protocolVersion": protocol_version,
                 "capabilities": SERVER_CAPABILITIES,
-                "serverInfo": SERVER_INFO,
+                "serverInfo": server_info(request_profile_id(scope)),
                 "instructions": instructions,
             },
         )
@@ -1962,7 +1972,10 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
             era="legacy",
         )
         await _send_jsonrpc_result(
-            send, session, request_id, _discover_result(instructions, private=private)
+            send,
+            session,
+            request_id,
+            _discover_result(instructions, private=private, host_profile=request_profile_id(scope)),
         )
         return
 
