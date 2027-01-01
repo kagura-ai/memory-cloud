@@ -3265,6 +3265,25 @@ MCP endpoint on an additional profile" below). A profile is enabled only
 and documents stay open on the default profile, whether `HOST_PROFILES` is empty
 or lists entries.
 
+**CORS on an additional profile (Issue #3426).** On a host of an enabled profile a
+page may call the listed routes below from two origins: that of `base_url` and
+that of `oauth_issuer`, each with its port. `CORS_ORIGINS` describes the default
+host and has no effect there, `*` included; neither have `FRONTEND_URL` and
+`MCP_ALLOWED_ORIGINS`.
+
+- The methods are those the list has for the path.
+- The request headers are `Accept`, `Authorization`, `Content-Type`,
+  `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Session-Id`, besides
+  the ones every browser may send.
+- A page can read `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`,
+  `X-RateLimit-Reset`, `WWW-Authenticate` and `Mcp-Session-Id` of an answer.
+- Credentials are not allowed: a page of another origin cannot use a web session.
+  The pages of the profile call their own origin, which needs no CORS.
+- A preflight from any other origin, for another method or with another request
+  header is answered `400`. A request from any other origin is served without
+  `Access-Control-Allow-Origin`, so the browser does not hand the answer to the
+  page; `/mcp` answers it `403`.
+
 **Routes a host profile serves (Issue #3425).** An enabled additional profile
 serves a closed list of routes, each on one origin of the entry. "Browser" is the
 host of `base_url`, "issuer" the host of `oauth_issuer`, or of `base_url` when the
@@ -3463,9 +3482,8 @@ workspaces of the account on the default hosts only
 ([Workspaces of a host profile and the host of a request](#workspaces-of-a-host-profile-and-the-host-of-a-request-issue-3423)).
 
 **What is not part of a profile yet.** Request limits of its own for the MCP
-endpoint, a CORS list of its own, provider sign-in, passkeys, and setting up a second
-step. Therefore use test accounts and
-invented data only.
+endpoint, provider sign-in, passkeys, and setting up a second step. Therefore use
+test accounts and invented data only.
 
 **Going back.**
 
@@ -3916,7 +3934,9 @@ rejected key. What the endpoint serves there (Issues #3417, #3419, #3420):
   header counts.
 - **Origin.** A request that carries an `Origin` header is served for the origins
   of the issuer and of `base_url`; `CORS_ORIGINS`, `FRONTEND_URL` and
-  `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply.
+  `MCP_ALLOWED_ORIGINS` describe the default profile and do not apply. The CORS
+  answers use the same two origins ("CORS on an additional profile" in
+  [Additional public host names](#additional-public-host-names-issue-3355)).
 - **Challenge.** `resource_metadata` names the document of the profile:
   `<issuer>/.well-known/oauth-protected-resource/mcp`, or the form without
   `/mcp` when `MCP_BASE_PATH` is another path. The realm is the `display_name` of
