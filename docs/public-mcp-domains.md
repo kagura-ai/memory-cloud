@@ -193,7 +193,9 @@ A name is **reserved** (never claimable) when it is under a special-use suffix
 - `MCP_PUBLIC_DOMAINS_CNAME_PROOF_ZONE` (when set);
 - an entry of `MCP_PUBLIC_DOMAINS_RESERVED_SUFFIXES`;
 - a host listed in `HOST_PROFILES`
-  ([Additional public host names](deployment.md#additional-public-host-names-issue-3355)).
+  ([Additional public host names](deployment.md#additional-public-host-names-issue-3355)),
+  whether its entry is enabled or not; the hosts of an enabled entry are
+  application hosts as well.
 
 Malformed and reserved names get the same answer (`422`
 `public_mcp_domain_hostname_not_allowed`).
@@ -201,7 +203,8 @@ Malformed and reserved names get the same answer (`422`
 **Application hosts** are the hosts of `FRONTEND_URL`, `API_URL` (read from the
 process environment), `OIDC_ISSUER` and `KMC_MCP_URL`, plus every entry of
 `MCP_PUBLIC_DOMAINS_APP_HOSTS` (`name` = that host, `.name` = that host and
-every name under it). Hosts of internal shape (below) are left out of the list
+every name under it) and the hosts of every enabled `HOST_PROFILES` entry (these
+names exactly). Hosts of internal shape (below) are left out of the list
 because they pass anyway. The list is computed from the settings on every
 request (memoised on the setting values only); at start-up, with the switch
 on, the log line `public_mcp_domains_application_hosts` names it (a warning
