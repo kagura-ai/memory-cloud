@@ -2,10 +2,11 @@
 
 A deployment has one public base URL, ``FRONTEND_URL``. ``HOST_PROFILES``
 lists further host names the deployment is reachable under, each as a
-profile. In this release no profile can be enabled: a request for a listed
-host gets one constant answer at the entry of the application
+profile. A request for a host of a profile that is not enabled gets one
+constant answer at the entry of the application
 (``api/middleware/host_profile_gate.py``) and is never handled as the default
-host.
+host. A profile can be enabled only outside production
+(``HOST_PROFILES_ALLOW_ENABLED``, ``config.settings``).
 
 ``HOST_PROFILES`` is a JSON **array** of objects::
 
@@ -27,7 +28,8 @@ below is refused):
 - ``base_url``: an ``https`` origin (``https://host`` or ``https://host:port``)
   without user info, path, query or fragment, whose host is one of ``hosts``.
   Stored with the host in its normal form and without the port 443.
-- ``enabled``: a JSON boolean. Only ``false`` is accepted in this release.
+- ``enabled``: a JSON boolean. ``true`` is accepted only outside production, see
+  ``config.settings``.
 
 Two further keys are optional (#3384) and say what the workspace of the
 profile is created with (``services.profile_workspace``, which runs once a web
@@ -273,14 +275,16 @@ def _base_url(value: Any, hosts: tuple[str, ...], position: int) -> str:
     return _https_origin("base_url", value, hosts, position)
 
 
-def _enabled(value: Any, position: int) -> bool:
+def _enabled(value: Any, position: int, *, allow_enabled: bool) -> bool:
     if not isinstance(value, bool):
         raise entry_error(position, "has an invalid 'enabled' (true or false required)")
-    if value:
+    if value and not allow_enabled:
+        # One text for every condition that is not met.
         raise entry_error(
             position,
-            "has an invalid 'enabled' (this release serves no additional host; only false "
-            "is accepted)",
+            "has an invalid 'enabled' (true is accepted only with "
+            "HOST_PROFILES_ALLOW_ENABLED=true, ENVIRONMENT set explicitly to development or "
+            "staging, and a private AUDIT_HMAC_KEY)",
         )
     return value
 
@@ -385,7 +389,7 @@ def _display_name(entry: dict[str, Any], position: int) -> str:
 # --- end of the display key -----------------------------------------------------
 
 
-def _parse_entry(entry: Any, position: int) -> HostProfile:
+def _parse_entry(entry: Any, position: int, *, allow_enabled: bool) -> HostProfile:
     if not isinstance(entry, dict):
         raise entry_error(position, "is not a JSON object")
     keys = set(entry)
@@ -406,7 +410,7 @@ def _parse_entry(entry: Any, position: int) -> HostProfile:
         id=_id(entry["id"], position),
         hosts=hosts,
         base_url=_base_url(entry["base_url"], hosts, position),
-        enabled=_enabled(entry["enabled"], position),
+        enabled=_enabled(entry["enabled"], position, allow_enabled=allow_enabled),
         workspace=_workspace_allocation(entry, position),
         **_access_values(entry, position),
         **_oauth_values(entry, hosts, position),
@@ -414,14 +418,19 @@ def _parse_entry(entry: Any, position: int) -> HostProfile:
     )
 
 
-@lru_cache(maxsize=8)
-def parse_host_profiles(raw: str | None) -> tuple[HostProfile, ...]:
+@lru_cache(maxsize=16)
+def parse_host_profiles(raw: str | None, *, allow_enabled: bool = False) -> tuple[HostProfile, ...]:
     """Parse and validate ``HOST_PROFILES``.
 
-    Cached per raw value (the result is immutable).
+    Cached per raw value and ``allow_enabled`` (the result is immutable), so a
+    value parsed with ``True`` is never the answer to a caller without it.
 
     Args:
         raw: The env value as read by Settings. Blank means no profile.
+        allow_enabled: Whether ``enabled: true`` is accepted. ``config.settings``
+            decides it (``Settings.host_profile_list``); its field validator, which
+            checks the form only, and ``mcp_server.public.domains``, which needs the
+            host names of an accepted value, pass ``True``. Nobody else may.
 
     Returns:
         The validated entries in input order.
@@ -429,7 +438,8 @@ def parse_host_profiles(raw: str | None) -> tuple[HostProfile, ...]:
     Raises:
         ValueError: Not JSON, not an array, an entry that is not an object,
             a missing or unknown key, an invalid value (see the module
-            docstring), an id or a host given twice, or ``enabled: true``.
+            docstring), an id or a host given twice, or ``enabled: true``
+            without ``allow_enabled``.
             The message names ``HOST_PROFILES``, the one-based entry position
             and the key, never a value.
     """
@@ -447,7 +457,7 @@ def parse_host_profiles(raw: str | None) -> tuple[HostProfile, ...]:
     ids: dict[str, int] = {}
     hosts: dict[str, int] = {}
     for position, entry in enumerate(data, start=1):
-        profile = _parse_entry(entry, position)
+        profile = _parse_entry(entry, position, allow_enabled=allow_enabled)
         first = ids.setdefault(profile.id, position)
         if first != position:
             raise entry_error(position, f"has the same 'id' as entry {first}")

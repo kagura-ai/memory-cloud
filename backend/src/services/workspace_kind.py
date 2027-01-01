@@ -3,8 +3,9 @@
 A workspace is of the standard kind (``workspaces.host_profile_id`` IS NULL) or
 belongs to one host profile (``config/host_profiles.py``). One function writes
 the column, ``services.profile_workspace.ensure_profile_workspace`` (#3384);
-it runs only at a sign-in on an enabled profile (#3400), and no profile can be
-enabled in this release, so every workspace a deployment creates is standard.
+it runs only at a sign-in on an enabled profile (#3400). A profile is enabled
+only outside production (``HOST_PROFILES_ALLOW_ENABLED``, ``config/settings.py``),
+so every other deployment creates standard workspaces only.
 The kind is read from the column alone, never from the
 ``HOST_PROFILES`` setting: a workspace keeps its kind when its profile leaves
 the setting, and an empty setting does not skip the check. ``Workspace.kind``

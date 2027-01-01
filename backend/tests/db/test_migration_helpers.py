@@ -804,6 +804,102 @@ def test_the_terms_source_revision_downgrades_under_the_table_lock(
     )
 
 
+G05 = migration_helpers.RECEIPT_CALLER_SCOPE_REVISION
+G05_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{G05}.py"
+G04 = "g04_3410_oauth_grant_id_index"
+
+
+@pytest.mark.parametrize(
+    ("destination", "rows", "refusal", "probes"),
+    [
+        # Below g05: is the column there, and does a receipt have a scope.
+        (G04, [(1,), (1,)], "cannot go below g05_", 2),
+        (G04, [(1,), None], None, 2),
+        # g05's own downgrade dropped the column already: the rows are not read.
+        (G04, [None], None, 1),
+        # Below g03 too: g05's two probes, then g03's two.
+        ("g02_3393_reranker_key_notice", [(1,), (1,)], "cannot go below g05_", 2),
+        ("g02_3393_reranker_key_notice", [(1,), None, (1,), (1,)], "cannot go below g03_", 4),
+        # At g05: its downgrade does not run; nothing is read.
+        (G05, [], None, 0),
+    ],
+)
+def test_the_receipt_caller_scope_floor(monkeypatch, destination, rows, refusal, probes) -> None:
+    """#3416: a receipt with a caller scope stops a downgrade below g05 before
+    any revision above it changes anything."""
+
+    class _Bind(_ProbeBind):
+        def execute(self, statement, params=None, **_kwargs) -> _Rows:
+            self.calls.append((str(statement), dict(params or {})))
+            return _Rows(rows[len(self.calls) - 1])
+
+    bind = _Bind(None)
+    _fake_op(monkeypatch, _Ctx(_Env(destination, (G05,)), (G05,)), bind)
+    if refusal is not None:
+        with pytest.raises(RuntimeError, match=refusal):
+            migration_helpers.check_downgrade_floors()
+    else:
+        migration_helpers.check_downgrade_floors()
+    assert [statement for statement, _ in bind.calls] == [
+        migration_helpers._RECEIPT_CALLER_SCOPE_COLUMN_EXISTS,
+        migration_helpers._SCOPED_WRITE_RECEIPT_EXISTS,
+        migration_helpers._OAUTH_HOST_PROFILE_COLUMN_EXISTS,
+        migration_helpers._OAUTH_HOST_PROFILE_ROW_EXISTS,
+    ][:probes]
+
+
+def test_the_receipt_caller_scope_floor_is_what_the_revision_refuses_with() -> None:
+    source = G05_PATH.read_text(encoding="utf-8")
+    assert "raise RuntimeError(RECEIPT_CALLER_SCOPE_DOWNGRADE_REFUSAL)" in source
+    assert "if scoped_write_receipts_exist():" in source
+    assert f'revision: str = "{G05}"' in source
+    assert len(G05) <= 32
+    refusal = migration_helpers.RECEIPT_CALLER_SCOPE_DOWNGRADE_REFUSAL
+    assert G05 in refusal
+    # The way out is written down, with what it costs.
+    assert "DELETE FROM memory_write_receipts WHERE caller_scope <> ''" in refusal
+    assert "stores a second memory" in refusal
+    assert "stops before changing anything" in refusal
+
+
+@pytest.mark.parametrize("found_under_the_lock", [False, True])
+def test_the_receipt_caller_scope_revision_downgrades_in_one_transaction(
+    monkeypatch, found_under_the_lock
+) -> None:
+    """The second probe runs under the table lock, before the key is replaced."""
+    spec = importlib.util.spec_from_file_location("_receipt_caller_scope_migration", G05_PATH)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    steps = MagicMock()
+    steps.scoped_write_receipts_exist.return_value = found_under_the_lock
+    for name in ("op", "check_downgrade_floors", "scoped_write_receipts_exist", "commit_point"):
+        monkeypatch.setattr(module, name, getattr(steps, name))
+
+    up_to_the_probe = [
+        call.check_downgrade_floors(),
+        call.op.execute("LOCK TABLE memory_write_receipts IN ACCESS EXCLUSIVE MODE"),
+        call.scoped_write_receipts_exist(),
+    ]
+    if found_under_the_lock:
+        with pytest.raises(RuntimeError, match="cannot go below g05_"):
+            module.downgrade()
+        assert steps.mock_calls == up_to_the_probe
+        return
+    module.downgrade()
+    # No ``op.get_context()`` and no commit point: nothing commits early.
+    assert steps.mock_calls == [
+        *up_to_the_probe,
+        call.op.execute(
+            "ALTER TABLE memory_write_receipts "
+            "DROP CONSTRAINT IF EXISTS memory_write_receipts_pkey, "
+            "ADD CONSTRAINT memory_write_receipts_pkey "
+            "PRIMARY KEY (context_id, user_id, idempotency_key)"
+        ),
+        call.op.drop_column("memory_write_receipts", "caller_scope", if_exists=True),
+    ]
+
+
 G03 = migration_helpers.OAUTH_HOST_PROFILE_REVISION
 G03_PATH = Path(__file__).resolve().parents[2] / "alembic" / "versions" / f"{G03}.py"
 
@@ -859,7 +955,7 @@ def test_the_oauth_host_profile_floor_is_what_the_revision_refuses_with() -> Non
     assert G03 == "g03_3405_oauth_host_profile"
     assert len(G03) <= 32
     assert G03 in migration_helpers.OAUTH_HOST_PROFILE_DOWNGRADE_REFUSAL
-    assert migration_helpers.DOWNGRADE_FLOOR_REVISIONS[:2] == (G03, G01)
+    assert migration_helpers.DOWNGRADE_FLOOR_REVISIONS[:3] == (G05, G03, G01)
     probe = migration_helpers._OAUTH_HOST_PROFILE_ROW_EXISTS
     for table in _g03_module()._TABLES:
         assert f"FROM {table} WHERE host_profile_id IS NOT NULL" in probe

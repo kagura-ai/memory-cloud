@@ -408,10 +408,10 @@ class VersionConflictError(ConflictError):
 
 
 class IdempotencyKeyReusedError(ConflictError):
-    """The key of a combined write belongs to a different request (409, #3345).
+    """The key of a combined write or an append belongs to a different request (409, #3345).
 
-    ``remember`` with ``observations`` is retried with the same key and the same
-    request; the same key with another payload writes nothing.
+    ``remember`` with ``observations`` and ``append_memory`` (#3416) are retried with
+    the same key and the same request; the same key with another payload writes nothing.
     ``details.reason`` is ``idempotency_key_reused``.
     """
 

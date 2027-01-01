@@ -3,10 +3,13 @@
 ``tool_call_refusal`` runs first in the tool dispatcher, before argument
 validation, the rate limit, the default context, the slot and capacity gates
 and the handler, for every ``tools/call`` of both transports and for each
-element of a batch. Two rules, in this order:
+element of a batch. Three rules, in this order:
 
 - the connector key rule (#2929, ``_connector_scope``), which depends on the
   credential;
+- the fixed tool set (#3417, ``restricted``), which depends on the credential
+  as well: one issued on an additional host profile calls the tools of that set
+  and no other. The strict view is then not asked, because the URL has no say;
 - the strict view (#3363): with ``?strict=1`` on the MCP endpoint URL, a call
   naming a tool outside the view the same URL selects is refused. An unknown
   name is outside every view. A URL that ``tools/list`` cannot serve (an
@@ -15,8 +18,8 @@ element of a batch. Two rules, in this order:
   connection open.
 
 A refusal is a tool result (``isError``) with the ``permission_denied``
-envelope and an ``error_code`` of its own (``AUTH-204`` / ``MCP-STRICT-001``),
-so the session stays usable. The caller chooses the URL: the strict view
+envelope and an ``error_code`` of its own (``AUTH-204`` / ``MCP-CRED-001`` /
+``MCP-STRICT-001``), so the session stays usable. The caller chooses the URL: the strict view
 reduces what an agent can be talked into calling on that connection, while
 workspace and context roles restrict what a credential can do.
 """
@@ -33,6 +36,7 @@ from mcp_server.tools._helpers import (
     get_mcp_tool_view_query,
 )
 from mcp_server.tools._profiles import ToolProfileError, strict_view_names
+from mcp_server.tools.restricted import restricted_mode_active, restricted_refusal
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -77,6 +81,8 @@ def tool_call_refusal(tool_name: object) -> ToolErrorContent | None:
     refusal = connector_key_tool_refusal(tool_name)
     if refusal is not None:
         return refusal
+    if restricted_mode_active():
+        return restricted_refusal(tool_name)
     refused, url_error = _strict_view_check(tool_name)
     if not refused:
         return None

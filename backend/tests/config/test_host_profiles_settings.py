@@ -2,7 +2,8 @@
 
 The setting lists additional public host names of the deployment. Empty (the
 default) lists none. A malformed value, a duplicate, a collision with a name
-the deployment already uses, or ``enabled: true`` stops the process; the
+the deployment already uses, or ``enabled: true`` stops the process (the last
+one unless it is allowed, ``test_host_profiles_enable_switch.py``); the
 message names the entry by position and the key by name and never repeats a
 configured value. Every case uses placeholder names.
 """
@@ -417,14 +418,18 @@ def test_enabled_must_be_a_boolean(enabled: Any) -> None:
 def test_enabled_true_is_refused() -> None:
     message = _refused(_entry(enabled=True))
     assert message == (
-        "HOST_PROFILES: entry 1 has an invalid 'enabled' (this release serves no additional "
-        "host; only false is accepted)"
+        "HOST_PROFILES: entry 1 has an invalid 'enabled' (true is accepted only with "
+        "HOST_PROFILES_ALLOW_ENABLED=true, ENVIRONMENT set explicitly to development or "
+        "staging, and a private AUDIT_HMAC_KEY)"
     )
 
 
 def test_enabled_true_stops_startup(clean_env) -> None:
+    clean_env.delenv("HOST_PROFILES_ALLOW_ENABLED", raising=False)
+    clean_env.delenv("ENVIRONMENT", raising=False)
     message = _settings_refused(clean_env, _entry(enabled=True))
     assert "HOST_PROFILES: entry 1 has an invalid 'enabled'" in message
+    assert "true is accepted only with HOST_PROFILES_ALLOW_ENABLED=true" in message
     assert HOST not in message
 
 
@@ -813,6 +818,6 @@ def test_the_parser_is_pure() -> None:
     }
 
 
-def test_the_setting_is_one_field() -> None:
+def test_the_settings_are_two_fields() -> None:
     names = {n for n in Settings.model_fields if "host_profile" in n}
-    assert names == {"host_profiles"}
+    assert names == {"host_profiles", "host_profiles_allow_enabled"}

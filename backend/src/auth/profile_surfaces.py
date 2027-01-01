@@ -1,8 +1,9 @@
-"""Which sign-in and OAuth surfaces a host profile offers (#3388, #3411).
+"""Which sign-in, OAuth and MCP surfaces a host profile offers (#3388, #3411, #3420).
 
 An additional host profile offers a subset of the sign-in surfaces of the
 default one, and of the OAuth routes those that ``OAUTH_SURFACE`` lists, each on
-one host of the profile. A surface that is not offered is answered as a path that does not
+one host of the profile. Of the MCP endpoint it offers ``/mcp`` on the host of its
+issuer. A surface that is not offered is answered as a path that does not
 exist (``SurfaceSwitchedOffError``: the 404 body of an unknown path). With no
 host profile configured every request belongs to the default profile, so
 nothing here refuses and nothing is read.
@@ -40,6 +41,9 @@ OAUTH_SURFACE: Final[Mapping[tuple[str, str], OAuthOrigin]] = MappingProxyType(
         ("GET", "/.well-known/oauth-authorization-server"): "issuer",
     }
 )
+
+#: The paths of the MCP endpoint an additional host profile serves.
+_MCP_PATHS: Final = frozenset({"/mcp", "/mcp/"})
 
 
 def provider_sign_in_offered(host_profile: str) -> bool:
@@ -86,4 +90,26 @@ async def require_oauth_surface(request: Request) -> None:
         raise SurfaceSwitchedOffError()
     origin = settings.issuer if served_on == "issuer" else settings.authorization_origin
     if not request_host_is(request, origin):
+        raise SurfaceSwitchedOffError()
+
+
+async def require_mcp_surface(request: Request) -> None:
+    """FastAPI dependency: 404 the MCP endpoint where the request's host does not serve it (#3420).
+
+    The default profile serves every path. An additional one serves the endpoint
+    itself, on the host of its issuer: the resource its tokens are bound to is
+    built from that origin.
+
+    Raises:
+        SurfaceSwitchedOffError: Another path, or another host of the profile.
+    """
+    host_profile = request_profile_id(request)
+    if host_profile == DEFAULT_PROFILE_ID:
+        return
+    settings = oauth_profile(host_profile)
+    if (
+        settings is None
+        or request.scope["path"] not in _MCP_PATHS
+        or not request_host_is(request, settings.issuer)
+    ):
         raise SurfaceSwitchedOffError()

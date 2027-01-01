@@ -437,5 +437,6 @@ class TestF97MeasurementMemoryLink:
         assert [c.name for c in MemoryWriteReceipt.__table__.primary_key] == [
             "context_id",
             "user_id",
+            "caller_scope",
             "idempotency_key",
         ]

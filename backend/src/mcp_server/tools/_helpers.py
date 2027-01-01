@@ -33,33 +33,38 @@ logger = logging.getLogger(__name__)
 
 
 # ============================================================================
-# Issue #963: per-request API-key workspace scope (MCP confinement)
+# Issue #963: per-request credential workspace scope (MCP confinement)
 # ============================================================================
 # The MCP transport conflates ``workspace_id`` (api_key_workspace_id for a
 # workspace-scoped key, else the user's *current* workspace for OAuth2/session/
 # global-key auth — see transport.py). For workspace confinement we need the
-# PURE key scope: the API key's own workspace, or None when the request is not
-# authenticated with a workspace-scoped key. The transport sets this contextvar
-# once per request right after auth (the single authenticate_mcp_request call),
-# and the context-resolution chokepoints below read it — so confinement applies
-# to every MCP read AND write tool without threading a param through ~25 handler
-# signatures, and never over-confines a session/OAuth/global-key caller.
+# PURE credential scope: the one workspace the credential reaches, or None. Two
+# credentials have one: a workspace-scoped API key (the key's own workspace) and
+# a credential of an additional host profile (the account's workspace of that
+# profile, #3419). The transport sets this contextvar once per request right
+# after auth (the single authenticate_mcp_request call), and the
+# context-resolution chokepoints below read it — so confinement applies to every
+# MCP read AND write tool without threading a param through ~25 handler
+# signatures, and never over-confines any other session/OAuth/global-key caller.
 _mcp_key_workspace_scope: ContextVar["UUID | None"] = ContextVar(
     "mcp_key_workspace_scope", default=None
 )
 
 
 def set_mcp_key_workspace_scope(workspace_id: "UUID | None") -> None:
-    """Set the per-request API-key workspace scope (None unless the request is
-    authenticated with a workspace-scoped API key). Called by the MCP transport
-    after authentication; read by ``_resolve_context_for_read`` / ``_resolve_context``."""
+    """Set the per-request credential workspace scope: the workspace of a
+    workspace-scoped API key, or the account's workspace of the additional host
+    profile the credential belongs to; None for every other credential. Called by
+    the MCP transport after authentication; read by ``_resolve_context_for_read``
+    / ``_resolve_context``."""
     _mcp_key_workspace_scope.set(workspace_id)
 
 
 def get_mcp_key_workspace_scope() -> "UUID | None":
-    """Read the per-request PURE API-key workspace scope (``None`` unless the
-    request used a workspace-scoped API key). The public twin of the setter,
-    for the transports' ``instructions`` digest (#1621) and the read resolver."""
+    """Read the per-request PURE credential workspace scope (``None`` unless the
+    request used a workspace-scoped API key or a credential of an additional
+    host profile). The public twin of the setter, for the transports'
+    ``instructions`` digest (#1621) and the read resolver."""
     return _mcp_key_workspace_scope.get()
 
 

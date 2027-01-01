@@ -236,10 +236,10 @@ OPERATIONAL_TABLES: frozenset[str] = frozenset(
         # #2476: vector point deletes forget deferred behind a point writer;
         # opaque memory/point UUIDs and a collection name, no content.
         "deferred_point_deletes",
-        # #3345: receipts of combined writes (a memory with its observations):
-        # the ids made under a caller's idempotency key and a request digest, no
-        # content. Go with their memory; erasure and user deletion delete the
-        # subject's rows.
+        # #3345: receipts of combined writes and appends (a memory with its
+        # observations): the ids made under a caller's idempotency key, a
+        # request digest and an opaque caller scope, no content. Go with their
+        # memory; erasure and user deletion delete the subject's rows.
         "memory_write_receipts",
         # #3346: which verified client registration wrote in which workspace,
         # behind the opaque memories.source_ref: ids of OAuth clients, API keys

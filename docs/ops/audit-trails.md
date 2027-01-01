@@ -277,10 +277,11 @@ the account's profiles (503 `AUTH-304`) writes no `profile_not_allowed` row (a
 Google or GitHub callback records `oauth_failed`, as for any failure inside
 it), and neither does a request whose session is held for the same reason: that
 one writes the log line `host_profile_session_held` (one per request, on the MCP endpoint too).
-No deployment writes this reason in this release: no host profile can be
-enabled, and until one is every account is admitted.
+The reason is written only where a host profile was enabled, which is possible
+only [outside production](../deployment.md#trying-a-host-profile-outside-production-issue-3421): without
+one every account is admitted.
 
-A host profile started by its account ([deployment](../deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)) has no audit action of its own. The password sign-in that ends in a start ticket writes no `sign_in_succeeded` row; the confirmation writes it, with the method of that sign-in (`password`, `password_totp` or `password_recovery_code`). The start itself is the row of `account_host_profiles` with `started_via` `start` and its `started_at`, and, when the profile has a terms version, the `terms.accepted` row of the acceptance (source `start` in `terms_acceptances`). A confirmation that finds the account no longer allowed writes one `sign_in_failed` row with the reason `profile_not_allowed`; every other refused confirmation writes no row. No deployment writes any of these in this release.
+A host profile started by its account ([deployment](../deployment.md#account-access-per-host-profile-issues-3388-3389-3390-3391)) has no audit action of its own. The password sign-in that ends in a start ticket writes no `sign_in_succeeded` row; the confirmation writes it, with the method of that sign-in (`password`, `password_totp` or `password_recovery_code`). The start itself is the row of `account_host_profiles` with `started_via` `start` and its `started_at`, and, when the profile has a terms version, the `terms.accepted` row of the acceptance (source `start` in `terms_acceptances`). A confirmation that finds the account no longer allowed writes one `sign_in_failed` row with the reason `profile_not_allowed`; every other refused confirmation writes no row. They are written only where a host profile is enabled.
 
 **Who.** `user_id` is the account. A failed attempt that named no account (an
 unknown login id or address, an address not yet verified, a passkey nobody

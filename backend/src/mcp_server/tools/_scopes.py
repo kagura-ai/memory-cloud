@@ -15,6 +15,10 @@ cookies carry no OAuth scope and are not gated here. ``memory:delete`` and
 ``memory:write`` like other writes, and every tool keeps its role checks.
 ``initialize``, ``tools/list``, ``ping`` and ``server/discover`` are not
 scope-gated.
+
+The tools of the fixed tool set (#3417) name their scope in their own table. It
+is read only while the request's credential has that set; for any other
+credential they are unlisted names.
 """
 
 from __future__ import annotations
@@ -38,6 +42,11 @@ TOOL_SCOPES: dict[str, str] = {
 
 def required_scope_for_tool(tool_name: object) -> str:
     """The scope a ``tools/call`` for ``tool_name`` needs (client-supplied, may be anything)."""
+    from mcp_server.tools.restricted import restricted_scope
+
+    scope = restricted_scope(tool_name)
+    if scope is not None:
+        return scope
     if isinstance(tool_name, str):
         return TOOL_SCOPES.get(tool_name, WRITE_SCOPE)
     return WRITE_SCOPE

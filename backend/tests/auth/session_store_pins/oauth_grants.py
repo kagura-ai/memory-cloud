@@ -36,7 +36,7 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/oauth.py", "_run_oauth_sync", "create_authorization_server"): 1,
     ("api/routes/oauth.py", "device_confirm", "partial"): 1,
     ("auth/oauth2_server.py", "create_authorization_server", "OAuth2AuthorizationServer"): 1,
-    ("auth/oauth2_server.py", "_refuse_refresh_without_profile_access", "profile_access_sync"): 1,
+    ("auth/oauth2_server.py", "_refuse_without_profile_access", "profile_access_sync"): 1,
     # --- the client loader (#3406)
     ("auth/oauth2_server.py", "query_client", "load_client_sync"): 1,
     (

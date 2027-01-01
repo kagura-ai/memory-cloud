@@ -13,7 +13,7 @@ Each passes the kind of the request's host profile (``profile_kind``) and the
 class of the stored audience. The rows of the default profile are what the two
 did before they asked this module (the MCP endpoint decided inline, the REST
 API did not look at the audience), but for the two classes that exist only
-beside a configured host profile, which no row accepts (#3408).
+beside a configured host profile (#3408), which the default profile refuses.
 
 =====  ==========  ====================================  =======
 route  profile     audience                              verdict
@@ -23,17 +23,22 @@ rest   default     profile_mcp, other_profile            refuse
 mcp    default     none, mcp, surface                    accept
 mcp    default     other, profile_mcp, other_profile     refuse
 rest   additional  any                                   refuse
-mcp    additional  any                                   refuse
+mcp    additional  profile_mcp                           accept
+mcp    additional  none, mcp, surface, other,            refuse
+                   other_profile
 =====  ==========  ====================================  =======
 
 ``profile_mcp`` and ``other_profile`` exist only beside a configured host
-profile (#3408); no row accepts them.
+profile (#3408). ``profile_mcp`` is accepted on the MCP endpoint of its own
+profile (#3420). The class also covers a path beneath the resource and other
+spellings of it, so the endpoint compares the stored audience with the
+profile's identifier as well.
 
 ``default`` is the host of the public base URL. ``additional`` is a host
-listed in ``HOST_PROFILES`` (``config.host_profiles``): none can be enabled,
-and a request for one is answered before any credential is read
-(``api.middleware.host_profile_gate``). Its rows are declared so that the
-table is complete and an unserved host accepts nothing.
+listed in ``HOST_PROFILES`` (``config.host_profiles``) whose entry is enabled,
+which it is only outside production (``HOST_PROFILES_ALLOW_ENABLED``,
+``config/settings.py``). A request for a listed host that is not enabled is
+answered before any credential is read (``api.middleware.host_profile_gate``).
 
 The verdict is about the audience only. An accepted token must still be
 active and carry the scope the request needs. API keys and session cookies
@@ -57,7 +62,7 @@ _ACCEPTED: dict[tuple[str, str], frozenset[str]] = {
     ("rest", "default"): frozenset({"none", "mcp", "surface", "other"}),
     ("mcp", "default"): frozenset({"none", "mcp", "surface"}),
     ("rest", "additional"): frozenset(),
-    ("mcp", "additional"): frozenset(),
+    ("mcp", "additional"): frozenset({"profile_mcp"}),
 }
 
 

@@ -10,6 +10,7 @@ Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...`
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import MagicMock
@@ -134,11 +135,15 @@ class Second:
 
     async def join_default(self) -> None:
         """The account may use the default profile too."""
+        await self.join("default")
+
+    async def join(self, profile: str) -> None:
+        """The account may use ``profile``."""
         async with self.world.maker() as session:
             session.add(
                 AccountHostProfile(
                     user_id=self.world.user_id,
-                    host_profile="default",
+                    host_profile=profile,
                     state="active",
                     started_via="operator",
                 )
@@ -157,6 +162,13 @@ class Second:
 @pytest_asyncio.fixture(loop_scope="session")
 async def second(world: World, monkeypatch) -> AsyncIterator[Second]:  # noqa: F811
     use_profiles(monkeypatch, SPLIT)
+    async with account_of_second(world) as built:
+        yield built
+
+
+@asynccontextmanager
+async def account_of_second(world: World) -> AsyncIterator[Second]:  # noqa: F811
+    """The rows and the session on ``second``, a profile that is in place already."""
     tag = uuid4().hex[:12]
     ids = {role: f"{role}-second-{tag}" for role in ("web", "secret")}
     manager = get_session_manager()
@@ -293,6 +305,24 @@ async def test_from_the_page_to_the_end_of_the_connection(second: Second, role: 
         assert ended == {"status": 200, "active": False}
     refused = await second.refresh(client_id, renewed["refresh_token"])
     assert (refused["status"], refused["error"]) == (400, "invalid_grant")
+
+
+async def test_access_removed_between_approval_and_exchange(second: Second) -> None:
+    code = await second.code(second.web)
+    (stored,) = await second.rows(OAuth2AuthorizationCode, second.web)
+    await second.withdraw()
+
+    refused = await second.exchange(second.web, code)
+    assert refused == {"status": 400, "error": "invalid_grant"}
+    (kept,) = await second.rows(OAuth2AuthorizationCode, second.web)
+    assert kept.id == stored.id
+    assert await second.rows(OAuth2Token, second.web) == []
+
+    await second.join("second")
+    issued = await second.exchange(second.web, code)
+    assert issued["status"] == 200, issued
+    (token,) = await second.rows(OAuth2Token, second.web)
+    assert stored.grant_id is not None and token.grant_id == stored.grant_id
 
 
 async def test_two_approvals_are_two_connections(second: Second) -> None:

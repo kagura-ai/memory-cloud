@@ -18,6 +18,9 @@ from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
 from auth.host_profile import profile_entry, request_profile_id
+from auth.mcp_resource import mcp_base_path
+from auth.oauth_profile import oauth_profile
+from auth.profile_display import profile_display_name
 from auth.session_grant import handed_on_access
 from config.constants import APP_VERSION
 from config.host_profiles import DEFAULT_PROFILE_ID
@@ -26,6 +29,12 @@ from mcp_server.auth import (
     MissingCredentialsError,
     authenticate_mcp_request,
     get_mcp_oauth_scopes,
+)
+from mcp_server.profile_connection import (
+    ProfileConnection,
+    ProfileConnectionRefusal,
+    RefusalReason,
+    resolve_profile_connection,
 )
 from mcp_server.session import get_session_manager, is_server_minted_session_id
 from utils.exceptions import AuthenticationError
@@ -53,6 +62,37 @@ def _sanitize_challenge_attr_value(value: str) -> str:
     return value.replace("\r", " ").replace("\n", " ").replace('"', "'")
 
 
+_DEFAULT_REALM = "Kagura Memory Cloud"
+
+
+def _challenge_realm(host_profile: str) -> str:
+    """The realm of a challenge: on an additional host profile, the name of that profile (#3420).
+
+    A name that cannot stand in a quoted ASCII header value as it is gives way
+    to the host of the profile.
+    """
+    entry = profile_entry(host_profile) if host_profile != DEFAULT_PROFILE_ID else None
+    if entry is None:
+        return _DEFAULT_REALM
+    name = profile_display_name(host_profile)
+    if name and name.isascii() and not set(name) & {'"', "\\"}:
+        return name
+    return urlsplit(entry.base_url).hostname or _DEFAULT_REALM
+
+
+def _challenge_metadata(host_profile: str) -> str | None:
+    """Where the protected resource metadata of ``host_profile`` is served; None for an unknown id."""
+    document = "/.well-known/oauth-protected-resource"
+    if host_profile == DEFAULT_PROFILE_ID:
+        return f"{get_settings().frontend_url.strip().rstrip('/')}{document}"
+    settings = oauth_profile(host_profile)
+    if settings is None:
+        return None
+    # RFC 9728 §3.1 inserts the path of the resource; that form is served for ``/mcp``.
+    path = mcp_base_path()
+    return f"{settings.issuer}{document}{path if path == '/mcp' else ''}"
+
+
 def _bearer_challenge(
     *,
     error: str | None = None,
@@ -63,24 +103,23 @@ def _bearer_challenge(
     """Build a ``WWW-Authenticate: Bearer ...`` value (RFC 6750 §3, RFC 9728 §5.1).
 
     ``error`` is left out for a request that carried no credentials (RFC 6750
-    §3.1). ``resource_metadata`` is present on the default host profile and
-    anchored to ``frontend_url`` so a reverse-proxied deployment produces the
-    same absolute URL the well-known endpoints publish. On another profile it is
-    left out: the endpoint accepts no token there (#3405). Every
-    interpolated value is sanitized — ``frontend_url`` is server-side config, but
-    a typo or stale value with a stray quote / CR / LF would corrupt the header
+    §3.1). ``resource_metadata`` is anchored to ``frontend_url`` on the default
+    host profile, so a reverse-proxied deployment produces the same absolute URL
+    the well-known endpoints publish. On an additional one it names the document
+    of that profile at its issuer, and the realm is the profile's name (#3420).
+    Every interpolated value is sanitized — ``frontend_url`` is server-side config,
+    but a typo or stale value with a stray quote / CR / LF would corrupt the header
     just as effectively as user-controlled token bytes. Defense in depth.
     """
-    base_url = get_settings().frontend_url.strip().rstrip("/")
-    attrs = [("realm", "Kagura Memory Cloud")]
+    attrs = [("realm", _challenge_realm(host_profile))]
     if error:
         attrs.append(("error", error))
     if error_description:
         attrs.append(("error_description", error_description))
     if scope:
         attrs.append(("scope", scope))
-    if host_profile == DEFAULT_PROFILE_ID:
-        attrs.append(("resource_metadata", f"{base_url}/.well-known/oauth-protected-resource"))
+    if metadata := _challenge_metadata(host_profile):
+        attrs.append(("resource_metadata", metadata))
     challenge = ", ".join(f'{name}="{_sanitize_challenge_attr_value(v)}"' for name, v in attrs)
     return f"Bearer {challenge}".encode()
 
@@ -110,6 +149,29 @@ async def _send_json_error(
         headers.extend(extra_headers)
     await send({"type": "http.response.start", "status": status, "headers": headers})
     await send({"type": "http.response.body", "body": json.dumps(payload).encode("utf-8")})
+
+
+# #3419: fixed texts, which name no profile, workspace or account.
+_PROFILE_REFUSALS: dict[RefusalReason, dict[str, str]] = {
+    "no_access": {
+        "error": "access_denied",
+        "error_description": "This account cannot use this service.",
+    },
+    "no_workspace": {
+        "error": "workspace_not_available",
+        "error_description": "No workspace is available for this connection.",
+    },
+}
+
+
+async def _refuse_profile_connection(send: Send, reason: RefusalReason, profile_id: str) -> None:
+    """403 for an accepted credential without a workspace on its host profile (#3419).
+
+    No ``WWW-Authenticate``: the credential is good, and a new authorization
+    would be refused in the same way.
+    """
+    logger.info(f"MCP profile connection refused: reason={reason}, profile={profile_id}")
+    await _send_json_error(send, 403, dict(_PROFILE_REFUSALS[reason]))
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -145,13 +207,17 @@ def _allowed_origins(host_profile: str = DEFAULT_PROFILE_ID) -> set[str]:
     On the default profile: ``CORS_ORIGINS`` (the web UI and whatever the
     deployment already trusts cross-origin), the ``FRONTEND_URL`` origin and
     ``MCP_ALLOWED_ORIGINS``. A ``*`` entry is not an origin and allows nothing
-    here. On an additional profile (#3403): the origin of the profile's
-    ``base_url`` and nothing else; none of the three settings applies there.
+    here. On an additional profile (#3403): the origin of its issuer, where the
+    endpoint is, and the one of its ``base_url`` (#3420); none of the three
+    settings applies there.
     """
     if host_profile != DEFAULT_PROFILE_ID:
-        entry = profile_entry(host_profile)
-        origin = _normalize_origin(entry.base_url) if entry is not None else None
-        return {origin} if origin else set()
+        entry, oauth = profile_entry(host_profile), oauth_profile(host_profile)
+        if entry is None or oauth is None:
+            return set()
+        return {
+            origin for origin in map(_normalize_origin, (oauth.issuer, entry.base_url)) if origin
+        }
     settings = get_settings()
     candidates = [
         *settings.cors_origins_list,
@@ -776,6 +842,10 @@ async def build_instructions(
     before; ``USER_FACTS_TYPING`` follows it only when the whole string still
     fits, else ``USER_FACTS_TYPING_SENTENCE`` alone (#3088).
 
+    #3417: a credential issued on an additional host profile gets the one
+    fixed text of its tool set, ahead of everything above: no settings, no I/O,
+    whatever the URL asks for.
+
     #3107: on the write view (``?profile=write`` without ``tools=``) the head is
     ``WRITE_INSTRUCTIONS_HOWTO`` (or its default-context variant), which names
     only the four tools that view lists; the rest is as on the core view.
@@ -787,12 +857,16 @@ async def build_instructions(
     from mcp_server.tools._google_profile import GOOGLE_INSTRUCTIONS_BASE
     from mcp_server.tools._helpers import get_mcp_credential_default_context
     from mcp_server.tools._profiles import is_google_view, is_write_view
+    from mcp_server.tools.restricted import RESTRICTED_INSTRUCTIONS, restricted_mode_active
     from services.guardrail_digest import (
         GuardrailSelection,
         render_instructions,
         select_guardrail_context,
         tool_view_names,
     )
+
+    if restricted_mode_active():
+        return RESTRICTED_INSTRUCTIONS, True
 
     if connector_key_narrowed():
         # Pure parses, no I/O: the answer is public only when the URL selects
@@ -1029,7 +1103,12 @@ def _tool_call_result(
 
 
 async def _reject_insufficient_scope(
-    send: Send, request_id: Any, tool_name: object, *, jsonrpc_code: int
+    send: Send,
+    request_id: Any,
+    tool_name: object,
+    *,
+    jsonrpc_code: int,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> bool:
     """Refuse a ``tools/call`` whose OAuth token lacks the tool's scope (#1686).
 
@@ -1044,6 +1123,7 @@ async def _reject_insufficient_scope(
         request_id: The JSON-RPC request id to echo.
         tool_name: ``params.name`` as sent (client-supplied).
         jsonrpc_code: The era's code for a refused call.
+        host_profile: The host profile of the request, named by the challenge.
 
     Returns:
         True when the refusal was sent and the call must not run.
@@ -1052,16 +1132,24 @@ async def _reject_insufficient_scope(
     if granted is None:
         return False
     from mcp_server.tools._scopes import challenge_scope, required_scope_for_tool
+    from mcp_server.tools.restricted import restricted_mode_active, restricted_tool
+
+    # #3417: a name outside the credential's fixed tool set is refused by the
+    # dispatcher; more scope would not change that.
+    restricted = restricted_mode_active()
+    if restricted and restricted_tool(tool_name) is None:
+        return False
 
     required = required_scope_for_tool(tool_name)
     if required in granted:
         return False
 
     # #3363: on a strict URL that does not list the tool, the dispatcher refuses
-    # the call as a tool result; more scope would not change that.
+    # the call as a tool result; more scope would not change that. The fixed
+    # tool set has no strict view: its dispatcher would run the call.
     from mcp_server.tools._call_gate import strict_view_excludes
 
-    if strict_view_excludes(tool_name):
+    if not restricted and strict_view_excludes(tool_name):
         return False
 
     from mcp_server.tools._errors import insufficient_scope_failure
@@ -1073,6 +1161,7 @@ async def _reject_insufficient_scope(
         error="insufficient_scope",
         error_description=f"This tool needs the {required} scope",
         scope=challenge_scope(granted, required),
+        host_profile=host_profile,
     )
     await _send_json_error(
         send,
@@ -1683,6 +1772,14 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
         logger.debug(f"MCP tools/list (Streamable HTTP): session={session.session_id}")
 
         from mcp_server.tools._profiles import ToolProfileError, select_tool_definitions
+        from mcp_server.tools.restricted import restricted_definitions, restricted_mode_active
+
+        # #3417: the fixed tool set, whatever the URL selects.
+        if restricted_mode_active():
+            await _send_jsonrpc_result(
+                send, session, request_id, {"tools": restricted_definitions()}
+            )
+            return
 
         # #1601 / #1849 / #2354: the endpoint URL (``?profile=`` / ``?tools=`` /
         # ``?add_tools=``) picks what is listed; without either this is the core profile. It is a
@@ -1767,6 +1864,7 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
             request_id,
             call_name,
             jsonrpc_code=-32002,  # Custom: Permission denied (see the catch-all below)
+            host_profile=request_profile_id(scope),
         ):
             return
 
@@ -1892,6 +1990,11 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
     )
 
 
+def _authorization_count(scope: Scope) -> int:
+    """How many ``Authorization`` headers the request carries."""
+    return sum(name == b"authorization" for name, _value in scope.get("headers", []))
+
+
 async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     """ASGI app for MCP over Streamable HTTP with multi-client support.
 
@@ -1949,6 +2052,11 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     logger.debug(f"MCP cookie_header: {cookie_header is not None}")
 
     try:
+        # #3420: which of two credentials counts must not depend on their order.
+        # The default profile takes the last one, as it always did.
+        if host_profile != DEFAULT_PROFILE_ID and _authorization_count(scope) > 1:
+            raise AuthenticationError("Malformed Authorization header: more than one was sent")
+
         # Try Authorization header first, then session cookie
         # Issue #245: context_id removed from auth (now required in tool args)
         user_id, _, api_key_workspace_id = await authenticate_mcp_request(
@@ -1960,38 +2068,61 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             profile_access=handed_on_access(scope),
         )
 
-        # Issue #963: record the PURE API-key workspace scope (None unless this
-        # request is authenticated with a workspace-scoped API key) so the
-        # context-resolution chokepoints can confine such a key to its workspace.
-        # Must use api_key_workspace_id, NOT the conflated workspace_id below —
-        # the latter becomes the user's *current* workspace for OAuth2/session/
-        # global-key auth and would over-confine those (non-key-scoped) callers.
+        # #3419: a request on an additional host profile works in the account's
+        # workspace of that profile. Decided by the request's profile, on every
+        # request, before an MCP session is opened or looked up; the URL and the
+        # settings of the default profile are not read for it below.
+        connection: ProfileConnection | None = None
+        if host_profile != DEFAULT_PROFILE_ID:
+            resolved = await resolve_profile_connection(user_id, host_profile=host_profile)
+            if isinstance(resolved, ProfileConnectionRefusal):
+                await _refuse_profile_connection(send, resolved.reason, host_profile)
+                return
+            connection = resolved
+
+        # Issue #963: record the PURE credential workspace scope (None unless this
+        # request is authenticated with a workspace-scoped API key or belongs to
+        # an additional host profile) so the context-resolution chokepoints can
+        # confine such a credential to its workspace. NOT the conflated
+        # workspace_id below — the latter becomes the user's *current* workspace
+        # for OAuth2/session/global-key auth and would over-confine those callers.
         from mcp_server.tools._default_context import select_default_context
         from mcp_server.tools._helpers import (
             get_mcp_default_context_selection,
+            set_mcp_credential_default_context,
             set_mcp_default_context_selection,
             set_mcp_guardrails_selection,
             set_mcp_key_workspace_scope,
             set_mcp_tool_view_query,
         )
 
-        set_mcp_key_workspace_scope(api_key_workspace_id)
+        if connection is None:
+            query = scope.get("query_string", b"")
+            set_mcp_key_workspace_scope(api_key_workspace_id)
+        else:
+            query = b""
+            set_mcp_key_workspace_scope(connection.workspace_id)
+            set_mcp_credential_default_context(connection.context_id)
 
         # #1621: the URL's ``?guardrails=`` switch, parsed once per request
         # (pure, no I/O) at the same seam so the ``get_context_info`` handler
         # can honour ``?guardrails=off`` without threading a parameter through
         # the tool dispatch. ``build_instructions`` re-parses the same bytes.
-        from services.guardrail_digest import select_guardrail_context
+        # #3419: off on an additional host profile; an absent parameter would
+        # leave the ``get_context_info`` lane on.
+        from services.guardrail_digest import GuardrailSelection, select_guardrail_context
 
-        set_mcp_guardrails_selection(select_guardrail_context(scope.get("query_string", b"")))
+        set_mcp_guardrails_selection(
+            select_guardrail_context(query) if connection is None else GuardrailSelection("off")
+        )
         # #1849: the same URL picks what ``tools/list`` shows; ``describe_tools``
         # and ``recall`` with explore hints derive the view from these bytes when
         # (and only when) they need it.
-        set_mcp_tool_view_query(scope.get("query_string", b""))
+        set_mcp_tool_view_query(query)
         # #2125: ``?context=<uuid>`` names the connection's default context;
         # the tool dispatcher fills a missing ``context_id`` from it. Pure parse
         # here, per request on both eras (sessions are not extended).
-        set_mcp_default_context_selection(select_default_context(scope.get("query_string", b"")))
+        set_mcp_default_context_selection(select_default_context(query))
 
         # RFC-0002 P0-4 (#1277): parse W3C traceparent + baggage into the
         # per-request correlation contextvar at the same auth seam (sibling of
@@ -2023,6 +2154,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             set_correlation(None)
 
         # #3000: how this request's workspace is decided (``tools._workspace_binding``):
+        # the account's workspace of an additional host profile, else
         # the URL's workspace, else a workspace-scoped key's, else the workspace
         # of the connection's default context when it passes the check, else
         # the user's current workspace (unbound). Reset first, so nothing of an
@@ -2035,10 +2167,13 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
         )
 
         set_mcp_workspace_binding(None)
-        workspace_id_from_url = scope.get("workspace_id_from_url")
+        workspace_id_from_url = scope.get("workspace_id_from_url") if connection is None else None
         binding: WorkspaceBinding
         # Issue #169: For workspace-scoped API keys, use workspace_id from key; otherwise get from user
-        if api_key_workspace_id:
+        if connection is not None:
+            workspace_id = connection.workspace_id
+            binding = "profile"
+        elif api_key_workspace_id:
             workspace_id = api_key_workspace_id
             binding = "key"
         elif workspace_id_from_url:
@@ -2213,6 +2348,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
                     user_id=user_id,
                     workspace_id=workspace_id,
                     query_string=scope.get("query_string", b""),  # #1601 tool profile
+                    host_profile=host_profile,
                 )
             except Exception as e:
                 if tracked.started:

@@ -8,8 +8,8 @@ The rows of the default profile are what the two routes answered before they
 asked the policy. They are pinned by literal tables that do not go through it
 (``MCP_ACCEPTED_TODAY`` and the status codes), against the real
 ``authenticate_mcp_request`` (only the token lookups are stubbed) and the real
-REST dependency over a session double. The rows of an additional profile are
-declared: no additional host is served, so nothing is accepted there.
+REST dependency over a session double. On an additional profile only its own
+MCP resource is accepted, on the MCP endpoint (#3420).
 
 The last class pins the two calls of ``verdict`` under ``src`` and that both
 routes follow it. Its tests reach an additional profile by replacing the
@@ -60,9 +60,9 @@ def _origin(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("MCP_BASE_PATH", raising=False)
 
 
-# (route, profile, audience, verdict). Rows 1 to 8: today. Rows 9 to 16: declared.
-# Rows 17 to 24: the two classes that exist only beside a configured host
-# profile (#3408); no route accepts them.
+# (route, profile, audience, verdict). Rows 1 to 8: the default profile. Rows 9 to
+# 16: an additional one. Rows 17 to 24: the two classes that exist only beside a
+# configured host profile (#3408); one row accepts one of them (#3420).
 TABLE: list[tuple[str, str, str, str]] = [
     ("rest", "default", "none", ACCEPT),
     ("rest", "default", "mcp", ACCEPT),
@@ -86,7 +86,7 @@ TABLE: list[tuple[str, str, str, str]] = [
     ("mcp", "default", "other_profile", REFUSE),
     ("rest", "additional", "profile_mcp", REFUSE),
     ("rest", "additional", "other_profile", REFUSE),
-    ("mcp", "additional", "profile_mcp", REFUSE),
+    ("mcp", "additional", "profile_mcp", ACCEPT),
     ("mcp", "additional", "other_profile", REFUSE),
 ]
 
@@ -187,9 +187,13 @@ class TestTheTable:
     def test_verdict(self, route: str, profile: str, audience: str, expected: str) -> None:
         assert verdict(route, profile, audience) == expected
 
-    def test_an_additional_profile_accepts_nothing(self) -> None:
-        for route, audience in itertools.product(ROUTES, AUDIENCE_CLASSES):
-            assert verdict(route, "additional", audience) == REFUSE
+    def test_the_rest_api_of_an_additional_profile_accepts_nothing(self) -> None:
+        for audience in AUDIENCE_CLASSES:
+            assert verdict("rest", "additional", audience) == REFUSE
+
+    def test_the_mcp_endpoint_of_an_additional_profile_accepts_its_own_resource(self) -> None:
+        accepted = [a for a in AUDIENCE_CLASSES if verdict("mcp", "additional", a) == ACCEPT]
+        assert accepted == ["profile_mcp"]
 
     @pytest.mark.parametrize(
         ("profile_id", "kind"),
@@ -545,7 +549,7 @@ class TestTheTwoRoutesAskIt:
     @pytest.mark.parametrize(
         "resource", [None, MCP, SURFACE, "https://other.example.com/mcp"], ids=repr
     )
-    async def test_an_additional_profile_accepts_no_token_on_the_mcp_endpoint(
+    async def test_an_additional_profile_accepts_no_other_audience_on_the_mcp_endpoint(
         self, monkeypatch: pytest.MonkeyPatch, resource: str | None
     ) -> None:
         assert await _mcp_bearer_check(monkeypatch, resource, host_profile="second") == REFUSE

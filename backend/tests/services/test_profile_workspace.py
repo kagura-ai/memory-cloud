@@ -2,8 +2,8 @@
 
 ``ensure_profile_workspace`` is called from one helper of the sign-in routes
 (#3400) and refuses an id that names no enabled profile before any statement.
-The refusal is what makes it unreachable in a deployment (no profile can be
-enabled in this release), so both are pinned here, together with what the
+The refusal is what makes it unreachable while no profile is enabled (one is only
+outside production), so both are pinned here, together with what the
 module must not use. What it writes is tested against PostgreSQL
 (``tests/integration/test_profile_workspace_db.py``).
 """
@@ -13,20 +13,22 @@ from __future__ import annotations
 import ast
 import re
 from collections.abc import Iterator
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
-from config.host_profiles import HostProfile
+from config.host_profiles import HostProfile, WorkspaceAllocation
 from config.settings import get_settings
 from services.profile_workspace import (
     HostProfileNotEnabledError,
     ProfileWorkspaceResult,
     ProfileWorkspaceStatus,
+    _Pick,
     ensure_profile_workspace,
+    profile_default_context_id,
 )
 from tests.auth._host_profiles import use_profiles
 
@@ -133,12 +135,14 @@ def _identifiers(tree: ast.AST) -> set[str]:
 
 
 # File -> the functions that use the module (#3400): the helper that prepares
-# the workspace after a sign-in, the reader for a session of the profile, and
-# the plan the request limits read for such a session.
+# the workspace after a sign-in, the reader for a session of the profile, the
+# plan the request limits read for such a session, and the workspace an MCP
+# connection of the profile is confined to (#3419).
 # Each imports it inside the function, after the default profile has returned.
 USERS = {
     "api/routes/auth.py": {"_prepare_profile_workspace"},
     "auth/dependencies.py": {"_session_workspace_id"},
+    "mcp_server/profile_connection.py": {"resolve_profile_connection"},
     "services/request_limits.py": {"session_allowance"},
 }
 
@@ -297,6 +301,60 @@ async def test_no_configured_profile_refuses_every_id() -> None:
     assert get_settings().host_profile_list == ()
     with pytest.raises(HostProfileNotEnabledError):
         await ensure_profile_workspace(_UntouchedSession(), "u", "second")  # type: ignore[arg-type]
+
+
+# --- the default context of a connection ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profile_id", ["third", "listed", "default"])
+async def test_the_default_context_of_no_enabled_profile_raises_before_any_statement(
+    monkeypatch, profile_id: str
+) -> None:
+    use_profiles(monkeypatch, SECOND, LISTED)
+    with pytest.raises(HostProfileNotEnabledError):
+        await profile_default_context_id(
+            _UntouchedSession(),  # type: ignore[arg-type]
+            uuid4(),
+            host_profile=profile_id,
+        )
+
+
+_CONTEXT = uuid4()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pick", "expected"),
+    [
+        (_Pick(_CONTEXT, True), _CONTEXT),
+        (_Pick(_CONTEXT, False), _CONTEXT),
+        (_Pick(None, False), None),
+        (None, None),
+    ],
+    ids=["named", "oldest", "none-live", "never-held"],
+)
+async def test_the_default_context_is_the_one_the_allocation_picks(
+    monkeypatch, pick: _Pick | None, expected: UUID | None
+) -> None:
+    use_profiles(
+        monkeypatch, replace(SECOND, workspace=WorkspaceAllocation(initial_context_name="notes"))
+    )
+    workspace_id, session = uuid4(), _UntouchedSession()
+    asked: list[tuple[Any, ...]] = []
+
+    async def pick_context(*args: Any) -> _Pick | None:
+        asked.append(args)
+        return pick
+
+    monkeypatch.setattr("services.profile_workspace._pick_context", pick_context)
+    found = await profile_default_context_id(
+        session,  # type: ignore[arg-type]
+        workspace_id,
+        host_profile="second",
+    )
+    assert found == expected
+    assert asked == [(session, workspace_id, "notes")]
 
 
 # --- the result ---

@@ -14,6 +14,8 @@ from uuid import uuid4
 import pytest
 
 import mcp_server.auth as mcp_auth
+import mcp_server.transport as transport
+from mcp_server.profile_connection import ProfileConnection
 from tests.auth._host_profiles import SECOND, use_profiles
 from tests.integration.test_oauth_bearer_audience_pins_db import (  # noqa: F401
     DEFAULT_HOST,
@@ -32,6 +34,7 @@ from tests.integration.test_oauth_bearer_audience_pins_db import (  # noqa: F401
 pytestmark = [pytest.mark.asyncio(loop_scope="session"), pytest.mark.timeout(60)]
 
 SECOND_HOST = b"second.example.org"
+SECOND_MCP = "https://second.example.org/mcp"
 MISMATCH_LINE = "MCP auth failed: method=oauth2, reason=audience_mismatch"
 OTHER_PROFILE = pytest.mark.parametrize(
     ("profile", "host"),
@@ -86,14 +89,37 @@ async def test_a_token_of_the_profile_itself_on_the_rest_api(bearers: Bearers) -
 
 
 @ERAS
-async def test_a_token_of_the_profile_itself_on_the_mcp_endpoint(
+async def test_a_token_of_the_profile_without_an_audience_on_the_mcp_endpoint(
     bearers: Bearers, era_name: str
 ) -> None:
     token = await bearers.seed(profile="second", grant_id=uuid4())
     seen = await bearers.mcp(token, era_name, SECOND_HOST)
-    assert seen.answer == MCP_OTHER_RESOURCE
+    # #3419: without the default context stored for the client on the default profile.
+    status, body, _statements, redis = MCP_OTHER_RESOURCE
+    assert seen.answer == (status, body, ["SELECT oauth_tokens"], redis)
     assert seen.lines[0] == MISMATCH_LINE
     assert seen.refused == {("mcp", "audience_mismatch", "<client>"): 1}
+
+
+@ERAS
+async def test_a_token_bound_to_the_profiles_resource_on_the_mcp_endpoint(
+    bearers: Bearers, monkeypatch: pytest.MonkeyPatch, era_name: str
+) -> None:
+    async def connection(_user_id: str, *, host_profile: str) -> ProfileConnection:
+        assert host_profile == "second"
+        return ProfileConnection(uuid4(), None)
+
+    # The workspace of the account is the subject of test_mcp_profile_endpoint_db.py.
+    monkeypatch.setattr(transport, "resolve_profile_connection", connection)
+    token = await bearers.seed(SECOND_MCP, profile="second", grant_id=uuid4())
+    before = await bearers.stored(token)
+    seen = await bearers.mcp(token, era_name, SECOND_HOST)
+    status, body, _statements, redis = MCP_ACCEPTED
+    assert seen.answer == (status, body, ["SELECT oauth_tokens"], redis)
+    assert (seen.lines, seen.refused) == ([], {})
+    # The usage counter has no class of its own for the audience of a profile.
+    assert seen.counted == {("mcp", "<client>", "other", "memory"): 1}
+    assert await bearers.stored(token) == before
 
 
 async def test_the_credential_carries_what_the_row_stores(bearers: Bearers) -> None:

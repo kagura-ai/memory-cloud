@@ -1,9 +1,10 @@
 """Test helpers for the host profile of a request and of a session (#3374).
 
-The settings parser refuses ``enabled: true``, so no deployment of this
-release reaches the branches these tests exercise. The tests build the
+The settings parser refuses ``enabled: true`` by default. The tests build the
 ``HostProfile`` dataclass directly and replace the resolver's reader
-(``auth.host_profile._profiles``); the parser is not loosened.
+(``auth.host_profile._profiles``), so they need none of the settings an enabled
+entry depends on. Only the tests of that condition go through the settings
+(``tests/config/_host_profile_switch.py``, #3421).
 """
 
 from __future__ import annotations

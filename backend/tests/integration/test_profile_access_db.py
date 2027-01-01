@@ -178,7 +178,7 @@ async def test_a_listed_profile_that_is_not_enabled_reads_too(
 async def test_a_listed_profile_adds_one_read_to_the_password_session_write(
     monkeypatch, async_engine, maker: Maker, new_user: NewUser
 ) -> None:
-    """A deployment that lists a host profile (none can be enabled), the real decision.
+    """A deployment that lists a host profile (not enabled), the real decision.
 
     The session is written as on a deployment that lists none. On top of the
     commands pinned in ``tests/auth/test_profile_access_pins.py`` the session

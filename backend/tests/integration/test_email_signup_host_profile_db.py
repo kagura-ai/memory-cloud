@@ -12,7 +12,7 @@
 
 The literal statement lists are those of
 ``test_email_signup_statement_pins_db.py``, captured before the change. The
-profiles are injected: a deployment of this release cannot enable one.
+profiles are injected, not enabled through the settings.
 
 Run on a private database only (``REQUIRE_TEST_DATABASE=1 TEST_DATABASE_URL=...``).
 """

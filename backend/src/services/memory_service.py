@@ -83,6 +83,7 @@ from models.schemas import (
     MemoryRevisionItem,
     MemoryRevisionsResponse,
     MemoryStatsResponse,
+    ObservationItem,
     PatchMemoryRequest,
     PinnedMemoryItem,
     RecallConfidence,
@@ -645,6 +646,51 @@ _IDEMPOTENCY_KEY_MAX = 128
 _IDEMPOTENCY_KEY_CHARS = frozenset(string.ascii_letters + string.digits + "._:-")
 _WRITE_HASH_VERSION = 1
 
+# #3416: an append (``MemoryService.append_memory``) has a digest and a list of request
+# fields of its own.
+_APPEND_HASH_VERSION = "append-1"
+_CALLER_SCOPE_MAX = 96
+_APPEND_FIELDS = frozenset(
+    {"summary", "content", "type", "tags", "observed_at", "observations", "idempotency_key"}
+)
+
+
+def _validate_idempotency_key(key: str) -> str:
+    """``key`` itself, or a ValueError when it is malformed."""
+    if not 1 <= len(key) <= _IDEMPOTENCY_KEY_MAX or not _IDEMPOTENCY_KEY_CHARS.issuperset(key):
+        raise ValueError(
+            "idempotency_key must be 1-128 characters: letters, digits, '.', '_', ':' or '-'"
+        )
+    return key
+
+
+def _validated_observations(items: Sequence[ObservationItem]) -> list[ObservationInput]:
+    """The observations in request order; a ValueError names the index of an invalid one."""
+    observations: list[ObservationInput] = []
+    for index, item in enumerate(items):
+        try:
+            observations.append(
+                validate_observation(
+                    item.metric, item.value, unit=item.unit, measured_at=item.measured_at
+                )
+            )
+        except ValueError as exc:
+            raise ValueError(f"observations[{index}]: {exc}") from exc
+    return observations
+
+
+def _observation_digest_rows(observations: Sequence[ObservationInput]) -> list[list[Any]]:
+    """The observations as both request digests hold them."""
+    return [
+        [
+            item.metric,
+            item.value,
+            item.unit,
+            item.measured_at.isoformat() if item.measured_at is not None else None,
+        ]
+        for item in observations
+    ]
+
 
 def _validate_combined_write(request: RememberRequest) -> tuple[str, list[ObservationInput]]:
     """The key and the validated observations of a combined write (#3345).
@@ -659,25 +705,12 @@ def _validate_combined_write(request: RememberRequest) -> tuple[str, list[Observ
         raise ValueError(f"observations must hold 1 to {MAX_OBSERVATIONS_PER_MEMORY} items")
     if key is None:
         raise ValueError("idempotency_key is required with observations")
-    if not 1 <= len(key) <= _IDEMPOTENCY_KEY_MAX or not _IDEMPOTENCY_KEY_CHARS.issuperset(key):
-        raise ValueError(
-            "idempotency_key must be 1-128 characters: letters, digits, '.', '_', ':' or '-'"
-        )
+    _validate_idempotency_key(key)
     if request.type == MEMORY_TYPE_CONVERSATION:
         # A stored turn has its own pool and retention, which would take the
         # observations with it.
         raise ValueError(f"observations are not accepted with type '{MEMORY_TYPE_CONVERSATION}'")
-    observations: list[ObservationInput] = []
-    for index, item in enumerate(items):
-        try:
-            observations.append(
-                validate_observation(
-                    item.metric, item.value, unit=item.unit, measured_at=item.measured_at
-                )
-            )
-        except ValueError as exc:
-            raise ValueError(f"observations[{index}]: {exc}") from exc
-    return key, observations
+    return key, _validated_observations(items)
 
 
 def _combined_write_hash(
@@ -708,17 +741,55 @@ def _combined_write_hash(
         {
             "v": _WRITE_HASH_VERSION,
             "request": payload,
-            "observations": [
-                [
-                    item.metric,
-                    item.value,
-                    item.unit,
-                    item.measured_at.isoformat() if item.measured_at is not None else None,
-                ]
-                for item in observations
-            ],
+            "observations": _observation_digest_rows(observations),
             "tags_normalize": tags_normalize,
             "dedupe": dedupe,
+        }
+    )
+
+
+def _validate_append(request: RememberRequest) -> tuple[str, list[ObservationInput]]:
+    """The key and the validated observations of an append (#3416).
+
+    A field that the digest does not name (:func:`_append_hash`) is refused: it would
+    be stored, and two requests that differ in it alone would look like a retry.
+
+    Raises:
+        ValueError: No key, a malformed key, a field that an append does not take, or
+            an invalid value.
+    """
+    if request.idempotency_key is None:
+        raise ValueError("idempotency_key is required")
+    key = _validate_idempotency_key(request.idempotency_key)
+    refused = set(request.model_dump(exclude_defaults=True)) - _APPEND_FIELDS
+    if refused:
+        raise ValueError(f"not accepted when a memory is appended: {', '.join(sorted(refused))}")
+    if request.type == MEMORY_TYPE_CONVERSATION:
+        raise ValueError(
+            f"type '{MEMORY_TYPE_CONVERSATION}' is not accepted when a memory is appended"
+        )
+    items = request.observations or []
+    if len(items) > MAX_OBSERVATIONS_PER_MEMORY:
+        raise ValueError(f"observations must hold at most {MAX_OBSERVATIONS_PER_MEMORY} items")
+    return key, _validated_observations(items)
+
+
+def _append_hash(request: RememberRequest, observations: list[ObservationInput]) -> str:
+    """The digest that tells a retry of an append from another request (#3416).
+
+    Over the values as sent, before preparation rewrites them. The key, the caller scope
+    and the context are columns of the receipt. A field added later goes in only when it
+    is set, so the digest of an earlier append stays.
+    """
+    return digest(
+        {
+            "v": _APPEND_HASH_VERSION,
+            "summary": request.summary,
+            "content": request.content,
+            "type": request.type,
+            "tags": request.tags,
+            "observed_at": request.observed_at,
+            "observations": _observation_digest_rows(observations),
         }
     )
 
@@ -1649,6 +1720,71 @@ class MemoryService:
             )
             raise
 
+    async def append_memory(
+        self,
+        request: RememberRequest,
+        user_id: str,
+        *,
+        caller_scope: str,
+        client: str = "unknown",
+        current_context_id: UUID | None = None,
+        current_workspace_id: UUID | None = None,
+        key_workspace_id: UUID | None = None,
+    ) -> RememberResponse:
+        """Store a memory with 0 to 50 observations, once per idempotency key (#3416).
+
+        The key is always required and is scoped to the context, the account and
+        ``caller_scope``: two clients of one account may use one key. The write itself
+        is :meth:`_write_with_receipt`, as for ``remember`` with observations.
+
+        The request may set ``summary``, ``content``, ``type``, ``tags``,
+        ``observed_at``, ``observations`` and ``idempotency_key`` only. Tags are always
+        normalized and a near-duplicate is neither looked for nor suggested; neither is
+        a choice of the caller, so neither is in the request digest.
+
+        A retry stores nothing, so it gets the stored result also while the workspace
+        is over its capacity or the context has no writable slot on the plan. A first
+        write is refused then.
+
+        Args:
+            request: The memory; a retry sends an equal one.
+            user_id: The account that writes.
+            caller_scope: Which client of the account writes, as an opaque value of 1 to
+                96 characters. '' is the scope of ``remember`` and is refused.
+            client: Client name stored with the memory.
+            current_context_id: The context to write to.
+            current_workspace_id: Caller-selected workspace (see :meth:`remember`).
+            key_workspace_id: The workspace the credential is limited to.
+
+        Returns:
+            The stored memory; ``replayed`` is True for a retry.
+
+        Raises:
+            ValueError: An invalid scope, key, field or observation.
+            IdempotencyKeyReusedError: The key belongs to another request.
+            LockBusyError: Other requests with this key keep being rolled back.
+        """
+        if not 1 <= len(caller_scope) <= _CALLER_SCOPE_MAX:
+            raise ValueError(f"caller_scope must be 1-{_CALLER_SCOPE_MAX} characters")
+        key, observations = _validate_append(request)
+        return await self._write_with_receipt(
+            request,
+            user_id,
+            key=key,
+            observations=observations,
+            request_hash=_append_hash(request, observations),
+            caller_scope=caller_scope,
+            replay_over_capacity=True,
+            client=client,
+            current_context_id=current_context_id,
+            current_workspace_id=current_workspace_id,
+            key_workspace_id=key_workspace_id,
+            private_workspace_id=None,
+            tags_normalize=True,
+            dedupe=DEDUPE_OFF,
+            tag_canonical=None,
+        )
+
     async def _remember_with_observations(
         self,
         request: RememberRequest,
@@ -1663,16 +1799,73 @@ class MemoryService:
         dedupe: str,
         tag_canonical: dict[str, list[tuple[str, int]]] | None,
     ) -> RememberResponse:
-        """``remember`` with observations: one memory and its measurements in one
-        transaction, once per idempotency key (#3345).
+        """``remember`` with observations: a combined write under the caller's key (#3345).
+
+        What it may hold and its digest; the write is :meth:`_write_with_receipt`, in the
+        caller scope '' that no client has.
+
+        Raises:
+            ValueError: An invalid key, observation or combination.
+            IdempotencyKeyReusedError: The key belongs to another request.
+            LockBusyError: Other requests with this key keep being rolled back.
+        """
+        key, observations = _validate_combined_write(request)
+        request_hash = _combined_write_hash(
+            request,
+            observations,
+            context_id=current_context_id,
+            tags_normalize=tags_normalize,
+            dedupe=dedupe,
+        )
+        return await self._write_with_receipt(
+            request,
+            user_id,
+            key=key,
+            observations=observations,
+            request_hash=request_hash,
+            caller_scope="",
+            replay_over_capacity=False,
+            client=client,
+            current_context_id=current_context_id,
+            current_workspace_id=current_workspace_id,
+            key_workspace_id=key_workspace_id,
+            private_workspace_id=private_workspace_id,
+            tags_normalize=tags_normalize,
+            dedupe=dedupe,
+            tag_canonical=tag_canonical,
+        )
+
+    async def _write_with_receipt(
+        self,
+        request: RememberRequest,
+        user_id: str,
+        *,
+        key: str,
+        observations: list[ObservationInput],
+        request_hash: str,
+        caller_scope: str,
+        replay_over_capacity: bool,
+        client: str,
+        current_context_id: UUID | None,
+        current_workspace_id: UUID | None,
+        key_workspace_id: UUID | None,
+        private_workspace_id: UUID | None,
+        tags_normalize: bool,
+        dedupe: str,
+        tag_canonical: dict[str, list[tuple[str, int]]] | None,
+    ) -> RememberResponse:
+        """One memory and its measurements, if any, in one transaction, once per
+        idempotency key (#3345). The request is validated and its digest taken.
 
         The receipt row is claimed first, by an INSERT on ``(context, caller,
-        key)``: a concurrent request with the same key waits there until this
-        transaction ends, then answers with its ids, or takes over when it was
-        rolled back. Every access check runs before the claim, so a retry is
-        authorized like a first request; the duplicate check and both quotas
-        run after it, so a retry meets neither. Nothing between the claim and
-        the commit may commit the session.
+        caller scope, key)``: a concurrent request with the same key waits there
+        until this transaction ends, then answers with its ids, or takes over
+        when it was rolled back. Every access check runs before the claim, so a
+        retry is authorized like a first request; the duplicate check and both
+        quotas run after it, so a retry meets neither. ``replay_over_capacity``
+        says the same of the capacity and context slot checks: with it they run
+        after the claim, without it before. Nothing between the claim and the
+        commit may commit the session.
 
         The observations are not charged; the memory is charged once, as a
         reservation that every failure gives back.
@@ -1683,21 +1876,14 @@ class MemoryService:
         back a link deleted since).
 
         Raises:
-            ValueError: An invalid key, observation or combination.
+            ValueError: No context, or a value that preparation refuses.
             IdempotencyKeyReusedError: The key belongs to another request.
             LockBusyError: Other requests with this key keep being rolled back.
         """
         from services.erasure_write_guard import hold_remember_author
         from services.quota_service import QuotaService
+        from services.sync_managed_guard import assert_context_mutable
 
-        key, observations = _validate_combined_write(request)
-        request_hash = _combined_write_hash(
-            request,
-            observations,
-            context_id=current_context_id,
-            tags_normalize=tags_normalize,
-            dedupe=dedupe,
-        )
         await hold_remember_author(self.db, user_id)
         isolation = await self._get_context_isolation_params(
             user_id,
@@ -1713,17 +1899,28 @@ class MemoryService:
             await self._check_private_target(
                 user_id, current_context_id, current_workspace_id, private_workspace_id
             )
-        await self._ensure_capacity(
-            user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
-        )
         context_id = UUID(context_id_str)
-        receipt = await self._claim_write_receipt(context_id, user_id, key, request_hash)
+        if replay_over_capacity:
+            # Not a limit of the plan: who may write here. Its fence is taken before
+            # the receipt row in both orders.
+            await assert_context_mutable(self.db, context_id)
+        else:
+            await self._ensure_capacity(
+                user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
+            )
+        receipt = await self._claim_write_receipt(
+            context_id, user_id, key, request_hash, caller_scope=caller_scope
+        )
         if receipt is not None:
             return await self._replay_response(receipt)
 
         quota_service = QuotaService(self.db)
         reservation = None
         try:
+            if replay_over_capacity:
+                await self._ensure_capacity(
+                    user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
+                )
             if dedupe == DEDUPE_CHECK:
                 # As for a batch: before the quota, and not under the workspace
                 # row lock that preparation takes.
@@ -1765,14 +1962,17 @@ class MemoryService:
                 actor_user_id=user_id,
                 at=memory.created_at,
             )
-            measurement_ids = await MeasurementService(self.db).add_observations(
-                context_id, memory.id, observations, now=memory.created_at
-            )
+            measurement_ids: list[UUID] = []
+            if observations:
+                measurement_ids = await MeasurementService(self.db).add_observations(
+                    context_id, memory.id, observations, now=memory.created_at
+                )
             await self.db.execute(
                 update(MemoryWriteReceipt)
                 .where(
                     MemoryWriteReceipt.context_id == context_id,
                     MemoryWriteReceipt.user_id == user_id,
+                    MemoryWriteReceipt.caller_scope == caller_scope,
                     MemoryWriteReceipt.idempotency_key == key,
                 )
                 .values(memory_id=memory.id, measurement_ids=measurement_ids)
@@ -1804,7 +2004,13 @@ class MemoryService:
         return response
 
     async def _claim_write_receipt(
-        self, context_id: UUID, user_id: str, key: str, request_hash: str
+        self,
+        context_id: UUID,
+        user_id: str,
+        key: str,
+        request_hash: str,
+        *,
+        caller_scope: str = "",
     ) -> MemoryWriteReceipt | None:
         """Take ``key`` for this transaction, or the receipt of the write that has it (#3345).
 
@@ -1819,7 +2025,12 @@ class MemoryService:
                 read, twice.
             RuntimeError: A committed receipt without a memory, which no write leaves.
         """
-        scope = {"context_id": context_id, "user_id": user_id, "idempotency_key": key}
+        scope = {
+            "context_id": context_id,
+            "user_id": user_id,
+            "caller_scope": caller_scope,
+            "idempotency_key": key,
+        }
         for _attempt in range(2):
             claimed = await self.db.scalar(
                 pg_insert(MemoryWriteReceipt)
@@ -2834,6 +3045,53 @@ class MemoryService:
             current_workspace_id,
             key_workspace_id=key_workspace_id,
         )
+
+    async def set_pinned(
+        self,
+        memory_id: UUID,
+        pinned: bool,
+        user_id: str,
+        *,
+        key_workspace_id: UUID | None = None,
+    ) -> bool:
+        """Pin a memory (``delivery_mode`` ``always``) or unpin it (#3417).
+
+        The mode is compared under the row lock, so of two equal calls at the
+        same time one changes the row. A memory that already is as asked is not
+        written: an unpin leaves the mode ``on_trigger`` alone. A change is the
+        in-place update of ``delivery_mode``; the version does not move.
+
+        Args:
+            memory_id: The memory.
+            pinned: What it is to be.
+            user_id: The account that changes it.
+            key_workspace_id: The workspace the credential is limited to.
+
+        Returns:
+            Whether the row changed.
+
+        Raises:
+            NotFoundException: No such memory, or the account may not write it.
+        """
+        memory = await self._update_load_authorized(
+            memory_id, user_id, key_workspace_id=key_workspace_id
+        )
+        # After the access check, so the lock is no existence oracle.
+        await self._ensure_capacity(
+            user_id, workspace_id=memory.workspace_id, write_context_id=memory.context_id
+        )
+        memory = await self._lock_for_edit(memory.id)
+        if memory.is_pinned == pinned:
+            await self.db.commit()  # nothing is written; it gives the lock back
+            return False
+        await self._update_in_place(
+            UpdateMemoryRequest.model_validate(
+                {"memory_id": memory_id, "delivery_mode": "always" if pinned else "on_recall"}
+            ),
+            user_id,
+            key_workspace_id=key_workspace_id,
+        )
+        return True
 
     async def _update_in_place(
         self,
@@ -8327,6 +8585,7 @@ class MemoryService:
         user_facts_lane: bool = False,
         stamp_delivery: bool = True,
         topic_bundles: bool = False,
+        record_access: bool = True,
     ) -> RecallResponse:
         """Search memories with Hybrid Search + Neural Memory.
 
@@ -8402,6 +8661,10 @@ class MemoryService:
                 and each only for the person's own credential (never an
                 agent-bound, delegated or connector key, which
                 ``bundle_applies`` refuses as well).
+            record_access: #3417 False leaves out the access bookkeeping of
+                the returned rows altogether: no access statistics, delivery
+                stamp or promotion. With ``learning=False`` the call changes no
+                memory. The audit events are written either way.
 
         Returns:
             RecallResponse with search results
@@ -8913,7 +9176,9 @@ class MemoryService:
         # so the raw request.filters reading is the effective one (#2257).
         client = request.filters.get("client", "api") if request.filters else "api"
         with timings.stage("post_commit"):
-            if learning:
+            if not record_access:
+                pass
+            elif learning:
                 await self._recall_record_access(
                     responses, memories, client=client, stamp_delivery=stamp_delivery
                 )

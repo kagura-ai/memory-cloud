@@ -21,6 +21,7 @@ from uuid import UUID
 
 from starlette.types import Send
 
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from mcp_server.transport import (
     MODERN_PROTOCOL_VERSIONS,
@@ -293,6 +294,7 @@ async def handle_stateless_post(
     user_id: str,
     workspace_id: "UUID | None",
     query_string: bytes = b"",
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> None:
     """Serve one modern (MCP 2026-07-28) ``POST /mcp`` request, statelessly.
 
@@ -309,6 +311,7 @@ async def handle_stateless_post(
         query_string: The raw ASGI query string: ``tools/list`` reads the tool
             profile from it (#1601), ``server/discover`` the ``?guardrails=``
             selection (#1621).
+        host_profile: The host profile of the request, for the scope challenge.
     """
     request_id = body.get("id")
     method = body.get("method")
@@ -400,6 +403,23 @@ async def handle_stateless_post(
 
     elif method == "tools/list":
         from mcp_server.tools._profiles import ToolProfileError, select_tool_definitions
+        from mcp_server.tools.restricted import restricted_definitions, restricted_mode_active
+
+        # #3417: the fixed tool set, whatever the URL selects. It depends on
+        # the credential, so no shared cache may hold it.
+        if restricted_mode_active():
+            await _send_result(
+                send,
+                request_id,
+                _complete(
+                    {
+                        "tools": restricted_definitions(),
+                        "ttlMs": TOOLS_LIST_TTL_MS,
+                        "cacheScope": "private",
+                    }
+                ),
+            )
+            return
 
         # #1601: the endpoint URL (``?profile=`` / ``?tools=`` / ``?add_tools=``)
         # picks what is listed. A view, not an authorization boundary: ``tools/call`` below
@@ -438,7 +458,9 @@ async def handle_stateless_post(
     elif method == "tools/call":
         # #1686: the OAuth scope check. -32603 as for any refused call on this
         # era (``_call_tool``); ``data.error`` carries ``insufficient_scope``.
-        if await _reject_insufficient_scope(send, request_id, params["name"], jsonrpc_code=-32603):
+        if await _reject_insufficient_scope(
+            send, request_id, params["name"], jsonrpc_code=-32603, host_profile=host_profile
+        ):
             return
         await _call_tool(send, request_id, params, user_id, workspace_id)
 

@@ -10,7 +10,8 @@ profile whose account may use it.
 - Every other route answers exactly what it answers without a cookie. The
   session record is not read, not renewed and not changed, and no access
   decision is asked. The MCP endpoint is one of them: it signs a cookie in
-  itself, on the default profile only (#3403).
+  itself, on the default profile only (#3403), and its address that names a
+  workspace does not exist here (#3419).
 """
 
 from __future__ import annotations
@@ -54,6 +55,13 @@ IN_SCOPE_BODIES: dict[tuple[str, str], dict[str, Any]] = {
 #: Method and route template, as the inventory names them.
 IN_SCOPE = PROFILE_SESSION_ROUTES | PROFILE_SESSION_PATTERNS
 MCP_MOUNTS = {key for key in OWN_MEANS if key[1].startswith("/mcp")}
+#: The address that names a workspace is one of the default profile (#3419).
+MCP_WORKSPACE = "/mcp/w/{workspace_id}{path:path}"
+
+
+def _mcp_answer(path: str) -> tuple[int, str]:
+    """What an MCP route answers here to a request without a credential."""
+    return (404, "HTTP-404") if path == MCP_WORKSPACE else (401, "invalid_request")
 
 
 def _class(key: tuple[str, str]) -> str:
@@ -141,7 +149,7 @@ def test_every_route_answers_a_session_of_an_additional_profile(walk):
             if access.calls != [("u-gated", "second")]:
                 mistakes.append(f"decided {access.calls}")
         else:
-            if (method, path) in MCP_MOUNTS and held != (401, "invalid_request"):
+            if (method, path) in MCP_MOUNTS and held != _mcp_answer(path):
                 mistakes.append("not the MCP endpoint's answer without a credential")
             if held != anonymous:
                 mistakes.append(f"answers {anonymous} without the cookie")
@@ -194,4 +202,5 @@ def test_the_sets_name_routes_of_the_application(monkeypatch):
     routes = {(method, path) for method, path, _route in _routes()}
     assert set(IN_SCOPE) <= routes
     assert MCP_MOUNTS and MCP_MOUNTS <= routes
+    assert MCP_WORKSPACE in {path for _method, path in MCP_MOUNTS}
     assert not MCP_MOUNTS & set(IN_SCOPE)

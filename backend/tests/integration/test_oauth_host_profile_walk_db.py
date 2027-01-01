@@ -25,6 +25,7 @@ import base64
 import hashlib
 import secrets
 from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from types import SimpleNamespace
@@ -38,6 +39,7 @@ from sqlalchemy import delete, select, text, update
 
 import mcp_server.auth as mcp_auth
 import utils.encryption
+from auth import host_profile_access
 from auth.mcp_resource import profile_mcp_resource_identifier
 from auth.oauth_token_storage import hash_oauth_token
 from models.account_host_profile import AccountHostProfile
@@ -655,6 +657,13 @@ async def test_a_closed_route_of_the_application_reads_nothing(
 SERVED_ENDPOINTS = frozenset({"oauth_token", "oauth_revoke", "introspect_token"})
 
 
+#: The presentations of an access token to the MCP endpoint.
+MCP_PRESENTATIONS = ("mcp", "mcp_no_memory_scope")
+NO_ACCESS = {
+    "error": "access_denied",
+    "error_description": "This account cannot use this service.",
+}
+
 #: The presentations of the authorize page, sent with a session of the default profile:
 #: the status, and the start of the address the browser is sent to.
 SIGNED_OUT_THERE = {
@@ -667,7 +676,8 @@ SIGNED_OUT_THERE = {
     "name", sorted(n for n, p in PRESENTATIONS.items() if p.endpoint not in SERVED_ENDPOINTS)
 )
 async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, name: str) -> None:
-    """The other OAuth routes are closed there, and no route accepts a token of the profile."""
+    """The other OAuth routes are closed there. The MCP endpoint accepts a token of the
+    profile, whose account may not use it here (#3420); the REST API accepts none."""
     use_profiles(monkeypatch, SECOND)
     values = await walk.rows(walk.second, "second")
     before = await walk.stored()
@@ -684,6 +694,8 @@ async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, na
     elif PRESENTATIONS[name].endpoint:
         assert (answer.status, answer.body) == (404, NOT_FOUND)
         assert (answer.statements, answer.store, answer.redis) == ([], [], [])
+    elif name in MCP_PRESENTATIONS:
+        assert (answer.status, answer.body) == (403, NO_ACCESS)
     else:
         assert answer.status == 401
     assert await walk.stored() == before
@@ -693,15 +705,20 @@ async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, na
 _ACCESS = ["SAVEPOINT", "SELECT account_host_profiles", "RELEASE SAVEPOINT"]
 
 
-def _asked(case: str) -> list[str]:
+#: The statement the question follows at a refresh and at the exchange of a code.
+_TOKEN_READ = "SELECT oauth_tokens FOR UPDATE"
+_CODE_READ = "SELECT oauth_authorization_codes FOR UPDATE"
+
+
+def _asked(case: str, follows: str = _TOKEN_READ) -> list[str]:
     """The statements of ``case`` on the default profile, up to and with the question."""
     ran = EXPECTED[case].statements
-    return [*ran[: ran.index("SELECT oauth_tokens FOR UPDATE") + 1], *_ACCESS]
+    return [*ran[: ran.index(follows) + 1], *_ACCESS]
 
 
-def _with_access(case: str) -> list[str]:
+def _with_access(case: str, follows: str = _TOKEN_READ) -> list[str]:
     ran = EXPECTED[case].statements
-    return [*_asked(case), *ran[ran.index("SELECT oauth_tokens FOR UPDATE") + 1 :]]
+    return [*_asked(case, follows), *ran[ran.index(follows) + 1 :]]
 
 
 _REVOKED = {"status": "ok"}
@@ -709,7 +726,7 @@ _NOT_OFFERED = {"error": "unsupported_grant_type"}
 #: Presentation -> status, body and statements on the issuer host, for an account that
 #: may use the profile.
 SERVED_THERE: dict[str, tuple[int, Any, list[str]]] = {
-    "code": (200, EXPECTED["code_exchange"].body, EXPECTED["code_exchange"].statements),
+    "code": (200, EXPECTED["code_exchange"].body, _with_access("code_exchange", _CODE_READ)),
     **{
         name: (200, EXPECTED["refresh_rotating"].body, _with_access("refresh_rotating"))
         for name in ("refresh", "refresh_of_the_device_flow", "refresh_with_basic_credentials")
@@ -753,8 +770,8 @@ _VALUE_OF = {
 }
 
 
-@pytest_asyncio.fixture(loop_scope="session")
-async def access(world: World) -> AsyncIterator[None]:
+@asynccontextmanager
+async def _access_to_second(world: World) -> AsyncIterator[None]:
     """The account may use the profile ``second``."""
     async with world.maker() as session:
         session.add(
@@ -769,6 +786,12 @@ async def access(world: World) -> AsyncIterator[None]:
             delete(AccountHostProfile).where(AccountHostProfile.user_id == world.user_id)
         )
         await session.commit()
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def access(world: World) -> AsyncIterator[None]:
+    async with _access_to_second(world):
+        yield
 
 
 Stored = dict[str, list[dict[str, Any]]]
@@ -874,6 +897,33 @@ async def test_a_refresh_without_access_to_the_profile(walk: Walk, monkeypatch, 
     assert answer.statements == _asked("refresh_rotating")
     assert (answer.store, answer.redis) == ([], [])
     assert await walk.stored() == before
+
+
+async def test_an_exchange_without_access_to_the_profile(walk: Walk, monkeypatch) -> None:
+    """The code is kept: it is exchanged once the account's rows allow it."""
+    use_profiles(monkeypatch, SECOND)
+    shown = Presented(walk.second, await walk.rows(walk.second, "second"))
+    before = await walk.stored()
+
+    answer = await walk.send("code", shown, SECOND_HOST)
+
+    assert (answer.status, answer.body) == (400, {"error": "invalid_grant"})
+    assert answer.statements == _asked("code_exchange", _CODE_READ)
+    assert (answer.store, answer.redis) == ([], [])
+    assert await walk.stored() == before
+
+    async with _access_to_second(walk.world):
+        with monkeypatch.context() as patched:
+            patched.setattr(
+                host_profile_access,
+                "_rows_statement",
+                lambda _user_id: text("SELECT 1 FROM no_such_table"),
+            )
+            answer = await walk.send("code", shown, SECOND_HOST)
+        assert (answer.status, answer.body) == (400, {"error": "temporarily_unavailable"})
+        assert await walk.stored() == before
+
+        assert (await walk.send("code", shown, SECOND_HOST)).status == 200
 
 
 @pytest.mark.usefixtures("access")

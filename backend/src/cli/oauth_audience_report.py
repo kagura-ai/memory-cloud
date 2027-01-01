@@ -22,6 +22,9 @@ rows are reported as ``other``.
 Each row is classified for the host profile it belongs to (#3408). Beside a
 configured host profile two more classes can occur, ``profile_mcp`` and
 ``other_profile``; a line for one of them is printed only when a row has it.
+A token of class ``profile_mcp`` is accepted on the MCP endpoint of its profile
+and nowhere else, and there only when its audience is exactly the profile's
+resource identifier.
 
 While ``HOST_PROFILES`` lists a host, a second block counts, per client class,
 the rows of class ``other`` whose audience names a listed host (#3379). Hosts

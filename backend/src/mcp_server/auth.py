@@ -31,7 +31,7 @@ from uuid import UUID
 
 # In this form for the type checker: here ``from auth import ...`` names this file.
 import auth.audience_policy as audience_policy
-from auth.mcp_resource import request_audience_class
+from auth.mcp_resource import profile_mcp_resource_identifier, request_audience_class
 from auth.oauth_usage_observation import (
     observe_oauth_accept,
     observe_oauth_refusal,
@@ -140,13 +140,40 @@ def set_mcp_connector_scope(value: ConnectorScopedCredential | None) -> None:
     _mcp_connector_scope.set(value)
 
 
+@dataclass(frozen=True)
+class ProfileCredential:
+    """The credential of this request was issued on an additional host profile (#3417)."""
+
+    host_profile: str
+    client_id: str
+
+
+# #3417: set once per request by ``authenticate_mcp_request`` from the verified
+# grant, ``None`` for every other credential. Such a credential has the fixed
+# tool set of ``mcp_server.tools.restricted`` and no other tool, whatever the
+# URL or the session says.
+_mcp_profile_credential: ContextVar[ProfileCredential | None] = ContextVar(
+    "mcp_profile_credential", default=None
+)
+
+
+def get_mcp_profile_credential() -> ProfileCredential | None:
+    """The request's credential of an additional host profile, or ``None`` for any other."""
+    return _mcp_profile_credential.get()
+
+
+def set_mcp_profile_credential(value: ProfileCredential | None) -> None:
+    """Record the request's profile credential (tests and the auth seam only)."""
+    _mcp_profile_credential.set(value)
+
+
 # #2762: whether the current request's credential speaks for the person who
 # reads the session, so a service notice they opted into may be delivered to
 # it. A positive allow: ``False`` by default (a direct handler call, any
 # caller outside the MCP auth seam) and reset on every request; only
 # ``authenticate_mcp_request`` sets it, for a session cookie, an OAuth access
-# token, or an API key that is neither agent-bound nor a connector's shared
-# key.
+# token of the default host profile, or an API key that is neither agent-bound
+# nor a connector's shared key.
 _mcp_notice_eligible: ContextVar[bool] = ContextVar("mcp_notice_eligible", default=False)
 
 
@@ -290,6 +317,7 @@ async def authenticate_mcp_request(
     _mcp_oauth_scopes.set(None)
     _mcp_connector_credential.set(False)
     _mcp_connector_scope.set(None)
+    _mcp_profile_credential.set(None)
     _mcp_notice_eligible.set(False)
     # #2129: only a user API key or an OAuth grant carries one (set below).
     set_mcp_credential_default_context(None)
@@ -352,20 +380,31 @@ async def authenticate_mcp_request(
             # So is the surface value (REST API and MCP endpoint together), by
             # exact match and whatever the settings are.
             # #3379: the verdict is the table of ``auth.audience_policy`` for the
-            # request's host profile; an additional profile accepts no OAuth token.
-            if (
-                audience_policy.verdict(
-                    "mcp",
-                    audience_policy.profile_kind(host_profile),
-                    request_audience_class(grant.resource, host_profile),
-                )
-                != audience_policy.ACCEPT
+            # request's host profile. #3420: an additional profile accepts its own
+            # resource only, in the one form the server stores.
+            if audience_policy.verdict(
+                "mcp",
+                audience_policy.profile_kind(host_profile),
+                request_audience_class(grant.resource, host_profile),
+            ) != audience_policy.ACCEPT or (
+                host_profile != DEFAULT_PROFILE_ID
+                and grant.resource != profile_mcp_resource_identifier(host_profile)
             ):
                 logger.warning("MCP auth failed: method=oauth2, reason=audience_mismatch")
                 observe_oauth_refusal("mcp", "audience_mismatch", grant.client_id)
                 raise InvalidTokenError(
                     "The access token was issued for a different resource. "
                     "Re-authorize this server to get a token for it."
+                )
+            if grant.host_profile != DEFAULT_PROFILE_ID:
+                # #3417: such a credential has the fixed tool set, whose writes
+                # are kept apart per client. The grant was read within the
+                # request's profile, so the two are the same.
+                if not grant.client_id:
+                    logger.warning("MCP auth failed: method=oauth2, reason=no_client")
+                    raise InvalidTokenError("Invalid or expired Bearer token")
+                _mcp_profile_credential.set(
+                    ProfileCredential(host_profile=host_profile, client_id=grant.client_id)
                 )
             _mcp_oauth_scopes.set(
                 granted_scopes(
@@ -376,7 +415,8 @@ async def authenticate_mcp_request(
             )
             set_mcp_credential_default_context(grant.default_context_id)
             set_history_principal("oauth", client_id=grant.client_id)
-            _mcp_notice_eligible.set(True)
+            # #3419: the notices speak of settings and links of the default profile.
+            _mcp_notice_eligible.set(host_profile == DEFAULT_PROFILE_ID)
             # #3356: one accepted HTTP request (no I/O, never raises).
             observe_oauth_accept("mcp", grant.client_id, grant.resource, grant.scope)
             logger.debug("MCP auth success: method=oauth2, user=%s", grant.user_id)
@@ -530,7 +570,13 @@ async def _verify_oauth2_token(access_token: str, *, host_profile: str) -> OAuth
                 resource=token.resource,
                 client_scope=client_scope,
                 client_scope_unavailable=client_scope_unavailable,
-                default_context_id=await _grant_default_context(token.user_id, token.client_id, db),
+                # #3419: the setting is of the default profile. A connection
+                # on another one works in a context of its own workspace.
+                default_context_id=(
+                    await _grant_default_context(token.user_id, token.client_id, db)
+                    if host_profile == DEFAULT_PROFILE_ID
+                    else None
+                ),
                 client_id=token.client_id,
                 host_profile=host_profile,
                 grant_id=token.grant_id,

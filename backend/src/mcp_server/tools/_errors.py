@@ -299,7 +299,16 @@ def _tool_hints() -> dict[str, bool]:
 
 
 def is_known_tool(tool_name: object) -> bool:
-    return isinstance(tool_name, str) and tool_name in _tool_hints()
+    """Whether the server may name this tool in a log line or a message.
+
+    A registry tool, or, while the request's credential has the fixed tool set
+    (#3417), a tool of that set.
+    """
+    from mcp_server.tools.restricted import restricted_tool
+
+    return isinstance(tool_name, str) and (
+        tool_name in _tool_hints() or restricted_tool(tool_name) is not None
+    )
 
 
 def is_read_only_tool(tool_name: object) -> bool:

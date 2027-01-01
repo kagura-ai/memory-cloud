@@ -665,7 +665,10 @@ async def execute_tool_call(
     # one pooled connection while it waits for a second.
     async with deferred_tool_usage():
         result = await _execute_tool_call(tool_name, arguments, user_id, workspace_id)
-    if google_mode_active():
+    from mcp_server.tools.restricted import restricted_mode_active
+
+    # #3417: for the fixed tool set the URL has no effect.
+    if google_mode_active() and not restricted_mode_active():
         return scrub_google_reply(tool_name, result)
     return result
 
@@ -697,7 +700,8 @@ async def _execute_tool_call(
         _TOOL_REGISTRY = _build_registry()
 
     # Whether this request may call this name at all: a connector key calls
-    # only the connector worker's tools (#2929), and a ``?strict=1`` URL only
+    # only the connector worker's tools (#2929), a credential of an additional
+    # host profile only its fixed set (#3417), and a ``?strict=1`` URL only
     # the tools it lists (#3363). First of every per-call step: a refused call
     # reaches no handler, charges no rate limit unit, reads no default context
     # and writes no usage row. An unknown name is refused the same way.
@@ -706,6 +710,12 @@ async def _execute_tool_call(
     refusal = tool_call_refusal(tool_name)
     if refusal is not None:
         return refusal
+
+    from mcp_server.tools.restricted import restricted_mode_active, run_restricted_tool
+
+    if restricted_mode_active():
+        # #3417: not registry tools; the same steps over a table of their own.
+        return await run_restricted_tool(tool_name, arguments, user_id)
 
     # Validate tool exists before expensive checks (avoids DB query for unknown tools)
     handler = _TOOL_REGISTRY.get(tool_name)

@@ -161,9 +161,9 @@ class WorkspaceResponse(BaseModel):
     # false elsewhere; always false unless WORKSPACE_SLOT_SUSPENSION=enforce.
     slot_suspended: bool = False
     # #3378: "profile" for a workspace that belongs to a host profile
-    # (HOST_PROFILES), "standard" otherwise. No profile can be enabled in this
-    # release, so no deployment has such a workspace and every row reads
-    # "standard". The profile id is not returned.
+    # (HOST_PROFILES), "standard" otherwise. A profile is enabled only outside
+    # production (HOST_PROFILES_ALLOW_ENABLED, config/settings.py); every other
+    # deployment has "standard" workspaces only. The profile id is not returned.
     kind: Literal["standard", "profile"] = "standard"
 
     class Config:

@@ -49,11 +49,16 @@ def _profile_document(document: dict[str, Any]) -> JSONResponse:
 
 
 def _profile_protected_resource(profile: OAuthProfile) -> dict[str, Any]:
-    """The protected resource metadata of an additional host profile (RFC 9728)."""
+    """The protected resource metadata of an additional host profile (RFC 9728).
+
+    ``scopes_supported``: what the operations of its MCP endpoint need (#3420).
+    """
+    from mcp_server.tools.restricted import RESTRICTED_TOOLS
+
     return {
         "resource": profile.mcp_resource,
         "authorization_servers": [profile.issuer],
-        "scopes_supported": list(ALL_ADVERTISED_SCOPES),
+        "scopes_supported": sorted({tool.scope for tool in RESTRICTED_TOOLS.values()}),
         "bearer_methods_supported": ["header"],
         "mcp_endpoint": profile.mcp_resource,
     }

@@ -536,7 +536,7 @@ async def test_the_statements_of_a_refused_answer(connector: Connector) -> None:
     assert answer.redis == []
 
 
-async def test_the_exchange_runs_no_statement_more(connector: Connector) -> None:
+async def test_the_statements_of_an_exchange(connector: Connector) -> None:
     record = connector.second.world.record
     form = {
         "grant_type": "authorization_code",
@@ -551,10 +551,16 @@ async def test_the_exchange_runs_no_statement_more(connector: Connector) -> None
         "POST", url, headers=headers, data={**form, "code": await connector.code()}
     )
     assert issued.status == 200
-    assert issued.statements == EXPECTED["code_exchange"].statements
+    # The client and the code, the question whether the account may use the profile, the rest.
+    of_default = EXPECTED["code_exchange"].statements
+    assert issued.statements == [
+        *of_default[:2],
+        *("SAVEPOINT", ACCESS, "RELEASE SAVEPOINT"),
+        *of_default[2:],
+    ]
 
     code = await connector.code()
     await connector.sync(**CHANGES["client_name"])
     refused = await record("POST", url, headers=headers, data={**form, "code": code})
     assert refused.status == 400
-    assert refused.statements == EXPECTED["code_exchange"].statements[:2]
+    assert refused.statements == of_default[:2]

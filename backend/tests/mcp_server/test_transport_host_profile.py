@@ -2,9 +2,9 @@
 
 A session of the endpoint belongs to the host profile of the request that
 opened it, and a request of another profile is answered like one of another
-account. An additional profile serves its own ``Origin`` only, and accepts no
-credential: a session cookie and an API key are none there, and the audience
-table refuses every OAuth access token.
+account. An additional profile serves its own ``Origin`` only. A session cookie
+and an API key are no credential there, nor is an OAuth access token that is not
+bound to its MCP resource; the accepted one is in ``test_mcp_profile_endpoint.py``.
 ``mcp_asgi_app`` is called directly; the ``Host`` header selects the profile.
 """
 
@@ -21,6 +21,7 @@ import pytest
 
 import mcp_server.transport as transport
 import mcp_server.transport_stateless as transport_stateless
+from mcp_server.profile_connection import ProfileConnection
 from tests.auth._host_profiles import SECOND, THIRD, use_profiles
 from tests.mcp_server.test_mcp_host_profile_pins import (
     ACCOUNT,
@@ -50,12 +51,15 @@ from tests.mcp_server.test_mcp_host_profile_pins import (
 SRC = Path(__file__).resolve().parents[2] / "src"
 SECOND_HOST = b"second.example.org"
 THIRD_HOST = b"third.example.net"
-# #3405: on an additional profile the challenge names no metadata document.
-NO_CREDENTIAL_CHALLENGE_HERE = b'Bearer realm="Kagura Memory Cloud"'
-UNKNOWN_BEARER_CHALLENGE_HERE = (
-    b'Bearer realm="Kagura Memory Cloud", error="invalid_token", '
-    b'error_description="Invalid or expired Bearer token"'
+# #3420: on an additional profile the challenge names that profile and its document.
+_METADATA_HERE = (
+    b'resource_metadata="https://second.example.org/.well-known/oauth-protected-resource/mcp"'
 )
+NO_CREDENTIAL_CHALLENGE_HERE = b'Bearer realm="second.example.org", ' + _METADATA_HERE
+UNKNOWN_BEARER_CHALLENGE_HERE = (
+    b'Bearer realm="second.example.org", error="invalid_token", '
+    b'error_description="Invalid or expired Bearer token", '
+) + _METADATA_HERE
 
 
 def _id(value: Any) -> str:
@@ -71,9 +75,15 @@ def endpoint(monkeypatch: pytest.MonkeyPatch) -> Endpoint:
 
 @pytest.fixture
 def admitted(endpoint: Endpoint, monkeypatch: pytest.MonkeyPatch) -> Endpoint:
-    """Admits one account on every host: no credential is accepted on an
-    additional profile, so this is how a request reaches the session code there."""
+    """Admits one account on every host, whatever the request carries.
+    Its workspace is the same on every host, so only the profile tells two
+    sessions apart."""
     admit(monkeypatch, endpoint)
+
+    async def connection(_user_id: str, *, host_profile: str) -> ProfileConnection:
+        return ProfileConnection(endpoint.workspace, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(transport, "resolve_profile_connection", connection)
     return endpoint
 
 
