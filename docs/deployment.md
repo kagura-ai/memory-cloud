@@ -3422,6 +3422,9 @@ the authorize page and the OAuth routes of the profile
 the MCP endpoint with its six operations ("The MCP endpoint on an additional
 profile" in
 [Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391)).
+The workspace of the profile is reached on its hosts only, and the standard
+workspaces of the account on the default hosts only
+([Workspaces of a host profile and the host of a request](#workspaces-of-a-host-profile-and-the-host-of-a-request-issue-3423)).
 
 **What is not part of a profile yet.** Request limits of its own for the MCP
 endpoint, a CORS list of its own, provider sign-in, passkeys, setting up a second
@@ -3430,8 +3433,10 @@ invented data only.
 
 **Going back.**
 
-- Set `enabled` to `false`, or remove the entry, and restart every process. A
-  listed host gets the constant `404` again. Stored rows stay.
+- Set `enabled` to `false` and restart every process. A listed host gets the
+  constant `404` again. Stored rows stay. Keep the entry listed as long as
+  workspaces of the profile exist
+  ([why](#workspaces-of-a-host-profile-and-the-host-of-a-request-issue-3423)).
 - Before starting an older release set `enabled` to `false`: it refuses `true` at
   startup. It ignores the switch.
 - A deployment that ever enabled a profile does not go back below this release:
@@ -9697,7 +9702,9 @@ The previous release does not name it and keeps working on the migrated schema.
   its workspaces.
 - At sign-in the personal workspace is decided on the account's standard
   workspaces only: a workspace of a host profile is never chosen as the current
-  workspace automatically and does not stand in for the personal one. While no
+  workspace automatically and does not stand in for the personal one, and one
+  that is the current workspace is replaced
+  ([how](#workspaces-of-a-host-profile-and-the-host-of-a-request-issue-3423)). While no
   such workspace exists the outcome is the same as before.
 - There is no setting.
 - **Rollback.** The previous release runs on the migrated schema.
@@ -9738,8 +9745,10 @@ change was the two added fields of the admin user detail.
   `owned_count`, `cap` and `is_at_cap` are about standard workspaces:
   `owned_count` equals the list's length minus `profile_workspaces`.
 - **Not changed.** Under `REQUIRE_MFA_FOR_PASSWORD=admins`, owning a live
-  workspace of either kind keeps an account in scope. Access checks treat both
-  kinds alike. Account erasure and user deletion differ in one point: a
+  workspace of either kind keeps an account in scope. Which hosts reach such a
+  workspace is in
+  [Workspaces of a host profile and the host of a request](#workspaces-of-a-host-profile-and-the-host-of-a-request-issue-3423).
+  Account erasure and user deletion differ in one point: a
   workspace of a host profile is never handed to another person (next section).
 
 ## Workspaces of a host profile: refused operations and fixed settings — Issues #3394, #3395, #3396
@@ -9776,6 +9785,43 @@ false or true. `update_context` refuses a `null` too;
   first: a transfer, a role change and deleting the workspace with the user
   while a member is in it are all refused. After that the erasure completes, and
   a user deletion takes the workspace when it is named in `delete_workspaces`.
+
+## Workspaces of a host profile and the host of a request (Issue #3423)
+
+A request reaches the workspaces of the host it was sent to. On the default
+hosts these are the standard workspaces, on the hosts of an additional profile
+the workspaces of that profile. Being a member of the workspace, or its owner, is
+still required and does not change this. No migration and no setting. A
+deployment without a workspace of a host profile sees no difference, and with
+`HOST_PROFILES` empty no request runs an additional database statement.
+
+- **Answers.** On a default host a workspace of a host profile answers like a
+  workspace the account does not belong to: `403` `AUTH-101` where the request
+  names the workspace, `404` where it names a context, a memory or a
+  synchronization, and the same `access_denied` on `/mcp/w/{workspace_id}`. It is
+  in no workspace list, over REST and over MCP. This holds for a web session, an
+  API key and an OAuth token. Its owner therefore gets these answers for the
+  operations that would otherwise be refused with `409` `WS-KIND-001`; an
+  administrator and a person who accepts an invitation still get the `409`.
+- **Current workspace.** One that the request does not reach reads as no current
+  workspace. At the next sign-in on a default host it is replaced: by a standard
+  workspace the account is a member of, by a new personal workspace when the
+  account never had a standard one, and by none when its standard workspaces were
+  all deleted.
+- **API keys and observation credentials.** While `HOST_PROFILES` lists an entry,
+  a stored API key or observation credential of such a workspace is refused with
+  `401`, and no API key can be created for the workspace or for one of its
+  contexts. The owner can still list, revoke and delete the key; rotating it
+  answers `404`.
+- **Not part of the rule.** Administrator and operator views, account erasure,
+  user deletion, referral and slot accounting, the workers and the CLI work on
+  workspaces of both kinds, as before.
+- **Keep the entry listed.** As long as workspaces of a profile exist, keep its
+  entry in `HOST_PROFILES`, with `"enabled": false` when the profile is off. With
+  nothing listed, the checks that know a workspace by its id only are off and the
+  stored credentials above work again. Opening the workspace itself stays refused
+  on a default host.
+- **Rollback.** No step is needed. The previous release does not apply the rule.
 
 ## Enabling a host profile outside production — Issue #3421
 
