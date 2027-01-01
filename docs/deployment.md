@@ -4072,7 +4072,8 @@ connections with `GET /api/v1/me/oauth/connections` and ends one with
 ([API reference](api-reference.md#connections-of-a-host-profile)); there is no
 page for it. The list of the default profile (`GET /api/v1/me/oauth/grants`)
 stays per application and counts the codes and tokens of the default profile
-only.
+only. Disconnecting an app there (`DELETE /api/v1/me/oauth/grants/{client_id}`)
+ends those only (Issue #3424).
 
 - Ending a connection deletes its pending code and revokes its tokens. The token
   rows stay with their time stamps; a time stamp that was set before is kept.
@@ -4082,7 +4083,8 @@ only.
   yet is refused too (Issue #3418).
 - A password reset, the set-up of a first password and the recovery command
   revoke the connections of the account on every host profile; an erasure
-  deletes them.
+  deletes them. An administrator who revokes the secret of a member's app
+  revokes the connections of that app on every host profile as well.
 - A client that is moved to another profile keeps the connections it was given
   on the old one, and the account can still list and end them there.
 
