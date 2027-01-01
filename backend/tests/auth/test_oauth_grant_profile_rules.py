@@ -4,9 +4,9 @@ The first part is about the audience: the default profile answers as before,
 and a grant of an additional profile is bound to that profile's own MCP
 resource. The second part is about what a row records: its host profile and
 the grant id of the approval it descends from. The third part is about what a
-server finds: a row of another host profile is an unknown row. The settings
-parser enables no additional profile, so one is put in place with
-``use_profiles``.
+server finds: a row of another host profile is an unknown row. The last part is
+about the end of one grant (#3410). The settings parser enables no additional
+profile, so one is put in place with ``use_profiles``.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import ast
 import json
 import uuid
 from collections.abc import Callable
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -40,6 +41,7 @@ from auth.oauth2_server import (
 from config.host_profiles import HostProfile
 from config.settings import get_settings
 from models.auth import OAuth2AuthorizationCode, OAuth2Client, OAuth2DeviceCode, OAuth2Token
+from services.oauth_grant_revocation import grant_end_statements
 from tests.api.test_oauth_unknown_row_pins import UNKNOWN_GRANT_ANSWERS, UNKNOWN_GRANT_EVENTS
 from tests.auth._host_profiles import LISTED, SECOND, THIRD, use_profiles
 from tests.auth._oauth_server_layer import (
@@ -581,6 +583,8 @@ def test_a_refused_row_still_works_once_at_its_own_server(
         with rows.factory() as db:
             client = db.query(OAuth2Client).filter_by(client_id=web).one()
             client.host_profile = None if server == "default" else server
+            # The move is older than the code, which would be refused otherwise (#3413).
+            client.updated_at = utcnow() - timedelta(hours=1)
             db.commit()
         ask = rows.exchange if kind == "code" else rows.refresh
         return ask(server, seeded.value, web)
@@ -605,3 +609,139 @@ def test_the_user_code_of_another_profile_gives_no_user_grant(
         device_grant = grant(None, server)
         assert device_grant.query_user_grant(found.other) is not None
         assert device_grant.query_user_grant(other.other) is None
+
+
+# --- the end of one grant (#3410) ----------------------------------------------------
+
+
+def _changed(before: dict[str, Any] | None, after: dict[str, Any] | None) -> set[str]:
+    assert before is not None and after is not None
+    return {key for key, value in after.items() if value != before[key]}
+
+
+STAMPS = {"access_token_revoked_at", "refresh_token_revoked_at"}
+
+
+@pytest.fixture
+def _second(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_profiles(monkeypatch, SECOND)
+
+
+@pytest.mark.usefixtures("_second")
+@pytest.mark.parametrize(
+    ("profile", "changed"), [("default", STAMPS), ("second", {*STAMPS, "revoked"})]
+)
+def test_a_revocation_of_the_newest_refresh_token(
+    rows: OAuthRows,  # noqa: F811
+    profile: str,
+    changed: set[str],
+) -> None:
+    grant, other = rows.grant(profile), rows.grant(profile)
+    before, untouched = rows.grant_state(grant), rows.grant_state(other)
+
+    answer = rows.revoke(profile, grant.live.value)
+
+    assert (answer.status_code, answer.json()) == (200, {"status": "ok"})
+    after = rows.grant_state(grant)
+    assert after[:2] == before[:2]
+    assert _changed(before[2], after[2]) == changed
+    refused = rows.refresh(profile, grant.live.value)
+    assert (refused.status_code, refused.body) == UNKNOWN_GRANT_ANSWERS["refresh"]
+    assert rows.grant_state(other) == untouched
+    assert rows.refresh(profile, other.live.value).status_code == 200
+
+
+@pytest.mark.usefixtures("_second")
+@pytest.mark.parametrize("how", ["revoke", "refresh"])
+@pytest.mark.parametrize(("profile", "ends"), [("default", False), ("second", True)])
+def test_a_rotated_refresh_token_ends_the_grant_of_an_additional_profile(
+    rows: OAuthRows,  # noqa: F811
+    how: str,
+    profile: str,
+    ends: bool,
+) -> None:
+    grant, other = rows.grant(profile), rows.grant(profile)
+    before, untouched = rows.grant_state(grant), rows.grant_state(other)
+
+    if how == "revoke":
+        answer = rows.revoke(profile, grant.rotated[0].value)
+        assert (answer.status_code, answer.json()) == (200, {"status": "ok"})
+    else:
+        answer = rows.refresh(profile, grant.rotated[0].value)
+        assert (answer.status_code, answer.body) == UNKNOWN_GRANT_ANSWERS["refresh"]
+
+    after = rows.grant_state(grant)
+    assert after[:2] == before[:2]
+    assert _changed(before[2], after[2]) == ({*STAMPS, "revoked"} if ends else set())
+    assert rows.refresh(profile, grant.live.value).status_code == (400 if ends else 200)
+    assert rows.grant_state(other) == untouched
+
+
+@pytest.mark.usefixtures("_second")
+@pytest.mark.parametrize("profile", ["default", "second"])
+def test_a_revocation_of_an_access_token_stamps_that_token_only(
+    rows: OAuthRows,  # noqa: F811
+    profile: str,
+) -> None:
+    grant = rows.grant(profile)
+    before = rows.grant_state(grant)
+
+    answer = rows.revoke(profile, grant.live.other)
+
+    assert (answer.status_code, answer.json()) == (200, {"status": "ok"})
+    after = rows.grant_state(grant)
+    assert after[:2] == before[:2]
+    assert _changed(before[2], after[2]) == {"access_token_revoked_at"}
+    assert rows.refresh(profile, grant.live.value).status_code == 200
+
+
+@pytest.mark.usefixtures("_second")
+@pytest.mark.parametrize("profile", ["default", "second"])
+@pytest.mark.parametrize("newest", [True, False])
+def test_the_token_of_another_client_changes_nothing(
+    rows: OAuthRows,  # noqa: F811
+    profile: str,
+    newest: bool,
+) -> None:
+    grant = rows.grant(profile)
+    value = (grant.live if newest else grant.rotated[0]).value
+    before = rows.grant_state(grant)
+    # A public client of the same profile that the token was not issued to.
+    stranger = client_id_of("kept", profile)
+
+    revoked = rows.revoke(profile, value, stranger)
+    refreshed = rows.refresh(profile, value, stranger)
+
+    assert (revoked.status_code, revoked.json()) == (200, {"status": "ok"})
+    assert (refreshed.status_code, refreshed.body) == UNKNOWN_GRANT_ANSWERS["refresh"]
+    assert rows.grant_state(grant) == before
+
+
+@pytest.mark.usefixtures("_second")
+def test_a_row_without_a_grant_id_stands_for_itself(
+    rows: OAuthRows,  # noqa: F811
+) -> None:
+    first, second = rows.grant("second", with_id=False), rows.grant("second", with_id=False)
+    before, untouched = rows.grant_state(first), rows.grant_state(second)
+
+    refused = rows.refresh("second", first.rotated[0].value)
+    assert (refused.status_code, refused.body) == UNKNOWN_GRANT_ANSWERS["refresh"]
+    assert rows.grant_state(first) == before
+
+    answer = rows.revoke("second", first.live.value)
+    assert (answer.status_code, answer.json()) == (200, {"status": "ok"})
+    after = rows.grant_state(first)
+    assert after[:2] == before[:2]
+    assert _changed(before[2], after[2]) == STAMPS
+    assert rows.grant_state(second) == untouched
+
+
+@pytest.mark.parametrize(
+    ("host_profile", "grant_id"), [("second", None), ("default", uuid.uuid4())]
+)
+def test_a_grant_is_ended_by_its_id_on_an_additional_profile_only(
+    host_profile: str, grant_id: Any
+) -> None:
+    statements = grant_end_statements(USER_ID, host_profile=host_profile, grant_id=grant_id)
+    with pytest.raises(ValueError, match="additional host profile"):
+        next(statements)

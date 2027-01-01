@@ -10,7 +10,12 @@ from typing import Any
 import pytest
 from starlette.requests import Request
 
-from auth.host_profile import record_profile_id, request_profile_id, stored_profile
+from auth.host_profile import (
+    record_profile_id,
+    request_host_is,
+    request_profile_id,
+    stored_profile,
+)
 from config.host_profiles import parse_host_profiles
 from config.settings import get_settings
 from tests.auth._host_profiles import LISTED, SECOND, THIRD, http_scope, use_profiles
@@ -185,3 +190,34 @@ def test_the_module_reads_only_the_host_header():
     for module in imported:
         assert not any(module == b or module.startswith(b + ".") for b in banned), module
     assert header_names == {b"host"}
+
+
+# --- the host of an origin (#3411) -----------------------------------------------------
+
+_ORIGIN = "https://second.example.org"
+
+
+@pytest.mark.parametrize(
+    ("hosts", "origin", "answer"),
+    [
+        ((b"second.example.org",), _ORIGIN, True),
+        ((b"SECOND.example.org.:8443",), _ORIGIN, True),
+        # The port is not compared.
+        ((b"second.example.org",), f"{_ORIGIN}:8443", True),
+        ((b"www.second.example.org",), _ORIGIN, False),
+        ((b"x.second.example.org",), _ORIGIN, False),
+        ((b"second.example.org.example.net",), _ORIGIN, False),
+        ((b"",), _ORIGIN, False),
+        ((), _ORIGIN, False),
+        ((b"second.example.org", b"second.example.org"), _ORIGIN, False),
+    ],
+)
+def test_the_host_of_an_origin(hosts, origin, answer):
+    scope = http_scope(*hosts)
+    assert request_host_is(scope, origin) is answer
+    assert request_host_is(Request(scope), origin) is answer
+
+
+def test_the_host_of_an_origin_is_not_a_forwarded_one():
+    scope = http_scope(b"app.example.com", extra=[(b"x-forwarded-host", b"second.example.org")])
+    assert request_host_is(scope, _ORIGIN) is False

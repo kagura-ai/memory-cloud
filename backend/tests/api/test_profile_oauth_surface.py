@@ -1,8 +1,10 @@
-"""The OAuth surface of an additional host profile (#3405).
+"""The OAuth surface of an additional host profile (#3405, #3411).
 
-The OAuth routes, the identity provider and the four OAuth discovery documents
-belong to the default host profile: on another one each answers like a path that
-does not exist, before a database session or a Redis command. The other
+An additional host profile serves the OAuth routes ``SERVED`` names, each on one
+host. Every other route of the OAuth server, the identity provider and the
+discovery router belongs to the default host profile: on another one, and a
+served route on another host of the profile, it answers like a path that does
+not exist, before a database session or a Redis command. The other
 documents under ``/.well-known/`` are served on every profile, and the ``401``
 challenge of the MCP endpoint names the metadata document on the default profile
 only. The settings parser enables no additional profile, so one is put in place
@@ -17,7 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
+from fastapi import APIRouter, Depends, FastAPI
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -29,13 +31,18 @@ from api.main import (
 )
 from api.routes import oauth, oidc, well_known
 from auth.audience_policy import AUDIENCE_CLASSES, REFUSE, ROUTES, verdict
-from auth.profile_surfaces import require_default_profile
+from auth.profile_surfaces import (
+    OAUTH_SURFACE,
+    require_default_profile,
+    require_oauth_surface,
+)
 from config.settings import get_settings
 from db.base import get_db
 from mcp_server.transport import _bearer_challenge
 from tests.api._profile_requests import DEFAULT_HOST, SECOND_HOST
 from tests.api._route_inventory import _iter_routes, route_dependency_calls
 from tests.auth._host_profiles import LISTED, SECOND, recording_store, use_profiles
+from tests.auth.test_oauth_surface_table import SPLIT
 from tests.integration._oauth_profile_pins import AsyncRedisRecorder
 from utils.exceptions import MemoryCloudException
 
@@ -45,6 +52,18 @@ MODULES = {"api.routes.oauth", "api.routes.oidc", "api.routes.well_known"}
 TOKEN = "0123456789abcdef"
 VALUES = {"{client_id}": "some-client", "{token}": TOKEN}
 
+#: The routes an additional profile serves -> the origin whose host serves them.
+SERVED: dict[tuple[str, str], str] = {
+    ("GET", "/api/v1/oauth/authorize"): "browser",
+    ("POST", "/api/v1/oauth/authorize"): "browser",
+    ("POST", "/api/v1/oauth/token"): "issuer",
+    ("POST", "/api/v1/oauth/revoke"): "issuer",
+    ("POST", "/api/v1/oauth/introspect"): "issuer",
+    ("GET", "/.well-known/oauth-protected-resource/mcp"): "issuer",
+    ("GET", "/.well-known/oauth-protected-resource"): "issuer",
+    ("GET", "/.well-known/openid-configuration"): "issuer",
+    ("GET", "/.well-known/oauth-authorization-server"): "issuer",
+}
 #: Every route that belongs to the default host profile: method, path of the application.
 CLOSED: frozenset[tuple[str, str]] = frozenset(
     {
@@ -57,16 +76,11 @@ CLOSED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/v1/oauth/clients/{client_id}/hide"),
         ("POST", "/api/v1/oauth/clients/{client_id}/regenerate-secret"),
         ("GET", "/api/v1/oauth/providers"),
-        ("GET", "/api/v1/oauth/authorize"),
-        ("POST", "/api/v1/oauth/authorize"),
-        ("POST", "/api/v1/oauth/token"),
         ("POST", "/api/v1/oauth/token/"),
         ("POST", "/api/v1/oauth/device/authorize"),
         ("POST", "/api/v1/oauth/device/verify"),
         ("POST", "/api/v1/oauth/device/audit-unauth"),
         ("POST", "/api/v1/oauth/device/confirm"),
-        ("POST", "/api/v1/oauth/introspect"),
-        ("POST", "/api/v1/oauth/revoke"),
         ("GET", "/oidc/.well-known/openid-configuration"),
         ("GET", "/oidc/jwks"),
         ("GET", "/oidc/authorize"),
@@ -74,10 +88,6 @@ CLOSED: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/oidc/token"),
         ("GET", "/oidc/userinfo"),
         ("POST", "/oidc/revoke"),
-        ("GET", "/.well-known/oauth-protected-resource/mcp"),
-        ("GET", "/.well-known/oauth-protected-resource"),
-        ("GET", "/.well-known/openid-configuration"),
-        ("GET", "/.well-known/oauth-authorization-server"),
     }
 )
 #: The documents of the discovery router that are served on every host profile.
@@ -152,7 +162,7 @@ def surface(monkeypatch) -> SimpleNamespace:
     def touched() -> list[Any]:
         return [*opened, *store.commands, *redis.commands]
 
-    return SimpleNamespace(send=send, body=body, touched=touched)
+    return SimpleNamespace(app=app, send=send, body=body, touched=touched)
 
 
 # --- the routes ------------------------------------------------------------------------
@@ -169,18 +179,22 @@ def _placed() -> list[tuple[tuple[str, str], Any, tuple[Any, ...]]]:
 
 def test_every_route_of_the_three_modules_is_placed() -> None:
     found = [pair for pair, _, _ in _placed()]
-    assert sorted(found) == sorted(CLOSED | OPEN_DOCUMENTS)
-    assert CLOSED.isdisjoint(OPEN_DOCUMENTS)
+    assert sorted(found) == sorted([*CLOSED, *SERVED, *OPEN_DOCUMENTS])
+    assert len(found) == len(set(found))
+    assert dict(OAUTH_SURFACE) == SERVED
     assert WITH_BODY_MODEL <= CLOSED
 
 
-def test_the_dependency_is_on_the_closed_routes_only() -> None:
-    guarded = {
-        pair
-        for pair, route, extra in _placed()
-        if require_default_profile in route_dependency_calls(route, extra)
-    }
-    assert guarded == CLOSED
+def test_each_route_has_the_dependency_of_its_module() -> None:
+    for pair, route, extra in _placed():
+        calls = route_dependency_calls(route, extra)
+        found = [c for c in (require_oauth_surface, require_default_profile) if c in calls]
+        if pair in OPEN_DOCUMENTS:
+            assert found == [], pair
+        elif route.endpoint.__module__ == "api.routes.oidc":
+            assert found == [require_default_profile], pair
+        else:
+            assert found == [require_oauth_surface], pair
 
 
 @pytest.mark.parametrize("host", [SECOND_HOST, ALIAS_HOST])
@@ -197,11 +211,12 @@ def test_a_closed_route_is_an_unknown_path_on_another_profile(surface, method, p
 
 def test_the_required_query_is_not_asked_first(surface) -> None:
     path = "/api/v1/oauth/authorize"
-    answer = surface.send(SECOND_HOST, "GET", path)
+    answer = surface.send(ALIAS_HOST, "GET", path)
     assert answer.status_code == 404
-    assert answer.content == surface.send(SECOND_HOST, "GET", _unknown(path)).content
-    # On the default profile the same request lacks a parameter.
-    assert surface.send(DEFAULT_HOST, "GET", path).status_code == 422
+    assert answer.content == surface.send(ALIAS_HOST, "GET", _unknown(path)).content
+    # On a host that serves the page the same request lacks a parameter.
+    for host in (DEFAULT_HOST, SECOND_HOST):
+        assert surface.send(host, "GET", path).status_code == 422
 
 
 @pytest.mark.parametrize(("method", "path"), sorted(CLOSED))
@@ -219,7 +234,7 @@ def test_a_body_that_is_not_json_is_malformed_before_the_404(surface, method, pa
 
 
 @pytest.mark.parametrize("profiles", [(), (LISTED,)])
-@pytest.mark.parametrize(("method", "path"), sorted(CLOSED))
+@pytest.mark.parametrize(("method", "path"), sorted(CLOSED | set(SERVED)))
 def test_the_default_profile_reaches_every_route(
     surface, monkeypatch, method, path, profiles
 ) -> None:
@@ -227,6 +242,47 @@ def test_the_default_profile_reaches_every_route(
     unknown = surface.send(DEFAULT_HOST, method, _unknown(path), **surface.body(method))
     answer = surface.send(DEFAULT_HOST, method, _filled(path), **surface.body(method))
     assert (answer.status_code, answer.content) != (unknown.status_code, unknown.content)
+
+
+@pytest.mark.parametrize(
+    ("profile", "issuer_host"),
+    [(SECOND, SECOND_HOST), (SPLIT, ALIAS_HOST)],
+    ids=["one-host", "two-hosts"],
+)
+@pytest.mark.parametrize(("method", "path"), sorted(SERVED))
+def test_a_served_route_answers_on_its_host_only(
+    surface, monkeypatch, method, path, profile, issuer_host
+) -> None:
+    use_profiles(monkeypatch, profile)
+    host = issuer_host if SERVED[method, path] == "issuer" else SECOND_HOST
+    (other_host,) = {SECOND_HOST, ALIAS_HOST} - {host}
+    body = surface.body(method)
+
+    unknown = surface.send(other_host, method, _unknown(path), **body)
+    elsewhere = surface.send(other_host, method, path, **body)
+    assert elsewhere.status_code == unknown.status_code == 404
+    assert elsewhere.content == unknown.content
+    assert elsewhere.headers == unknown.headers
+    assert surface.touched() == []
+
+    answer = surface.send(host, method, path, **body)
+    assert (answer.status_code, answer.content) != (unknown.status_code, unknown.content)
+
+
+def test_a_route_that_is_not_listed_is_closed(surface) -> None:
+    router = APIRouter(prefix="/api/v1/oauth", dependencies=[Depends(require_oauth_surface)])
+
+    @router.get("/added")
+    async def added() -> dict[str, bool]:
+        return {"served": True}
+
+    surface.app.include_router(router)
+    path = "/api/v1/oauth/added"
+    assert surface.send(DEFAULT_HOST, "GET", path).json() == {"served": True}
+    unknown = surface.send(SECOND_HOST, "GET", _unknown(path))
+    answer = surface.send(SECOND_HOST, "GET", path)
+    assert (answer.status_code, answer.content) == (404, unknown.content)
+    assert unknown.status_code == 404
 
 
 def test_the_stand_ins_see_a_request_of_the_default_profile(surface) -> None:

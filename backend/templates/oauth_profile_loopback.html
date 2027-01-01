@@ -1,0 +1,89 @@
+{% extends "oauth_profile_base.html" %}
+{% block meta %}
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+{%- endblock %}
+{% block title %}{{ messages.loopback_page_title }}{% endblock %}
+{% block style %}
+h1 {
+    font-size: 22px;
+    color: var(--page-ink);
+    margin-bottom: 16px;
+    text-align: center;
+    letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
+}
+.body-text {
+    color: #4a5568;
+    font-size: 15px;
+    line-height: 1.6;
+    margin-bottom: 20px;
+    overflow-wrap: anywhere;
+}
+.actions {
+    text-align: center;
+    margin-bottom: 24px;
+}
+.continue {
+    display: inline-block;
+    padding: 14px 28px;
+    border-radius: 9999px;
+    background: var(--page-accent);
+    color: white;
+    font-size: 16px;
+    font-weight: 600;
+    text-decoration: none;
+    overflow-wrap: anywhere;
+}
+.continue:hover {
+    background: var(--page-accent-hover);
+}
+.continue:focus-visible {
+    outline: 3px solid var(--page-primary);
+    outline-offset: 2px;
+}
+label {
+    display: block;
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: #4a5568;
+    margin-bottom: 6px;
+}
+textarea {
+    display: block;
+    width: 100%;
+    min-height: 96px;
+    resize: vertical;
+    padding: 10px 12px;
+    border: 1px solid rgba(0,0,0,0.15);
+    border-radius: 6px;
+    background: #f8f9fa;
+    color: var(--page-ink);
+    font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    font-size: 13px;
+    line-height: 1.5;
+    word-break: break-all;
+    margin-bottom: 20px;
+}
+.what-to-do {
+    background: var(--page-primary-tint);
+    border-left: 3px solid var(--page-primary);
+    border-radius: 6px;
+    padding: 16px 20px;
+    color: #2d3748;
+    font-size: 14px;
+    line-height: 1.6;
+}
+{%- endblock %}
+{% block content %}
+<h1>{{ messages.loopback_heading | replace("{client}", client_name) }}</h1>
+<p class="body-text">{{ messages.loopback_body | replace("{client}", client_name) }}</p>
+<div class="actions">
+<a class="continue" id="continue" href="{{ location }}">{{ messages.loopback_continue | replace("{client}", client_name) }}</a>
+</div>
+<label for="callback-url">{{ messages.loopback_url_label }}</label>
+<textarea id="callback-url" readonly rows="4" spellcheck="false" autocomplete="off">{{ location }}</textarea>
+<p class="what-to-do">{{ messages.loopback_what_to_do | replace("{client}", client_name) }}</p>
+{%- endblock %}

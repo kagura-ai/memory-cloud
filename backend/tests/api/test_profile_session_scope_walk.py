@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from collections import Counter
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -25,8 +26,9 @@ import api.main as api_main
 import config.settings as config_settings
 from api.routes import auth as auth_routes
 from auth import session as auth_session
-from auth.profile_route_scope import PROFILE_SESSION_ROUTES
+from auth.profile_route_scope import PROFILE_SESSION_PATTERNS, PROFILE_SESSION_ROUTES
 from auth.session import SESSION_COOKIE_NAME
+from tests.api._profile_connection_routes import serve_connection_routes
 from tests.api._profile_requests import SECOND_HOST
 from tests.api.test_session_mfa_gate import (
     AGED_TTL,
@@ -49,11 +51,13 @@ HOST = SECOND_HOST.decode()
 IN_SCOPE_BODIES: dict[tuple[str, str], dict[str, Any]] = {
     ("POST", "/api/v1/me/terms-acceptance"): {"version": "x"},
 }
+#: Method and route template, as the inventory names them.
+IN_SCOPE = PROFILE_SESSION_ROUTES | PROFILE_SESSION_PATTERNS
 MCP_MOUNTS = {key for key in OWN_MEANS if key[1].startswith("/mcp")}
 
 
 def _class(key: tuple[str, str]) -> str:
-    return "in scope" if key in PROFILE_SESSION_ROUTES else "outside"
+    return "in scope" if key in IN_SCOPE else "outside"
 
 
 def _body(client: TestClient, method: str, path: str, route: Any, answer: Any) -> bytes | None:
@@ -81,8 +85,13 @@ def _send(client: TestClient, method: str, path: str, route: Any, sid: str | Non
 def walk(monkeypatch, stack) -> tuple[Any, ...]:  # noqa: F811
     """The client, a session store that records its commands, and the access decisions."""
     client, _sessions = stack
+    serve_connection_routes(monkeypatch)
     # The custom-domain guard would answer the host of this test itself.
     monkeypatch.setattr(config_settings.get_settings(), "mcp_public_domains_enabled", False)
+    # The consent page looks its client up in a synchronous session: there is none.
+    no_client = MagicMock()
+    no_client.query.return_value.filter_by.return_value.first.return_value = None
+    monkeypatch.setattr("api.routes.oauth.get_sync_session", lambda: no_client)
     # The MCP endpoint opens a database session of its own.
     monkeypatch.setattr("db.base.get_db", _quiet_db)
     set_policy(monkeypatch, "off")
@@ -150,7 +159,7 @@ def test_every_route_answers_a_session_of_an_additional_profile(walk):
         wrong += [f"{method} {path}: {mistake}, got {held}" for mistake in mistakes]
         recorder.fake.delete(record)
     assert wrong == [], "\n".join(wrong)
-    assert counted["in scope"] == len(PROFILE_SESSION_ROUTES)
+    assert counted["in scope"] == len(IN_SCOPE)
     assert counted["outside"] > 400
 
 
@@ -180,8 +189,9 @@ def test_a_request_outside_the_inventory_reads_no_session(walk, method, path):
     assert access.calls == []
 
 
-def test_the_sets_name_routes_of_the_application():
+def test_the_sets_name_routes_of_the_application(monkeypatch):
+    serve_connection_routes(monkeypatch)
     routes = {(method, path) for method, path, _route in _routes()}
-    assert set(PROFILE_SESSION_ROUTES) <= routes
+    assert set(IN_SCOPE) <= routes
     assert MCP_MOUNTS and MCP_MOUNTS <= routes
-    assert not MCP_MOUNTS & set(PROFILE_SESSION_ROUTES)
+    assert not MCP_MOUNTS & set(IN_SCOPE)

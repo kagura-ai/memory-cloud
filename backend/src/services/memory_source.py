@@ -17,7 +17,7 @@ describes a row and grants nothing: a filter on it is ANDed to the scope the
 caller already has.
 
 Memory reads return the stored reference and never join ``memory_sources``.
-One read does: the list of a person's connected apps shows which reference
+One read does: the lists of a person's connected apps show which reference
 their own memories from each app carry (:func:`own_oauth_client_sources`).
 """
 
@@ -131,7 +131,11 @@ async def resolve_source_ref(db: AsyncSession, workspace_id: UUID) -> str | None
 
 
 async def own_oauth_client_sources(
-    db: AsyncSession, *, user_id: str, client_ids: Collection[str]
+    db: AsyncSession,
+    *,
+    user_id: str,
+    client_ids: Collection[str],
+    workspace_id: UUID | None = None,
 ) -> dict[str, list[ClientSource]]:
     """The references ``user_id``'s own memories from these OAuth clients carry (#3365).
 
@@ -145,6 +149,8 @@ async def own_oauth_client_sources(
         db: The session to read in.
         user_id: The person whose memories count.
         client_ids: The ``client_id`` of each OAuth client to look up.
+        workspace_id: The one workspace whose sources are returned; None is
+            every workspace of the person.
 
     Returns:
         The sources by ``client_id``, oldest first. A client without one is absent.
@@ -170,6 +176,13 @@ async def own_oauth_client_sources(
         )
         .exists()
     )
+    conditions = [
+        MemorySource.kind == SOURCE_KIND_OAUTH_CLIENT,
+        MemorySource.subject.in_(client_ids),
+        carried,
+    ]
+    if workspace_id is not None:
+        conditions.append(MemorySource.workspace_id == workspace_id)
     rows = await db.execute(
         select(MemorySource.subject, MemorySource.workspace_id, MemorySource.public_id)
         .join(
@@ -179,16 +192,12 @@ async def own_oauth_client_sources(
                 WorkspaceMember.user_id == user_id,
             ),
         )
-        .where(
-            MemorySource.kind == SOURCE_KIND_OAUTH_CLIENT,
-            MemorySource.subject.in_(client_ids),
-            carried,
-        )
+        .where(*conditions)
         .order_by(MemorySource.created_at, MemorySource.workspace_id)
     )
     sources: dict[str, list[ClientSource]] = {}
-    for client_id, workspace_id, public_id in rows:
-        sources.setdefault(client_id, []).append(ClientSource(workspace_id, public_id))
+    for client_id, in_workspace, public_id in rows:
+        sources.setdefault(client_id, []).append(ClientSource(in_workspace, public_id))
     return sources
 
 

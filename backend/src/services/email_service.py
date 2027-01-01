@@ -410,6 +410,7 @@ class EmailService(Protocol):
         window_minutes: int,
         profile_page_url: str,
         total: int | None = None,
+        service_name: str | None = None,
     ) -> bool:
         """Tell the owner about a security-sensitive account change (Issue #1752).
 
@@ -429,6 +430,9 @@ class EmailService(Protocol):
             profile_page_url: ``<FRONTEND_URL>/profile`` — no token.
             total: Occurrences the digest covers (the buffer keeps only the
                 first ones); defaults to ``len(occurrences)``.
+            service_name: The name of the additional host profile the change
+                was made on (#3412); ``profile_page_url`` is then its
+                ``base_url``. None on the default profile.
 
         Returns:
             True on delivery (or logging fallback), False on hard failure.
@@ -847,10 +851,11 @@ class LoggingEmailService:
         window_minutes: int,
         profile_page_url: str,
         total: int | None = None,
+        service_name: str | None = None,
     ) -> bool:
         # Event and counts only: the occurrences carry IPs and user agents,
         # and the recipient is logged as a keyed digest (#1752).
-        del window_minutes, profile_page_url
+        del window_minutes, profile_page_url, service_name
         logger.info(
             "security_notification_email",
             recipient_hash=redact_recipient(to_email),

@@ -351,6 +351,27 @@ async def test_only_the_oauth_clients_asked_for_are_returned(db_session) -> None
     assert await own_oauth_client_sources(db_session, user_id=user, client_ids=[client]) == {}
 
 
+async def test_one_workspace_limits_the_sources(db_session) -> None:
+    user, client = _ids()
+    entries = {}
+    for _ in range(2):
+        ws, ctx = await _workspace(db_session, (user, WorkspaceRole.OWNER))
+        ref = await _source(db_session, ws, client)
+        await _memory(db_session, ws, ctx, user, ref)
+        entries[ws] = ClientSource(workspace_id=ws, source_ref=ref)
+
+    for ws, entry in entries.items():
+        assert await own_oauth_client_sources(
+            db_session, user_id=user, client_ids=[client], workspace_id=ws
+        ) == {client: [entry]}
+    assert (
+        await own_oauth_client_sources(
+            db_session, user_id=user, client_ids=[client], workspace_id=uuid4()
+        )
+        == {}
+    )
+
+
 async def test_no_client_asks_nothing() -> None:
     db = AsyncMock()
     assert await own_oauth_client_sources(db, user_id="u", client_ids=[]) == {}

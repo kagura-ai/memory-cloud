@@ -29,15 +29,16 @@ import json
 import re
 import secrets
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import (
     parse_qsl,
+    quote,
     unquote,
     urlencode,
     urlparse,
@@ -67,7 +68,15 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
 
-from auth.consent_csrf import consent_csrf_token, consent_csrf_valid
+from auth.consent_csrf import (
+    ConsentState,
+    consent_csrf_token,
+    consent_csrf_valid,
+    consent_page_time,
+    consent_state_opened_at,
+    consent_state_token,
+    request_parameters_digest,
+)
 from auth.dependencies import SessionUser, require_admin
 from auth.deployment_clients import DEPLOYMENT_PROVIDER, deployment_check
 from auth.google_connected_apps import (
@@ -80,16 +89,19 @@ from auth.mcp_scopes import DCR_DEFAULT_SCOPE
 from auth.oauth2_server import (
     AUTHORIZATION_REQUEST_SINGLE_VALUED,
     TOKEN_REQUEST_SINGLE_VALUED,
+    GrantNotEnded,
     OwnerLockTimeout,
     _OAuthUser,
     browser_session_is_live,
     create_authorization_server,
     decode_basic_client_credentials,
+    end_grant,
     repeated_parameter,
     share_lock_owner,
     validate_authorization_parameters,
 )
 from auth.oauth_client_profile import load_client_sync
+from auth.oauth_profile import oauth_profile
 from auth.oauth_registration_clients import (
     OPERATOR_REGISTERED_PROVIDER,
     enabled_registration_redirect_uris,
@@ -97,14 +109,16 @@ from auth.oauth_registration_clients import (
 )
 from auth.oauth_scope import client_registered_scope, granted_scope, registration_scope
 from auth.oauth_token_storage import token_lookup_values, token_matches
-from auth.profile_surfaces import require_default_profile
+from auth.profile_display import profile_display_name
+from auth.profile_surfaces import require_oauth_surface
 from auth.session import SESSION_COOKIE_NAME
-from auth.sign_in_policy import refuse_gated_request
+from auth.sign_in_policy import profile_gate_outcome, refuse_gated_request
 from auth.starlette_oauth2_request import StarletteOAuth2Payload, StarletteOAuth2Request
 from config.google_connected_apps import (
     GEMINI_CUSTOM_MCP_PATH_PREFIX,
     GOOGLE_OAUTH_REDIRECTOR_HOSTS,
 )
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from db.base import get_sync_session
 from db.redis import increment_counter
@@ -112,16 +126,22 @@ from models.api_base import TZAwareBaseModel
 from models.auth import OAuth2Client, OAuth2DeviceCode, OAuth2Token, User, generate_user_code
 from models.schemas import TokenIntrospectionResponse
 from services import sign_in_records
+from services.oauth_client_state import client_state_digest
 from services.security_notification_service import (
     SecurityEvent,
     is_new_client_authorization,
     schedule_security_notification,
 )
 from utils.datetime import to_utc_iso, utcnow
-from utils.exceptions import AuthenticationError, AuthorizationError, RedisError
+from utils.exceptions import (
+    AuthenticationError,
+    AuthorizationError,
+    RedisError,
+    SurfaceSwitchedOffError,
+)
 from utils.logger import get_logger
 from utils.oauth_errors import rfc6749_error_response
-from utils.oauth_messages import get_oauth_messages
+from utils.oauth_messages import get_oauth_messages, get_profile_oauth_messages
 from utils.public_base_url import frontend_base_url
 from utils.redirect_uri import (
     is_loopback_redirect_uri,
@@ -210,12 +230,13 @@ async def preload_form(request: Request) -> Request:
 
 logger = get_logger(__name__)
 
-# #3405: the OAuth routes belong to the default host profile; on another one the whole
-# prefix answers like a path that does not exist.
+# #3405, #3411: the default host profile serves every route of the prefix. Another one
+# serves the routes auth.profile_surfaces.OAUTH_SURFACE lists, each on one host; any other
+# route answers there like a path that does not exist.
 router = APIRouter(
     prefix="/oauth",
     tags=["oauth2-server"],
-    dependencies=[Depends(require_default_profile)],
+    dependencies=[Depends(require_oauth_surface)],
 )
 
 # RFC 8628 §3.4 grant type of the device code at the token endpoint.
@@ -2217,6 +2238,86 @@ def _validate_authorize_redirect_uri(
     return client.check_redirect_uri(redirect_uri)
 
 
+# #3412: the page of an additional host profile for each page of the default one.
+_PROFILE_TEMPLATES = {
+    "oauth_authorize.html": "oauth_profile_authorize.html",
+    "oauth_authorize_error.html": "oauth_profile_error.html",
+    "oauth_authorize_loopback.html": "oauth_profile_loopback.html",
+}
+
+
+def _page_and_texts(request: Request, template: str, locale: str) -> tuple[str, dict[str, Any]]:
+    """The template of a page and its texts, for the host profile of the request (#3412).
+
+    Settings only, so it may run on the event loop.
+
+    Args:
+        request: The ``/authorize`` request.
+        template: The page of the default host profile.
+        locale: Resolved locale code (``"en"``/``"ja"``).
+
+    Returns:
+        The template name and the context keys ``messages`` and, on an additional
+        profile, ``service_name``.
+    """
+    service = profile_display_name(request_profile_id(request))
+    if service is None:
+        return template, {"messages": get_oauth_messages(locale)}
+    return _PROFILE_TEMPLATES[template], {
+        "messages": get_profile_oauth_messages(locale, service),
+        "service_name": service,
+    }
+
+
+def _render_profile_access_error(request: Request) -> HTMLResponse | None:
+    """The page for a session held for the host profile of the request (#3412).
+
+    On an additional profile only: the account is signed in there but may not use the
+    profile, or that could not be read. A redirect to the sign-in page would loop.
+    The page names neither the client nor the account.
+
+    Returns:
+        The page (403, or 503 when the decision could not be read), or ``None`` on
+        the default profile and when the session is not held for its profile.
+    """
+    if request_profile_id(request) == DEFAULT_PROFILE_ID:
+        return None
+    outcome = profile_gate_outcome(request)
+    if outcome not in ("refused", "unavailable"):
+        return None
+    logger.info(
+        "oauth_authorize_profile_access_refused",
+        client_id=request.query_params.get("client_id"),
+        method=request.method,
+        outcome=outcome,
+    )
+    locale = _resolve_oauth_locale(request, None, None)
+    template, texts = _page_and_texts(request, "oauth_authorize_error.html", locale)
+    return templates.TemplateResponse(
+        request,
+        template,
+        {**texts, "locale": locale, "access": outcome},
+        status_code=403 if outcome == "refused" else 503,
+        headers=_CONSENT_PAGE_HEADERS,
+    )
+
+
+def _profile_login_url(request: Request) -> str:
+    """The sign-in page of an additional host profile, and the way back (#3412).
+
+    Both addresses are on the origin of the settings, never on that of
+    ``request.url``: it is built from the ``Host`` header and the proxy scheme.
+    """
+    settings = oauth_profile(request_profile_id(request))
+    if settings is None:  # pragma: no cover - the route dependency refused such a request
+        raise SurfaceSwitchedOffError()
+    origin = settings.authorization_origin
+    # The query as it was sent; only a character that no address holds is escaped.
+    query = quote(request.scope["query_string"], safe="%/:?@!$&'()*+,;=[]")
+    return_to = f"{origin}/api/v1/oauth/authorize?{query}"
+    return f"{origin}/login?return_to={quote(return_to, safe='')}"
+
+
 def _render_invalid_redirect_uri_error(
     request: Request,
     locale: str,
@@ -2246,12 +2347,12 @@ def _render_invalid_redirect_uri_error(
         ``HTMLResponse`` with ``status_code=400`` and the rendered error
         template.
     """
-    messages = get_oauth_messages(locale)
+    template, texts = _page_and_texts(request, "oauth_authorize_error.html", locale)
     return templates.TemplateResponse(
         request,
-        "oauth_authorize_error.html",
+        template,
         {
-            "messages": messages,
+            **texts,
             "locale": locale,
             "redirect_uri": incoming_redirect_uri or "",
         },
@@ -2291,6 +2392,8 @@ def _render_authorization_request_error(
     request: Request,
     locale: str,
     error: OAuth2Error,
+    *,
+    body_key: str | None = None,
 ) -> HTMLResponse:
     """Render the error page for an authorization request refused before consent.
 
@@ -2302,15 +2405,20 @@ def _render_authorization_request_error(
         request: FastAPI request, used by Starlette's ``TemplateResponse``.
         locale: Resolved locale code (``"en"``/``"ja"``).
         error: The OAuth error the request failed with.
+        body_key: The message shown instead of ``error_request_body`` (#3413).
 
     Returns:
         ``HTMLResponse`` with ``status_code=400``.
     """
+    template, texts = _page_and_texts(request, "oauth_authorize_error.html", locale)
+    if body_key is not None:
+        messages = texts["messages"]
+        texts = {**texts, "messages": {**messages, "error_request_body": messages[body_key]}}
     return templates.TemplateResponse(
         request,
-        "oauth_authorize_error.html",
+        template,
         {
-            "messages": get_oauth_messages(locale),
+            **texts,
             "locale": locale,
             "oauth_error": str(error.error),
             "oauth_error_description": str(error.description or ""),
@@ -2516,6 +2624,30 @@ _CONSENT_PAGE_HEADERS = {
 }
 
 
+def _consent_state(
+    request: Request,
+    user: _OAuthUser,
+    client: OAuth2Client,
+    pairs: Iterable[tuple[str, str]],
+) -> ConsentState:
+    """What a consent page of an additional host profile rests on (#3413).
+
+    Args:
+        request: The ``GET`` or consent ``POST /authorize`` request.
+        user: The signed-in account and its browser session.
+        client: The client as it is now.
+        pairs: The parameters the form sends back, or the ones it sent.
+    """
+    return ConsentState(
+        session_id=user.session_id or "",
+        user_id=user.user_id,
+        host_profile=request_profile_id(request),
+        client_id=client.client_id,
+        client_state=client_state_digest(client),
+        parameters=request_parameters_digest(pairs),
+    )
+
+
 @router.get("/authorize", response_class=HTMLResponse)
 async def oauth_authorize_get(
     request: Request,
@@ -2544,6 +2676,13 @@ async def oauth_authorize_get(
     session's CSRF token (#2199); a session without an id goes back to the
     sign-in page like no session.
     """
+    # On an additional host profile the token is also bound to the account, the
+    # client's state, the parameters and the time the page was opened (#3413). A
+    # comment, since the docstring is the operation's published description.
+    #
+    # Before the first read: what is revoked while the page is built is revoked
+    # after it was opened.
+    opened_at = consent_page_time()
     logger.info(
         "oauth_authorize_get",
         client_id=client_id,
@@ -2558,9 +2697,13 @@ async def oauth_authorize_get(
     # #2199: the consent form's CSRF token is derived from the session id, so
     # a session without one is treated like no session.
     if not user or not isinstance(user.session_id, str) or not user.session_id:
-        # Redirect to login
-        from urllib.parse import quote
+        # #3412: an additional host profile has a sign-in page of its own, and a page
+        # for an account that may not use it.
+        if request_profile_id(request) != DEFAULT_PROFILE_ID:
+            held = _render_profile_access_error(request)
+            return held if held is not None else RedirectResponse(_profile_login_url(request))
 
+        # Redirect to login
         return_to = quote(str(request.url), safe="")
         frontend_url = frontend_base_url(strip_trailing_slash=True)
         return RedirectResponse(f"{frontend_url}/login?return_to={return_to}")
@@ -2617,7 +2760,9 @@ async def oauth_authorize_get(
 
             try:
                 granted_scope = validate_authorization_parameters(
-                    client, StarletteOAuth2Payload(request)
+                    client,
+                    StarletteOAuth2Payload(request),
+                    host_profile=request_profile_id(request),
                 )
             except OAuth2Error as error:
                 logger.info(
@@ -2628,7 +2773,7 @@ async def oauth_authorize_get(
                 return _render_authorization_request_error(request, locale, error)
 
             # Get i18n messages
-            messages = get_oauth_messages(locale)
+            _, texts = _page_and_texts(request, "oauth_authorize.html", locale)
 
             # Build query string for POST action (maintain OAuth2 params in query)
             query_params = {
@@ -2648,14 +2793,22 @@ async def oauth_authorize_get(
                 query_params["code_challenge_method"] = code_challenge_method  # PKCE (RFC 7636)
 
             query_string = urlencode(query_params)
+            page_token = csrf_token
+            if request_profile_id(request) != DEFAULT_PROFILE_ID:
+                # #3413: over the parameters the form sends back, not those of the
+                # request: a blank value and an unknown name are left out above.
+                page_token = consent_state_token(
+                    _consent_state(request, user, client, query_params.items()),
+                    opened_at=opened_at,
+                )
 
             return {
                 "client_name": client.client_name,
                 "user_email": user.email,
                 "query_string": query_string,
-                "csrf_token": csrf_token,
+                "csrf_token": page_token,
                 "locale": locale,
-                "messages": messages,
+                **texts,
                 "permission_keys": _consent_permission_keys(granted_scope),
                 # #1741: name where the user is sent next, and warn when the
                 # sign-in lands on this computer (the client's name is then
@@ -2677,32 +2830,35 @@ async def oauth_authorize_get(
     if isinstance(page, Response):
         return page
 
-    # #2129: the optional default-context picker, read only for a request that
-    # passed validation (async session, fails open to no picker).
-    (
-        page["context_groups"],
-        page["selected_default_context"],
-    ) = await _consent_default_context_choices(user.user_id, client_id)
-    # #3369: a sole context is preselected on the first authorization. The page
-    # names it, and the POST stores only what the form sends.
-    preselected = await _consent_preselected_default_context(
-        user.user_id, client_id, page["context_groups"], page["selected_default_context"]
-    )
-    page["default_context_preselected"] = preselected
-    if preselected is not None:
-        page["selected_default_context"] = preselected["id"]
-        # One pass: a name that contains a placeholder is shown as it is.
-        preselected["note"] = page["messages"]["default_context_preselected"].format(
-            context=preselected["context"], workspace=preselected["workspace"]
+    # #3412: an additional host profile offers no default context.
+    if request_profile_id(request) == DEFAULT_PROFILE_ID:
+        # #2129: the optional default-context picker, read only for a request that
+        # passed validation (async session, fails open to no picker).
+        (
+            page["context_groups"],
+            page["selected_default_context"],
+        ) = await _consent_default_context_choices(user.user_id, client_id)
+        # #3369: a sole context is preselected on the first authorization. The page
+        # names it, and the POST stores only what the form sends.
+        preselected = await _consent_preselected_default_context(
+            user.user_id, client_id, page["context_groups"], page["selected_default_context"]
         )
-        logger.info("oauth_consent_default_context_preselected", client_id=client_id)
+        page["default_context_preselected"] = preselected
+        if preselected is not None:
+            page["selected_default_context"] = preselected["id"]
+            # One pass: a name that contains a placeholder is shown as it is.
+            preselected["note"] = page["messages"]["default_context_preselected"].format(
+                context=preselected["context"], workspace=preselected["workspace"]
+            )
+            logger.info("oauth_consent_default_context_preselected", client_id=client_id)
     # Use Jinja2 template (Issue #52, #221 i18n).
     # Modern Starlette TemplateResponse takes ``request`` as the first
     # positional argument; the legacy form
     # ``TemplateResponse(name, context_with_request)`` causes
     # ``TypeError: unhashable type: 'dict'`` deep inside Jinja2's cache
     # because Starlette interprets the dict as the template name.
-    response = templates.TemplateResponse(request, "oauth_authorize.html", page)
+    template, _ = _page_and_texts(request, "oauth_authorize.html", page["locale"])
+    response = templates.TemplateResponse(request, template, page)
     response.headers.update(_CONSENT_PAGE_HEADERS)
     return response
 
@@ -2868,11 +3024,12 @@ def _render_loopback_interstitial(
         client_name = client.client_name or client_id or ""
         # Rendered here so a template error also falls back to the 303
         # (the code is stored).
+        template, texts = _page_and_texts(request, "oauth_authorize_loopback.html", locale)
         response = templates.TemplateResponse(
             request,
-            "oauth_authorize_loopback.html",
+            template,
             {
-                "messages": get_oauth_messages(locale),
+                **texts,
                 "locale": locale,
                 "client_name": client_name,
                 "location": location,
@@ -2975,6 +3132,10 @@ async def oauth_authorize_post(
 
     user = get_current_user_from_session(request)
     if not user:
+        # #3412: a browser gets a page there, as at GET.
+        held = _render_profile_access_error(request)
+        if held is not None:
+            return held
         # #3162: a session the sign-in policy holds gets the typed refusal.
         refuse_gated_request(request)
         raise AuthenticationError("Not authenticated")
@@ -2996,8 +3157,15 @@ async def oauth_authorize_post(
     # Checked after the #218 pre-check, inside it, so an unregistered
     # redirect_uri keeps its own page.
     presented_csrf = form_data.get("csrf_token")
+    host_profile = request_profile_id(request)
     csrf_rejection: str | None = None
-    if not consent_csrf_valid(user.session_id, presented_csrf):
+    # #3413: the token of an additional host profile stands for the whole page and is
+    # checked with the client's row, in the pre-check: an answer to a page that is too
+    # old, or whose account, client or parameters are no longer those it showed, gets
+    # the same error page.
+    if host_profile == DEFAULT_PROFILE_ID and not consent_csrf_valid(
+        user.session_id, presented_csrf
+    ):
         if not isinstance(user.session_id, str) or not user.session_id:
             csrf_rejection = "no_session_id"
         elif not presented_csrf:
@@ -3032,9 +3200,15 @@ async def oauth_authorize_post(
                 return _render_authorization_request_error(
                     request, locale, _repeated_parameter_error(repeated)
                 )
-            if not _validate_authorize_redirect_uri(
+            accepted = _validate_authorize_redirect_uri(
                 pre_check_session, client_id, redirect_uri, host_profile=request_profile_id(request)
-            ):
+            )
+            client = None
+            if accepted and client_id and host_profile != DEFAULT_PROFILE_ID:
+                client = load_client_sync(pre_check_session, client_id, host_profile=host_profile)
+                # Removed between the two reads.
+                accepted = client is not None
+            if not accepted:
                 logger.warning(
                     "oauth_authorize_post_rejected_redirect_uri: "
                     f"client_id={client_id!r}, "
@@ -3042,16 +3216,31 @@ async def oauth_authorize_post(
                 )
                 locale = _resolve_oauth_locale(request, pre_check_session, user.email)
                 return _render_invalid_redirect_uri_error(request, locale, redirect_uri)
-            if csrf_rejection is not None:
+            rejection, body_key = csrf_rejection, None
+            if client is not None:
+                present = _consent_state(request, user, client, request.query_params.multi_items())
+                opened_at = consent_state_opened_at(present, presented_csrf)
+                if isinstance(opened_at, str):
+                    rejection, body_key = opened_at, "error_consent_stale_body"
+                else:
+                    # ``save_authorization_code`` asks again, under the owner's lock.
+                    user.consent_opened_at = datetime.fromtimestamp(opened_at, UTC).replace(
+                        tzinfo=None
+                    )
+                    user.consent_client_state = present.client_state
+            if rejection is not None:
                 # Never the token itself.
                 logger.warning(
                     "oauth_authorize_post_rejected_csrf",
                     client_id=client_id,
-                    reason=csrf_rejection,
+                    reason=rejection,
                 )
                 locale = _resolve_oauth_locale(request, pre_check_session, user.email)
                 return _render_authorization_request_error(
-                    request, locale, InvalidRequestError(description=_CONSENT_CSRF_DESCRIPTION)
+                    request,
+                    locale,
+                    InvalidRequestError(description=_CONSENT_CSRF_DESCRIPTION),
+                    body_key=body_key,
                 )
             return None
         finally:
@@ -3070,8 +3259,10 @@ async def oauth_authorize_post(
             status_code=303,  # See Other: POST→GET redirect
         )
 
-    # Decided before the grant writes its authorization code (Issue #1752).
-    new_authorization = await _run_sync(
+    # Decided before the grant writes its authorization code (Issue #1752). On an
+    # additional host profile every approval is a connection of its own (#3412).
+    on_default_profile = request_profile_id(request) == DEFAULT_PROFILE_ID
+    new_authorization = not on_default_profile or await _run_sync(
         partial(_consent_is_new, client_id, user.user_id, request.query_params.get("scope"))
     )
 
@@ -3130,7 +3321,7 @@ async def oauth_authorize_post(
     # Claude.ai callback expects GET, not POST
     issued = _grant_issued(location)
     redirect = RedirectResponse(location, status_code=303)
-    if issued:
+    if issued and on_default_profile:
         # #2129: the default context picked on the consent page, stored
         # once the code is issued (a refused request changes nothing)
         # and before the client is sent back, so its first MCP call
@@ -3147,6 +3338,7 @@ async def oauth_authorize_post(
                 event=SecurityEvent.OAUTH_CLIENT_AUTHORIZED,
                 request=request,
                 client_id=client_id,
+                host_profile=request_profile_id(request),
             )
     # #2155: a loopback client may sit behind NAT or SSH where the
     # browser cannot reach it, so the callback URL is shown on a page
@@ -4080,6 +4272,17 @@ def _invalid_client_response(description: str) -> JSONResponse:
     return response
 
 
+def _grant_not_ended_response() -> JSONResponse:
+    """503 ``temporarily_unavailable``: the token was not revoked, try again (RFC 7009 §2.2.1)."""
+    response = rfc6749_error_response(
+        error="temporarily_unavailable",
+        description="The token could not be revoked; please try again.",
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+    response.headers["Retry-After"] = "5"
+    return response
+
+
 def _authenticate_endpoint_client(
     request: Request,
     db_session: Session,
@@ -4475,21 +4678,41 @@ async def oauth_revoke(request: Request) -> dict[str, str] | JSONResponse:
                     caller_client_id=caller.client_id,
                 )
             elif oauth_token is not None:
-                columns = _revoked_columns(
-                    by_access=token_matches(token, oauth_token.access_token),
-                    by_refresh=token_matches(token, oauth_token.refresh_token),
-                    keeps_refresh=keeps_refresh_token(caller),
-                )
-                if columns:
-                    now = utcnow()
-                    db_session.query(OAuth2Token).filter(OAuth2Token.id == oauth_token.id).update(
-                        {
-                            column: func.coalesce(column, literal(now, type_=column.type))
-                            for column in columns
-                        },
-                        synchronize_session=False,
+                if (
+                    request_profile_id(request) != DEFAULT_PROFILE_ID
+                    and oauth_token.grant_id is not None
+                    and token_matches(token, oauth_token.refresh_token)
+                ):
+                    # #3410: on an additional host profile a refresh token stands
+                    # for its grant (RFC 7009 §2.1). The read above took no row lock,
+                    # so the grant is ended in the same transaction.
+                    try:
+                        end_grant(
+                            db_session,
+                            oauth_token.user_id,
+                            host_profile=request_profile_id(request),
+                            grant_id=oauth_token.grant_id,
+                        )
+                    except GrantNotEnded:
+                        return _grant_not_ended_response()
+                else:
+                    columns = _revoked_columns(
+                        by_access=token_matches(token, oauth_token.access_token),
+                        by_refresh=token_matches(token, oauth_token.refresh_token),
+                        keeps_refresh=keeps_refresh_token(caller),
                     )
-                db_session.commit()
+                    if columns:
+                        now = utcnow()
+                        db_session.query(OAuth2Token).filter(
+                            OAuth2Token.id == oauth_token.id
+                        ).update(
+                            {
+                                column: func.coalesce(column, literal(now, type_=column.type))
+                                for column in columns
+                            },
+                            synchronize_session=False,
+                        )
+                    db_session.commit()
                 logger.info(
                     "oauth_token_revoked",
                     caller_client_id=caller.client_id,

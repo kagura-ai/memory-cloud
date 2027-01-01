@@ -7,7 +7,8 @@ profile: callers pass the result on and never read ``Host`` themselves.
 
 Only an enabled profile is resolved, and the settings parser enables none in
 this release. So every request resolves to the default profile, and the
-request is not read for it.
+request is not read for it. ``request_host_is`` tells the hosts of one
+profile apart.
 
 Of a request only the raw ``Host`` header is ever read, never a forwarded
 header. No log line, no database, no Redis.
@@ -19,6 +20,7 @@ from collections.abc import Mapping
 from functools import lru_cache
 from types import MappingProxyType
 from typing import Any
+from urllib.parse import urlsplit
 
 from config.host_profiles import DEFAULT_PROFILE_ID, HostProfile
 from config.settings import get_settings
@@ -55,6 +57,12 @@ def _enabled_hosts(profiles: tuple[HostProfile, ...]) -> Mapping[str, str]:
     )
 
 
+def _request_host(scope: Mapping[str, Any]) -> str | None:
+    """The host of the request's one ``Host`` header; None for none or several."""
+    values = [value for name, value in scope.get("headers") or () if name.lower() == b"host"]
+    return host_from_header(values[0]) if len(values) == 1 else None
+
+
 def request_profile_id(scope: Mapping[str, Any]) -> str:
     """The id of the host profile a request belongs to.
 
@@ -73,10 +81,24 @@ def request_profile_id(scope: Mapping[str, Any]) -> str:
     hosts = _enabled_hosts(_profiles())
     if not hosts:
         return DEFAULT_PROFILE_ID
-    values = [value for name, value in scope.get("headers") or () if name.lower() == b"host"]
-    if len(values) != 1:
+    host = _request_host(scope)
+    if host is None:
         return DEFAULT_PROFILE_ID
-    return hosts.get(host_from_header(values[0]), DEFAULT_PROFILE_ID)
+    return hosts.get(host, DEFAULT_PROFILE_ID)
+
+
+def request_host_is(scope: Mapping[str, Any], origin: str) -> bool:
+    """Whether the request came in on the host of ``origin`` (its port is not compared).
+
+    Args:
+        scope: An ASGI scope, or a Starlette request.
+        origin: An origin of a ``HOST_PROFILES`` entry, in its normal form.
+
+    Returns:
+        False also for a request without ``Host`` or with more than one.
+    """
+    host = _request_host(scope)
+    return host is not None and host == urlsplit(origin).hostname
 
 
 def record_profile_id(value: object) -> str:

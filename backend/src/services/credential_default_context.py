@@ -21,10 +21,12 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.deployment_clients import is_deployment_system_row
+from auth.host_profile import stored_profile
+from config.host_profiles import DEFAULT_PROFILE_ID
 from models.auth import (
     APIKey,
     Context,
@@ -268,27 +270,58 @@ class GrantSummary:
     sources_available: bool = True
 
 
-async def _sources(
-    db: AsyncSession, user_id: str, client_ids: Collection[str]
+async def client_sources_or_none(
+    db: AsyncSession,
+    user_id: str,
+    client_ids: Collection[str],
+    *,
+    workspace_id: UUID | None = None,
 ) -> dict[str, list[ClientSource]] | None:
     """``own_oauth_client_sources``, or ``None`` when that read fails.
 
     The routes that disconnect an app or clear its default find the grant
     through ``list_grants`` too, and must work without the memory tables. The
     savepoint keeps the transaction usable after a failed statement.
+    ``workspace_id`` limits the sources to one workspace; None is every one.
     """
     try:
         async with db.begin_nested():
-            return await own_oauth_client_sources(db, user_id=user_id, client_ids=client_ids)
+            return await own_oauth_client_sources(
+                db, user_id=user_id, client_ids=client_ids, workspace_id=workspace_id
+            )
     except Exception as exc:
         logger.warning("oauth_grant_sources_unavailable", error_type=type(exc).__name__)
         return None
 
 
+def usable_token() -> ColumnElement[bool]:
+    """Whether a token row still works: ``OAuth2Token.is_expired`` and
+    ``is_refresh_token_active`` as SQL, at the time of the call. ``revoked`` is
+    not part of it.
+    """
+    return or_(
+        and_(
+            OAuth2Token.access_token_revoked_at.is_(None),
+            OAuth2Token.issued_at + func.make_interval(0, 0, 0, 0, 0, 0, OAuth2Token.expires_in)
+            >= utcnow(),
+        ),
+        and_(
+            OAuth2Token.refresh_token.is_not(None),
+            OAuth2Token.refresh_token != "",
+            OAuth2Token.refresh_token_revoked_at.is_(None),
+        ),
+    )
+
+
 async def list_grants(
     db: AsyncSession, *, user_id: str, client_id: str | None = None
 ) -> list[GrantSummary]:
-    """The user's OAuth grants: clients with a live token, plus settings rows.
+    """The user's OAuth grants on the default host profile: clients with a live
+    token, plus settings rows.
+
+    Tokens of an additional host profile are not counted; they are listed per
+    connection (``services.oauth_connections``, #3414). A settings row belongs
+    to the default profile.
 
     A live token is not ``revoked``, and either its access token is not
     revoked or it carries a refresh token that is not (refresh rotation and
@@ -314,6 +347,7 @@ async def list_grants(
     """
     live_filter = [
         OAuth2Token.user_id == user_id,
+        OAuth2Token.host_profile.is_not_distinct_from(stored_profile(DEFAULT_PROFILE_ID)),
         OAuth2Token.revoked.is_(False),
         or_(
             OAuth2Token.access_token_revoked_at.is_(None),
@@ -327,20 +361,8 @@ async def list_grants(
     if client_id is not None:
         live_filter.append(OAuth2Token.client_id == client_id)
         settings_filter.append(OAuthGrantSetting.client_id == client_id)
-    # The rules of ``OAuth2Token.is_expired`` and ``is_refresh_token_active``.
     # Not part of the WHERE clause: a grant that needs reconnecting is listed.
-    usable = or_(
-        and_(
-            OAuth2Token.access_token_revoked_at.is_(None),
-            OAuth2Token.issued_at + func.make_interval(0, 0, 0, 0, 0, 0, OAuth2Token.expires_in)
-            >= utcnow(),
-        ),
-        and_(
-            OAuth2Token.refresh_token.is_not(None),
-            OAuth2Token.refresh_token != "",
-            OAuth2Token.refresh_token_revoked_at.is_(None),
-        ),
-    )
+    usable = usable_token()
     live = (
         await db.execute(
             select(
@@ -385,7 +407,7 @@ async def list_grants(
             )
         ).all()
     }
-    sources = await _sources(db, user_id, clients.keys())
+    sources = await client_sources_or_none(db, user_id, clients.keys())
     grants = []
     for cid, client in clients.items():
         last_issued_at, scopes, state = issued.get(cid, no_live_token)

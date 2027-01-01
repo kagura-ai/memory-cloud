@@ -27,6 +27,12 @@ follows (#1770):
   takes no implicit KEY SHARE on the user row. Adding such a key would put
   the exchanges into this order too — give them the user lock first.
 
+One grant of an additional host profile is ended by its id in the same order,
+without the device codes: such a profile offers no device grant
+(:func:`grant_end_statements`, #3410). A caller that holds the owner's
+``FOR KEY SHARE`` ends its transaction first and starts another one for it: two
+requests that both hold the share would wait for each other's ``FOR UPDATE``.
+
 Nothing here commits: the caller owns the transaction.
 
 The isolated OIDC provider also takes the user lock before its grant/code/token
@@ -36,8 +42,10 @@ erasure deletes that family and cascades the children (#2781).
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Result, delete, func, or_, select, update
@@ -45,6 +53,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.expression import Executable
 
+from auth.host_profile import stored_profile
+from config.host_profiles import DEFAULT_PROFILE_ID
 from models.auth import (
     OAuth2AuthorizationCode,
     OAuth2DeviceCode,
@@ -171,6 +181,138 @@ def _rowcount(result: object) -> int:
     return int(getattr(result, "rowcount", 0) or 0)
 
 
+def grant_end_statements(
+    user_id: str, *, host_profile: str, grant_id: uuid.UUID | None
+) -> Iterator[Executable]:
+    """Yield the statements that end one grant of an additional host profile (#3410).
+
+    ``users FOR UPDATE``, then the DELETE of the grant's pending authorization
+    code, then the UPDATE that revokes its tokens. The grant is named by the
+    account, the host profile and the grant id; the account's other grants,
+    also those of the same client, are not touched. As in
+    :func:`grant_revocation_statements` a pair that has both stamps is left as
+    it is, so the UPDATE counts the rows that were still usable in some way:
+    zero for an unknown, a foreign or an already ended grant.
+
+    Lazy for the same reason: execute each statement before asking for the
+    next.
+
+    Raises:
+        ValueError: On the first ``next()``, before a statement: ``grant_id``
+            is None, which names no single grant, or ``host_profile`` is the
+            default profile, where a grant can also hold a device code that
+            these statements do not cover.
+    """
+    stored = stored_profile(host_profile)
+    if stored is None or grant_id is None:
+        raise ValueError("A grant is ended by its id on an additional host profile")
+    yield select(User.user_id).where(User.user_id == user_id).with_for_update()
+    # No synchronization with the session: a caller may have a row loaded, and
+    # it reads none of them afterwards.
+    yield (
+        delete(OAuth2AuthorizationCode)
+        .where(
+            OAuth2AuthorizationCode.user_id == user_id,
+            OAuth2AuthorizationCode.host_profile == stored,
+            OAuth2AuthorizationCode.grant_id == grant_id,
+        )
+        .execution_options(synchronize_session=False)
+    )
+    now = utcnow()
+    yield (
+        update(OAuth2Token)
+        .where(
+            OAuth2Token.user_id == user_id,
+            OAuth2Token.host_profile == stored,
+            OAuth2Token.grant_id == grant_id,
+            or_(
+                OAuth2Token.access_token_revoked_at.is_(None),
+                OAuth2Token.refresh_token_revoked_at.is_(None),
+            ),
+        )
+        .values(
+            revoked=True,
+            access_token_revoked_at=func.coalesce(OAuth2Token.access_token_revoked_at, now),
+            refresh_token_revoked_at=func.coalesce(OAuth2Token.refresh_token_revoked_at, now),
+        )
+        .execution_options(synchronize_session=False)
+    )
+
+
+async def revoke_grant(
+    db: AsyncSession, user_id: str, *, host_profile: str, grant_id: uuid.UUID
+) -> int:
+    """End one grant of an additional host profile (:func:`grant_end_statements`).
+
+    Runs in the caller's transaction; nothing commits here and no lock timeout
+    is set.
+
+    Returns:
+        The token rows revoked: zero when the account has no such grant on the
+        profile or it was already ended.
+    """
+    tokens = 0
+    for statement in grant_end_statements(user_id, host_profile=host_profile, grant_id=grant_id):
+        tokens = _rowcount(await db.execute(statement))
+    return tokens
+
+
+def revoke_grant_sync(db: Session, user_id: str, *, host_profile: str, grant_id: uuid.UUID) -> int:
+    """``revoke_grant`` for a synchronous session (the authorization server).
+
+    Same statements, same order, same transaction rules: nothing commits here.
+
+    Returns:
+        The token rows revoked, as in :func:`revoke_grant`.
+    """
+    tokens = 0
+    for statement in grant_end_statements(user_id, host_profile=host_profile, grant_id=grant_id):
+        tokens = _rowcount(db.execute(statement))
+    return tokens
+
+
+def grant_revoked_since_sync(
+    db: Session, *, user_id: str, client_id: str, row_profile: str | None, since: datetime
+) -> bool:
+    """Whether a connection of the account to the client was revoked at ``since`` or later.
+
+    For an approval on an additional host profile (#3413): the page it answers
+    was opened at ``since``. A revocation is ``revoked`` with a stamp; a rotation
+    leaves ``revoked`` false and does not count. Both stamps are read, because a
+    revocation keeps the older one of a pair that was half ended.
+
+    One SELECT without a lock. The caller holds the owner's row, so a revocation
+    it waited for is seen.
+
+    Args:
+        db: The session of the approval.
+        user_id: The approving account.
+        client_id: The client that is approved.
+        row_profile: The profile as the rows store it.
+        since: Naive UTC, whole seconds: a revocation in that second counts.
+
+    Returns:
+        True when there is such a row.
+    """
+    return (
+        db.execute(
+            select(OAuth2Token.id)
+            .where(
+                OAuth2Token.user_id == user_id,
+                OAuth2Token.client_id == client_id,
+                OAuth2Token.host_profile.is_not_distinct_from(row_profile),
+                OAuth2Token.revoked.is_(True),
+                or_(
+                    OAuth2Token.access_token_revoked_at >= since,
+                    OAuth2Token.refresh_token_revoked_at >= since,
+                ),
+            )
+            .limit(1)
+        ).first()
+        is not None
+    )
+
+
 async def revoke_client_grants(db: AsyncSession, client_id: str) -> RevokedGrants:
     """End every grant of one OAuth app: its pending authorization and device
     codes are deleted and its issued access and refresh tokens revoked (the
@@ -244,7 +386,8 @@ class DisconnectedGrant:
 
 
 async def has_pending_approval(db: AsyncSession, user_id: str, client_id: str) -> bool:
-    """Whether the user approved the app and it has not collected its token yet.
+    """Whether the user approved the app on the default host profile and it has
+    not collected its token yet.
 
     True for an unexpired authorization code of the pair (consented, not yet
     exchanged) or an unexpired device code the user approved (not yet
@@ -252,11 +395,13 @@ async def has_pending_approval(db: AsyncSession, user_id: str, client_id: str) -
     settings rows only, yet both are ended by :func:`revoke_user_client_grants`.
     """
     now = utcnow()
+    default = stored_profile(DEFAULT_PROFILE_ID)
     code = (
         select(OAuth2AuthorizationCode.id)
         .where(
             OAuth2AuthorizationCode.user_id == user_id,
             OAuth2AuthorizationCode.client_id == client_id,
+            OAuth2AuthorizationCode.host_profile.is_not_distinct_from(default),
             OAuth2AuthorizationCode.expires_at > now,
         )
         .exists()
@@ -266,6 +411,7 @@ async def has_pending_approval(db: AsyncSession, user_id: str, client_id: str) -
         .where(
             OAuth2DeviceCode.user_id == user_id,
             OAuth2DeviceCode.client_id == client_id,
+            OAuth2DeviceCode.host_profile.is_not_distinct_from(default),
             OAuth2DeviceCode.authorized_at.is_not(None),
             OAuth2DeviceCode.expires_at > now,
         )

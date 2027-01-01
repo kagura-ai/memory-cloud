@@ -66,7 +66,7 @@ def _bearer_challenge(
     §3.1). ``resource_metadata`` is present on the default host profile and
     anchored to ``frontend_url`` so a reverse-proxied deployment produces the
     same absolute URL the well-known endpoints publish. On another profile it is
-    left out: the document it would name is not served there (#3405). Every
+    left out: the endpoint accepts no token there (#3405). Every
     interpolated value is sanitized — ``frontend_url`` is server-side config, but
     a typo or stale value with a stray quote / CR / LF would corrupt the header
     just as effectively as user-controlled token bytes. Defense in depth.

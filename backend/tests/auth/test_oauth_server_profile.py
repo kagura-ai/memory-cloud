@@ -44,6 +44,7 @@ from config.host_profiles import HostProfile
 from config.settings import get_settings
 from models.auth import OAuth2Client
 from tests.auth._host_profiles import LISTED, SECOND, use_profiles
+from tests.auth._oauth_server_layer import page_token
 
 CLIENT_ID = "server-profile-client"
 REDIRECT_URI = "https://app.example.test/callback"
@@ -306,7 +307,13 @@ def consent(monkeypatch: pytest.MonkeyPatch) -> Callable[[str | None], tuple[Any
         monkeypatch.setattr(oauth_routes, "get_current_user_from_session", lambda _request: user)
         monkeypatch.setattr(oauth_routes, "_consent_is_new", lambda *_args: False)
         monkeypatch.setattr(oauth_routes, "_save_consent_default_context", AsyncMock())
-        return user, {"confirm": "yes", "csrf_token": consent_csrf_token(SESSION_ID)}
+        token = consent_csrf_token(SESSION_ID)
+        if row_profile is not None:
+            url = f"/api/v1/oauth/authorize?{urlencode(CONSENT_QUERY)}"
+            token = page_token(
+                client, url, session_id=SESSION_ID, user_id="u-1", profile=row_profile
+            )
+        return user, {"confirm": "yes", "csrf_token": token}
 
     return prepare
 
@@ -377,3 +384,5 @@ async def test_the_consent_hands_on_the_profile_of_the_request(
     assert action == "create_authorization_response"
     assert isinstance(seen, StarletteOAuth2Request)
     assert keywords == {"host_profile": "second", "grant_user": user}
+    assert user.consent_opened_at is not None
+    assert len(user.consent_client_state) == 64

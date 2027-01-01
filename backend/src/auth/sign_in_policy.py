@@ -481,6 +481,14 @@ def policy_unavailable_error() -> MemoryCloudException:
     )
 
 
+def profile_gate_outcome(request: Request) -> str | None:
+    """Why the session of the request was held for its host profile (#3390).
+
+    ``refused``, ``unavailable`` (the decision could not be read), or None.
+    """
+    return getattr(request.state, "profile_gate", None)
+
+
 def refuse_gated_request(request: Request) -> None:
     """Raise the typed refusal for a request whose session was held, if any.
 
@@ -502,7 +510,7 @@ def refuse_gated_request(request: Request) -> None:
     """
     # A session held for its host profile (#3390) comes first: the sign-in
     # policy was not asked for it.
-    profile_gate = getattr(request.state, "profile_gate", None)
+    profile_gate = profile_gate_outcome(request)
     if profile_gate == "unavailable":
         # The failed read and the held session were logged where they
         # happened; the exception handler's line is this request's line here.

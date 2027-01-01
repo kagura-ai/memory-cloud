@@ -19,10 +19,13 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import pytest
 from authlib.oauth2.rfc7636 import create_s256_code_challenge
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from httpx import Response
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -30,6 +33,12 @@ from starlette.requests import Request
 
 from api.routes import oauth as oauth_routes
 from auth import oauth2_server
+from auth.consent_csrf import (
+    ConsentState,
+    consent_page_time,
+    consent_state_token,
+    request_parameters_digest,
+)
 from auth.mcp_resource import profile_mcp_resource_identifier
 from auth.oauth2_server import _OAuthUser, create_authorization_server
 from auth.oauth_profile import AUTHORIZATION_CODE, DEVICE_CODE, REFRESH_TOKEN
@@ -46,6 +55,7 @@ from models.auth import (
     User,
     Workspace,
 )
+from services.oauth_client_state import client_state_digest
 from utils.datetime import utcnow
 
 ORIGIN = "https://memory.example.test"
@@ -110,6 +120,19 @@ class Seeded:
     value: str
     #: The access token of a token row, the user code of a device code.
     other: str = ""
+
+
+@dataclass(frozen=True)
+class Grant:
+    """The token rows of one grant in the order of issue: all but the last are rotated."""
+
+    rotated: tuple[Seeded, ...]
+    live: Seeded
+    grant_id: uuid.UUID | None
+
+    @property
+    def tokens(self) -> tuple[Seeded, ...]:
+        return (*self.rotated, self.live)
 
 
 class ModuleLog:
@@ -236,6 +259,25 @@ class OAuthRows:
         row.grant_id = grant_id
         return Seeded(OAuth2DeviceCode, self._add(row), value, user_code)
 
+    def grant(self, profile: str, *, with_id: bool = True) -> Grant:
+        """A grant of the client ``web`` of ``profile`` after two refreshes."""
+        grant_id = uuid.uuid4() if with_id else None
+        columns: dict[str, Any] = {
+            "client": client_id_of("web", profile),
+            "profile": None if profile == "default" else profile,
+            "resource": own_resource(profile),
+            "grant_id": grant_id,
+        }
+        rotated = tuple(
+            self.token(**columns, revoked_at=utcnow() - timedelta(minutes=minutes))
+            for minutes in (20, 10)
+        )
+        return Grant(rotated, self.token(**columns), grant_id)
+
+    def grant_state(self, grant: Grant) -> list[dict[str, Any] | None]:
+        """Every column of the token rows of ``grant``."""
+        return [self.columns(row) for row in grant.tokens]
+
     def columns(self, seeded: Seeded) -> dict[str, Any] | None:
         """Every column of the row as a session of its own reads it; None when it is gone."""
         with self.factory() as db:
@@ -329,8 +371,24 @@ class OAuthRows:
             },
         )
 
-    def approve(self, profile: str, **query: str) -> Any:
-        """The answer to an approved authorization request; its ``location`` has the code."""
+    def client_state(self, client_id: str) -> str:
+        """The digest a page of the client carries; any text for a client without a row."""
+        with self.factory() as db:
+            client = db.scalar(select(OAuth2Client).where(OAuth2Client.client_id == client_id))
+            return "no-such-client" if client is None else client_state_digest(client)
+
+    def approve(
+        self,
+        profile: str,
+        *,
+        consent: tuple[datetime | None, str | None] | None = None,
+        **query: str,
+    ) -> Any:
+        """The answer to an approved authorization request; its ``location`` has the code.
+
+        ``consent``: when the page was opened and the client state it showed. Without
+        it an additional profile gets a page opened a second ago (#3413).
+        """
         parameters = {
             "response_type": "code",
             "client_id": client_id_of("web", profile),
@@ -343,9 +401,59 @@ class OAuthRows:
         }
         request = self._request(profile, "/api/v1/oauth/authorize", parameters, {})
         user = _OAuthUser(user_id=USER_ID, email="user@example.test", session_id=SESSION_ID)
+        if consent is None and profile != "default":
+            consent = (
+                utcnow().replace(microsecond=0) - timedelta(seconds=1),
+                self.client_state(parameters["client_id"]),
+            )
+        if consent is not None:
+            user.consent_opened_at, user.consent_client_state = consent
         return self._run(
             profile, lambda server: server.create_authorization_response(request, grant_user=user)
         )
+
+    # --- the revocation endpoint ------------------------------------------------------
+
+    def revoke(self, profile: str, token: str, client: str | None = None, **form: str) -> Response:
+        """The answer of ``/revoke`` on the host of ``profile``.
+
+        The route reads ``oauth_routes.get_sync_session``. ``HOSTS`` names the
+        issuer host of an additional profile, the one that serves it (#3411).
+        """
+        app = FastAPI()
+        app.include_router(oauth_routes.router, prefix="/api/v1")
+        self.log.clear()
+        return TestClient(app, base_url=f"https://{HOSTS[profile]}").post(
+            "/api/v1/oauth/revoke",
+            data={"client_id": client or client_id_of("web", profile), "token": token, **form},
+        )
+
+
+def page_token(
+    client: OAuth2Client,
+    url: str,
+    *,
+    session_id: str,
+    user_id: str,
+    profile: str = "second",
+    opened_at: int | None = None,
+) -> str:
+    """The token of a consent page of an additional profile, for an answer sent to ``url``.
+
+    For an answer that no page was opened for, or whose page is of no interest.
+    ``opened_at``: seconds since the epoch, else now.
+    """
+    state = ConsentState(
+        session_id=session_id,
+        user_id=user_id,
+        host_profile=profile,
+        client_id=client.client_id,
+        client_state=client_state_digest(client),
+        parameters=request_parameters_digest(parse_qsl(urlsplit(url).query, True)),
+    )
+    return consent_state_token(
+        state, opened_at=consent_page_time() if opened_at is None else opened_at
+    )
 
 
 def own_resource(profile: str) -> str | None:

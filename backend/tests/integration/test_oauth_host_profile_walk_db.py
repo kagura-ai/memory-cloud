@@ -1,4 +1,4 @@
-"""Rows of another host profile at every OAuth route, on PostgreSQL (#3405).
+"""Rows of another host profile at every OAuth route, on PostgreSQL (#3405, #3411).
 
 ``PRESENTATIONS`` holds one request per way a client, a code, a device code or
 a token reaches the application: every OAuth route that reads one, the REST
@@ -8,8 +8,11 @@ the host profile ``second``.
 - On the default profile, with no entry and with a listed one, the request is
   answered as the same request with a value that no row carries, it runs the
   same statements and Redis commands, and no stored row changes.
-- On the host of ``second`` the OAuth routes are closed: they answer as a path
-  that does not exist and read nothing.
+- On the issuer host of ``second`` the token, the revocation and the
+  introspection endpoint find the rows (``SERVED_THERE``). The authorize page
+  answers a request without a session of the profile. Every other OAuth route is
+  closed there, and these three on another host of the profile: they
+  answer as a path that does not exist and read nothing.
 
 Nothing of the application is replaced but what ``oauth_world`` replaces.
 
@@ -37,6 +40,7 @@ import mcp_server.auth as mcp_auth
 import utils.encryption
 from auth.mcp_resource import profile_mcp_resource_identifier
 from auth.oauth_token_storage import hash_oauth_token
+from models.account_host_profile import AccountHostProfile
 from models.auth import (
     OAuth2AuthorizationCode,
     OAuth2Client,
@@ -45,13 +49,16 @@ from models.auth import (
 )
 from tests.api._route_inventory import _iter_routes
 from tests.api.test_profile_oauth_surface import CLOSED, _filled, _unknown
-from tests.auth._host_profiles import LISTED, SECOND, use_profiles
+from tests.auth._host_profiles import LISTED, SECOND, THIRD, use_profiles
+from tests.auth.test_oauth_surface_table import SPLIT
 from tests.integration._oauth_profile_pins import (
     CALLBACK,
     CLIENT_SECRET,
     DEVICE_GRANT,
+    EXPECTED,
     KEPT_CALLBACK,
     MEMORY_SCOPE,
+    ORIGIN,
     OTHER_SCOPE,
     REST_PATH,
     STATES,
@@ -83,6 +90,11 @@ pytestmark = [pytest.mark.asyncio(loop_scope="session"), pytest.mark.timeout(120
 __all__ = ["clients", "world"]
 
 SECOND_HOST = "second.example.org"
+WWW_HOST = "www.second.example.org"
+THIRD_HOST = "third.example.net"
+SECOND_RESOURCE = "https://second.example.org/mcp"
+TOKEN_URL = "/api/v1/oauth/token"
+NOT_FOUND = {"error": "HTTP-404", "message": "Not Found", "details": {}}
 ROLES = ("web", "kept", "device", "secret", "basic")
 TABLES = (
     "oauth_clients",
@@ -468,12 +480,16 @@ class Walk:
                 )
             await session.commit()
 
-    async def send(self, name: str, shown: Presented, host: str | None = None) -> Recorded:
+    async def send(
+        self, name: str, shown: Presented, host: str | None = None, *, signed_in: bool = False
+    ) -> Recorded:
         """The presentation ``name``, recorded; its counters start at zero."""
         await self.world.redis.fake.flushall()
         method, url, kwargs = PRESENTATIONS[name].build(self.world, shown)
         if host is not None:
             kwargs["headers"] = {**kwargs.get("headers", {}), "host": host}
+        if signed_in:
+            kwargs["headers"] = {**kwargs.get("headers", {}), **self.world.cookie}
         return await self.world.record(method, url, **kwargs)
 
 
@@ -635,24 +651,357 @@ async def test_a_closed_route_of_the_application_reads_nothing(
     assert (answer.statements, answer.store, answer.redis) == ([], [], [])
 
 
-@pytest.mark.parametrize("name", sorted(PRESENTATIONS))
+#: The endpoints an additional profile serves on its issuer host.
+SERVED_ENDPOINTS = frozenset({"oauth_token", "oauth_revoke", "introspect_token"})
+
+
+#: The presentations of the authorize page, sent with a session of the default profile:
+#: the status, and the start of the address the browser is sent to.
+SIGNED_OUT_THERE = {
+    "authorize_page": (307, f"https://{SECOND_HOST}/login?return_to="),
+    "consent": (401, ""),
+}
+
+
+@pytest.mark.parametrize(
+    "name", sorted(n for n, p in PRESENTATIONS.items() if p.endpoint not in SERVED_ENDPOINTS)
+)
 async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, name: str) -> None:
-    """The OAuth routes are closed there, and no route accepts a token of the profile."""
+    """The other OAuth routes are closed there, and no route accepts a token of the profile."""
     use_profiles(monkeypatch, SECOND)
     values = await walk.rows(walk.second, "second")
     before = await walk.stored()
 
     answer = await walk.send(name, Presented(walk.second, values), SECOND_HOST)
 
-    if PRESENTATIONS[name].endpoint:
-        assert (answer.status, answer.body) == (
-            404,
-            {"error": "HTTP-404", "message": "Not Found", "details": {}},
-        )
+    if name in SIGNED_OUT_THERE:
+        status, address = SIGNED_OUT_THERE[name]
+        assert answer.status == status
+        assert answer.headers.get("location", "").startswith(address)
+        assert ("location" in answer.headers) == bool(address)
+        assert (answer.statements, answer.redis) == ([], [])
+        assert answer.store == [("get", "session:<sid>")]
+    elif PRESENTATIONS[name].endpoint:
+        assert (answer.status, answer.body) == (404, NOT_FOUND)
         assert (answer.statements, answer.store, answer.redis) == ([], [], [])
     else:
         assert answer.status == 401
     assert await walk.stored() == before
+
+
+#: The question whether the account may use the profile.
+_ACCESS = ["SAVEPOINT", "SELECT account_host_profiles", "RELEASE SAVEPOINT"]
+
+
+def _asked(case: str) -> list[str]:
+    """The statements of ``case`` on the default profile, up to and with the question."""
+    ran = EXPECTED[case].statements
+    return [*ran[: ran.index("SELECT oauth_tokens FOR UPDATE") + 1], *_ACCESS]
+
+
+def _with_access(case: str) -> list[str]:
+    ran = EXPECTED[case].statements
+    return [*_asked(case), *ran[ran.index("SELECT oauth_tokens FOR UPDATE") + 1 :]]
+
+
+_REVOKED = {"status": "ok"}
+_NOT_OFFERED = {"error": "unsupported_grant_type"}
+#: Presentation -> status, body and statements on the issuer host, for an account that
+#: may use the profile.
+SERVED_THERE: dict[str, tuple[int, Any, list[str]]] = {
+    "code": (200, EXPECTED["code_exchange"].body, EXPECTED["code_exchange"].statements),
+    **{
+        name: (200, EXPECTED["refresh_rotating"].body, _with_access("refresh_rotating"))
+        for name in ("refresh", "refresh_of_the_device_flow", "refresh_with_basic_credentials")
+    },
+    "refresh_kept": (200, EXPECTED["refresh_kept"].body, _with_access("refresh_kept")),
+    "device_poll_pending": (400, _NOT_OFFERED, []),
+    "device_poll_approved": (400, _NOT_OFFERED, []),
+    "revoke_access": (200, _REVOKED, EXPECTED["revoke_access"].statements),
+    "revoke_refresh": (
+        200,
+        _REVOKED,
+        [
+            "SELECT oauth_clients",
+            "SELECT oauth_tokens",
+            "SET",
+            "SELECT users FOR UPDATE",
+            "DELETE oauth_authorization_codes",
+            "UPDATE oauth_tokens",
+        ],
+    ),
+    "introspect": (
+        200,
+        {
+            **EXPECTED["introspect_active"].body,
+            "client_id": UNKNOWN_CLIENT,
+            "aud": SECOND_RESOURCE,
+        },
+        EXPECTED["introspect_active"].statements,
+    ),
+}
+REFRESHES = sorted(name for name in SERVED_THERE if name.startswith("refresh"))
+#: Presentation -> the value of ``Walk.rows`` its row is found by.
+_VALUE_OF = {
+    "code": "code",
+    "refresh": "refresh",
+    "refresh_kept": "kept_refresh",
+    "refresh_of_the_device_flow": "device_refresh",
+    "refresh_with_basic_credentials": "basic_refresh",
+    "revoke_access": "access",
+    "revoke_refresh": "refresh",
+}
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def access(world: World) -> AsyncIterator[None]:
+    """The account may use the profile ``second``."""
+    async with world.maker() as session:
+        session.add(
+            AccountHostProfile(
+                user_id=world.user_id, host_profile="second", state="active", started_via="operator"
+            )
+        )
+        await session.commit()
+    yield
+    async with world.maker() as session:
+        await session.execute(
+            delete(AccountHostProfile).where(AccountHostProfile.user_id == world.user_id)
+        )
+        await session.commit()
+
+
+Stored = dict[str, list[dict[str, Any]]]
+
+
+def _row(stored: Stored, table: str, column: str, value: str) -> dict[str, Any]:
+    (row,) = [row for row in stored[table] if row[column] == value]
+    return row
+
+
+def _changes(before: Stored, after: Stored) -> dict[str, dict[str, set[Any]]]:
+    """Table -> what was added, what is gone (rows by id) and which columns changed."""
+    found: dict[str, dict[str, set[Any]]] = {}
+    for table in TABLES:
+        old = {row["id"]: row for row in before[table]}
+        new = {row["id"]: row for row in after[table]}
+        change = {
+            "added": set(new) - set(old),
+            "gone": set(old) - set(new),
+            "changed": {
+                (key, column)
+                for key in set(old) & set(new)
+                for column in old[key]
+                if old[key][column] != new[key][column]
+            },
+        }
+        if any(change.values()):
+            found[table] = change
+    return found
+
+
+async def test_every_presentation_of_a_served_endpoint_has_an_expectation() -> None:
+    assert set(SERVED_THERE) == {
+        name for name, shown in PRESENTATIONS.items() if shown.endpoint in SERVED_ENDPOINTS
+    }
+
+
+@pytest.mark.usefixtures("access")
+@pytest.mark.parametrize("signed_in", [False, True], ids=["no-cookie", "cookie"])
+@pytest.mark.parametrize("name", sorted(SERVED_THERE))
+async def test_the_rows_of_a_profile_at_its_issuer_host(
+    walk: Walk, monkeypatch, name: str, signed_in: bool
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    values = await walk.rows(walk.second, "second")
+    before = await walk.stored()
+
+    answer = await walk.send(name, Presented(walk.second, values), SECOND_HOST, signed_in=signed_in)
+
+    assert (answer.status, answer.body, answer.statements) == SERVED_THERE[name]
+    assert (answer.store, answer.redis) == ([], [])
+
+    after = await walk.stored()
+    changes = _changes(before, after)
+    if name == "code":
+        used = _row(before, "oauth_authorization_codes", "code", values["code"])
+        assert changes.pop("oauth_authorization_codes") == {
+            "added": set(),
+            "gone": {used["id"]},
+            "changed": set(),
+        }
+        source = used
+    elif name in _VALUE_OF:
+        column = "access_token" if name == "revoke_access" else "refresh_token"
+        source = _row(before, "oauth_tokens", column, hash_oauth_token(values[_VALUE_OF[name]]))
+    else:
+        assert changes == {}
+        return
+
+    tokens = changes.pop("oauth_tokens")
+    assert changes == {}
+    assert tokens["gone"] == set()
+    touched = {column for key, column in tokens["changed"] if key == source["id"]}
+    assert {key for key, _ in tokens["changed"]} <= {source["id"]}
+    if name in ("code", "refresh", "refresh_of_the_device_flow", "refresh_with_basic_credentials"):
+        (added,) = [row for row in after["oauth_tokens"] if row["id"] in tokens["added"]]
+        assert added["host_profile_id"] == "second"
+        assert added["grant_id"] == source["grant_id"]
+        assert added["resource"] == SECOND_RESOURCE
+        assert touched == (
+            set() if name == "code" else {"access_token_revoked_at", "refresh_token_revoked_at"}
+        )
+        return
+    assert tokens["added"] == set()
+    if name == "revoke_access":
+        assert touched == {"access_token_revoked_at"}
+    elif name == "revoke_refresh":
+        assert touched == {"revoked", "access_token_revoked_at", "refresh_token_revoked_at"}
+    else:
+        assert {"refresh_token", "grant_id", "host_profile_id", "resource"}.isdisjoint(touched)
+        assert "access_token" in touched
+
+
+@pytest.mark.parametrize("name", REFRESHES)
+async def test_a_refresh_without_access_to_the_profile(walk: Walk, monkeypatch, name: str) -> None:
+    use_profiles(monkeypatch, SECOND)
+    values = await walk.rows(walk.second, "second")
+    before = await walk.stored()
+
+    answer = await walk.send(name, Presented(walk.second, values), SECOND_HOST)
+
+    assert (answer.status, answer.body) == (400, {"error": "invalid_grant"})
+    assert answer.statements == _asked("refresh_rotating")
+    assert (answer.store, answer.redis) == ([], [])
+    assert await walk.stored() == before
+
+
+@pytest.mark.usefixtures("access")
+async def test_a_rotated_refresh_token_presented_again(walk: Walk, monkeypatch) -> None:
+    use_profiles(monkeypatch, SECOND)
+    values = await walk.rows(walk.second, "second")
+
+    async def refresh(token: str) -> tuple[int, Any]:
+        answer = await walk.world.request(
+            "POST",
+            TOKEN_URL,
+            headers={"host": SECOND_HOST},
+            data={
+                "grant_type": "refresh_token",
+                "client_id": walk.second["web"],
+                "refresh_token": token,
+            },
+        )
+        return answer.status_code, answer.json()
+
+    status, issued = await refresh(values["refresh"])
+    assert status == 200
+    refused = (400, {"error": "invalid_grant"})
+    assert await refresh(values["refresh"]) == refused
+    assert await refresh(issued["refresh_token"]) == refused
+
+
+@pytest.mark.usefixtures("access")
+@pytest.mark.parametrize("name", sorted(SERVED_THERE))
+async def test_the_served_endpoints_with_an_issuer_host_of_its_own(
+    walk: Walk, monkeypatch, name: str
+) -> None:
+    use_profiles(monkeypatch, SPLIT)
+    values = await walk.rows(walk.second, "second")
+    shown = Presented(walk.second, values)
+    before = await walk.stored()
+
+    elsewhere = await walk.send(name, shown, SECOND_HOST)
+    assert (elsewhere.status, elsewhere.body) == (404, NOT_FOUND)
+    assert (elsewhere.statements, elsewhere.store, elsewhere.redis) == ([], [], [])
+    assert await walk.stored() == before
+
+    answer = await walk.send(name, shown, WWW_HOST)
+    status, body, statements = SERVED_THERE[name]
+    if name == "introspect":
+        body = {**body, "aud": "https://www.second.example.org/mcp"}
+    assert (answer.status, answer.body, answer.statements) == (status, body, statements)
+
+
+async def test_introspection_on_another_additional_profile(walk: Walk, monkeypatch) -> None:
+    """A client of ``third`` learns nothing about a token of ``second``."""
+    use_profiles(monkeypatch, SECOND, THIRD)
+    world = walk.world
+    values = await walk.rows(walk.second, "second")
+    of_third = _client("secret", f"secret-third-{uuid4().hex[:12]}", world.user_id)
+    of_third.host_profile = "third"
+    third_id = of_third.client_id
+    async with world.maker() as session:
+        session.add(of_third)
+        await session.commit()
+    try:
+        answer = await walk.send(
+            "introspect", Presented({**walk.second, "secret": third_id}, values), THIRD_HOST
+        )
+        assert (answer.status, answer.body) == (200, {"active": False})
+        foreign = await walk.send("introspect", Presented(walk.second, values), THIRD_HOST)
+        assert foreign == EXPECTED["introspect_unknown_client"]
+    finally:
+        async with world.maker() as session:
+            await session.execute(delete(OAuth2Client).where(OAuth2Client.client_id == third_id))
+            await session.commit()
+
+
+@pytest.mark.usefixtures("access")
+@pytest.mark.parametrize("name", ["code", "refresh"])
+async def test_the_resource_of_the_default_profile_is_refused(
+    walk: Walk, monkeypatch, name: str
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    values = await walk.rows(walk.second, "second")
+    before = await walk.stored()
+    method, url, kwargs = PRESENTATIONS[name].build(walk.world, Presented(walk.second, values))
+    kwargs["data"]["resource"] = f"{ORIGIN}/mcp"
+
+    answer = await walk.world.request(method, url, headers={"host": SECOND_HOST}, **kwargs)
+
+    assert (answer.status_code, answer.json()["error"]) == (400, "invalid_target")
+    assert await walk.stored() == before
+
+
+@pytest.mark.usefixtures("access")
+async def test_a_deployment_defined_client_of_the_profile(
+    clients: Any,  # noqa: F811 - a fixture
+    monkeypatch,
+) -> None:
+    use_profiles(monkeypatch, SECOND)
+    world: World = clients.world
+    entry = deployment_entry(clients.deployment, clients.deployment_secret)
+    configure(monkeypatch, {**entry, "host_profile": "second"})
+    await start(world, monkeypatch)
+    _, refresh = await world.token(clients.deployment)
+    async with world.maker() as session:
+        await session.execute(
+            update(OAuth2Token)
+            .where(OAuth2Token.client_id == clients.deployment)
+            .values(host_profile="second", grant_id=uuid4(), resource=SECOND_RESOURCE)
+        )
+        await session.commit()
+
+    async def ask(host: str | None, secret: str) -> Any:
+        return await world.request(
+            "POST",
+            TOKEN_URL,
+            headers={} if host is None else {"host": host},
+            data={
+                "grant_type": "refresh_token",
+                "client_id": clients.deployment,
+                "client_secret": secret,
+                "refresh_token": refresh,
+            },
+        )
+
+    for refused in (
+        await ask(SECOND_HOST, "another-secret"),
+        await ask(None, clients.deployment_secret),
+    ):
+        assert refused.json()["error"] == "invalid_client"
+    assert (await ask(SECOND_HOST, clients.deployment_secret)).status_code == 200
 
 
 # --- one approval on the default profile ----------------------------------------------------------

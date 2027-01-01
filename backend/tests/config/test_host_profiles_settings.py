@@ -631,6 +631,59 @@ def test_oauth_issuer_host_must_be_one_of_the_hosts() -> None:
     )
 
 
+# ------------------------------------------------------------- display name (#3412)
+
+
+def test_the_display_key_is_an_optional_key() -> None:
+    assert host_profiles.DISPLAY_KEYS == frozenset({"display_name"})
+    profiles = _parse(_entry(display_name="Second Notes"))
+    (profile,) = profiles
+    assert profile.display_name == "Second Notes"
+    assert profile.enabled is False
+    assert HOST in not_enabled_hosts(profiles)
+    assert _refused(_entry(display_name="Second", enabled=True)) == _refused(_entry(enabled=True))
+
+
+@pytest.mark.parametrize("overrides", [{}, {"display_name": ""}])
+def test_display_name_absent_or_empty(overrides: dict[str, Any]) -> None:
+    (profile,) = _parse(_entry(**overrides))
+    assert profile == HostProfile(id="second", hosts=(HOST,), base_url=BASE_URL, enabled=False)
+    assert profile.display_name == ""
+
+
+@pytest.mark.parametrize("value", ["x", "x" * 60, "メモ 帳", "A  b", "<b>", "{x}"])
+def test_a_display_name_is_kept_as_it_is(value: str) -> None:
+    (profile,) = _parse(_entry(display_name=value))
+    assert profile.display_name == value
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "x" * 61,
+        " x",
+        "x ",
+        " ",
+        "a\tb",
+        "a\nb",
+        "a\u200bb",
+        "a\u202eb",
+        "a\u3000b",
+        "a\u00a0b",
+        "a\u2028b",
+        1,
+        None,
+        True,
+        [],
+    ],
+)
+def test_a_display_name_of_another_form_is_refused(value: Any) -> None:
+    assert _refused(_entry(display_name=value)) == (
+        "HOST_PROFILES: entry 1 has an invalid 'display_name' (empty, or 1 to 60 printable "
+        "characters without a space at either end)"
+    )
+
+
 # ---------------------------------------------------------------- startup
 
 
@@ -655,6 +708,7 @@ def test_malformed_value_stops_startup_without_repeating_it(clean_env) -> None:
         [_entry(terms_version="marker version")],
         [_entry(oauth_issuer="https://marker-host.example.net")],
         [_entry(oauth_issuer="https://second.example.org/marker-path")],
+        [_entry(display_name=" marker name")],
         [_entry(), _entry(id="marker-id", hosts=[HOST])],
         [_entry(**{"marker-key": 1})],
         [_entry(workspace_plan="marker-plan")],

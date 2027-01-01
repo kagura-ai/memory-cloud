@@ -14,14 +14,17 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import func, select, text
 
+from api.routes.me_oauth_grants import disconnect_oauth_grant
 from auth.deployment_clients import DEPLOYMENT_PROVIDER
 from auth.oauth_registration_clients import OPERATOR_REGISTERED_PROVIDER
 from models.auth import (
     APIKey,
     Context,
+    OAuth2AuthorizationCode,
     OAuth2Client,
+    OAuth2DeviceCode,
     OAuth2Token,
     OAuthGrantSetting,
     Workspace,
@@ -37,10 +40,12 @@ from services.credential_default_context import (
     readable_context_options,
     set_grant_default_context,
 )
-from services.memory_source import ClientSource
-from services.oauth_grant_revocation import revoke_user_client_grants
+from services.memory_source import ClientSource, own_oauth_client_sources
+from services.oauth_grant_revocation import has_pending_approval, revoke_user_client_grants
+from tests.integration._sign_in_pins import shapes
 from tests.integration._slot_world import StatementRecorder
 from utils.datetime import utcnow
+from utils.exceptions import NotFoundException
 from utils.public_id import PublicIdPrefix, new_public_id
 
 
@@ -636,7 +641,7 @@ async def test_the_name_source_changes_nothing_else(db_session):
 @pytest.mark.asyncio
 async def test_api_key_default_is_cleared_when_its_context_is_deleted(db_session):
     """``ON DELETE SET NULL`` on both columns (the model's FKs)."""
-    from sqlalchemy import delete, select
+    from sqlalchemy import delete
 
     user = f"u-{uuid4().hex[:8]}"
     _ws_a, _ws_b, ctx = await _seed(db_session, user)
@@ -669,3 +674,174 @@ async def test_api_key_default_is_cleared_when_its_context_is_deleted(db_session
     ).scalar_one()
     assert key_default is None
     assert grant_default is None
+
+
+# --- what the list and the pending approval run (#3414) --------------------
+
+#: The memberships of the reach rule, then the sources.
+_SOURCES_READ = ["SELECT workspace_members", "SELECT memory_sources"]
+
+
+def _code(client_id: str, user: str, *, minutes: int = 10) -> OAuth2AuthorizationCode:
+    return OAuth2AuthorizationCode(
+        code=uuid4().hex,
+        client_id=client_id,
+        user_id=user,
+        redirect_uri="http://127.0.0.1/cb",
+        scope="memory:read",
+        auth_time=utcnow(),
+        expires_at=utcnow() + timedelta(minutes=minutes),
+    )
+
+
+def _device(client_id: str, user: str, *, minutes: int = 10, approved: bool = True):
+    return OAuth2DeviceCode(
+        device_code=uuid4().hex,
+        user_code=uuid4().hex[:8].upper(),
+        client_id=client_id,
+        scope="memory:read",
+        user_id=user,
+        authorized_at=utcnow() if approved else None,
+        expires_at=utcnow() + timedelta(minutes=minutes),
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_statements_of_the_list(db_session):
+    user = f"u-{uuid4().hex[:8]}"
+    ws_a, _ws_b, ctx = await _seed(db_session, user)
+    client_id = await _client(db_session)
+    newest = _token(client_id, user, "memory:write", age_minutes=1)
+    db_session.add_all(
+        [_token(client_id, user, "memory:read", refresh=True, age_minutes=9), newest]
+    )
+    ref = await _written_by(db_session, user, client_id, ctx["a1"])
+
+    with StatementRecorder(db_session.bind) as recorder:
+        (grant,) = await list_grants(db_session, user_id=user)
+
+    assert shapes(recorder.statements) == [
+        "SELECT oauth_tokens",
+        "SELECT oauth_grant_settings",
+        "SELECT oauth_clients",
+        "SAVEPOINT",
+        *_SOURCES_READ,
+        "RELEASE SAVEPOINT",
+    ]
+    assert (grant.client_id, grant.client_name, grant.state) == (client_id, "Desktop App", "active")
+    assert grant.scopes == ["memory:read", "memory:write"]
+    assert grant.last_issued_at == newest.issued_at
+    assert grant.sources == [ClientSource(workspace_id=ws_a.id, source_ref=ref)]
+
+    with StatementRecorder(db_session.bind) as recorder:
+        sources = await own_oauth_client_sources(db_session, user_id=user, client_ids=[client_id])
+    assert shapes(recorder.statements) == _SOURCES_READ
+    assert sources == {client_id: grant.sources}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("pending", "expected"),
+    [
+        pytest.param([], False, id="nothing"),
+        pytest.param([_code], True, id="code"),
+        pytest.param([_device], True, id="approved-device-code"),
+        pytest.param([lambda *a: _code(*a, minutes=-1)], False, id="expired-code"),
+        pytest.param([lambda *a: _device(*a, minutes=-1)], False, id="expired-device-code"),
+        pytest.param([lambda *a: _device(*a, approved=False)], False, id="undecided-device-code"),
+    ],
+)
+async def test_the_statement_of_a_pending_approval(db_session, pending, expected):
+    user = f"u-{uuid4().hex[:8]}"
+    client_id = await _client(db_session)
+    db_session.add_all([build(client_id, user) for build in pending])
+    await db_session.flush()
+
+    with StatementRecorder(db_session.bind) as recorder:
+        assert await has_pending_approval(db_session, user, client_id) is expected
+
+    assert shapes(recorder.statements) == ["SELECT oauth_authorization_codes"]
+
+
+# --- rows of an additional host profile (#3414) ----------------------------
+
+
+def _of_profile(row):
+    """The same row, issued on the profile ``second``."""
+    row.host_profile = "second"
+    row.grant_id = uuid4()
+    return row
+
+
+@pytest.mark.asyncio
+async def test_the_list_counts_the_rows_of_the_default_profile_only(db_session):
+    user = f"u-{uuid4().hex[:8]}"
+    both, elsewhere = [await _client(db_session, name) for name in ("Both", "Elsewhere")]
+    own = _token(both, user, "memory:read", age_minutes=120)
+    db_session.add_all(
+        [
+            own,
+            _of_profile(_token(both, user, "memory:write", refresh=True, age_minutes=1)),
+            _of_profile(_token(elsewhere, user, "memory:write", refresh=True)),
+        ]
+    )
+    await db_session.flush()
+
+    (grant,) = await list_grants(db_session, user_id=user)
+
+    # Its own token expired; the one of the other profile changes nothing.
+    assert (grant.client_id, grant.state, grant.scopes) == (both, "reconnect_required", [])
+    assert grant.last_issued_at == own.issued_at
+    assert await list_grants(db_session, user_id=user, client_id=elsewhere) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("build", [_code, _device])
+async def test_an_approval_on_another_profile_is_not_pending(db_session, build):
+    user = f"u-{uuid4().hex[:8]}"
+    client_id = await _client(db_session)
+    db_session.add(_of_profile(build(client_id, user)))
+    await db_session.flush()
+    assert await has_pending_approval(db_session, user, client_id) is False
+
+    db_session.add(build(client_id, user))
+    await db_session.flush()
+    assert await has_pending_approval(db_session, user, client_id) is True
+
+
+async def _rows_left(db, client_id: str) -> int:
+    return sum(
+        [
+            await db.scalar(
+                select(func.count()).select_from(model).where(model.client_id == client_id)
+            )
+            for model in (OAuth2AuthorizationCode, OAuth2DeviceCode, OAuth2Token)
+        ]
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_disconnect_of_a_client_with_rows_of_another_profile(db_session):
+    """The answer follows from the grants of the default profile alone."""
+    user = f"u-{uuid4().hex[:8]}"
+    client_id = await _client(db_session)
+    db_session.add_all(
+        _of_profile(row)
+        for row in (
+            _token(client_id, user, "memory:read", refresh=True),
+            _code(client_id, user),
+            _device(client_id, user),
+        )
+    )
+    await db_session.flush()
+
+    with patch.object(db_session, "commit", new=db_session.flush):
+        with pytest.raises(NotFoundException) as refused:
+            await disconnect_oauth_grant(client_id, {"user_id": user}, db_session)
+        assert refused.value.status_code == 404
+        assert await _rows_left(db_session, client_id) == 3
+
+        db_session.add(_token(client_id, user, "memory:read"))
+        await db_session.flush()
+        await disconnect_oauth_grant(client_id, {"user_id": user}, db_session)
+    assert await _rows_left(db_session, client_id) == 0

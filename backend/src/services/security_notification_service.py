@@ -57,6 +57,10 @@ dropped with a
 details expired still gets a digest that reports how many occurrences could
 not be listed.
 
+A notice of an additional host profile (#3412) has a window, a link and a text of
+its own: the profile is part of the event in every key (:func:`_event_key`), so two
+profiles never share a window and the profile is known when a digest is sent.
+
 Known limitation: delivery is at most once. When a process crashes after a
 window was claimed and before its email was sent, that email is lost.
 
@@ -98,6 +102,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from auth.host_profile import profile_entry, stored_profile
+from auth.profile_display import profile_display_name
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from db.base import _get_session_factory
 from db.redis import get_redis_client
@@ -170,6 +177,9 @@ _DIGEST_MAX_ATTEMPTS = 3
 _IMMEDIATE_PER_WINDOW = 3
 _DIGEST_RETRY_DELAY_SECONDS = 60
 _MEMBER_SEPARATOR = "|"
+# Between the event and an additional host profile in a key (:func:`_event_key`).
+# Neither an event value nor a profile id can hold it.
+_PROFILE_MARK = "@"
 # Windows claimed per job run, and the time after which a run stops claiming
 # (sends are sequential with a 10 s timeout each); the rest wait for the next
 # minute.
@@ -568,6 +578,7 @@ def render_security_notification(
     window_minutes: int,
     profile_page_url: str,
     total: int | None = None,
+    service_name: str | None = None,
 ) -> tuple[str, str]:
     """Build the subject and plain-text body of a security notice.
 
@@ -580,6 +591,8 @@ def render_security_notification(
         profile_page_url: ``<FRONTEND_URL>/profile``.
         total: How many occurrences the digest covers when more happened
             than were kept in ``occurrences``; defaults to their number.
+        service_name: The name an additional host profile shows (#3412). An
+            authorized app then has the text of that profile.
 
     Returns:
         ``(subject, text)``.
@@ -588,6 +601,10 @@ def render_security_notification(
     subject, description = _EVENT_TEXT[event]
     count = max(total or 0, len(occurrences))
     listed = occurrences[:_DIGEST_MAX_OCCURRENCES]
+    if service_name is not None and event == SecurityEvent.OAUTH_CLIENT_AUTHORIZED:
+        return _render_profile_authorization(
+            service_name, listed, count, digest, window_minutes, profile_page_url
+        )
     if event == SecurityEvent.FILE_BLOCKED:
         return _render_file_blocked(subject, listed, count, digest, window_minutes)
 
@@ -736,6 +753,73 @@ def render_security_notification(
         "You receive this notice for every security-sensitive change to your",
         "account and every sign-in from an unrecognized device; it cannot be",
         "turned off.",
+    ]
+    return subject, "\n".join(lines) + "\n"
+
+
+def _render_profile_authorization(
+    service_name: str,
+    listed: list[SecurityOccurrence],
+    count: int,
+    digest: bool,
+    window_minutes: int,
+    page_url: str,
+) -> tuple[str, str]:
+    """The notice for an app authorized on an additional host profile (#3412).
+
+    Its own text: the default one names the default service and pages an
+    additional profile does not have. ``service_name`` is a setting that was
+    checked when it was read, so it is shown as it is.
+    """
+    subject = f"An app was connected to your {service_name} account"
+    lines = [f"An app was authorized to access your {service_name} account."]
+    if digest:
+        times = "time" if count == 1 else "times"
+        subject = f"{subject} ({count} more {times})"
+        lines += [
+            "This is a follow-up to the security notices we sent you a few minutes ago.",
+            f"Since then the same authorization happened {count} more {times}, "
+            f"within {window_minutes} minutes of the first:",
+        ]
+    lines.append("")
+    _, description = _EVENT_TEXT[SecurityEvent.OAUTH_CLIENT_AUTHORIZED]
+    for occurrence in listed:
+        lines += [
+            f"  - {description}",
+            f"    When:        {occurrence.occurred_at}",
+            f"    IP address:  {occurrence.ip or 'unknown'}",
+            f"    Device:      {occurrence.user_agent or 'unknown'}",
+        ]
+        if occurrence.client_name:
+            lines += [
+                f'    App:         "{occurrence.client_name}"',
+                "                 (the name the app registered itself with)",
+            ]
+        lines.append("")
+    if not listed:
+        lines += [
+            f"  {count} {'occurrence' if count == 1 else 'occurrences'} of this authorization "
+            "could not be listed: their details",
+            "  expired before this email was sent.",
+            "",
+        ]
+    elif count > len(listed):
+        lines += [f"  ... and {count - len(listed)} more.", ""]
+    lines.append("Wasn't you?")
+    if get_settings().password_login_enabled:
+        lines += [
+            'Reset your password with "Forgot password?" on the sign-in page: a reset signs every',
+            "browser out and ends the connection of every app.",
+        ]
+    else:
+        lines.append("Ask the administrator of this service.")
+    lines += [
+        "",
+        f"  {page_url}",
+        "",
+        "Type the address yourself or use a bookmark if you prefer. "
+        "We never ask for your password by email.",
+        "You receive this notice for every app you connect; it cannot be turned off.",
     ]
     return subject, "\n".join(lines) + "\n"
 
@@ -967,6 +1051,7 @@ def schedule_security_notification(
     client_name: str | None = None,
     sign_in_method: str | None = None,
     actor_user_id: str | None = None,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> None:
     """Queue the notice for a change that has just committed.
 
@@ -988,6 +1073,8 @@ def schedule_security_notification(
         actor_user_id: The acting user when it is not the owner (an admin
             acting on the owner's credentials). The notice then names them
             and leaves out the IP address and user agent, which are theirs.
+        host_profile: The host profile the change was made on (#3412); an
+            additional one has a window, a link and a text of its own.
     """
     try:
         background_tasks.add_task(
@@ -1004,6 +1091,7 @@ def schedule_security_notification(
                 client_name=client_name,
                 sign_in_method=sign_in_method,
                 actor_user_id=actor_user_id,
+                host_profile=host_profile,
             ),
         )
     except Exception as exc:
@@ -1211,6 +1299,7 @@ def _notice_kwargs(
     client_name: str | None,
     sign_in_method: str | None,
     actor_user_id: str | None,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> dict[str, Any]:
     """Keyword arguments of :func:`notify_security_event` for one occurrence.
 
@@ -1218,7 +1307,8 @@ def _notice_kwargs(
     caller is not the recipient (``actor_user_id`` names someone else: an
     administrator acting on a member's credentials) they are dropped, taken
     from the request or passed explicitly alike (#1879): the member must not
-    be shown another person's IP address and browser.
+    be shown another person's IP address and browser. The host profile is
+    handed on only when it is an additional one.
     """
     if actor_user_id is not None and actor_user_id != user_id:
         ip = user_agent = None
@@ -1236,6 +1326,7 @@ def _notice_kwargs(
         "client_name": client_name,
         "sign_in_method": sign_in_method,
         "actor_user_id": actor_user_id if actor_user_id != user_id else None,
+        **({} if host_profile == DEFAULT_PROFILE_ID else {"host_profile": host_profile}),
     }
 
 
@@ -1251,6 +1342,7 @@ async def notify_security_event(
     client_name: str | None = None,
     sign_in_method: str | None = None,
     actor_user_id: str | None = None,
+    host_profile: str = DEFAULT_PROFILE_ID,
     session_factory: Callable[[], AsyncSession] | None = None,
     email_service: EmailService | None = None,
 ) -> None:
@@ -1270,11 +1362,13 @@ async def notify_security_event(
         client_name: OAuth client name (untrusted), when already known.
         sign_in_method: The removed sign-in method.
         actor_user_id: The acting administrator, when not the owner.
+        host_profile: The host profile the change was made on.
         session_factory: Override for tests; defaults to the app's factory.
         email_service: Override for tests; defaults to the configured one.
     """
     try:
         event = SecurityEvent(event)
+        event_key = _event_key(event, host_profile)
         factory = session_factory or _get_session_factory()
         async with factory() as db:
             recipient = await resolve_deliverable_address(db, user_id)
@@ -1301,14 +1395,14 @@ async def notify_security_event(
             actor=actor,
             linked_accounts=linked_accounts or None,
         )
-        outcome, window_id = await _buffer_if_window_open(user_id, event, occurrence)
+        outcome, window_id = await _buffer_if_window_open(user_id, event_key, occurrence)
         if outcome == _BUFFERED:
             logger.info(
                 "security_notification_buffered", user_id=user_id, security_event=event.value
             )
             return
         result = await _deliver(
-            recipient, user_id, event, [occurrence], digest=False, email=email_service
+            recipient, user_id, event_key, [occurrence], digest=False, email=email_service
         )
         if result == _FAILED:
             # A definite failure is retried by the flush job, like a digest.
@@ -1319,10 +1413,10 @@ async def notify_security_event(
             # timed-out send may still arrive, so it keeps the window.
             occurrences, total = [occurrence], 1
             if outcome == _OPENED and window_id is not None:
-                buffered, buffered_total = await _close_window(user_id, event, window_id)
+                buffered, buffered_total = await _close_window(user_id, event_key, window_id)
                 occurrences += buffered
                 total += buffered_total
-            await _park_for_retry(user_id, event, occurrences, total)
+            await _park_for_retry(user_id, event_key, occurrences, total)
     except Exception as exc:
         # Type only: a driver error's text could echo the address.
         logger.error(
@@ -1331,6 +1425,26 @@ async def notify_security_event(
             security_event=str(event),
             error_type=type(exc).__name__,
         )
+
+
+def _event_key(event: SecurityEvent, host_profile: str) -> str:
+    """The text that names ``event`` on ``host_profile`` in every key (#3412).
+
+    The event alone on the default profile, ``<event>@<profile id>`` on another.
+    """
+    stored = stored_profile(host_profile)
+    return event.value if stored is None else f"{event.value}{_PROFILE_MARK}{stored}"
+
+
+def _split_event_key(event_key: str) -> tuple[SecurityEvent, str]:
+    """The event and the host profile id of a text of :func:`_event_key`.
+
+    Raises:
+        ValueError: The text names no event. A profile that is not configured
+            (any more) is no error.
+    """
+    name, _, profile = event_key.partition(_PROFILE_MARK)
+    return SecurityEvent(name), profile or DEFAULT_PROFILE_ID
 
 
 def _member(user_id: str, event: SecurityEvent | str, window_id: str) -> str:
@@ -1374,7 +1488,7 @@ _TX_RETRIES = 5
 
 
 async def _buffer_if_window_open(
-    user_id: str, event: SecurityEvent, occurrence: SecurityOccurrence
+    user_id: str, event: SecurityEvent | str, occurrence: SecurityOccurrence
 ) -> tuple[str, str | None]:
     """Decide how ``occurrence`` is sent and record it — atomically.
 
@@ -1445,14 +1559,14 @@ async def _buffer_if_window_open(
             except WatchError:
                 continue
         logger.warning(
-            "security_notification_record_contended", user_id=user_id, security_event=event.value
+            "security_notification_record_contended", user_id=user_id, security_event=str(event)
         )
         return _SEND_NOW, None
     except Exception as exc:
         logger.warning(
             "security_notification_redis_unavailable",
             user_id=user_id,
-            security_event=event.value,
+            security_event=str(event),
             error_type=type(exc).__name__,
         )
         return _SEND_NOW, None
@@ -1460,7 +1574,7 @@ async def _buffer_if_window_open(
 
 async def _park_for_retry(
     user_id: str,
-    event: SecurityEvent,
+    event: SecurityEvent | str,
     occurrences: list[SecurityOccurrence],
     total: int,
     *,
@@ -1504,14 +1618,14 @@ async def _park_for_retry(
         logger.warning(
             "security_notification_retry_scheduled",
             user_id=user_id,
-            security_event=event.value,
+            security_event=str(event),
             occurrences=total,
         )
     except Exception as exc:
         logger.error(
             "security_notification_retry_unavailable",
             user_id=user_id,
-            security_event=event.value,
+            security_event=str(event),
             error_type=type(exc).__name__,
         )
 
@@ -1631,7 +1745,7 @@ async def _release_lock(client: Any, lock_key: str, token: str) -> None:
 
 
 async def _close_window(
-    user_id: str, event: SecurityEvent, window_id: str
+    user_id: str, event: SecurityEvent | str, window_id: str
 ) -> tuple[list[SecurityOccurrence], int]:
     """Close a window whose opening notice failed — one transaction; never raises.
 
@@ -1670,20 +1784,20 @@ async def _close_window(
         else:
             raise RuntimeError("close_window_contended")
         logger.info(
-            "security_notification_window_closed", user_id=user_id, security_event=event.value
+            "security_notification_window_closed", user_id=user_id, security_event=str(event)
         )
         occurrences: list[SecurityOccurrence] = []
         for raw in raw_items or []:
             try:
                 occurrences.append(SecurityOccurrence.from_json(raw))
             except (ValueError, TypeError):
-                logger.warning("security_notification_bad_buffer_item", security_event=event.value)
+                logger.warning("security_notification_bad_buffer_item", security_event=str(event))
         return occurrences, max(int(raw_total or 0), len(occurrences))
     except Exception as exc:
         logger.warning(
             "security_notification_window_close_failed",
             user_id=user_id,
-            security_event=event.value,
+            security_event=str(event),
             error_type=type(exc).__name__,
         )
         return [], 0
@@ -1696,7 +1810,8 @@ async def purge_user_notification_state(user_id: str) -> int:
     buffer, counter, claim, attempts, meta and lock key, with one ``ZSCAN`` of the
     due set and one ``SCAN`` of the keyspace. Keys are matched exactly (the
     window id is the last segment), so another user whose id shares a prefix
-    is never touched. Never raises.
+    is never touched. The keys of an additional host profile are recognized by
+    their form, not by the settings: its entry may be gone. Never raises.
 
     Args:
         user_id: The erased account's ``users.user_id``.
@@ -1726,6 +1841,9 @@ async def purge_user_notification_state(user_id: str) -> int:
                 if key.startswith(prefix) and _WINDOW_ID_RE.fullmatch(key[len(prefix) :]):
                     keys.add(key)
                     break
+            else:
+                if _is_profile_key(key, user_id):
+                    keys.add(key)
         if keys:
             removed += int(await client.delete(*keys))
     except Exception as exc:
@@ -1733,6 +1851,27 @@ async def purge_user_notification_state(user_id: str) -> int:
             "security_notification_purge_failed", user_id=user_id, error_type=type(exc).__name__
         )
     return removed
+
+
+# The end of a key of an additional host profile (:func:`_event_key`), and of one that
+# is per window. The profile id has the form ``HOST_PROFILES`` accepts.
+_PROFILE_EVENT_RE = re.compile(
+    rf"(?:{'|'.join(event.value for event in SecurityEvent)})"
+    rf"{_PROFILE_MARK}[a-z0-9][a-z0-9._-]{{0,63}}"
+)
+_PROFILE_WINDOW_RE = re.compile(rf"{_PROFILE_EVENT_RE.pattern}:[0-9a-f]{{32}}")
+
+
+def _is_profile_key(key: str, user_id: str) -> bool:
+    """Whether ``key`` is a notice key of ``user_id`` on an additional host profile."""
+    for template, form in (
+        (_OPEN_KEY, _PROFILE_EVENT_RE),
+        *((template, _PROFILE_WINDOW_RE) for template in (*_WINDOW_KEY_TEMPLATES, _LOCK_KEY)),
+    ):
+        prefix = template.partition("{event}")[0].format(user_id=user_id)
+        if key.startswith(prefix) and form.fullmatch(key, len(prefix)):
+            return True
+    return False
 
 
 async def _user_due_members(client: Any, user_id: str) -> list[str]:
@@ -1826,7 +1965,7 @@ def _monotonic() -> float:
 async def _deliver(
     recipient: str,
     user_id: str,
-    event: SecurityEvent,
+    event: SecurityEvent | str,
     occurrences: list[SecurityOccurrence],
     *,
     digest: bool,
@@ -1840,6 +1979,10 @@ async def _deliver(
     provider is a definite failure and only a lost answer is uncertain. The
     ``wait_for`` here is the backstop for a provider that does neither.
 
+    ``event`` may be an event key (:func:`_event_key`): the notice of an additional
+    host profile links to its ``base_url`` and carries its name (#3412). When its
+    entry was removed meanwhile, the notice goes out as the default one.
+
     Returns:
         ``_SENT``; ``_FAILED`` when the provider returned False or raised;
         ``_UNCERTAIN`` when the provider raised ``TimeoutError`` (its answer
@@ -1848,16 +1991,25 @@ async def _deliver(
         may still go out and must not be retried.
     """
     service = email or get_email_service()
+    name, host_profile = _split_event_key(str(event))
+    page_url = profile_url()
+    named: dict[str, Any] = {}
+    entry = profile_entry(host_profile)
+    service_name = profile_display_name(host_profile)
+    if entry is not None and service_name is not None:
+        page_url = entry.base_url
+        named["service_name"] = service_name
     try:
         sent = await asyncio.wait_for(
             service.send_security_notification(
                 to_email=recipient,
-                event=event.value,
+                event=name.value,
                 occurrences=occurrences,
                 digest=digest,
                 window_minutes=max(1, _window_seconds() // 60),
-                profile_page_url=profile_url(),
+                profile_page_url=page_url,
                 total=total if total is not None else len(occurrences),
+                **named,
             ),
             timeout=_EMAIL_TIMEOUT_SECONDS,
         )
@@ -1865,7 +2017,7 @@ async def _deliver(
         logger.warning(
             "security_notification_send_uncertain",
             user_id=user_id,
-            security_event=event.value,
+            security_event=str(event),
             digest=digest,
         )
         return _UNCERTAIN
@@ -1873,7 +2025,7 @@ async def _deliver(
         logger.error(
             "security_notification_send_failed",
             user_id=user_id,
-            security_event=event.value,
+            security_event=str(event),
             error_type=type(exc).__name__,
         )
         return _FAILED
@@ -1881,14 +2033,14 @@ async def _deliver(
         logger.error(
             "security_notification_send_failed",
             user_id=user_id,
-            security_event=event.value,
+            security_event=str(event),
             error_type="send_returned_false",
         )
         return _FAILED
     logger.info(
         "security_notification_sent",
         user_id=user_id,
-        security_event=event.value,
+        security_event=str(event),
         occurrences=len(occurrences),
         digest=digest,
     )
@@ -2099,7 +2251,7 @@ async def _flush_window(
     # are still reported by number in the digest, never dropped silently.
     total = max(int(raw_total or 0), len(raw_items))
 
-    event = SecurityEvent(event_value)
+    _split_event_key(event_value)  # raises for an unknown event, before anything is sent
     pinned = meta.get("recipient")
     recipient: str | None
     if isinstance(pinned, str) and pinned:
@@ -2126,7 +2278,7 @@ async def _flush_window(
     result = await _deliver(
         recipient,
         user_id,
-        event,
+        event_value,
         occurrences,
         digest=not meta.get("initial"),
         email=email_service,

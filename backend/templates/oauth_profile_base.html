@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="{{ locale }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+{%- block meta %}{% endblock %}
+<title>{{ service_name }} - {% block title %}{% endblock %}</title>
+<style>
+/* Layout of the authorize pages of an additional host profile. They load nothing and run
+   no script: the page with the callback URL allows neither. */
+:root {
+  --page-primary: #00664b;
+  --page-primary-tint: #e6f0ec;
+  --page-ink: #1e2020;
+  --page-accent: #c2410c; /* WCAG 4.5:1 on white */
+  --page-accent-hover: #a8380a;
+}
+* {margin:0;padding:0;box-sizing:border-box}
+body {
+    font-family: 'Noto Sans JP', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    background: #f6f6f3;
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+    color: var(--page-ink);
+}
+.card {
+    background: white;
+    border-radius: 16px;
+    box-shadow: 0 6px 20px -8px rgba(20,24,24,0.12);
+    padding: 40px;
+    max-width: 520px;
+    width: 100%;
+    border: 1px solid rgba(0,0,0,0.06);
+}
+.service-name {
+    text-align: center;
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--page-primary);
+    margin-bottom: 24px;
+    overflow-wrap: anywhere;
+}
+{%- block style %}{% endblock %}
+</style>
+</head>
+<body>
+<div class="card">
+<div class="service-name">{{ service_name }}</div>
+{%- block content %}{% endblock %}
+</div>
+</body>
+</html>

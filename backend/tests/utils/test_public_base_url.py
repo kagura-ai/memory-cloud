@@ -88,7 +88,7 @@ def _resource_identifier() -> str:
 def _protected_resource_servers() -> str:
     from api.routes.well_known import oauth_protected_resource
 
-    doc = asyncio.run(oauth_protected_resource())
+    doc = asyncio.run(oauth_protected_resource(MagicMock()))
     assert doc["resource"] == _resource_identifier()
     (server,) = doc["authorization_servers"]
     return server

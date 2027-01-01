@@ -245,7 +245,7 @@ class TestMcpResource:
                 monkeypatch.delenv("MCP_BASE_PATH", raising=False)
             else:
                 monkeypatch.setenv("MCP_BASE_PATH", mcp_path)
-            published = (await oauth_protected_resource())["resource"]
+            published = (await oauth_protected_resource(MagicMock()))["resource"]
             assert mcp_resource_identifier() == published
 
     @pytest.mark.parametrize(

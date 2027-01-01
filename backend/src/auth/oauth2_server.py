@@ -36,7 +36,7 @@ import binascii
 import logging
 import secrets
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Final, cast
 from urllib.parse import unquote_plus
 
@@ -59,7 +59,8 @@ from authlib.oauth2.rfc7636.challenge import (
 )
 from authlib.oauth2.rfc8628 import DeviceCodeGrant as _DeviceCodeGrant
 from sqlalchemy import func, text
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import InvalidRequestError as RowNotLoadedError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import set_committed_value
 
@@ -91,6 +92,8 @@ from models.auth import (
     Workspace,
 )
 from services import sign_in_records
+from services.oauth_client_state import client_state_digest
+from services.oauth_grant_revocation import grant_revoked_since_sync, revoke_grant_sync
 from utils.datetime import utcnow
 from utils.logger import get_logger
 
@@ -482,8 +485,9 @@ def browser_session_is_live(session_id: str | None, user_id: str) -> bool:
 class TemporarilyUnavailableError(OAuth2Error):
     """RFC 6749 §4.1.2.1 ``temporarily_unavailable``.
 
-    Raised when the owner row was held too long, and when the access rows of an
-    additional host profile could not be read at a refresh (#3407).
+    Raised when the owner row was held too long, when the access rows of an
+    additional host profile could not be read at a refresh (#3407), and when a
+    grant that had to be ended could not be (#3410).
     """
 
     error = "temporarily_unavailable"
@@ -542,6 +546,46 @@ def share_lock_owner(session: Session, user_id: str) -> bool:
     return owner is not None
 
 
+class GrantNotEnded(Exception):
+    """A grant could not be ended; the transaction was rolled back and nothing changed."""
+
+
+def end_grant(session: Session, user_id: str, *, host_profile: str, grant_id: uuid.UUID) -> int:
+    """End one grant of an additional host profile and commit (#3410).
+
+    The caller must hold no row lock: the owner's row is taken ``FOR UPDATE``
+    here, before any grant row, and a lock taken earlier in the transaction can
+    close a cycle with a refresh in flight.
+
+    Unlike ``share_lock_owner`` the lock timeout stays set for the whole
+    transaction: every statement of it runs under the one handler below, so a
+    later lock that times out is reported in the same way. The commit or the
+    rollback discards it.
+
+    Returns:
+        The token rows revoked; zero when the grant was already ended.
+
+    Raises:
+        GrantNotEnded: A lock was not granted in time or the database failed.
+    """
+    try:
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(_GRANT_LOCK_TIMEOUT_SQL)
+        tokens = revoke_grant_sync(session, user_id, host_profile=host_profile, grant_id=grant_id)
+        session.commit()
+    except SQLAlchemyError as exc:
+        session.rollback()
+        timed_out = getattr(getattr(exc, "orig", None), "pgcode", None) == _PG_LOCK_NOT_AVAILABLE
+        logger.error(
+            "oauth_grant_revocation_failed",
+            profile=host_profile,
+            reason="lock_timeout" if timed_out else "database_error",
+            error_type=type(exc).__name__,
+        )
+        raise GrantNotEnded() from exc
+    return tokens
+
+
 class _OAuthUser:
     """Minimal user object for Authlib grant interfaces.
 
@@ -549,12 +593,22 @@ class _OAuthUser:
     ``get_user_id()`` method (used by ``DeviceCodeGrant.query_user_grant``).
     ``session_id`` is the browser session the consent was given in;
     ``save_authorization_code`` re-checks it under the owner lock (#1770).
+
+    ``consent_opened_at`` (naive UTC, whole seconds) and ``consent_client_state``
+    say when the consent page was opened and which client state it showed
+    (#3413). The authorize route of an additional host profile sets them once it
+    has accepted the page's token; on the default profile they stay ``None``.
     """
+
+    consent_opened_at: datetime | None
+    consent_client_state: str | None
 
     def __init__(self, user_id: str = "", email: str | None = None, session_id: str | None = None):
         self.user_id = user_id
         self.email = email
         self.session_id = session_id
+        self.consent_opened_at = None
+        self.consent_client_state = None
 
     def get_user_id(self) -> str:
         return self.user_id
@@ -666,6 +720,63 @@ def query_client(session: Session, client_id: str, *, host_profile: str) -> OAut
     logger.info(f"query_client: client_id={known_id}, found={client is not None}")
 
     return client
+
+
+def _read_again(session: Session, client: OAuth2Client) -> bool:
+    """Load the present columns of ``client``; False when its row is gone."""
+    try:
+        session.refresh(client)
+    except RowNotLoadedError:
+        return False
+    return True
+
+
+def _refuse_stale_consent(
+    session: Session, user: Any, client: OAuth2Client, host_profile: str, redirect_uri: Any
+) -> None:
+    """Refuse an approval whose consent page is no longer valid (#3413).
+
+    Nothing is asked on the default profile. The caller holds the owner's row
+    (``share_lock_owner``) and has written nothing: a revocation it waited for is
+    committed, and the statement below sees it.
+
+    The route compared the client state when it accepted the page. It is
+    compared once more here with the client read again: the row ``client`` holds
+    was loaded before the caller waited for the owner's row.
+
+    Raises:
+        AccessDeniedError: The approval has no consent state, the client changed,
+            or a connection of the account to the client was revoked since the
+            page was opened.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return
+    client_id = client.client_id
+    opened_at = getattr(user, "consent_opened_at", None)
+    shown = getattr(user, "consent_client_state", None)
+    if not opened_at or not shown:
+        reason = "no_consent_state"
+    elif not _read_again(session, client) or client_state_digest(client) != shown:
+        reason = "client_changed"
+    elif grant_revoked_since_sync(
+        session,
+        user_id=user.user_id,
+        client_id=client_id,
+        row_profile=stored_profile(host_profile),
+        since=opened_at,
+    ):
+        reason = "revoked_since_consent"
+    else:
+        return
+    logger.warning(
+        "authorization_code_refused",
+        client_id=client_id,
+        user_id=user.user_id,
+        reason=reason,
+    )
+    raise AccessDeniedError(
+        description="The consent page is no longer valid.", redirect_uri=redirect_uri
+    )
 
 
 def _add_issuance_row(
@@ -1029,6 +1140,9 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
             raise AccessDeniedError(
                 description="The session is no longer valid.", redirect_uri=redirect_uri
             )
+        _refuse_stale_consent(
+            self.server.db_session, request.user, client, self.server.host_profile, redirect_uri
+        )
 
         # Create authorization code record (expires in 10 minutes)
         auth_code = OAuth2AuthorizationCode(
@@ -1063,6 +1177,18 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         (``SELECT ... FOR UPDATE``) until the exchange commits, so a concurrent
         exchange of the same code waits for it and then finds no code.
 
+        On an additional host profile a code approved before the client row
+        changed is refused like an unknown one, and its row stays until it
+        expires (#3413). The comparison is by whole seconds, since the two times
+        come from two clocks:
+
+        - ``updated_at`` is the start time of the transaction that wrote the row;
+        - a changed secret alone writes no row, so the code stays valid. The client
+          is authenticated before the code is read, so the exchange needs the new
+          secret;
+        - any other write of the row refuses the pending codes, which live for at
+          most ten minutes.
+
         Args:
             code: Authorization code
             client: OAuth2Client instance
@@ -1086,6 +1212,15 @@ class AuthorizationCodeGrant(_ResourceBoundGrant, grants.AuthorizationCodeGrant)
         # Check expiration
         if auth_code and auth_code.is_expired():
             logger.warning("oauth_authorization_code_expired", client_id=client.client_id)
+            return None
+
+        if (
+            auth_code
+            and self.server.host_profile != DEFAULT_PROFILE_ID
+            and client.updated_at is not None
+            and client.updated_at >= auth_code.auth_time.replace(microsecond=0)
+        ):
+            logger.warning("oauth_authorization_code_client_changed", client_id=client.client_id)
             return None
 
         return auth_code
@@ -1174,6 +1309,38 @@ def _refuse_refresh_without_profile_access(
     raise InvalidGrantError()
 
 
+def _end_reused_grant(
+    session: Session, credential: OAuth2Token, host_profile: str, seconds_since_rotation: int
+) -> None:
+    """End the grant of a rotated refresh token its client presented again (#3410).
+
+    ``host_profile`` is an additional one. The read that found the token holds
+    the owner's row ``FOR KEY SHARE``; it is rolled back first and the grant is
+    ended in a transaction that starts with that row ``FOR UPDATE``. The new
+    token of a refresh that was in flight is then seen too. A token without a
+    grant id is only refused.
+
+    Raises:
+        TemporarilyUnavailableError: The grant could not be ended.
+    """
+    # Read first: the rollback expires the row.
+    user_id, client_id, grant_id = credential.user_id, credential.client_id, credential.grant_id
+    if grant_id is None:
+        return
+    session.rollback()
+    try:
+        tokens = end_grant(session, user_id, host_profile=host_profile, grant_id=grant_id)
+    except GrantNotEnded:
+        raise TemporarilyUnavailableError() from None
+    logger.warning(
+        "oauth_grant_reuse_revoked",
+        client_id=client_id,
+        profile=host_profile,
+        seconds_since_rotation=seconds_since_rotation,
+        tokens=tokens,
+    )
+
+
 class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
     """Refresh Token Grant implementation.
 
@@ -1189,6 +1356,8 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         - Refresh tokens are long-lived (no automatic expiration)
         - Client secret required for confidential clients
         - Rotation is atomic: one refresh per refresh token issues a token
+        - On an additional host profile a rotated refresh token that is
+          presented again ends its grant (#3410)
         - The requested scope cannot exceed the original grant
         - The new token keeps the audience of the refreshed one (RFC 8707);
           one without an audience may get one (``default_surface_audience``)
@@ -1306,11 +1475,19 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
         another profile is answered as an unknown token, with no lock and no
         log line.
 
+        On an additional host profile a rotated token that its own client
+        presents again ends the whole grant (#3410), in a transaction of its
+        own that starts after the locks above are released.
+
         Args:
             refresh_token: Refresh token value
 
         Returns:
             OAuth2Token or None
+
+        Raises:
+            TemporarilyUnavailableError: The grant had to be ended and could
+                not be; nothing changed.
         """
         session = self.server.db_session
         candidates = token_lookup_values(refresh_token)
@@ -1346,14 +1523,16 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
             # deletes the rows); rotation stamps the timestamp alone
             # (save_token). A client's own RFC 7009 /revoke of the refresh
             # token stamps the timestamp alone too, so it also reads as
-            # rotated: no column tells the two apart (#3208).
+            # rotated: no column tells the two apart (#3208). On an additional
+            # host profile both end the grant, so the two readings lead to the
+            # same result (#3410).
             rotated_at = token.refresh_token_revoked_at
             rotated = rotated_at is not None and not token.revoked
             fields: dict[str, Any] = {}
+            seconds_since_rotation = 0
             if rotated and rotated_at is not None:
-                fields["seconds_since_rotation"] = max(
-                    0, int((utcnow() - rotated_at).total_seconds())
-                )
+                seconds_since_rotation = max(0, int((utcnow() - rotated_at).total_seconds()))
+                fields["seconds_since_rotation"] = seconds_since_rotation
             logger.warning(
                 "oauth_refresh_token_invalid",
                 token_id=token.id,
@@ -1362,6 +1541,14 @@ class RefreshTokenGrant(_ResourceBoundGrant, grants.RefreshTokenGrant):
                 rotated=rotated,
                 **fields,
             )
+            # The client is compared here: Authlib checks it only for a token
+            # this method returns.
+            if (
+                self.server.host_profile != DEFAULT_PROFILE_ID
+                and rotated
+                and token.client_id == cast(OAuth2Client, self.request.client).client_id
+            ):
+                _end_reused_grant(session, token, self.server.host_profile, seconds_since_rotation)
 
         return None
 

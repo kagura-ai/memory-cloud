@@ -284,6 +284,7 @@ def test_two_refreshes_with_one_token_on_an_additional_profile(
     pg_rows: OAuthRows,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The second one presents a token that the first one rotated: the grant ends (#3410)."""
     use_profiles(monkeypatch, SECOND)
     seeded = _token(pg_rows, "second")
 
@@ -298,4 +299,4 @@ def test_two_refreshes_with_one_token_on_an_additional_profile(
     assert issued.status_code == 200 and issued.body["access_token"]
     assert (refused.status_code, refused.body) == UNKNOWN_GRANT_ANSWERS["refresh"]
     old, new = pg_rows.all(OAuth2Token)
-    assert (old.is_refresh_token_active(), new.is_refresh_token_active()) == (False, True)
+    assert (old.is_refresh_token_active(), new.is_refresh_token_active()) == (False, False)

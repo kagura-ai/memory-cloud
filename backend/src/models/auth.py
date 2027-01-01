@@ -1639,6 +1639,12 @@ class OAuth2Token(Base):
     __table_args__ = (
         Index("idx_oauth_tokens_client_user", "client_id", "user_id"),
         Index("idx_oauth_tokens_resource", "resource"),  # RFC 8707
+        # #3410: the tokens of one grant. NULL (made before the column existed) is left out.
+        Index(
+            "ix_oauth_tokens_grant_id",
+            "grant_id",
+            postgresql_where=text("grant_id IS NOT NULL"),
+        ),
     )
 
     def __repr__(self) -> str:

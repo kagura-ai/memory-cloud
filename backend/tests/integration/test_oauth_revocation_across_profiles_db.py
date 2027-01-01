@@ -40,12 +40,12 @@ from models.auth import (
     WorkspaceMember,
 )
 from models.operation_history import OperationHistory
-from services import oauth_grant_revocation
 from services.account_erasure_service import AccountErasureService
 from services.member_credentials_service import MemberCredentialsService
 from services.oauth_grant_revocation import (
     grant_revocation_statements,
     revoke_client_grants,
+    revoke_oauth_grants,
     revoke_oauth_grants_sync,
     revoke_user_client_grants,
 )
@@ -269,9 +269,17 @@ async def test_a_disconnect_alone_deletes_the_rows_of_every_profile(
 
 
 async def test_the_revocation_statements_name_no_profile_and_no_grant_id() -> None:
-    source = Path(oauth_grant_revocation.__file__).read_text()
-    assert "host_profile" not in source
-    assert "grant_id" not in source
+    """Of what ends every grant of an account or a client; one grant is ended by its id."""
+    for function in (
+        grant_revocation_statements,
+        revoke_oauth_grants,
+        revoke_oauth_grants_sync,
+        revoke_client_grants,
+        revoke_user_client_grants,
+    ):
+        source = inspect.getsource(function)
+        assert "host_profile" not in source, function.__name__
+        assert "grant_id" not in source, function.__name__
 
     dialect = postgresql.dialect()
     for statements in (
