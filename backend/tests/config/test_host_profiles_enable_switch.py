@@ -298,3 +298,10 @@ def test_no_shipped_file_opens_the_switch() -> None:
     named = [line for line in example if "HOST_PROFILES_ALLOW_ENABLED" in line]
     assert "# HOST_PROFILES_ALLOW_ENABLED=false" in named
     assert all(line.startswith("#") for line in named)
+
+
+def test_the_guide_does_not_say_that_no_additional_profile_is_served() -> None:
+    guide = " ".join((REPOSITORY / "docs" / "deployment.md").read_text(encoding="utf-8").split())
+    assert not re.search(
+        r"no additional profile (?:is|can be) (?:served|enabled) in this release", guide
+    )

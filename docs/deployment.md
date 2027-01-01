@@ -3047,8 +3047,9 @@ that run is written; so does a database error during this step.
   previous profile keep that profile and stop working; they are neither moved
   nor revoked. Setting the key back and restarting makes those that have not
   expired usable again, without the users consenting again. On the new profile
-  users connect again, once that profile is served; no additional profile is
-  served in this release.
+  users connect again, once that profile is enabled, which is possible outside
+  production only
+  ([Trying a host profile outside production](#trying-a-host-profile-outside-production-issue-3421)).
   One limit: an access token issued before the restart stays accepted on the
   profile it was issued for until it expires (`3600` s); on the MCP endpoint
   such a token keeps the scopes it names itself, and one that names no
