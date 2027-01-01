@@ -26,7 +26,7 @@ import hashlib
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -988,7 +988,10 @@ async def test_introspection_on_another_additional_profile(walk: Walk, monkeypat
         )
         assert (answer.status, answer.body) == (200, {"active": False})
         foreign = await walk.send("introspect", Presented(walk.second, values), THIRD_HOST)
-        assert foreign == EXPECTED["introspect_unknown_client"]
+        unknown = EXPECTED["introspect_unknown_client"]
+        # #3427: the challenge names the profile the request came in on.
+        realm = {"www-authenticate": 'Basic realm="third.example.net"'}
+        assert foreign == replace(unknown, headers={**unknown.headers, **realm})
     finally:
         async with world.maker() as session:
             await session.execute(delete(OAuth2Client).where(OAuth2Client.client_id == third_id))
