@@ -69,12 +69,14 @@ profile (``auth.oauth_profile``):
   An enabled entry cannot name the host of ``base_url`` with another port here
   (#3425): hosts are compared without a port, so the two could not be told apart.
 
-One further key is optional (#3412) and is shown to people
+One further key is optional (#3412) and is shown to people and to clients
 (``auth.profile_display``):
 
-- ``display_name``: the name on the authorize pages and in the notices of the
-  profile: 1 to 60 printable characters without a space at either end; empty
-  (the default) means the host of ``base_url``.
+- ``display_name``: the name on the authorize pages and in the notices, the
+  password reset mail and the sign-up mails of the profile, in the realm of its
+  challenges and in the server info of its MCP endpoint (#3427): 1 to 60
+  printable characters without a space at either end; empty (the default) means
+  the host of ``base_url``.
 """
 
 from __future__ import annotations

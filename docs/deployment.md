@@ -1606,7 +1606,11 @@ stored (`email_action_tokens`); a newer link for the same purpose invalidates
 the older one, and a link stops working if the account's email changed after it
 was sent. Links point at `FRONTEND_URL` (`/password/reset?token=…`,
 `/password/setup?token=…`); those pages send `Referrer-Policy: no-referrer` and
-are not indexed. New passwords follow the admin CLI policy (12+ characters,
+are not indexed. A reset asked on an
+[additional host profile](#additional-public-host-names-issue-3355) links to the
+`base_url` of the profile and its mail names the profile (Issue #3427); it asks
+no access to the profile, and the link works on every host that serves the page.
+New passwords follow the admin CLI policy (12+ characters,
 upper- and lower-case letter, digit, symbol, at most 72 bytes).
 
 A **reset** is the recovery path after a compromise, so it also revokes, in
@@ -3208,7 +3212,12 @@ optional key `display_name`: the name of the service on the authorize pages of
 the profile and in the notice of a connected app. It is 1 to 60 printable
 characters without a space at either end (letters of any script and inner spaces
 are fine) and is shown as it is written. Absent or empty, the host of `base_url`
-is shown. It does not enable a profile. A release before this one refuses it as
+is shown. Since Issue #3427 the password reset mail and the two sign-up mails
+asked on the profile show the name too, and clients see it: as the realm of the
+`WWW-Authenticate` challenges of the OAuth endpoints and the MCP endpoint, and as
+`title` in the server info of the MCP endpoint. A name that a header value cannot
+carry (not ASCII, or with `"` or `\`) gives way to the host of `base_url` in a
+challenge. It does not enable a profile. A release before this one refuses it as
 an unknown key: remove it before starting an older release.
 
 **OAuth on an additional profile (Issues #3405, #3411, #3412).** An additional
@@ -3243,6 +3252,9 @@ The authorize page, `GET` and `POST /api/v1/oauth/authorize`, is on the host of
   `401`.
 - An account that is signed in but may not use the profile gets an error page:
   `403`, or `503` when that could not be read.
+- An account over its [request limit](#request-limits-of-the-rest-api) gets an
+  error page as well, `429` with `Retry-After` and the `X-RateLimit-*` headers (Issue #3427). On the
+  default profile this answer is JSON. The limit is one for all profiles.
 - The pages show the name of the profile and offer no default context.
 - `resource` may be left out; when it is sent, it must name the MCP resource of
   the profile, or a path under it (`invalid_target` otherwise).
@@ -3251,6 +3263,10 @@ The authorize page, `GET` and `POST /api/v1/oauth/authorize`, is on the host of
   `base_url`. Its window (see the security notices above) is separate from the
   one of any other profile. When the entry is removed while a window is open,
   what is left of the window is sent in the default wording.
+
+A `401` of the token, revocation and introspection endpoints has the name of the
+profile as the realm of its `Basic` challenge (Issue #3427). On the default
+profile the challenge of the token endpoint has no realm.
 
 Every other OAuth route (`/api/v1/oauth/...`) and the identity provider
 (`/oidc/...`) belong to the default host profile, and so do the other documents
@@ -3521,6 +3537,9 @@ has no pages. The front calls the API on its own origin, with cookies.
 | `/password/forgot` | the notice to an address that already has an account | |
 | `/password/reset` | a password reset | `token` |
 | `/` | a sign-in without a `return_to`, a start, a sign-up | |
+
+The pages that read a `token` send `Referrer-Policy: no-referrer`, so that the
+link does not leave with a request to another site.
 
 The confirmation of a start, the terms and the connections are pages of the
 front's own choice; the API uses no address of them.
@@ -3942,6 +3961,9 @@ rejected key. What the endpoint serves there (Issues #3417, #3419, #3420):
   `/mcp` when `MCP_BASE_PATH` is another path. The realm is the `display_name` of
   the entry, or the host of `base_url` when there is no name or the name has a
   character that a header value cannot carry (not ASCII, `"` or `\`).
+- **Server info.** `name` is the host of the issuer and `title` the `display_name`
+  of the entry, left out when there is none; `version` is that of the server (Issue
+  #3427).
 - **Operations.** Six, whatever the URL asks for: `append_memory`,
   `search_memories`, `list_memories`, `read_memory`, `list_memory_tags` and
   `set_memory_pin`. A call without the scope it needs is answered `403
@@ -10450,7 +10472,10 @@ without a workspace has the Free numbers.
 A counted answer carries `X-RateLimit-Limit`, `X-RateLimit-Remaining` and
 `X-RateLimit-Reset`. Over a limit the answer is `429`: `RATE-001` with
 `Retry-After: 60`, or `QUOTA-001` (`details.quota_type` `api_mcp_daily` or
-`api_rest_daily`) with `Retry-After: 86400`. The day ends at midnight UTC.
+`api_rest_daily`) with `Retry-After: 86400`. The day ends at midnight UTC. The
+answer is JSON, except on the authorize page of an
+[additional host profile](#additional-public-host-names-issue-3355), where it is a
+page with the same headers.
 
 | Variable | Default | Meaning |
 |----------|---------|---------|
