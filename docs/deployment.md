@@ -3497,9 +3497,8 @@ The workspace of the profile is reached on its hosts only, and the standard
 workspaces of the account on the default hosts only
 ([Workspaces of a host profile and the host of a request](#workspaces-of-a-host-profile-and-the-host-of-a-request-issue-3423)).
 
-**What is not part of a profile yet.** Request limits of its own for the MCP
-endpoint, provider sign-in, passkeys, and setting up a second step. Therefore use
-test accounts and invented data only.
+**What is not part of a profile yet.** Provider sign-in, passkeys, and setting up a
+second step. Therefore use test accounts and invented data only.
 
 **Going back.**
 
@@ -3971,6 +3970,18 @@ rejected key. What the endpoint serves there (Issues #3417, #3419, #3420):
 - **Workspace.** Every call works in the account's workspace of the profile. An
   account that may not use the profile, or has no workspace there, is answered
   `403` without a challenge; when that cannot be read, `503` with `Retry-After`.
+- **Limits (Issue #3428).** The requests of an account on the endpoint count
+  against the requests per minute of the plan of its workspace of the profile, in a
+  counter apart from the web. All connections of the account share it, every method
+  counts, and a batch counts its messages (a batch that passes the limit runs none
+  of them). A token that was refused 30 times in a minute from one address is
+  answered `429` for the rest of that minute without being looked up. At 300 refused
+  requests of one address in a minute the log gets one `mcp_refused_requests_high`
+  warning, and nothing is refused for it. The address is the one the ASGI server
+  reports: behind a proxy set `FORWARDED_ALLOW_IPS`, else all clients are one
+  address. The numbers, the answer and report mode are described under
+  [Request limits](#request-limits-of-the-rest-api). An accepted request costs one more
+  statement (the plan) and two or three round trips to Redis.
 
 With `HOST_PROFILES` empty, and with an entry that is not enabled, the endpoint
 resolves every request to the default profile: the same answers, the same
@@ -10464,7 +10475,8 @@ without a workspace has the Free numbers.
   included. Requests of a web session are the web UI and are not counted here.
 - **Not counted**: requests without an accepted credential; `/`, `/health`,
   `/docs`, `/redoc`, `/openapi.json` and `/static*`; the MCP endpoints (`/mcp*`)
-  and the public API (`/api/v1/public/*`), which have limits of their own;
+  and the public API (`/api/v1/public/*`), which have limits of their own (the MCP
+  endpoint of an additional host profile: see below);
   resource tokens, share keys and service credentials (a session cookie sent with
   a service credential is not counted either); a web session of a system admin
   (`SYSTEM_ADMIN_MODE=session`).
@@ -10477,9 +10489,26 @@ answer is JSON, except on the authorize page of an
 [additional host profile](#additional-public-host-names-issue-3355), where it is a
 page with the same headers.
 
+**The MCP endpoint of an additional host profile (Issue #3428)** counts its
+requests itself, per clock minute and apart from the counters above. The endpoint of
+the default host has no such counters.
+
+| Counted | Limit in a minute | Over it |
+|------|------|------|
+| Accepted requests of an account on the profile, a batch by its messages | the plan's requests per minute (table above), of the workspace of the profile | `429` with `Retry-After: 60` and `X-RateLimit-*` |
+| Refusals of one token from one address: `401`, or `403` for an account that may not use the profile or has no workspace there | 30 | `429` with `Retry-After: 60`; the token is not looked up |
+| Refused requests of one address, those `429` included | 300 | one `mcp_refused_requests_high` warning; nothing is refused |
+
+The body is `{"error": "rate_limit_exceeded", "error_description": "Too many requests.
+Retry after 60 seconds."}`. An accepted answer carries no limit header. A request
+without credentials, or with an `Authorization` header that is malformed or sent
+twice, is answered `401` and counted nowhere; `403 insufficient_scope` is an accepted
+request. When the plan cannot be read, the request is served without a limit and
+`mcp_profile_plan_unread` is logged as an error.
+
 | Variable | Default | Meaning |
 |----------|---------|---------|
-| `REQUEST_LIMITS_MODE` | `enforce` | `enforce` answers `429` over a limit. `report` moves the same counters and writes one `request_limit_would_refuse` warning per request that `enforce` would refuse; it refuses nothing and adds no `X-RateLimit-*` header. Any other value stops startup. |
+| `REQUEST_LIMITS_MODE` | `enforce` | For the REST API and for the MCP endpoint of an additional host profile. `enforce` answers `429` over a limit. `report` moves the same counters and writes one `request_limit_would_refuse` warning per request that `enforce` would refuse; it refuses nothing and adds no `X-RateLimit-*` header. Any other value stops startup. |
 
 **Report first, then enforce.** To see what the limits mean for a deployment before
 any request is refused:
@@ -10504,9 +10533,15 @@ example an SDK or CLI call; a workspace that needs more of those calls a day tak
 another plan. With `enforce` the lines are `rate_limit_exceeded` and
 `daily_quota_exceeded`, with the same fields.
 
+The lines of the MCP endpoint of an additional host profile have the quota
+`mcp_per_minute` or `mcp_refused_token` and the field `profile`. For a refused token
+`user_id`, `plan` and `workspace_id` are empty, and `client` is a keyed hash of the
+address; neither the token nor the address is logged. In `report` mode that endpoint
+has no limit per minute, so use `enforce` where a profile is enabled.
+
 ## Redis Connection Pool (rate limits and daily quotas) — Issue #1556
 
-Per-minute rate limits and daily quotas (see [Request limits of the REST API](#request-limits-of-the-rest-api)) are counters in Redis, incremented on every counted request. The singleton client (`backend/src/db/redis.py`) uses a `BlockingConnectionPool`: when all pooled connections are checked out, a request waits up to `REDIS_POOL_TIMEOUT_SECONDS` (default `2.0`) for one to free up instead of failing immediately. Size the pool with `REDIS_MAX_CONNECTIONS` (default `50`, per API worker process). Quota checks are **fail-open** by design — if Redis is down, or the pool wait times out, the request is allowed and the counter update is lost (or, if Redis fails between the `INCR` and the `EXPIRE` that follows it, only partially applied). Each such miss logs exactly one `quota_check_failed_open` warning with `quota` (`per_minute`, `daily_mcp`, `daily_rest`), `key_prefix` and `error_class` fields. Alert on that event: a sustained stream of it means quotas are not being enforced and either Redis or the pool size needs attention.
+Per-minute rate limits and daily quotas (see [Request limits of the REST API](#request-limits-of-the-rest-api)) are counters in Redis, incremented on every counted request. The singleton client (`backend/src/db/redis.py`) uses a `BlockingConnectionPool`: when all pooled connections are checked out, a request waits up to `REDIS_POOL_TIMEOUT_SECONDS` (default `2.0`) for one to free up instead of failing immediately. Size the pool with `REDIS_MAX_CONNECTIONS` (default `50`, per API worker process). Quota checks are **fail-open** by design — if Redis is down, or the pool wait times out, the request is allowed and the counter update is lost (or, if Redis fails between the `INCR` and the `EXPIRE` that follows it, only partially applied). Each such miss logs exactly one `quota_check_failed_open` warning with `quota` (`per_minute`, `daily_mcp`, `daily_rest`; on the MCP endpoint of an additional host profile `mcp_per_minute`, `mcp_refused_token`, `mcp_refused_client`), `key_prefix` and `error_class` fields. Alert on that event: a sustained stream of it means quotas are not being enforced and either Redis or the pool size needs attention.
 
 ## Redis Password (single-server compose) — Issue #1794
 

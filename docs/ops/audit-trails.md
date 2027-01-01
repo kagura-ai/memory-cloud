@@ -960,7 +960,11 @@ them.
   `API_KEY_LAST_USED_THROTTLE_SECONDS`) and known devices are overwritten in place.
 - Application logs: JSON on stdout with `LOG_COLORIZE=false`, kept by the
   container log driver. Lines with `"logger":"kagura.audit"` are the
-  [stdout mirror](#forwarding-to-a-log-platform) of the audit trails.
+  [stdout mirror](#forwarding-to-a-log-platform) of the audit trails. The
+  [request limits](../deployment.md#request-limits-of-the-rest-api) write log lines
+  only, no audit row: `rate_limit_exceeded`, `request_limit_would_refuse` and, for
+  the MCP endpoint of an additional host profile, `mcp_refused_requests_high`. They
+  hold no address.
 
 The [sign-in records](#sign-in-records), the [export](#export) (CLI and HTTP,
 with the [audit reader token](#audit-reader-token)), the
