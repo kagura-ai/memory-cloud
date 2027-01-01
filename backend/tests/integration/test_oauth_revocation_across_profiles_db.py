@@ -35,6 +35,7 @@ from models.auth import (
     OAuth2Client,
     OAuth2DeviceCode,
     OAuth2Token,
+    OAuthGrantSetting,
     User,
     Workspace,
     WorkspaceMember,
@@ -43,6 +44,7 @@ from models.operation_history import OperationHistory
 from services.account_erasure_service import AccountErasureService
 from services.member_credentials_service import MemberCredentialsService
 from services.oauth_grant_revocation import (
+    DisconnectedGrant,
     grant_revocation_statements,
     revoke_client_grants,
     revoke_oauth_grants,
@@ -52,6 +54,8 @@ from services.oauth_grant_revocation import (
 from services.password_account_service import PasswordAccountService
 from tests.auth._host_profiles import SECOND, use_profiles
 from tests.auth._oauth_server_layer import USER_ID, OAuthRows, Seeded, client_id_of
+from tests.integration._sign_in_pins import shapes
+from tests.integration._slot_world import StatementRecorder
 from tests.integration.test_account_erasure_integration import (  # noqa: F401 - a fixture
     patched_external_stores,
 )
@@ -266,6 +270,38 @@ async def test_a_disconnect_alone_deletes_the_rows_of_every_profile(
     await db_session.commit()
 
     assert _outcome(pg_rows, grants) == _both(code="gone", device="gone", token="gone")
+
+
+async def _add_settings_row(db: AsyncSession) -> None:
+    """Commit a settings row of the pair; it goes with the client in the cleanup."""
+    db.add(OAuthGrantSetting(user_id=USER_ID, client_id=CLIENT))
+    await db.commit()
+
+
+async def test_the_statements_of_a_disconnect(
+    db_session: AsyncSession,
+    pg_rows: OAuthRows,  # noqa: F811
+) -> None:
+    pg_rows.code()
+    pg_rows.device(client=CLIENT, approved=True)
+    pg_rows.token()
+    await _add_settings_row(db_session)
+
+    with StatementRecorder(db_session.bind) as recorder:
+        ended = await revoke_user_client_grants(db_session, USER_ID, CLIENT)
+    await db_session.commit()
+
+    assert shapes(recorder.statements) == [
+        "SELECT users FOR UPDATE",
+        "DELETE oauth_authorization_codes",
+        "DELETE oauth_device_codes",
+        "DELETE oauth_tokens",
+        "DELETE oauth_grant_settings",
+    ]
+    assert not any("RETURNING" in statement for statement in recorder.statements)
+    assert ended == DisconnectedGrant(
+        authorization_codes=1, device_codes=1, tokens=1, grant_settings=1
+    )
 
 
 async def test_the_revocation_statements_name_no_profile_and_no_grant_id() -> None:
