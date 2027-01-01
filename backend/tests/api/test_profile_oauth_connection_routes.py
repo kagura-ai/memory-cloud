@@ -281,9 +281,13 @@ def test_a_bearer_credential_is_not_accepted(served, method, path, token, status
     "item", [GRANT_ID.upper(), GRANT_ID.replace("-", ""), f"{{{GRANT_ID}}}", "not-an-id"]
 )
 def test_an_id_in_another_form_is_outside_the_session_scope(served, item) -> None:
+    """The profile lists the route for an id in its canonical form only (#3425)."""
     client, sessions, db = served
     _sign_in(client, sessions)
-    assert _answer(client, "DELETE", f"{CONNECTIONS}/{item}") == NOT_SIGNED_IN
+    answer = client.delete(f"{CONNECTIONS}/{item}")
+    unknown = client.get("/no-such-path")
+    assert (answer.status_code, answer.content) == (404, unknown.content)
+    assert answer.json() == {"error": "HTTP-404", "message": "Not Found", "details": {}}
     db.execute.assert_not_called()
 
 

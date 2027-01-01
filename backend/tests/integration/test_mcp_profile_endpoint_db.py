@@ -460,11 +460,12 @@ async def test_the_token_of_the_profile_is_of_no_use_elsewhere(served: Served, e
     assert (elsewhere.status, elsewhere.body["message"]) == (404, "Not Found")
     assert (elsewhere.statements, elsewhere.headers) == ([], {})
 
-    for origin in (ORIGIN, BROWSER, ISSUER):
+    # The REST API is not served on a host of the profile (#3425).
+    for origin, status in ((ORIGIN, 401), (BROWSER, 404), (ISSUER, 404)):
         rest = await served.second.world.request(
             "GET", f"{origin}{REST_PATH}", headers=client.sent()
         )
-        assert rest.status_code == 401, origin
+        assert rest.status_code == status, origin
 
 
 # ----------------------------------------------------------------------- sessions

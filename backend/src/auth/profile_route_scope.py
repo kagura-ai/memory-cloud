@@ -42,13 +42,13 @@ PROFILE_SESSION_PATTERNS: Final[frozenset[tuple[str, str]]] = frozenset(
 _GRANT_ID: Final = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 
 
-def _compiled(template: str) -> re.Pattern[str]:
+def compiled_route(template: str) -> re.Pattern[str]:
     """The template as an expression for ``fullmatch``; everything but the id is literal."""
     return re.compile(_GRANT_ID.join(re.escape(part) for part in template.split("{grant_id}")))
 
 
 _PATTERNS: Final = tuple(
-    (method, _compiled(template)) for method, template in sorted(PROFILE_SESSION_PATTERNS)
+    (method, compiled_route(template)) for method, template in sorted(PROFILE_SESSION_PATTERNS)
 )
 
 

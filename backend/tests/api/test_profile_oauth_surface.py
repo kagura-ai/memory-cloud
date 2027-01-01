@@ -9,6 +9,10 @@ documents under ``/.well-known/`` are served on every profile, and the
 challenge of the MCP endpoint names the metadata document of the request's profile
 (#3420). The settings parser enables no additional profile, so one is put in place
 with ``use_profiles``.
+
+The routers run on a small application of their own: this is the second line, behind the
+closed list of routes the whole application applies first
+(``tests/api/test_profile_closed_routes.py``, #3425).
 """
 
 from __future__ import annotations

@@ -7,11 +7,12 @@ profile whose account may use it.
 
 - A route of the route scope gets the session: the cookie is read, the request
   is decided once and the session is renewed.
-- Every other route answers exactly what it answers without a cookie. The
-  session record is not read, not renewed and not changed, and no access
-  decision is asked. The MCP endpoint is one of them: it signs a cookie in
-  itself, on the default profile only (#3403), and its address that names a
-  workspace does not exist here (#3419).
+- Every other route answers exactly what it answers without a cookie, which for
+  most of them is the 404 of an unknown path: the profile serves a closed list of
+  routes (#3425). The session record is not read, not renewed and not changed, and
+  no access decision is asked. The MCP endpoint is one of them: it signs a cookie in
+  itself, on the default profile only (#3403). Its address that names a workspace
+  (#3419) and the methods the transport does not know do not exist here.
 """
 
 from __future__ import annotations
@@ -59,9 +60,11 @@ MCP_MOUNTS = {key for key in OWN_MEANS if key[1].startswith("/mcp")}
 MCP_WORKSPACE = "/mcp/w/{workspace_id}{path:path}"
 
 
-def _mcp_answer(path: str) -> tuple[int, str]:
+def _mcp_answer(method: str, path: str) -> tuple[int, str]:
     """What an MCP route answers here to a request without a credential."""
-    return (404, "HTTP-404") if path == MCP_WORKSPACE else (401, "invalid_request")
+    if path == MCP_WORKSPACE or method in ("PUT", "PATCH"):
+        return (404, "HTTP-404")
+    return (401, "invalid_request")
 
 
 def _class(key: tuple[str, str]) -> str:
@@ -149,7 +152,7 @@ def test_every_route_answers_a_session_of_an_additional_profile(walk):
             if access.calls != [("u-gated", "second")]:
                 mistakes.append(f"decided {access.calls}")
         else:
-            if (method, path) in MCP_MOUNTS and held != _mcp_answer(path):
+            if (method, path) in MCP_MOUNTS and held != _mcp_answer(method, path):
                 mistakes.append("not the MCP endpoint's answer without a credential")
             if held != anonymous:
                 mistakes.append(f"answers {anonymous} without the cookie")

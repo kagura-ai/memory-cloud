@@ -29,8 +29,10 @@ from utils.exceptions import (
     DatabaseConnectionError,
     DuplicateFileError,
     MemoryCloudException,
+    SurfaceSwitchedOffError,
 )
 from utils.logger import ensure_logger_configured, get_logger
+from utils.url_redact import redact_invite_tokens
 
 # Configure logging before anything below logs: building the app (route
 # imports, middleware registration) already emits log lines, and uvicorn's
@@ -766,15 +768,42 @@ _session_middleware_manager = None
 
 # Wrapper middleware to use global SessionManager
 from auth.host_profile import request_profile_id  # noqa: E402
+from auth.profile_routes import route_served  # noqa: E402
 from services.workspace_side import request_side  # noqa: E402
+
+
+def _unlisted_route(request: Request, host_profile: str) -> JSONResponse:
+    """The answer of an unknown path, for a route the host profile does not serve (#3425).
+
+    Returned, not raised: an exception of a middleware reaches no exception handler.
+    """
+    logger.info(
+        "host_profile_route_closed",
+        profile=host_profile,
+        method=request.method,
+        path=redact_invite_tokens(request.scope["path"]),
+    )
+    unknown = SurfaceSwitchedOffError()
+    return JSONResponse(
+        status_code=unknown.status_code,
+        content={
+            "error": unknown.error_code,
+            "message": unknown.message,
+            "details": unknown.details,
+        },
+    )
 
 
 class SessionMiddlewareWrapper(BaseHTTPMiddleware):
     """Wrapper to inject SessionManager after lifespan initialization."""
 
     async def dispatch(self, request: Request, call_next):
+        host_profile = request_profile_id(request)
         # #3423: the workspaces the request reaches, for everything it runs.
-        with request_side(request_profile_id(request)):
+        with request_side(host_profile):
+            # #3425: before the session store, a credential or the body is read.
+            if not route_served(host_profile, request.scope):
+                return _unlisted_route(request, host_profile)
             if _session_middleware_manager:
                 from api.middleware.session import SessionMiddleware
 

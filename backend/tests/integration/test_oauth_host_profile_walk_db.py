@@ -676,8 +676,8 @@ SIGNED_OUT_THERE = {
     "name", sorted(n for n, p in PRESENTATIONS.items() if p.endpoint not in SERVED_ENDPOINTS)
 )
 async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, name: str) -> None:
-    """The other OAuth routes are closed there. The MCP endpoint accepts a token of the
-    profile, whose account may not use it here (#3420); the REST API accepts none."""
+    """The other OAuth routes and the REST API (#3425) are closed there. The MCP endpoint
+    accepts a token of the profile, whose account may not use it here (#3420)."""
     use_profiles(monkeypatch, SECOND)
     values = await walk.rows(walk.second, "second")
     before = await walk.stored()
@@ -691,13 +691,11 @@ async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, na
         assert ("location" in answer.headers) == bool(address)
         assert (answer.statements, answer.redis) == ([], [])
         assert answer.store == [("get", "session:<sid>")]
-    elif PRESENTATIONS[name].endpoint:
-        assert (answer.status, answer.body) == (404, NOT_FOUND)
-        assert (answer.statements, answer.store, answer.redis) == ([], [], [])
     elif name in MCP_PRESENTATIONS:
         assert (answer.status, answer.body) == (403, NO_ACCESS)
     else:
-        assert answer.status == 401
+        assert (answer.status, answer.body) == (404, NOT_FOUND)
+        assert (answer.statements, answer.store, answer.redis) == ([], [], [])
     assert await walk.stored() == before
 
 
