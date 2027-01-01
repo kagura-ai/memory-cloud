@@ -283,7 +283,7 @@ def test_a_listed_route_answers_on_the_host_of_its_origin_only(answering) -> Non
 
 
 def test_a_preflight_of_a_listed_path_goes_on(answering) -> None:
-    (origin, *_) = get_settings().cors_origins_list
+    origin = f"https://{MAIN}"
     asked = {"origin": origin, "access-control-request-method": "POST"}
     for path, host, other in (
         ("/api/v1/oauth/token", WWW, MAIN),
@@ -342,6 +342,6 @@ def test_the_document_and_the_middlewares_are_the_same(monkeypatch, client) -> N
         "CorrelationMiddleware",
         "RequestLoggingMiddleware",
         "SessionMiddlewareWrapper",
-        "CORSMiddleware",
+        "ProfileCORSMiddleware",
         "RateLimitMiddleware",
     ]

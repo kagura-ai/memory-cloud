@@ -14,12 +14,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import structlog
 from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 import auth.dependencies as dependencies
 from api.main import SessionMiddlewareWrapper, app
+from api.middleware.profile_cors import ProfileCORSMiddleware
 from api.middleware.rate_limit import RateLimitMiddleware
 from config.plan_tiers import PLAN_TIERS, PlanName
 from config.rate_limits import get_endpoint_limit, should_rate_limit_path
@@ -30,7 +30,7 @@ from services import request_limits
 def test_the_limits_run_inside_the_session_and_the_cors_middleware() -> None:
     # ``user_middleware`` is outermost first.
     order = [middleware.cls for middleware in app.user_middleware]
-    assert order[-3:] == [SessionMiddlewareWrapper, CORSMiddleware, RateLimitMiddleware]
+    assert order[-3:] == [SessionMiddlewareWrapper, ProfileCORSMiddleware, RateLimitMiddleware]
 
 
 @pytest.mark.parametrize("name", ["verify_api_key_user", "get_user_from_api_key_or_session"])

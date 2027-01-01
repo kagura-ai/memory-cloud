@@ -14,9 +14,9 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from fastapi.middleware.cors import CORSMiddleware
 
 from api.middleware.correlation import CorrelationMiddleware
+from api.middleware.profile_cors import ProfileCORSMiddleware
 from api.middleware.public_mcp_domain_host import PublicMcpDomainHostGuard
 from api.middleware.rate_limit import RateLimitMiddleware
 from api.middleware.request_logger import RequestLoggingMiddleware
@@ -403,7 +403,7 @@ def test_the_guard_is_the_outermost_user_middleware() -> None:
         CorrelationMiddleware,
         RequestLoggingMiddleware,
         SessionMiddlewareWrapper,
-        CORSMiddleware,
+        ProfileCORSMiddleware,
         RateLimitMiddleware,
     ):
         assert chain.index(later) > guard_at, later
@@ -414,7 +414,7 @@ def _wrapped_middleware() -> list[type]:
 
     return [
         RateLimitMiddleware,
-        CORSMiddleware,
+        ProfileCORSMiddleware,
         SessionMiddlewareWrapper,
         RequestLoggingMiddleware,
         CorrelationMiddleware,

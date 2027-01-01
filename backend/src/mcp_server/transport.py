@@ -20,7 +20,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from auth.host_profile import profile_entry, request_profile_id
 from auth.mcp_resource import mcp_base_path
-from auth.oauth_profile import oauth_profile
+from auth.oauth_profile import oauth_profile, profile_origins
 from auth.profile_display import profile_display_name
 from auth.session_grant import handed_on_access
 from config.constants import APP_VERSION
@@ -211,15 +211,10 @@ def _allowed_origins(host_profile: str = DEFAULT_PROFILE_ID) -> set[str]:
     ``MCP_ALLOWED_ORIGINS``. A ``*`` entry is not an origin and allows nothing
     here. On an additional profile (#3403): the origin of its issuer, where the
     endpoint is, and the one of its ``base_url`` (#3420); none of the three
-    settings applies there.
+    settings applies there. The CORS middleware uses the same origins (#3426).
     """
     if host_profile != DEFAULT_PROFILE_ID:
-        entry, oauth = profile_entry(host_profile), oauth_profile(host_profile)
-        if entry is None or oauth is None:
-            return set()
-        return {
-            origin for origin in map(_normalize_origin, (oauth.issuer, entry.base_url)) if origin
-        }
+        return set(profile_origins(host_profile))
     settings = get_settings()
     candidates = [
         *settings.cors_origins_list,

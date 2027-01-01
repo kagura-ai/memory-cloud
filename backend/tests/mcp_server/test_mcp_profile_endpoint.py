@@ -16,7 +16,7 @@ import pytest
 import mcp_server.auth as mcp_auth
 import mcp_server.transport as transport
 from auth.mcp_resource import mcp_resource_identifier, profile_mcp_resource_identifier
-from auth.oauth_profile import oauth_profile
+from auth.oauth_profile import oauth_profile, profile_origins
 from config.host_profiles import HostProfile
 from mcp_server.auth import OAuthGrant, authenticate_mcp_request, get_mcp_profile_credential
 from tests.auth._host_profiles import SECOND, use_profiles
@@ -75,6 +75,14 @@ def test_the_origins_of_a_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     use_profiles(monkeypatch, SPLIT)
     assert transport._allowed_origins(host_profile="second") == {BASE, WWW}
     assert transport._allowed_origins() == set(DEFAULT_ORIGINS)
+
+
+@pytest.mark.parametrize("profile", [SECOND, SPLIT], ids=["one-host", "two-hosts"])
+def test_the_origins_are_those_cors_allows(
+    monkeypatch: pytest.MonkeyPatch, profile: HostProfile
+) -> None:
+    use_profiles(monkeypatch, profile)
+    assert transport._allowed_origins(host_profile="second") == profile_origins("second")
 
 
 @pytest.mark.asyncio

@@ -11,7 +11,6 @@ from typing import Literal
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
@@ -745,20 +744,17 @@ from api.middleware.rate_limit import RateLimitMiddleware  # noqa: E402
 app.add_middleware(RateLimitMiddleware)
 logger.info("rate_limit_middleware_registered")
 
-# CORS middleware
+# CORS middleware. The arguments are the policy of the default host profile; an
+# additional one allows its own origins (#3426).
+from api.middleware.profile_cors import EXPOSED_HEADERS, ProfileCORSMiddleware  # noqa: E402
+
 app.add_middleware(
-    CORSMiddleware,
+    ProfileCORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    # The headers of the request limits, for a web UI on another origin.
-    expose_headers=[
-        "Retry-After",
-        "X-RateLimit-Limit",
-        "X-RateLimit-Remaining",
-        "X-RateLimit-Reset",
-    ],
+    expose_headers=EXPOSED_HEADERS,
 )
 
 # Session middleware (Issue #13, #31)
