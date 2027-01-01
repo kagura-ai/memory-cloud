@@ -3195,7 +3195,9 @@ follows the rules of `base_url`: an `https` origin (`https://host` or
 `https://host:port`) without user info, path, query or fragment, whose host is
 one of the entry's `hosts`, stored without the port 443. Absent or empty, the
 issuer is `base_url`. The MCP resource of the profile is that origin followed
-by `MCP_BASE_PATH`. The key is validated at startup and has an effect on an
+by `MCP_BASE_PATH`. In an enabled entry it cannot be the host name of `base_url`
+with another port: hosts are compared without a port, so startup fails (Issue
+#3425). Use one origin, or two host names. The key is validated at startup and has an effect on an
 enabled profile only, which there is only
 [outside production](#trying-a-host-profile-outside-production-issue-3421). A release before this one refuses it as an unknown key: remove it before
 starting an older release. See
@@ -3251,18 +3253,50 @@ The authorize page, `GET` and `POST /api/v1/oauth/authorize`, is on the host of
   what is left of the window is sent in the default wording.
 
 Every other OAuth route (`/api/v1/oauth/...`) and the identity provider
-(`/oidc/...`) belong to the default host profile. On a host of an additional
+(`/oidc/...`) belong to the default host profile, and so do the other documents
+under `/.well-known/`. On a host of an additional
 profile each of them answers `404` with the body of an unknown path, before
 anything is read, and so do the seven routes on a host of the profile that is
 not its issuer host and the authorize page on a host other than that of
-`base_url`; a route that takes a JSON body answers `422` to a body that
-is not JSON first. The challenge of the MCP endpoint names the
+`base_url` (see "Routes a host profile serves" below). The challenge of the MCP endpoint names the
 `oauth-protected-resource/mcp` document of the profile's issuer there (see "The
-MCP endpoint on an additional profile" below). The other documents under `/.well-known/`
-are served as on the default profile. A profile is enabled only
+MCP endpoint on an additional profile" below). A profile is enabled only
 [outside production](#trying-a-host-profile-outside-production-issue-3421), so no other deployment serves such a host. These routes
 and documents stay open on the default profile, whether `HOST_PROFILES` is empty
 or lists entries.
+
+**Routes a host profile serves (Issue #3425).** An enabled additional profile
+serves a closed list of routes, each on one origin of the entry. "Browser" is the
+host of `base_url`, "issuer" the host of `oauth_issuer`, or of `base_url` when the
+key is absent; the port is not compared.
+
+| Host | Method and path |
+|------|-----------------|
+| browser | `GET`, `POST /api/v1/oauth/authorize` |
+| browser | `GET /api/v1/auth/config`, `GET /api/v1/auth/me`, `GET /api/v1/auth/accounts` |
+| browser | `POST /api/v1/auth/login`, `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/logout` |
+| browser | `POST /api/v1/auth/signup/email/request`, `.../preview`, `.../complete` |
+| browser | `POST /api/v1/auth/profile-start/preview`, `.../confirm` |
+| browser | `POST /api/v1/auth/password/reset-request`, `POST /api/v1/auth/password/reset` |
+| browser | `POST /api/v1/me/terms-acceptance` |
+| browser | `GET /api/v1/me/oauth/connections`, `DELETE /api/v1/me/oauth/connections/{grant_id}` |
+| issuer | `POST /api/v1/oauth/token`, `POST /api/v1/oauth/revoke`, `POST /api/v1/oauth/introspect` |
+| issuer | `GET /.well-known/oauth-authorization-server`, `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp` |
+| issuer | `GET`, `HEAD`, `POST`, `DELETE /mcp` and `/mcp/` |
+| both | `GET /health` |
+
+Every other request on a host of the profile is answered `404` with the body of
+an unknown path, whatever credential it carries:
+`{"error": "HTTP-404", "message": "Not Found", "details": {}}`. That covers
+another method of a listed path, a trailing slash, another spelling of an id, a
+listed path on the other host, and every path on a name of `hosts` that is the
+host of neither origin. The answer is given before the session store, a
+credential or the body is read; it sets no cookie, carries no CORS or rate-limit
+header and is not counted as usage. An `OPTIONS` request is handled as before when its
+path is listed for the host, and answered `404` otherwise. Each closed request
+writes one log line `host_profile_route_closed` (level `info`: the profile,
+method and path). A route that is not in the list is not served there, also one
+added in a later release. The default host serves every route as before.
 
 The setting holds no secret. Startup also fails when a listed host is equal to
 or under a name the deployment already uses: the host of `FRONTEND_URL`,
@@ -3349,7 +3383,8 @@ names a host of a configured entry (Issue #3408), and the MCP endpoint accepts
 a token without an audience, one bound to its MCP resource and one bound to the
 API and MCP audience. On an additional profile the MCP endpoint accepts a token
 of that profile whose audience is exactly the profile's own MCP resource (Issue
-#3420); the REST API accepts none there.
+#3420); the REST API accepts none there, and its routes that take one are not
+served (Issue #3425).
 While no profile is enabled, which is always so except
 [outside production](#trying-a-host-profile-outside-production-issue-3421), every request resolves to
 the default profile; with `HOST_PROFILES` empty no token is refused for the
@@ -3405,10 +3440,11 @@ A profile has no client registration: every client of it is an entry of
 **HTTPS and the proxy.** `base_url` and `oauth_issuer` are `https` origins, so a
 proxy with a certificate for the hosts of the profile stands in front, in a test
 deployment too. It passes `Host` through unchanged and routes `/api/*`,
-`/.well-known/*` and `/mcp` of these hosts to the API. A host whose entry is not
+`/.well-known/*`, `/mcp` and `/health` of these hosts to the API. A host whose entry is not
 enabled stays off the web UI; an enabled one needs a web front on the origin of
-`base_url` that serves `/login`, where the authorize page sends a browser without
-a session. The bundled web UI has no pages of its own for a profile.
+`base_url`, described in
+[The web front of a host profile](#the-web-front-of-a-host-profile-issue-3425).
+The bundled web UI has no pages of its own for a profile.
 
 With [public MCP custom domains](public-mcp-domains.md) on, the hosts of an
 enabled entry are application hosts, matched exactly, and are named in the
@@ -3427,8 +3463,8 @@ workspaces of the account on the default hosts only
 ([Workspaces of a host profile and the host of a request](#workspaces-of-a-host-profile-and-the-host-of-a-request-issue-3423)).
 
 **What is not part of a profile yet.** Request limits of its own for the MCP
-endpoint, a CORS list of its own, provider sign-in, passkeys, setting up a second
-step, and credentials other than its OAuth tokens. Therefore use test accounts and
+endpoint, a CORS list of its own, provider sign-in, passkeys, and setting up a second
+step. Therefore use test accounts and
 invented data only.
 
 **Going back.**
@@ -3445,6 +3481,74 @@ invented data only.
 The gate of the listed hosts, which also refuses a request with more than one
 `Host` header with `400`, exists only while an entry that is not enabled is
 listed.
+
+## The web front of a host profile (Issue #3425)
+
+What a web front has to provide for an enabled additional profile, and which
+requests it sends. It needs no route beside those listed under "Routes a host
+profile serves" in
+[Additional public host names](#additional-public-host-names-issue-3355).
+
+**Proxy.** On the host of `base_url` and on that of the issuer, `/api/`,
+`/.well-known/`, `/mcp` and `/health` go to the API with `Host` unchanged.
+Everything else on the host of `base_url` is the front; the host of the issuer
+has no pages. The front calls the API on its own origin, with cookies.
+
+**Pages on the origin of `base_url`.** The API links or redirects to these:
+
+| Page | Reached from | Reads |
+|------|--------------|-------|
+| `/login` | the authorize page without a session | `return_to` |
+| `/signup/verify` | the sign-up mail | `token` |
+| `/password/forgot` | the notice to an address that already has an account | |
+| `/password/reset` | a password reset | `token` |
+| `/` | a sign-in without a `return_to`, a start, a sign-up | |
+
+The confirmation of a start, the terms and the connections are pages of the
+front's own choice; the API uses no address of them.
+
+**Sign-in.** `GET /api/v1/auth/config` says whether the password form is offered
+and whether it needs a Turnstile token. Then `POST /api/v1/auth/login`, and by
+its answer:
+
+| Answer of `login` or `mfa/verify` | Next |
+|-----------------------------------|------|
+| `200` with `redirect_url` | The session cookie is set. Go to `redirect_url`. |
+| `200`, `mfa_required` (`login` only) | Keep `mfa_session_token`, ask for a code, `POST /api/v1/auth/mfa/verify` with `mfa_session_token` and `totp_code`. The step is usable for five minutes and for one code: after a wrong one start again. |
+| `200`, `profile_start_required` | A start cookie is set, no session. `POST /api/v1/auth/profile-start/preview`, show the terms, then `POST /api/v1/auth/profile-start/confirm` with `{"accepted_terms": <terms_version of the preview>}`; its `200` sets the session and has `redirect_url`. |
+| `401` | Wrong credentials, a wrong code, or a second step that expired. |
+| `403 AUTH-312` | Password sign-in is switched off. |
+| `403 AUTH-314` (`login` only) | The Turnstile token is missing or not accepted. |
+| `403 AUTH-315` | The account may not use the profile. |
+| `429` | Too many attempts. |
+| `503` | Nothing was opened; try again (`AUTH-304` when it could not be read whether the account may use the profile). |
+
+`return_to` is a query parameter of `login` and `mfa/verify`. The front hands it
+on as it came and the API judges it: `redirect_url` is that address when it is a
+path or on the origin of `base_url`, and `<base_url>/` otherwise. The front never follows
+`return_to` by itself.
+
+A confirmation of a start answers `400 AUTH-316` without a usable start (sign in
+again), `409 AUTH-317` when the terms changed (preview again) and `503` when the
+profile was started but no session could be opened (sign in again).
+
+**The other ways.**
+
+| Way | Requests, in order |
+|-----|--------------------|
+| Sign-up | `POST .../signup/email/request` with `email` (always `202`; `403 AUTH-315` when the profile offers no sign-up). From the link: `.../preview` with `token` (the address), `.../complete` with `token`, `new_password`, `accepted_terms`: the session is set, go to `redirect_url`. `400 AUTH-301`: the link is not usable; `409 AUTH-309`: the address has an account; `503`: the account exists, sign in. |
+| Forgotten password | `POST .../password/reset-request` with `email` (always `202`). With the token of the mail: `.../password/reset` with `token` and `new_password` (`204`, no session), then sign in. |
+| Terms | `GET /api/v1/auth/me` with `terms_acceptance_required`: show the document of `terms_version`, `POST /api/v1/me/terms-acceptance` with `{"version": <terms_version>}`. `409`: the version changed, read `me` again. |
+| Connections | `GET /api/v1/me/oauth/connections`; `DELETE /api/v1/me/oauth/connections/{grant_id}` with the id as it was listed. |
+| Sign-out | `POST /api/v1/auth/logout`. |
+
+`.../signup/` and `.../password/` stand for the paths under `/api/v1/auth`. The
+requests that send a mail answer `403 AUTH-314` and `429` as the sign-in does.
+
+**The terms version at sign-up.** No route names the `terms_version` of the entry
+before there is an account. Configure the front with the value of the entry: a
+different one is answered `422` with a message that names `accepted_terms`, and the link stays
+usable. Change both together.
 
 ## Account access per host profile (Issues #3388, #3389, #3390, #3391)
 
@@ -3525,7 +3629,7 @@ refused, which takes an enabled profile
 | It may not (also when it could start using the profile itself, `self_start`; only a password sign-in answers that differently, see "Starting a profile" below) | `403 AUTH-315`, "This sign-in is not available here." | redirect to `/login?error=profile_not_allowed` | the session is not accepted |
 | The account's rows could not be read | `503 AUTH-304` | redirect to `/login?error=oauth_failed` | the session is not accepted |
 
-**Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, and how and when the identity was proven; no address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The Google, GitHub and passkey routes answer `404` on an additional profile and the account switch answers `401` there, whichever account asks. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. Tickets are issued on an enabled profile only ([outside production](#trying-a-host-profile-outside-production-issue-3421)).
+**Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, and how and when the identity was proven; no address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The Google, GitHub and passkey routes and the account switch answer `404` on an additional profile, whichever account asks. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. Tickets are issued on an enabled profile only ([outside production](#trying-a-host-profile-outside-production-issue-3421)).
 
 The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK and without the column `caller_scope` of `g05_3416_receipt_caller_scope` and its place in the key of `memory_write_receipts`, the index of `g04_3410_oauth_grant_id_index`, the columns of `g03_3405_oauth_host_profile` and the table of `g02_3393_reranker_key_notice`, whose downgrades ran first (the step commits around its validation): run the downgrade again, or stamp the revision before this one and upgrade before this release serves again. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
 
@@ -3671,11 +3775,12 @@ exactly with the method and the path of the request as the server hands them
 over (a root path the server is started with is not taken off, so none of the
 eight is reached under one). `{grant_id}` is a UUID in its canonical form in
 lower case; with any other spelling of the id, a trailing slash or a further
-segment the request is outside the eight. On every other route of that host the session cookie
-is not read: the request is handled as one without a session (each route's own
-`401`; a route with an optional user sees none), nothing is read from the
-session store, the session is not renewed and no access decision is asked. The
-account switch is one of those routes, so on an additional profile the account
+segment the request is outside the eight. On every other route the profile
+serves the session cookie is not read: nothing is read from the
+session store, the session is not renewed and no access decision is asked. Every
+route it does not serve is the `404` of an unknown path ("Routes a host profile
+serves" in [Additional public host names](#additional-public-host-names-issue-3355)).
+The account switch is one of those, so on an additional profile the account
 list is the only one of the two exempt routes above that a held session still
 reaches.
 
@@ -3698,14 +3803,13 @@ reaches.
 - `POST /api/v1/me/terms-acceptance` accepts the profile's `terms_version`
   there and records the acceptance for that document: `404` when the entry
   has none, `409` for another version.
-- An API key is no credential on an additional profile: every route that
-  takes its credential through the REST API's key and session dependencies
-  answers it `401` ("Invalid or expired API key") without looking it up, a
-  session-only route included. The public search routes check a key
-  themselves and are unchanged. An OAuth access token is refused there by
-  the audience table, as before.
-- `GET /api/v1/auth/providers` lists no provider on a profile where provider
-  sign-in is not offered.
+- An API key is no credential on an additional profile: the routes above that
+  need a session answer it `401` ("Invalid or expired API key") without looking
+  it up, and so does the MCP endpoint (`401 invalid_token`). The routes that take
+  an API key, a share key, a token of an integration or an OAuth access token
+  over REST, the public search included, are not served there (`404`).
+- `GET /api/v1/auth/providers` is not served there; `GET /api/v1/auth/config`
+  says which sign-in the profile offers.
 - On every profile, `POST /api/v1/auth/logout` ends only a session of the
   profile the request came in on. A cookie that names a session of another
   profile ends nothing and changes nothing; the answer is the same and the
@@ -3775,15 +3879,11 @@ and the callback of a Google or GitHub sign-in
 `GET /api/v1/auth/github/login`, `GET /api/v1/auth/github/callback`: an entry
 has no provider settings), "add another account" included. The two provider
 starts of a signed-in session (`POST /api/v1/me/account/link-provider`,
-`POST /api/v1/me/refresh-oauth`) answer `401` there: a web session does not
-reach them on an additional profile. `GET /api/v1/auth/config` reports
+`POST /api/v1/me/refresh-oauth`) answer `404` there as well. `GET /api/v1/auth/config` reports
 `google_oauth_enabled` and `github_oauth_enabled` as `false` there. A
 password sign-in offers no passkey step there (`mfa_methods` lists only what
 the profile offers), and one whose only possible second step is a passkey is
 refused (`403 AUTH-315`). The default profile offers all of them as before.
-The `404` and the `401` are decided after the request body was read: a body
-that is not valid JSON is answered as malformed (`422` or `400`) on these
-routes too.
 
 **Invitation acceptance.** `POST /api/v1/invitations/accept` needs an account
 that may use the default profile: `403 AUTH-315` otherwise (`503 AUTH-304`
@@ -3804,7 +3904,9 @@ rejected key. What the endpoint serves there (Issues #3417, #3419, #3420):
   `oauth_issuer`, else of `base_url` (the port is not compared). On another host
   of the profile, and for every other path of the endpoint
   (`/mcp/w/{workspace_id}`, `/mcp/public/{public_id}`, `/mcp/sse`), the answer is
-  the `404` of an unknown path, before `Origin` and credentials are looked at.
+  the `404` of an unknown path, before `Origin` and credentials are looked at. So
+  is the answer to a method other than `GET`, `HEAD`, `POST`, `DELETE` and
+  `OPTIONS`.
 - **Credential.** An OAuth access token of the profile whose audience is exactly
   the MCP resource of the profile, the issuer origin followed by
   `MCP_BASE_PATH`. Any other token is answered `401 invalid_token`. After a
@@ -3901,8 +4003,8 @@ occurred in the window:
 
 **Tokens and host profiles (Issue #3408).** A Bearer token is looked up
 within the host profile of the request: a token that belongs to another
-profile is answered as an unknown token on the REST API and on the MCP
-endpoint, and is not counted. While `HOST_PROFILES` lists an entry, the two
+profile is answered as an unknown token on the REST API (which only the default
+host serves) and on the MCP endpoint, and is not counted. While `HOST_PROFILES` lists an entry, the two
 checks know two more audience classes. `other_profile`: the token's audience
 names a host of a configured entry, enabled or not, that is not the host
 profile of the request (the host is compared in lower case without a trailing
