@@ -12,6 +12,7 @@ import json
 import re
 from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -40,6 +41,7 @@ from mcp_server.tools._helpers import (
 )
 from mcp_server.tools.restricted import RESTRICTED_INSTRUCTIONS, RESTRICTED_TOOLS
 from mcp_server.tools.restricted._answers import MESSAGES
+from mcp_server.tools.restricted._dispatch import CREDENTIAL_TOOL_ERROR_CODE
 from mcp_server.tools.restricted._handlers import caller_scope_of, derived_summary
 from mcp_server.tools.restricted._models import AppendRequest
 from mcp_server.transport import build_instructions, handle_streamable_http_post
@@ -493,6 +495,18 @@ def test_the_listed_schema_is_closed_and_agrees_with_the_model(name) -> None:
         if "default" in prop:
             assert prop["default"] == model.model_fields[field].default
         assert prop["description"]
+
+
+def test_the_errors_page_names_the_refusal_of_the_set() -> None:
+    page = Path(__file__).resolve().parents[3] / "docs" / "mcp-tools.md"
+    [row] = [
+        line
+        for line in page.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| `permission_denied` |")
+    ]
+    _, _, meaning, next_step, _ = row.split("|")
+    assert CREDENTIAL_TOOL_ERROR_CODE in meaning
+    assert CREDENTIAL_TOOL_ERROR_CODE in next_step
 
 
 def test_the_listed_observation_is_the_stored_one() -> None:
