@@ -1742,6 +1742,10 @@ class MemoryService:
         normalized and a near-duplicate is neither looked for nor suggested; neither is
         a choice of the caller, so neither is in the request digest.
 
+        A retry stores nothing, so it gets the stored result also while the workspace
+        is over its capacity or the context has no writable slot on the plan. A first
+        write is refused then.
+
         Args:
             request: The memory; a retry sends an equal one.
             user_id: The account that writes.
@@ -1770,6 +1774,7 @@ class MemoryService:
             observations=observations,
             request_hash=_append_hash(request, observations),
             caller_scope=caller_scope,
+            replay_over_capacity=True,
             client=client,
             current_context_id=current_context_id,
             current_workspace_id=current_workspace_id,
@@ -1819,6 +1824,7 @@ class MemoryService:
             observations=observations,
             request_hash=request_hash,
             caller_scope="",
+            replay_over_capacity=False,
             client=client,
             current_context_id=current_context_id,
             current_workspace_id=current_workspace_id,
@@ -1838,6 +1844,7 @@ class MemoryService:
         observations: list[ObservationInput],
         request_hash: str,
         caller_scope: str,
+        replay_over_capacity: bool,
         client: str,
         current_context_id: UUID | None,
         current_workspace_id: UUID | None,
@@ -1855,8 +1862,10 @@ class MemoryService:
         until this transaction ends, then answers with its ids, or takes over
         when it was rolled back. Every access check runs before the claim, so a
         retry is authorized like a first request; the duplicate check and both
-        quotas run after it, so a retry meets neither. Nothing between the claim
-        and the commit may commit the session.
+        quotas run after it, so a retry meets neither. ``replay_over_capacity``
+        says the same of the capacity and context slot checks: with it they run
+        after the claim, without it before. Nothing between the claim and the
+        commit may commit the session.
 
         The observations are not charged; the memory is charged once, as a
         reservation that every failure gives back.
@@ -1873,6 +1882,7 @@ class MemoryService:
         """
         from services.erasure_write_guard import hold_remember_author
         from services.quota_service import QuotaService
+        from services.sync_managed_guard import assert_context_mutable
 
         await hold_remember_author(self.db, user_id)
         isolation = await self._get_context_isolation_params(
@@ -1889,10 +1899,15 @@ class MemoryService:
             await self._check_private_target(
                 user_id, current_context_id, current_workspace_id, private_workspace_id
             )
-        await self._ensure_capacity(
-            user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
-        )
         context_id = UUID(context_id_str)
+        if replay_over_capacity:
+            # Not a limit of the plan: who may write here. Its fence is taken before
+            # the receipt row in both orders.
+            await assert_context_mutable(self.db, context_id)
+        else:
+            await self._ensure_capacity(
+                user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
+            )
         receipt = await self._claim_write_receipt(
             context_id, user_id, key, request_hash, caller_scope=caller_scope
         )
@@ -1902,6 +1917,10 @@ class MemoryService:
         quota_service = QuotaService(self.db)
         reservation = None
         try:
+            if replay_over_capacity:
+                await self._ensure_capacity(
+                    user_id, workspace_id=workspace_id_str, write_context_id=context_id_str
+                )
             if dedupe == DEDUPE_CHECK:
                 # As for a batch: before the quota, and not under the workspace
                 # row lock that preparation takes.

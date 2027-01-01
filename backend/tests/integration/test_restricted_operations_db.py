@@ -37,6 +37,7 @@ from services.guardrail_digest import select_last_used_context
 from services.memory_service import MemoryService
 from services.search_service import SearchService
 from tests.integration._turn_world import TurnWorld, backend_pid, wait_blocked
+from tests.integration.test_append_memory_db import over_capacity
 from tests.integration.test_remember_observations_db import _stored
 from tests.mcp_server.test_restricted_tool_set import assert_own_words, restricted
 
@@ -558,6 +559,25 @@ async def test_a_repeat_answers_with_the_first_memory(world: TurnWorld) -> None:
         "observations": 1,
         "receipts": 1,
     }
+
+
+async def test_over_capacity_a_repeat_answers_with_the_first_memory(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    args: dict[str, Any] = {"observations": [{"metric": "weight", "value": 70.5}]}
+    first = await _append(world, owner, ws, ctx, **args)
+    stored = await _stored(world, ctx)
+    async with over_capacity(world, ws):
+        again = await _append(world, owner, ws, ctx, **args)
+        reused = await _append(world, owner, ws, ctx, content="Buy bread", **args)
+        new = await _append(world, owner, ws, ctx, idempotency_key="k-2", **args)
+    assert again == {**first, "replayed": True}
+    assert reused["error"] == "idempotency_key_reused"
+    assert (new["error"], new["message"]) == (
+        "capacity_locked",
+        "The workspace does not accept this call at the moment.",
+    )
+    assert await _stored(world, ctx) == stored
+    assert [row[1] for row in await _usage(world, owner)] == [200, 200, 409, 403]
 
 
 async def test_two_clients_do_not_meet_under_one_key(world: TurnWorld) -> None:

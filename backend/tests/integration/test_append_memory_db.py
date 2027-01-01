@@ -7,7 +7,8 @@
   concurrent one, returns the first write's ids and stores, charges and embeds
   nothing; another payload is refused. Two clients of one account, and
   ``remember``, do not meet under one key.
-* A retry is authorized like a first request; it is answered before the quotas.
+* A retry is authorized like a first request; it is answered before the capacity
+  and plan checks and the quotas, which a first write has to pass.
 * The receipt goes with its memory, its context and its person, whatever the scope.
 
 Rows are committed through sessions of their own, as in
@@ -18,8 +19,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, PropertyMock, patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -28,7 +30,12 @@ import structlog
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from models.auth import Context, WorkspaceMember
+from models.auth import (
+    ENTITLEMENT_SOURCE_EXTERNAL_BILLING,
+    Context,
+    Workspace,
+    WorkspaceMember,
+)
 from models.measurement import Measurement
 from models.memory import Memory
 from models.memory_write_receipt import MemoryWriteReceipt
@@ -44,6 +51,7 @@ from tests.integration.test_combined_write_pins_db import _statements
 from tests.integration.test_remember_observations_db import NOTHING, _charged, _setup, _stored
 from utils.exceptions import (
     CapacityLockedError,
+    FeatureNotAvailableError,
     IdempotencyKeyReusedError,
     NotFoundException,
     QuotaExceededError,
@@ -374,24 +382,94 @@ async def test_a_retry_without_access_is_refused(world: TurnWorld, async_engine:
     assert await _stored(world, ctx) == _rows(1)
 
 
-async def test_a_retry_over_capacity_is_refused(world: TurnWorld, async_engine: Any) -> None:
-    owner, _ws, ctx = await _setup(world)
-    await _append(world, owner, ctx, _request())
-    locked = CapacityLockedError(
-        memory_count=1001,
-        memory_limit=1000,
-        over_memories=1,
-        used_bytes=0,
-        storage_limit_bytes=1,
-        over_bytes=0,
-        cleanup_url="https://app.example.test/workspace/settings/plan",
+@asynccontextmanager
+async def over_capacity(world: TurnWorld, ws: UUID) -> AsyncIterator[None]:
+    """``ws`` is back on the free plan and one stored memory is over its limit."""
+    await _back_to_free(world, ws)
+    with patch.object(Workspace, "effective_memory_limit", PropertyMock(return_value=0)):
+        yield
+
+
+async def _back_to_free(world: TurnWorld, ws: UUID) -> None:
+    await world.execute(
+        update(Workspace)
+        .where(Workspace.id == ws)
+        .values(plan_name="free", entitlement_source=ENTITLEMENT_SOURCE_EXTERNAL_BILLING)
     )
-    with (
-        patch("services.capacity_lock.ensure_not_capacity_locked", AsyncMock(side_effect=locked)),
-        _statements(async_engine) as statements,
-        pytest.raises(CapacityLockedError),
-    ):
-        await _append(world, owner, ctx, _request())
+
+
+@pytest.mark.parametrize("items", [None, OBS], ids=["none", "two"])
+async def test_over_capacity_a_retry_gets_the_stored_result(
+    world: TurnWorld, async_engine: Any, embedded: AsyncMock, items: list[dict[str, Any]] | None
+) -> None:
+    owner, ws, ctx = await _setup(world)
+    first = await _append(world, owner, ctx, _request(observations=items))
+    await asyncio.sleep(0)
+    embedded.reset_mock()
+    async with over_capacity(world, ws):
+        with _statements(async_engine) as statements:
+            again = await _append(world, owner, ctx, _request(observations=items))
+        with pytest.raises(IdempotencyKeyReusedError):
+            await _append(world, owner, ctx, _request(observations=items, content="other"))
+        for new in ({"key": "k-2"}, {"scope": SCOPE_B}):
+            with pytest.raises(CapacityLockedError):
+                await _append(
+                    world,
+                    owner,
+                    ctx,
+                    _request(new.get("key", "k-1"), observations=items),
+                    scope=new.get("scope", SCOPE_A),
+                )
+    assert again.replayed
+    assert again.memory_id == first.memory_id
+    assert again.measurement_ids == first.measurement_ids
+    assert statements[-1] == "ROLLBACK"
+    await asyncio.sleep(0)
+    embedded.assert_not_awaited()
+    assert await _stored(world, ctx) == _rows(1, len(items or []))
+    assert await _charged(world, ws) == 1
+
+
+async def test_without_a_context_slot_a_retry_gets_the_stored_result(world: TurnWorld) -> None:
+    owner, ws, _older = await _setup(world)
+    ctx = await world.context(ws, owner)
+    first = await _append(world, owner, ctx, _request())
+    await _back_to_free(world, ws)  # one context; the older one keeps the slot
+    again = await _append(world, owner, ctx, _request())
+    assert again.replayed and again.memory_id == first.memory_id
+    with pytest.raises(IdempotencyKeyReusedError):
+        await _append(world, owner, ctx, _request(content="other"))
+    with pytest.raises(FeatureNotAvailableError):
+        await _append(world, owner, ctx, _request("k-2"))
+    assert await _stored(world, ctx) == _rows(1)
+    assert await _charged(world, ws) == 1
+
+
+async def test_a_key_refused_over_capacity_is_free_afterwards(world: TurnWorld) -> None:
+    owner, ws, ctx = await _setup(world)
+    await world.memory(ctx)
+    async with over_capacity(world, ws):
+        with pytest.raises(CapacityLockedError):
+            await _append(world, owner, ctx, _request())
+    assert (await _stored(world, ctx))["receipts"] == 0
+    assert not (await _append(world, owner, ctx, _request(content="other"))).replayed
+
+
+async def test_over_capacity_a_retry_of_remember_is_refused(
+    world: TurnWorld, async_engine: Any
+) -> None:
+    owner, ws, ctx = await _setup(world)
+
+    async def _remember() -> RememberResponse:
+        async with world.maker() as db:
+            return await MemoryService(db).remember(
+                _request(observations=OBS), owner, current_context_id=ctx
+            )
+
+    await _remember()
+    async with over_capacity(world, ws):
+        with _statements(async_engine) as statements, pytest.raises(CapacityLockedError):
+            await _remember()
     assert statements
     assert not any("memory_write_receipts" in statement for statement in statements)
 
