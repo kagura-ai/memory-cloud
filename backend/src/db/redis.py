@@ -260,6 +260,21 @@ async def incrby_counter(key: str, amount: int, ttl: int | None = None) -> int:
         raise RedisError(f"Failed to increment counter: {e}") from e
 
 
+async def read_counter(key: str) -> int:
+    """The value of a counter; 0 when nothing was counted under the key.
+
+    Raises:
+        RedisError: The counter could not be read. ``get_cache`` would answer
+            None for that and for a counter that does not exist.
+    """
+    client = get_redis_client()
+    try:
+        return int(await client.get(key) or 0)
+    except Exception as e:
+        logger.error("redis_read_counter_failed", key=key, error=str(e))
+        raise RedisError(f"Failed to read counter: {e}") from e
+
+
 # ========================================================================
 # Returnable fixed-window counter (#3054)
 # ========================================================================

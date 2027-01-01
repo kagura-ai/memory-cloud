@@ -30,6 +30,7 @@ from db.redis import (
     get_redis_client,
     incrby_counter,
     increment_counter,
+    read_counter,
     set_cache,
     set_co_activation,
     set_if_absent,
@@ -382,6 +383,25 @@ class TestIncrementCounter:
             assert isinstance(info.value.__cause__, redis.exceptions.RedisError)
         finally:
             monkeypatch.setattr(redis_mod, "_redis_client", original)
+
+
+class TestReadCounter:
+    """read_counter: a missing counter is 0, an error is an error."""
+
+    async def test_the_value_of_a_counter(self, fake_redis):
+        key = _k("read")
+        await increment_counter(key, ttl=60)
+        await incrby_counter(key, 4, ttl=60)
+        assert await read_counter(key) == 5
+
+    async def test_a_missing_counter_is_zero_and_stays_missing(self, fake_redis):
+        key = _k("readnone")
+        assert await read_counter(key) == 0
+        assert await fake_redis.exists(key) == 0
+
+    async def test_an_error_raises(self, boom_redis):
+        with pytest.raises(RedisError, match="Failed to read counter"):
+            await read_counter("k")
 
 
 class TestIncrbyCounter:

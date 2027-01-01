@@ -52,6 +52,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("mcp_server/transport.py", "mcp_asgi_app", "get_owned_session"): 1,
     # #3419: the workspace such a request is confined to, asked on every request.
     ("mcp_server/transport.py", "mcp_asgi_app", "resolve_profile_connection"): 1,
+    # #3428: the request limits of an additional profile; the default one builds none.
+    ("mcp_server/transport.py", "mcp_asgi_app", "ProfileRequestLimits"): 1,
     ("mcp_server/profile_connection.py", "resolve_profile_connection", "profile_access"): 1,
     (
         "mcp_server/profile_connection.py",

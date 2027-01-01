@@ -1,6 +1,6 @@
 """What a connection on an additional host profile may reach (#3419).
 
-``resolve_profile_connection`` over stand-ins for its three reads, then
+``resolve_profile_connection`` over stand-ins for its four reads, then
 ``mcp_asgi_app`` over a stand-in for ``resolve_profile_connection``. The real
 rows are in ``tests/integration/test_mcp_profile_confinement_db.py``.
 """
@@ -20,6 +20,7 @@ from structlog.testing import capture_logs
 import mcp_server.transport as transport
 import mcp_server.transport_stateless as transport_stateless
 from auth.history_principal import get_history_principal
+from config.plan_tiers import PlanName
 from mcp_server.auth import (
     ProfileCredential,
     get_mcp_notice_eligible,
@@ -43,6 +44,7 @@ from mcp_server.tools._helpers import (
 )
 from mcp_server.tools._workspace_binding import connection_is_unbound, get_mcp_workspace_binding
 from services.guardrail_digest import GuardrailSelection
+from services.request_limits import RequestAllowance
 from tests.auth._host_profiles import SECOND, use_profiles
 from tests.mcp_server.test_mcp_host_profile_pins import (
     ACCOUNT,
@@ -67,6 +69,7 @@ CLIENT = "client-1"
 WORKSPACE = UUID("0b7f2c1e-4d3a-4e5f-9a8b-1c2d3e4f5a6b")
 CONTEXT = UUID("7a1d9e40-52c6-4f0b-8f3e-6b5a4c3d2e1f")
 OTHER = UUID("3f0c5a77-8f0e-4a52-9d0c-2b1a4c5d6e7f")
+PLAN = RequestAllowance(PlanName.BASIC, str(WORKSPACE))
 NO_ACCESS = ProfileConnectionRefusal("no_access")
 NO_WORKSPACE = ProfileConnectionRefusal("no_workspace")
 
@@ -79,7 +82,7 @@ def _credential() -> Iterator[None]:
     set_mcp_credential_default_context(None)
 
 
-# --------------------------------------------------------------- the three reads
+# ---------------------------------------------------------------- the four reads
 
 
 class _ReadOnlySession:
@@ -96,6 +99,7 @@ class Reads:
     access: Any = "allow"
     workspace: Any = WORKSPACE
     context: Any = CONTEXT
+    plan: Any = PLAN
     calls: list[tuple[Any, ...]] = field(default_factory=list)
     opened: int = 0
     closed: int = 0
@@ -133,26 +137,37 @@ def reads(monkeypatch) -> Reads:
         state.calls.append(("context", workspace_id, host_profile))
         return state.answer(state.context)
 
+    async def plan(db: Any, workspace_id: UUID) -> Any:
+        assert db is session
+        state.calls.append(("plan", workspace_id))
+        return state.answer(state.plan)
+
     monkeypatch.setattr("db.base.get_db", get_db)
     monkeypatch.setattr("mcp_server.profile_connection.profile_access", access)
     monkeypatch.setattr("services.profile_workspace.owned_profile_workspace_id", workspace)
     monkeypatch.setattr("services.profile_workspace.profile_default_context_id", context)
+    monkeypatch.setattr("services.request_limits.workspace_allowance", plan)
     return state
 
 
 ACCESS = ("access", ACCOUNT, "second")
 OWNED = ("workspace", ACCOUNT, "second")
 DEFAULT_CONTEXT = ("context", WORKSPACE, "second")
+THE_PLAN = ("plan", WORKSPACE)
 
 
 @pytest.mark.parametrize(
     ("answers", "expected", "calls"),
     [
-        ({}, ProfileConnection(WORKSPACE, CONTEXT), [ACCESS, OWNED, DEFAULT_CONTEXT]),
+        (
+            {},
+            ProfileConnection(WORKSPACE, CONTEXT, PLAN),
+            [ACCESS, OWNED, DEFAULT_CONTEXT, THE_PLAN],
+        ),
         (
             {"context": None},
-            ProfileConnection(WORKSPACE, None),
-            [ACCESS, OWNED, DEFAULT_CONTEXT],
+            ProfileConnection(WORKSPACE, None, PLAN),
+            [ACCESS, OWNED, DEFAULT_CONTEXT, THE_PLAN],
         ),
         ({"workspace": None}, NO_WORKSPACE, [ACCESS, OWNED]),
         ({"access": "refuse"}, NO_ACCESS, [ACCESS]),
@@ -189,6 +204,36 @@ async def test_a_failed_read_is_never_a_refusal(
         await resolve_profile_connection(ACCOUNT, host_profile="second")
     assert reads.calls == calls
     assert (reads.opened, reads.closed) == (1, 1)
+
+
+async def test_a_plan_that_is_not_read_limits_nothing(monkeypatch) -> None:
+    rolled_back: list[bool] = []
+
+    async def rollback() -> None:
+        rolled_back.append(True)
+
+    async def get_db() -> Any:
+        yield SimpleNamespace(rollback=rollback)
+
+    async def found(*_args: Any, **_kwargs: Any) -> Any:
+        return WORKSPACE
+
+    async def fails(_db: Any, _workspace_id: UUID) -> Any:
+        raise OSError("a detail")
+
+    async def allowed(*_args: Any, **_kwargs: Any) -> str:
+        return "allow"
+
+    monkeypatch.setattr("db.base.get_db", get_db)
+    monkeypatch.setattr("mcp_server.profile_connection.profile_access", allowed)
+    monkeypatch.setattr("services.profile_workspace.owned_profile_workspace_id", found)
+    monkeypatch.setattr("services.profile_workspace.profile_default_context_id", found)
+    monkeypatch.setattr("services.request_limits.workspace_allowance", fails)
+    with capture_logs() as logs:
+        connection = await resolve_profile_connection(ACCOUNT, host_profile="second")
+    assert connection == ProfileConnection(WORKSPACE, WORKSPACE, None)
+    assert rolled_back == [True]
+    assert logs == [{"event": "mcp_profile_plan_unread", "log_level": "error", "error": "OSError"}]
 
 
 @pytest.mark.parametrize(

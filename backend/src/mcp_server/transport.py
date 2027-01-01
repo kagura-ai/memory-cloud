@@ -37,6 +37,7 @@ from mcp_server.profile_connection import (
     RefusalReason,
     resolve_profile_connection,
 )
+from mcp_server.profile_limits import LimitRefusal, ProfileRequestLimits
 from mcp_server.session import get_session_manager, is_server_minted_session_id
 from services.workspace_side import id_in_scope, request_side
 from utils.exceptions import AuthenticationError
@@ -159,6 +160,23 @@ async def _refuse_profile_connection(send: Send, reason: RefusalReason, profile_
     """
     logger.info(f"MCP profile connection refused: reason={reason}, profile={profile_id}")
     await _send_json_error(send, 403, dict(_PROFILE_REFUSALS[reason]))
+
+
+async def _send_too_many_requests(send: Send, refusal: LimitRefusal) -> None:
+    """429 for a request over a limit of an additional host profile (#3428).
+
+    No ``WWW-Authenticate``: the client waits, and a new authorization would
+    not help.
+    """
+    await _send_json_error(
+        send,
+        429,
+        {
+            "error": "rate_limit_exceeded",
+            "error_description": "Too many requests. Retry after 60 seconds.",
+        },
+        [[name.lower().encode(), value.encode()] for name, value in refusal.headers.items()],
+    )
 
 
 _DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -2080,6 +2098,17 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     logger.debug(f"MCP auth_header: {auth_header is not None}")
     logger.debug(f"MCP cookie_header: {cookie_header is not None}")
 
+    # #3428: an additional host profile limits its requests. A token that was
+    # refused again and again in this minute is not looked up any more.
+    limits = (
+        ProfileRequestLimits(scope, host_profile=host_profile)
+        if host_profile != DEFAULT_PROFILE_ID
+        else None
+    )
+    if limits is not None and (refusal := await limits.before_lookup()) is not None:
+        await _send_too_many_requests(send, refusal)
+        return
+
     try:
         # #3420: which of two credentials counts must not depend on their order.
         # The default profile takes the last one, as it always did.
@@ -2102,12 +2131,17 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
         # request, before an MCP session is opened or looked up; the URL and the
         # settings of the default profile are not read for it below.
         connection: ProfileConnection | None = None
-        if host_profile != DEFAULT_PROFILE_ID:
+        if limits is not None:
             resolved = await resolve_profile_connection(user_id, host_profile=host_profile)
             if isinstance(resolved, ProfileConnectionRefusal):
+                await limits.refused()
                 await _refuse_profile_connection(send, resolved.reason, host_profile)
                 return
             connection = resolved
+            # #3428: the minute of the account, before the body is read.
+            if (refusal := await limits.accepted(user_id, connection)) is not None:
+                await _send_too_many_requests(send, refusal)
+                return
 
         # Issue #963: record the PURE credential workspace scope (None unless this
         # request is authenticated with a workspace-scoped API key or belongs to
@@ -2314,6 +2348,9 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
 
         # Authentication failed - send 401 with RFC 6750 compliant headers
         logger.warning(f"MCP auth failed: {auth_error}")
+        # #3428: before the answer, so a client that hangs up is counted too.
+        if limits is not None:
+            await limits.refused()
 
         # Map exception type to RFC 6750 §3.1 error code.
         # RFC 6750 limits the error attribute to "invalid_request",
@@ -2366,6 +2403,17 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             parsed_body = json.loads(body_bytes.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             parsed_body = None  # the legacy handler owns the -32700 answer
+
+        # #3428: the further messages of a batch count too, before any of them
+        # runs. A longer list is a 400 that runs nothing.
+        if (
+            limits is not None
+            and isinstance(parsed_body, list)
+            and 2 <= len(parsed_body) <= MAX_BATCH_MESSAGES
+            and (refusal := await limits.batch(len(parsed_body) - 1)) is not None
+        ):
+            await _send_too_many_requests(send, refusal)
+            return
 
         if _is_modern_request(parsed_body):
             from mcp_server.transport_stateless import handle_stateless_post

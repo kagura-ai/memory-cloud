@@ -49,6 +49,7 @@ from services import profile_workspace
 from services.profile_workspace import ensure_profile_workspace
 from services.quota_service import QuotaService
 from services.search_service import SearchService
+from tests._request_limits import limit_commands
 from tests.api.test_session_mfa_gate import RENEWAL_TTL, RecordingRedis
 from tests.auth._host_profiles import LISTED, SECOND, recording_store, use_profiles
 from tests.integration._sign_in_pins import _rebind, shapes
@@ -751,7 +752,8 @@ async def test_the_statements_of_a_request_on_the_profile(
     confined: Confined, era: str, case: str
 ) -> None:
     """The token, then one session: the access rows (in a SAVEPOINT, so that a
-    failed read leaves the session usable), the workspace and its context."""
+    failed read leaves the session usable), the workspace, its context and its plan.
+    One counter for an accepted request, two for a refused one (#3428)."""
     expected = ["SELECT oauth_tokens", *ACCESS_READ]
     if case == "no-access":
         await confined.end_access()
@@ -764,12 +766,17 @@ async def test_the_statements_of_a_request_on_the_profile(
             .values(deleted_at=utcnow())
         )
     elif case == "accepted":
-        expected.append("SELECT contexts")
+        expected += ["SELECT contexts", "SELECT workspaces"]
     with confined.world.recording() as recorder:
         answer = await confined.ask(era, "ping")
     assert answer.status == (200 if case == "accepted" else 403)
     assert shapes(recorder.statements) == expected
-    assert (confined.world.store.commands, confined.world.redis.commands) == ([], [])
+    counted = ["user"] if case == "accepted" else ["refused", "client"]
+    redis = [("get", "refused")]
+    for kind in counted:
+        redis += [("pipeline", ""), ("expire", kind)]
+    assert confined.world.store.commands == []
+    assert limit_commands(confined.world.redis.commands) == redis
     assert await confined.world.current_workspace() == confined.world.standard.workspace
 
 

@@ -341,11 +341,19 @@ def _request_limit_counts_of_one_test(request, monkeypatch):
 
     counts: dict[str, int] = {}
 
-    async def _increment(key: str, ttl: int | None = None) -> int:
-        counts[key] = counts.get(key, 0) + 1
+    async def _add(key: str, amount: int, ttl: int | None = None) -> int:
+        counts[key] = counts.get(key, 0) + amount
         return counts[key]
 
+    async def _increment(key: str, ttl: int | None = None) -> int:
+        return await _add(key, 1, ttl)
+
+    async def _read(key: str) -> int:
+        return counts.get(key, 0)
+
     monkeypatch.setattr(request_limits, "increment_counter", _increment)
+    monkeypatch.setattr(request_limits, "incrby_counter", _add)
+    monkeypatch.setattr(request_limits, "read_counter", _read)
 
 
 @pytest.fixture

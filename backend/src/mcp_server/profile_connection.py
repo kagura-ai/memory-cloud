@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
 from auth.session_grant import profile_access
@@ -23,16 +23,23 @@ from mcp_server.auth import get_mcp_profile_credential
 from utils.exceptions import HostProfileAccessUnavailableError
 from utils.logger import get_logger
 
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from services.request_limits import RequestAllowance
+
 logger = get_logger(__name__)
 
 
 @dataclass(frozen=True)
 class ProfileConnection:
-    """The workspace of the request and the context of a call that names none."""
+    """The workspace of the request, the context of a call that names none, and the plan."""
 
     workspace_id: UUID
     #: None: the workspace holds no live context.
     context_id: UUID | None
+    #: None: the plan could not be read; the request is not limited (#3428).
+    allowance: RequestAllowance | None = None
 
 
 #: ``no_access``: the account may not use the profile. ``no_workspace``: it has
@@ -47,12 +54,24 @@ class ProfileConnectionRefusal:
     reason: RefusalReason
 
 
+async def _plan_allowance(db: AsyncSession, workspace_id: UUID) -> RequestAllowance | None:
+    """The plan whose request limit counts; None, with the session usable, when it is not read."""
+    from services.request_limits import workspace_allowance
+
+    try:
+        return await workspace_allowance(db, workspace_id)
+    except Exception as exc:  # noqa: BLE001 - a limit that cannot be read refuses nothing
+        logger.error("mcp_profile_plan_unread", error=type(exc).__name__)
+        await db.rollback()
+        return None
+
+
 async def resolve_profile_connection(
     user_id: str, *, host_profile: str
 ) -> ProfileConnection | ProfileConnectionRefusal:
-    """The workspace and the default context of an accepted request.
+    """The workspace, the default context and the plan of an accepted request.
 
-    Three reads in one short session, which ends before the request goes on.
+    Four reads in one short session, which ends before the request goes on.
 
     Args:
         user_id: The account of the accepted credential.
@@ -64,7 +83,7 @@ async def resolve_profile_connection(
 
     Raises:
         HostProfileAccessUnavailableError: The access rows could not be read.
-        Exception: Another read failed. Never answered as a refusal: the
+        Exception: Another read but the one of the plan failed. Never answered as a refusal: the
             caller answers 503.
     """
     credential = get_mcp_profile_credential()
@@ -88,5 +107,6 @@ async def resolve_profile_connection(
             return ProfileConnection(
                 workspace_id,
                 await profile_default_context_id(db, workspace_id, host_profile=host_profile),
+                await _plan_allowance(db, workspace_id),
             )
     raise RuntimeError("get_db yielded no session")  # pragma: no cover - it always yields
