@@ -66,6 +66,8 @@ profile (``auth.oauth_profile``):
 - ``oauth_issuer``: the origin that issues OAuth tokens for the profile, under
   the rules of ``base_url`` (an ``https`` origin of one of ``hosts``, stored
   without the port 443); empty (the default) means the issuer is ``base_url``.
+  An enabled entry cannot name the host of ``base_url`` with another port here
+  (#3425): hosts are compared without a port, so the two could not be told apart.
 
 One further key is optional (#3412) and is shown to people
 (``auth.profile_display``):
@@ -354,6 +356,18 @@ def _oauth_values(entry: dict[str, Any], hosts: tuple[str, ...], position: int) 
     return {"oauth_issuer": _oauth_issuer(entry, hosts, position)}
 
 
+def _require_distinct_origins(profile: HostProfile, position: int) -> None:
+    """Refuse an enabled entry whose two origins differ in the port only (#3425)."""
+    if not profile.enabled or profile.oauth_issuer in ("", profile.base_url):
+        return
+    if urlsplit(profile.oauth_issuer).hostname == urlsplit(profile.base_url).hostname:
+        raise entry_error(
+            position,
+            "'base_url' and 'oauth_issuer' have the same host name and different ports: "
+            "use one origin, or two host names",
+        )
+
+
 # --- end of the OAuth keys ------------------------------------------------------
 
 
@@ -406,7 +420,7 @@ def _parse_entry(entry: Any, position: int, *, allow_enabled: bool) -> HostProfi
         listed = ", ".join(named) if len(named) == len(unknown) else "an unnamed key"
         raise entry_error(position, f"has unknown key(s): {listed}")
     hosts = _hosts(entry["hosts"], position)
-    return HostProfile(
+    profile = HostProfile(
         id=_id(entry["id"], position),
         hosts=hosts,
         base_url=_base_url(entry["base_url"], hosts, position),
@@ -416,6 +430,8 @@ def _parse_entry(entry: Any, position: int, *, allow_enabled: bool) -> HostProfi
         **_oauth_values(entry, hosts, position),
         display_name=_display_name(entry, position),
     )
+    _require_distinct_origins(profile, position)
+    return profile
 
 
 @lru_cache(maxsize=16)

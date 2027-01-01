@@ -636,6 +636,23 @@ def test_oauth_issuer_host_must_be_one_of_the_hosts() -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("base_url", "oauth_issuer"),
+    [(BASE_URL, f"{BASE_URL}:8443"), (f"{BASE_URL}:8443", BASE_URL)],
+)
+def test_two_ports_of_one_host_name(base_url: str, oauth_issuer: str) -> None:
+    """Refused once the entry is enabled (#3425); a listed one starts."""
+    entry = _entry(base_url=base_url, oauth_issuer=oauth_issuer)
+    (profile,) = _parse(entry)
+    assert (profile.base_url, profile.oauth_issuer) == (base_url, oauth_issuer)
+    with pytest.raises(ValueError) as refused:
+        parse_host_profiles(json.dumps([entry | {"enabled": True}]), allow_enabled=True)
+    assert str(refused.value) == (
+        "HOST_PROFILES: entry 1 'base_url' and 'oauth_issuer' have the same host name and "
+        "different ports: use one origin, or two host names"
+    )
+
+
 # ------------------------------------------------------------- display name (#3412)
 
 
