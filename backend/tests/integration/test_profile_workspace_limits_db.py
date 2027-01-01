@@ -346,7 +346,9 @@ async def test_a_workspace_over_capacity_is_neither_locked_nor_purged(
     after = await _stored(world, wid)
     assert (after["memories"], after["contexts"]) == (3, 1)
     assert after["workspace"]["capacity_locked_since"] is None
-    assert email.mock_calls == []
+    # The sweep covers the whole table, so rows of other tests may send mail too.
+    to_owner = f"{world.owner}@example.com"
+    assert [c for c in email.mock_calls if c.kwargs.get("to_email") == to_owner] == []
 
 
 # --- counted on the workspace the row lands in ----------------------------------------
