@@ -85,7 +85,8 @@ def grant_revocation_statements(
     the DELETE of the pending device codes and last the token statement (an
     UPDATE that revokes, or a DELETE with ``delete_tokens=True``). The async
     service and the synchronous operator CLI both execute exactly this
-    sequence, so the order cannot drift between them.
+    sequence, so the order cannot drift between them. Covers the rows of every
+    host profile.
 
     Lazy on purpose: execute each statement before asking for the next. The
     token UPDATE takes its revocation time when it is built, i.e. after the
@@ -324,7 +325,8 @@ async def revoke_client_grants(db: AsyncSession, client_id: str) -> RevokedGrant
     or a consent in flight holds its user ``FOR KEY SHARE``, so the user lock
     waits for it and the token statement that follows sees what it wrote.
     Runs in the caller's transaction (nothing commits here), so it is atomic
-    with whatever the caller changes on the app (its secret).
+    with whatever the caller changes on the app (its secret). Covers the rows
+    of every host profile.
 
     Returns:
         The rows deleted (codes) and revoked (tokens), per table.
@@ -423,7 +425,8 @@ async def has_pending_approval(db: AsyncSession, user_id: str, client_id: str) -
 async def revoke_user_client_grants(
     db: AsyncSession, user_id: str, client_id: str
 ) -> DisconnectedGrant:
-    """End one user's grant of one OAuth app (the user's Disconnect, #3262).
+    """End one user's grant of one OAuth app on the default host profile (the
+    user's Disconnect, #3262).
 
     The user's pending authorization and device codes for the app, the
     access and refresh tokens it was issued for the user and the user's
@@ -431,9 +434,14 @@ async def revoke_user_client_grants(
     grants of the app and the user's grants of other apps are untouched; so
     is the app itself.
 
+    Codes and tokens of an additional host profile stay and go on working: a
+    connection there is ended by its grant id (:func:`grant_end_statements`,
+    #3424). The settings row belongs to the default profile.
+
     The token rows are deleted rather than revoked (a reset or an
-    administrator's revocation keeps them): nothing of the pair is left, so a
-    later consent to the app counts as a new authorization
+    administrator's revocation keeps them): nothing of the pair is left on the
+    default profile, so a later consent to the app there counts as a new
+    authorization
     (:func:`services.security_notification_service.is_new_client_authorization`)
     and its notice is sent again.
 
@@ -445,22 +453,36 @@ async def revoke_user_client_grants(
     Returns:
         The rows deleted, per table.
     """
+    default = stored_profile(DEFAULT_PROFILE_ID)
     await db.execute(select(User.user_id).where(User.user_id == user_id).with_for_update())
+    # No synchronization with the session: it cannot evaluate the comparison of
+    # the profile and would fetch the keys; nothing reads a row afterwards.
     codes = await db.execute(
-        delete(OAuth2AuthorizationCode).where(
+        delete(OAuth2AuthorizationCode)
+        .where(
             OAuth2AuthorizationCode.user_id == user_id,
             OAuth2AuthorizationCode.client_id == client_id,
+            OAuth2AuthorizationCode.host_profile.is_not_distinct_from(default),
         )
+        .execution_options(synchronize_session=False)
     )
     devices = await db.execute(
-        delete(OAuth2DeviceCode).where(
-            OAuth2DeviceCode.user_id == user_id, OAuth2DeviceCode.client_id == client_id
+        delete(OAuth2DeviceCode)
+        .where(
+            OAuth2DeviceCode.user_id == user_id,
+            OAuth2DeviceCode.client_id == client_id,
+            OAuth2DeviceCode.host_profile.is_not_distinct_from(default),
         )
+        .execution_options(synchronize_session=False)
     )
     tokens = await db.execute(
-        delete(OAuth2Token).where(
-            OAuth2Token.user_id == user_id, OAuth2Token.client_id == client_id
+        delete(OAuth2Token)
+        .where(
+            OAuth2Token.user_id == user_id,
+            OAuth2Token.client_id == client_id,
+            OAuth2Token.host_profile.is_not_distinct_from(default),
         )
+        .execution_options(synchronize_session=False)
     )
     settings = await db.execute(
         delete(OAuthGrantSetting).where(

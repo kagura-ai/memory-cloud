@@ -13,9 +13,10 @@ context-scoped tool called over a bearer token of that client without
 ``PUT .../{client_id}/default-context`` sets it, ``DELETE`` clears it; the
 consent page offers the same choice when the app is authorized.
 ``DELETE .../{client_id}`` disconnects the app: the caller's own tokens,
-pending authorization codes and approved device codes for it and its settings
-row are deleted (#3262). An approval the app has not collected yet (a pending
-code, a device code not yet polled) is not listed but can be disconnected.
+pending authorization codes and approved device codes for it on the default
+host profile and its settings row are deleted (#3262). An approval the app has
+not collected yet (a pending code, a device code not yet polled) is not listed
+but can be disconnected.
 
 Session-only, like API key management: an API key or another app's OAuth
 token must not list the user's apps or re-point another app's default. Only
@@ -254,12 +255,13 @@ async def disconnect_oauth_grant(
     user: SessionUser,
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """Disconnect one OAuth app from the caller's account (#3262).
+    """Disconnect one OAuth app on the default host profile (#3262).
 
     Deletes the caller's access and refresh tokens for the app, the caller's
-    pending authorization and device codes for it and the grant's settings
-    (its default context). The app keeps working for everyone else;
-    connecting it again needs a new consent, which counts as a new
+    pending authorization and device codes for it, all on the default host
+    profile, and the grant's settings (its default context). Connections of an
+    additional host profile stay (#3424). The app keeps working for everyone
+    else; connecting it again needs a new consent, which counts as a new
     authorization. Any app the caller holds a grant for, including a
     deployment-defined client, or has approved without collecting its token
     yet (a pending authorization code, an approved device code not yet
