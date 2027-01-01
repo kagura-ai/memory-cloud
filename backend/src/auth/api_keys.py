@@ -16,8 +16,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from auth.connector_keys import CONNECTOR_KEY_PREFIX
+from auth.host_profile import configured_profiles
 from config.settings import get_settings
 from models.auth import APIKey, Context, User, Workspace, WorkspaceMember
+from services.workspace_kind import assert_standard_workspace
+from services.workspace_side import key_workspace_clause
 from utils.datetime import utcnow
 from utils.hashing import sha256_hex
 from utils.logger import get_logger
@@ -150,8 +153,9 @@ async def key_owner_holds_workspace(db: AsyncSession, *, user_id: str, workspace
 
     The workspace is live (``deleted_at IS NULL``) and ``user_id`` is its
     ``owner_user_id`` or has a ``workspace_members`` row in it, any role, with
-    or without a seat on the plan. One statement on the workspace's primary
-    key and the ``(workspace_id, user_id)`` unique index.
+    or without a seat on the plan. A workspace of a host profile is held by no
+    key while ``HOST_PROFILES`` lists an entry (#3423). One statement on the
+    workspace's primary key and the ``(workspace_id, user_id)`` unique index.
 
     Args:
         db: Async database session.
@@ -164,6 +168,7 @@ async def key_owner_holds_workspace(db: AsyncSession, *, user_id: str, workspace
     holds = exists().where(
         Workspace.id == workspace_id,
         Workspace.deleted_at.is_(None),
+        *key_workspace_clause(),
         or_(
             Workspace.owner_user_id == user_id,
             exists().where(
@@ -206,6 +211,7 @@ def bound_key_owner_holds(
         *context_live,
         workspace.id == bound.workspace_id,
         workspace.deleted_at.is_(None),
+        *key_workspace_clause(workspace),
         or_(
             workspace.owner_user_id == user_id,
             # Correlated on every table but its own: a column ``user_id``
@@ -383,6 +389,9 @@ class APIKeyManager:
         Raises:
             AuthorizationError: The request authenticated with a key issued
                 by someone other than its holder.
+            WorkspaceKindRestrictedError: The key names a workspace of a host
+                profile, itself or by a context, while ``HOST_PROFILES`` lists
+                an entry.
             ValueError: If name already exists for user, if both scoping
                 params are supplied, if the bound context is not public, or
                 if the agent binding is malformed (missing/mismatched
@@ -415,6 +424,20 @@ class APIKeyManager:
             raise ValueError(
                 "default_context_id cannot be set on a public-bound or agent-bound key"
             )
+
+        # #3423: no key for a workspace of a host profile. The routes refuse it
+        # before; nothing is read while ``HOST_PROFILES`` is empty.
+        judged = bool(configured_profiles())
+        if judged:
+            named = [workspace_id] if workspace_id is not None else []
+            if default_context_id is not None:
+                default_workspace_id = await self.db.scalar(
+                    select(Context.workspace_id).where(Context.id == default_context_id)
+                )
+                if default_workspace_id is not None:
+                    named.append(default_workspace_id)
+            for named_id in named:
+                await assert_standard_workspace(self.db, named_id, action="api_key_create")
 
         # Issue #1275: agent-bound mint gates. Fail-closed at mint so an
         # invalid binding never reaches the verify path.
@@ -492,6 +515,8 @@ class APIKeyManager:
                     "Cannot bind API key to a non-public context — "
                     "set is_public=true on the context first"
                 )
+            if judged:
+                await assert_standard_workspace(self.db, ctx.workspace_id, action="api_key_create")
 
         # Check if name already exists in current workspace (Issue #169)
         conditions = [

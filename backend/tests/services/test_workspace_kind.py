@@ -183,6 +183,7 @@ def test_the_vocabulary_of_restricted_actions() -> None:
         "spend_cap_change",
         "integration_eligibility_change",
         "billing_handoff",
+        "api_key_create",
     )
     assert isinstance(RESTRICTED_ACTIONS, frozenset)
     assert frozenset(get_args(RestrictedAction)) == RESTRICTED_ACTIONS
