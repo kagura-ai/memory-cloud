@@ -38,6 +38,7 @@ from db.base import get_db
 from db.redis import incrby_counter
 from models.auth import Workspace
 from models.observation_credential import ObservationCredential
+from services.workspace_side import key_workspace_clause
 from services.workspace_slot_gate import ensure_slot_active
 from utils.datetime import utcnow
 from utils.exceptions import (
@@ -179,7 +180,8 @@ class ObservationCredentialManager:
         if not secret.startswith(OBSERVATION_KEY_PREFIX):
             return None
         key_hash = sha256_hex(secret)
-        # A credential of a deleted workspace reads nothing.
+        # A credential of a deleted workspace reads nothing, nor does one of a
+        # host profile's workspace (#3423): no member is asked here.
         row = (
             await self.db.execute(
                 select(ObservationCredential)
@@ -187,6 +189,7 @@ class ObservationCredentialManager:
                 .where(
                     ObservationCredential.key_hash == key_hash,
                     Workspace.deleted_at.is_(None),
+                    *key_workspace_clause(),
                 )
             )
         ).scalar_one_or_none()

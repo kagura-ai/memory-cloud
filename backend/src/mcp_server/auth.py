@@ -239,6 +239,38 @@ def granted_scopes(
     return stored | memory
 
 
+def bearer_token(authorization_header: str | bytes) -> str:
+    """The token of a Bearer ``Authorization`` header.
+
+    Raises:
+        AuthenticationError: The header is malformed or of another scheme.
+    """
+    if isinstance(authorization_header, bytes):
+        try:
+            auth_str = authorization_header.decode("utf-8")
+        except UnicodeDecodeError:
+            # A malformed request (invalid_request, 401), not a failure of the
+            # credential store (503).
+            raise AuthenticationError("Malformed Authorization header: not valid UTF-8") from None
+    else:
+        auth_str = authorization_header
+
+    # RFC 7235 §2.1: the scheme is case-insensitive. Whitespace around the
+    # token is tolerated; an empty token or one containing whitespace is a
+    # malformed request (invalid_request), not an invalid token.
+    parts = auth_str.strip().split(None, 1)
+    if not parts or parts[0].lower() != "bearer":
+        raise AuthenticationError("Invalid authorization header format. Expected: Bearer {token}")
+    token = parts[1].strip() if len(parts) == 2 else ""
+    if not token:
+        raise AuthenticationError("Malformed Authorization header: the Bearer token is empty")
+    if any(ch.isspace() for ch in token):
+        raise AuthenticationError(
+            "Malformed Authorization header: the Bearer token contains whitespace"
+        )
+    return token
+
+
 async def authenticate_mcp_request(
     authorization_header: str | bytes | None,
     cookie_header: bytes | None = None,
@@ -341,30 +373,7 @@ async def authenticate_mcp_request(
     if not authorization_header:
         raise MissingCredentialsError("Authorization header or session cookie required")
 
-    # Parse Authorization header
-    if isinstance(authorization_header, bytes):
-        try:
-            auth_str = authorization_header.decode("utf-8")
-        except UnicodeDecodeError:
-            # A malformed request (invalid_request, 401), not a failure of the
-            # credential store (503).
-            raise AuthenticationError("Malformed Authorization header: not valid UTF-8") from None
-    else:
-        auth_str = authorization_header
-
-    # RFC 7235 §2.1: the scheme is case-insensitive. Whitespace around the
-    # token is tolerated; an empty token or one containing whitespace is a
-    # malformed request (invalid_request), not an invalid token.
-    parts = auth_str.strip().split(None, 1)
-    if not parts or parts[0].lower() != "bearer":
-        raise AuthenticationError("Invalid authorization header format. Expected: Bearer {token}")
-    token = parts[1].strip() if len(parts) == 2 else ""
-    if not token:
-        raise AuthenticationError("Malformed Authorization header: the Bearer token is empty")
-    if any(ch.isspace() for ch in token):
-        raise AuthenticationError(
-            "Malformed Authorization header: the Bearer token contains whitespace"
-        )
+    token = bearer_token(authorization_header)
     # #1994: look the token up in the one store its shape names — never both.
     oauth_bearer = is_oauth_bearer_token(token)
     if oauth_bearer:

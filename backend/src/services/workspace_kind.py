@@ -51,6 +51,7 @@ RestrictedAction = Literal[
     "spend_cap_change",
     "integration_eligibility_change",
     "billing_handoff",
+    "api_key_create",
 ]
 RESTRICTED_ACTIONS: frozenset[str] = frozenset(get_args(RestrictedAction))
 

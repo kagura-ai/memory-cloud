@@ -8,6 +8,7 @@ are handed to ``mcp_server.transport_stateless`` before any session handling.
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 from typing import TYPE_CHECKING, Any, Literal
@@ -15,12 +16,12 @@ from urllib.parse import urlsplit
 from uuid import UUID
 
 from starlette.responses import Response
-from starlette.types import Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from auth.host_profile import profile_entry, request_profile_id
 from auth.mcp_resource import mcp_base_path
-from auth.oauth_profile import oauth_profile
-from auth.profile_display import profile_display_name
+from auth.oauth_profile import oauth_profile, profile_origins
+from auth.profile_display import challenge_realm
 from auth.session_grant import handed_on_access
 from config.constants import APP_VERSION
 from config.host_profiles import DEFAULT_PROFILE_ID
@@ -36,7 +37,9 @@ from mcp_server.profile_connection import (
     RefusalReason,
     resolve_profile_connection,
 )
+from mcp_server.profile_limits import LimitRefusal, ProfileRequestLimits
 from mcp_server.session import get_session_manager, is_server_minted_session_id
+from services.workspace_side import id_in_scope, request_side
 from utils.exceptions import AuthenticationError
 
 if TYPE_CHECKING:
@@ -63,21 +66,6 @@ def _sanitize_challenge_attr_value(value: str) -> str:
 
 
 _DEFAULT_REALM = "Kagura Memory Cloud"
-
-
-def _challenge_realm(host_profile: str) -> str:
-    """The realm of a challenge: on an additional host profile, the name of that profile (#3420).
-
-    A name that cannot stand in a quoted ASCII header value as it is gives way
-    to the host of the profile.
-    """
-    entry = profile_entry(host_profile) if host_profile != DEFAULT_PROFILE_ID else None
-    if entry is None:
-        return _DEFAULT_REALM
-    name = profile_display_name(host_profile)
-    if name and name.isascii() and not set(name) & {'"', "\\"}:
-        return name
-    return urlsplit(entry.base_url).hostname or _DEFAULT_REALM
 
 
 def _challenge_metadata(host_profile: str) -> str | None:
@@ -111,7 +99,7 @@ def _bearer_challenge(
     but a typo or stale value with a stray quote / CR / LF would corrupt the header
     just as effectively as user-controlled token bytes. Defense in depth.
     """
-    attrs = [("realm", _challenge_realm(host_profile))]
+    attrs = [("realm", challenge_realm(host_profile) or _DEFAULT_REALM)]
     if error:
         attrs.append(("error", error))
     if error_description:
@@ -174,6 +162,23 @@ async def _refuse_profile_connection(send: Send, reason: RefusalReason, profile_
     await _send_json_error(send, 403, dict(_PROFILE_REFUSALS[reason]))
 
 
+async def _send_too_many_requests(send: Send, refusal: LimitRefusal) -> None:
+    """429 for a request over a limit of an additional host profile (#3428).
+
+    No ``WWW-Authenticate``: the client waits, and a new authorization would
+    not help.
+    """
+    await _send_json_error(
+        send,
+        429,
+        {
+            "error": "rate_limit_exceeded",
+            "error_description": "Too many requests. Retry after 60 seconds.",
+        },
+        [[name.lower().encode(), value.encode()] for name, value in refusal.headers.items()],
+    )
+
+
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
@@ -209,15 +214,10 @@ def _allowed_origins(host_profile: str = DEFAULT_PROFILE_ID) -> set[str]:
     ``MCP_ALLOWED_ORIGINS``. A ``*`` entry is not an origin and allows nothing
     here. On an additional profile (#3403): the origin of its issuer, where the
     endpoint is, and the one of its ``base_url`` (#3420); none of the three
-    settings applies there.
+    settings applies there. The CORS middleware uses the same origins (#3426).
     """
     if host_profile != DEFAULT_PROFILE_ID:
-        entry, oauth = profile_entry(host_profile), oauth_profile(host_profile)
-        if entry is None or oauth is None:
-            return set()
-        return {
-            origin for origin in map(_normalize_origin, (oauth.issuer, entry.base_url)) if origin
-        }
+        return set(profile_origins(host_profile))
     settings = get_settings()
     candidates = [
         *settings.cors_origins_list,
@@ -362,7 +362,8 @@ async def _get_user_workspace_id(user_id: str) -> "UUID | None":
         user_id: User ID (varchar, e.g., Google OAuth2 ID)
 
     Returns:
-        Workspace UUID or None if user has no current workspace
+        Workspace UUID or None if user has no current workspace, or one the
+        request does not reach (``services.workspace_side``, #3423)
     """
     from sqlalchemy import select
 
@@ -376,6 +377,8 @@ async def _get_user_workspace_id(user_id: str) -> "UUID | None":
                     select(User.current_workspace_id).where(User.user_id == user_id)
                 )
                 workspace_id = result.scalar_one_or_none()
+                if workspace_id is not None and not await id_in_scope(db, workspace_id):
+                    return None
                 return workspace_id
     except Exception as e:
         logger.warning(f"Failed to get user workspace_id: {e}")
@@ -440,6 +443,26 @@ TOOLS_LIST_TTL_MS = 5 * 60 * 1000
 
 SERVER_INFO = {"name": "kagura-memory-cloud", "version": APP_VERSION}
 SERVER_CAPABILITIES: dict[str, dict] = {"tools": {}}
+
+
+def server_info(host_profile: str) -> dict[str, str]:
+    """What the endpoint calls itself on ``host_profile`` (#3427).
+
+    On an additional host profile ``name``, an identifier, is the host of the issuer, and
+    ``title`` the name the profile shows, when its entry gives one.
+
+    Returns:
+        ``SERVER_INFO`` itself on the default profile and for an id without an enabled entry.
+    """
+    entry = profile_entry(host_profile)
+    settings = oauth_profile(host_profile) if entry is not None else None
+    if entry is None or settings is None:
+        return SERVER_INFO
+    info = {"name": urlsplit(settings.issuer).hostname or host_profile}
+    if entry.display_name:
+        info["title"] = entry.display_name
+    return {**info, "version": APP_VERSION}
+
 
 # The static half of the server ``instructions`` (#1621): at most 240
 # characters, pinned by ``tests/mcp_server/test_instructions_budget.py``.
@@ -554,7 +577,10 @@ def instructions_howto(query_string: bytes | str | None) -> str:
 
 
 def _discover_result(
-    instructions: str = SERVER_INSTRUCTIONS_BASE, *, private: bool = False
+    instructions: str = SERVER_INSTRUCTIONS_BASE,
+    *,
+    private: bool = False,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> dict:
     """Build the ``server/discover`` result (MCP 2026-07-28 DiscoverResult).
 
@@ -572,12 +598,14 @@ def _discover_result(
     ``tools/list`` TTL. The defaults keep the no-selection result static per
     deployment — identical for every caller, ``public`` for one hour as
     before; only the base text itself was reworded in #1621.
+
+    #3427: ``host_profile`` is the profile of the request, which names the server.
     """
     return {
         "resultType": "complete",
         "supportedVersions": list(SUPPORTED_PROTOCOL_VERSIONS),
         "capabilities": SERVER_CAPABILITIES,
-        "_meta": {SERVER_INFO_META_KEY: SERVER_INFO},
+        "_meta": {SERVER_INFO_META_KEY: server_info(host_profile)},
         "instructions": instructions,
         "ttlMs": TOOLS_LIST_TTL_MS if private else DISCOVER_TTL_MS,
         "cacheScope": "private" if private else "public",
@@ -1761,7 +1789,7 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
             {
                 "protocolVersion": protocol_version,
                 "capabilities": SERVER_CAPABILITIES,
-                "serverInfo": SERVER_INFO,
+                "serverInfo": server_info(request_profile_id(scope)),
                 "instructions": instructions,
             },
         )
@@ -1962,7 +1990,10 @@ async def _dispatch_message(scope: Scope, send: Send, session: "MCPSession", bod
             era="legacy",
         )
         await _send_jsonrpc_result(
-            send, session, request_id, _discover_result(instructions, private=private)
+            send,
+            session,
+            request_id,
+            _discover_result(instructions, private=private, host_profile=request_profile_id(scope)),
         )
         return
 
@@ -1995,6 +2026,22 @@ def _authorization_count(scope: Scope) -> int:
     return sum(name == b"authorization" for name, _value in scope.get("headers", []))
 
 
+def _on_its_side(app: ASGIApp) -> ASGIApp:
+    """Run each call on the workspace side of its host profile (#3423).
+
+    The session middleware sets the same side for a mounted endpoint; an
+    embedder may call it without that middleware.
+    """
+
+    @functools.wraps(app)
+    async def call(scope: Scope, receive: Receive, send: Send) -> None:
+        with request_side(request_profile_id(scope)):
+            await app(scope, receive, send)
+
+    return call
+
+
+@_on_its_side
 async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     """ASGI app for MCP over Streamable HTTP with multi-client support.
 
@@ -2051,6 +2098,17 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
     logger.debug(f"MCP auth_header: {auth_header is not None}")
     logger.debug(f"MCP cookie_header: {cookie_header is not None}")
 
+    # #3428: an additional host profile limits its requests. A token that was
+    # refused again and again in this minute is not looked up any more.
+    limits = (
+        ProfileRequestLimits(scope, host_profile=host_profile)
+        if host_profile != DEFAULT_PROFILE_ID
+        else None
+    )
+    if limits is not None and (refusal := await limits.before_lookup()) is not None:
+        await _send_too_many_requests(send, refusal)
+        return
+
     try:
         # #3420: which of two credentials counts must not depend on their order.
         # The default profile takes the last one, as it always did.
@@ -2073,12 +2131,17 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
         # request, before an MCP session is opened or looked up; the URL and the
         # settings of the default profile are not read for it below.
         connection: ProfileConnection | None = None
-        if host_profile != DEFAULT_PROFILE_ID:
+        if limits is not None:
             resolved = await resolve_profile_connection(user_id, host_profile=host_profile)
             if isinstance(resolved, ProfileConnectionRefusal):
+                await limits.refused()
                 await _refuse_profile_connection(send, resolved.reason, host_profile)
                 return
             connection = resolved
+            # #3428: the minute of the account, before the body is read.
+            if (refusal := await limits.accepted(user_id, connection)) is not None:
+                await _send_too_many_requests(send, refusal)
+                return
 
         # Issue #963: record the PURE credential workspace scope (None unless this
         # request is authenticated with a workspace-scoped API key or belongs to
@@ -2251,7 +2314,9 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
                         )
                         member = result.scalar_one_or_none()
 
-                        if member:
+                        # #3423: a workspace of another host profile answers
+                        # like one the account does not belong to.
+                        if member and await id_in_scope(db, workspace_uuid):
                             workspace_id = workspace_uuid
                             logger.debug(f"MCP OAuth2 workspace switch: {workspace_id_from_url}")
                         else:
@@ -2283,6 +2348,9 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
 
         # Authentication failed - send 401 with RFC 6750 compliant headers
         logger.warning(f"MCP auth failed: {auth_error}")
+        # #3428: before the answer, so a client that hangs up is counted too.
+        if limits is not None:
+            await limits.refused()
 
         # Map exception type to RFC 6750 §3.1 error code.
         # RFC 6750 limits the error attribute to "invalid_request",
@@ -2335,6 +2403,17 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             parsed_body = json.loads(body_bytes.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             parsed_body = None  # the legacy handler owns the -32700 answer
+
+        # #3428: the further messages of a batch count too, before any of them
+        # runs. A longer list is a 400 that runs nothing.
+        if (
+            limits is not None
+            and isinstance(parsed_body, list)
+            and 2 <= len(parsed_body) <= MAX_BATCH_MESSAGES
+            and (refusal := await limits.batch(len(parsed_body) - 1)) is not None
+        ):
+            await _send_too_many_requests(send, refusal)
+            return
 
         if _is_modern_request(parsed_body):
             from mcp_server.transport_stateless import handle_stateless_post

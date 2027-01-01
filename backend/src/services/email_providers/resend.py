@@ -487,9 +487,13 @@ class ResendEmailService:
         to_email: str,
         reset_url: str,
         expires_in_minutes: int,
+        service_name: str | None = None,
     ) -> bool:
         # reset_url embeds the single-use token: it goes in the body only,
         # never in log_context, and the recipient is logged as a digest.
+        # ``service_name`` is a setting that was validated at start-up (one
+        # line, at most 60 characters), here and in the two sign-up mails.
+        subject = "Reset your Kagura password"
         text = (
             "We received a request to reset the password for your Kagura Memory\n"
             "Cloud account.\n"
@@ -509,9 +513,30 @@ class ResendEmailService:
             "If you did not ask for this, ignore this email — your password\n"
             "stays unchanged.\n"
         )
+        if service_name is not None:
+            # #3427: without the two hints at pages a host profile does not have.
+            subject = f"Reset your {service_name} password"
+            text = (
+                f"We received a request to reset the password for your {service_name}\n"
+                "account.\n"
+                "\n"
+                "Open the link below to choose a new password:\n"
+                "\n"
+                f"  {reset_url}\n"
+                "\n"
+                f"The link expires in {expires_in_minutes} minutes and works once.\n"
+                "Resetting your password signs you out of every browser session,\n"
+                "disconnects every app and MCP client connected to your account\n"
+                "(they will ask you to sign in again) and removes your passkeys\n"
+                "and your Google / GitHub sign-ins. API keys and other integration\n"
+                "credentials keep working.\n"
+                "\n"
+                "If you did not ask for this, ignore this email — your password\n"
+                "stays unchanged.\n"
+            )
         return await self._send(
             to_email=to_email,
-            subject="Reset your Kagura password",
+            subject=subject,
             text=text,
             log_event="password_reset_email",
             log_context={
@@ -564,9 +589,38 @@ class ResendEmailService:
         verify_url: str,
         expires_in_minutes: int,
         locale: str | None,
+        service_name: str | None = None,
     ) -> bool:
         # verify_url embeds the single-use token: body only, never log_context.
-        if locale == "ja":
+        if service_name is not None and locale == "ja":
+            subject = f"{service_name} アカウントの登録を完了してください"
+            text = (
+                f"{service_name} へのアカウント登録を受け付けました。\n"
+                "\n"
+                "下のリンクを開いてパスワードを設定すると、アカウントが作成されます。\n"
+                "\n"
+                f"  {verify_url}\n"
+                "\n"
+                f"リンクの有効期限は {expires_in_minutes} 分で、1 回だけ使えます。\n"
+                "\n"
+                "心当たりがない場合は、このメールを無視してください。アカウントは作成されません。\n"
+            )
+        elif service_name is not None:
+            subject = f"Finish creating your {service_name} account"
+            text = (
+                f"Someone asked to create a {service_name} account with this\n"
+                "email address.\n"
+                "\n"
+                "Open the link below and choose a password to create the account:\n"
+                "\n"
+                f"  {verify_url}\n"
+                "\n"
+                f"The link expires in {expires_in_minutes} minutes and works once.\n"
+                "\n"
+                "If you did not ask for this, ignore this email — no account is\n"
+                "created.\n"
+            )
+        elif locale == "ja":
             subject = "Kagura アカウントの登録を完了してください"
             text = (
                 "Kagura Memory Cloud へのアカウント登録を受け付けました。\n"
@@ -614,8 +668,42 @@ class ResendEmailService:
         sign_in_url: str,
         reset_url: str,
         locale: str | None,
+        service_name: str | None = None,
     ) -> bool:
-        if locale == "ja":
+        # #3427: the mail of a host profile names no provider; it has none.
+        if service_name is not None and locale == "ja":
+            subject = f"{service_name} で使えるアカウントはすでにあります"
+            text = (
+                f"このメールアドレスで {service_name} のアカウント登録が\n"
+                "申し込まれましたが、このアドレスのアカウントはすでにあります。\n"
+                "\n"
+                "このメールアドレスとパスワードでサインインしてください:\n"
+                "\n"
+                f"  {sign_in_url}\n"
+                "\n"
+                "パスワードを忘れた場合は、こちらから再設定できます:\n"
+                "\n"
+                f"  {reset_url}\n"
+                "\n"
+                "心当たりがない場合は、このメールを無視してください。何も変更されません。\n"
+            )
+        elif service_name is not None:
+            subject = f"You already have an account for {service_name}"
+            text = (
+                f"Someone asked to create a {service_name} account with this\n"
+                "email address, but the address already has an account.\n"
+                "\n"
+                "Sign in with this email address and your password:\n"
+                "\n"
+                f"  {sign_in_url}\n"
+                "\n"
+                "If you forgot your password, you can reset it here:\n"
+                "\n"
+                f"  {reset_url}\n"
+                "\n"
+                "If you did not ask for this, ignore this email — nothing changes.\n"
+            )
+        elif locale == "ja":
             subject = "このメールアドレスの Kagura アカウントはすでにあります"
             text = (
                 "このメールアドレスで Kagura Memory Cloud のアカウント登録が\n"

@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
@@ -725,6 +725,10 @@ async def _profile_workspace(rows: Rows, **columns: Any) -> tuple[str, UUID, UUI
     return owner, ws, await rows.context(ws, owner)
 
 
+#: The default host answers the owner like an account that is no member (#3423).
+NO_ACCESS = {"error": "AUTH-101", "message": "Insufficient permissions", "details": {}}
+
+
 def _current_user(module: str, user_id: str, workspace_id: UUID) -> Any:
     """Routes that read the session themselves."""
     return patch(
@@ -733,21 +737,19 @@ def _current_user(module: str, user_id: str, workspace_id: UUID) -> Any:
     )
 
 
-async def test_profile_rename_and_switch(rows: Rows) -> None:
+async def test_profile_rename_and_switch_are_refused_on_the_default_host(rows: Rows) -> None:
     owner, ws, _ = await _profile_workspace(rows)
+    before = await _snapshot(rows.maker, ws, [owner])
     with _current_user("workspaces", owner, ws):
         async with _http(rows.maker, {}) as client:
             renamed = await client.put(f"/api/v1/workspaces/{ws}", json={"name": "renamed"})
             switched = await client.put(f"/api/v1/workspaces/{ws}/switch")
-    assert renamed.status_code == 200, renamed.text
-    assert (renamed.json()["name"], renamed.json()["kind"]) == ("renamed", "profile")
-    assert switched.status_code == 200, switched.text
-    after = await _snapshot(rows.maker, ws, [owner])
-    assert after["workspace"].name == "renamed"
-    assert after["current_workspaces"] == {owner: ws}
+    for response in (renamed, switched):
+        assert (response.status_code, response.json()) == (403, NO_ACCESS)
+    assert await _snapshot(rows.maker, ws, [owner]) == before
 
 
-async def test_profile_owner_issues_keys_for_itself(
+async def test_profile_owner_issues_a_global_key_only(
     rows: Rows, notices: MagicMock, fernet_api_key_secret: str
 ) -> None:
     owner, ws, _ = await _profile_workspace(rows)
@@ -763,8 +765,8 @@ async def test_profile_owner_issues_keys_for_itself(
             f"/api/v1/workspaces/{ws}/members/{owner}/credentials/api-keys",
             json={"name": "scoped"},
         )
-    assert credential.status_code == 201, credential.text
-    assert (await _snapshot(rows.maker, ws, [owner]))["api_keys"] == 2
+    assert (credential.status_code, credential.json()) == (403, NO_ACCESS)
+    assert (await _snapshot(rows.maker, ws, [owner]))["api_keys"] == 1
 
 
 async def test_profile_owner_key_mints_for_nobody(rows: Rows, notices: MagicMock) -> None:
@@ -778,14 +780,8 @@ async def test_profile_owner_key_mints_for_nobody(rows: Rows, notices: MagicMock
         path = f"/api/v1/workspaces/{ws}/members/{{}}/credentials/api-keys"
         own = await client.post(path.format(owner), json=body)
         others = await client.post(path.format(stranger), json=body)
-    assert (own.status_code, own.json()["message"]) == (
-        403,
-        "An owner key cannot mint keys for itself. Use session self-mint.",
-    )
-    assert (others.status_code, others.json()["message"]) == (
-        403,
-        "Owner-provisioned keys can only be minted for member/viewer targets, not role=None.",
-    )
+    for response in (own, others):
+        assert (response.status_code, response.json()) == (403, NO_ACCESS)
     assert await _snapshot(rows.maker, ws, [owner, stranger]) == before
 
 
@@ -797,10 +793,7 @@ async def test_profile_context_binds_no_public_key(rows: Rows, notices: MagicMoc
             f"/api/v1/workspaces/{ws}/members/{owner}/credentials/api-keys",
             json={"name": "public", "bound_context_id": str(context_id)},
         )
-    assert (response.status_code, response.json()["message"]) == (
-        422,
-        "bound_context_id: context is not public (set is_public=true first)",
-    )
+    assert (response.status_code, response.json()) == (403, NO_ACCESS)
     assert await _snapshot(rows.maker, ws, [owner]) == before
 
 
@@ -821,21 +814,21 @@ async def test_profile_context_takes_no_member(rows: Rows) -> None:
     assert await _snapshot(rows.maker, ws, [owner, other]) == before
 
 
-async def test_profile_owner_issues_an_observation_credential(rows: Rows) -> None:
+async def test_profile_owner_issues_no_observation_credential_over_rest(rows: Rows) -> None:
     owner, ws, _ = await _profile_workspace(rows)
     path = "/api/v1/observation-credentials"
-    for expected, principal in enumerate((_session(owner, ws), _owner_key(owner, ws)), start=1):
+    before = await _snapshot(rows.maker, ws, [owner])
+    for principal in (_session(owner, ws), _owner_key(owner, ws)):
         async with _http(rows.maker, {get_user_from_api_key_or_session: principal}) as client:
             issued = await client.post(path, json={"name": "dash"})
             unknown = await client.post(
                 path, json={"name": "dash", "scope": "resource", "resource_id": "products"}
             )
-        assert issued.status_code == 201, issued.text
-        assert issued.json()["scope"] == "workspace"
-        assert (unknown.status_code, unknown.json()["message"]) == (404, "Resource not found")
-        after = await _snapshot(rows.maker, ws, [owner])
-        assert after["observation_credentials"] == expected
+        for response in (issued, unknown):
+            assert (response.status_code, response.json()) == (403, NO_ACCESS)
+        assert await _snapshot(rows.maker, ws, [owner]) == before
 
+    # The function itself has no condition on the kind: the check before it has.
     async with rows.maker() as db:
         with StatementRecorder(rows.engine) as recorder:
             answer = await observation_routes.create_observation_credential(
@@ -861,8 +854,7 @@ async def test_profile_workspace_has_no_resource_to_delegate(rows: Rows) -> None
                 "approved_fields": ["title"],
             },
         )
-    assert response.status_code == 404, response.text
-    assert response.json() == {"error": "RES-001", "message": "Resource not found", "details": {}}
+    assert (response.status_code, response.json()) == (403, NO_ACCESS)
     assert await _snapshot(rows.maker, ws, [owner]) == before
 
 
@@ -1049,6 +1041,14 @@ class RestCase:
     pending: bool = False  # a pending forced transfer request exists
     dual_control: bool = False
 
+    @property
+    def answer(self) -> tuple[int, dict[str, Any]]:
+        """An owner fails the access check, which comes first (#3423); a share
+        key finds its context by id, and no profile is listed here."""
+        if self.caller in OWNER and self.action != "share_key_create":
+            return 403, NO_ACCESS
+        return 409, _refusal(self.action)
+
     def __str__(self) -> str:
         suffix = "-dual_control" if self.dual_control else ""
         return f"{self.method} {self.path}-{self.caller}{suffix}"
@@ -1159,11 +1159,24 @@ async def test_profile_refusal_over_rest(
     before = await made.snapshot()
     async with _http(made.rows.maker, made.principals(case.caller)) as client:
         response = await client.request(case.method, _filled(case.path, made), json=body)
-    assert response.status_code == 409, response.text
-    assert response.json() == _refusal(case.action)
+    assert (response.status_code, response.json()) == case.answer
     assert await made.snapshot() == before
     for call in sent:
         call.assert_not_awaited()
+
+
+async def test_a_share_key_finds_no_context_while_a_profile_is_listed(
+    target: Callable[..., Awaitable[Target]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_profiles(monkeypatch, replace(SECOND, enabled=False))
+    made = await target("free")
+    before = await made.snapshot()
+    async with _http(made.rows.maker, made.principals("owner session")) as client:
+        response = await client.post(
+            "/api/v1/config/share-keys", json={"name": "k", "context_id": str(made.context_id)}
+        )
+    assert response.status_code == 404, response.text
+    assert await made.snapshot() == before
 
 
 Call = Callable[[AsyncSession, Target], Awaitable[Any]]

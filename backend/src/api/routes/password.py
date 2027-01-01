@@ -41,9 +41,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
 from auth.dependencies import SessionUser
+from auth.host_profile import request_profile_id
 from auth.session import SESSION_COOKIE_NAME
 from auth.sign_in_policy import require_password_login
 from auth.turnstile import TurnstileTokenField, require_turnstile
+from config.host_profiles import DEFAULT_PROFILE_ID
 from db.base import get_db
 from db.redis import increment_counter
 from services.email_service import redact_recipient
@@ -226,11 +228,15 @@ async def request_password_reset(
         logger.info("password_reset_request_throttled")
         return PasswordEmailAcceptedResponse()
 
+    # #3427: on an additional host profile the mail is of that profile: its link
+    # is on the profile's base URL. The task decides everything else.
+    host_profile = request_profile_id(request)
     background_tasks.add_task(
         process_reset_request,
         email=email,
         ip_address=ip,
         user_agent=request.headers.get("user-agent"),
+        **({} if host_profile == DEFAULT_PROFILE_ID else {"host_profile": host_profile}),
     )
     return PasswordEmailAcceptedResponse()
 

@@ -32,17 +32,20 @@ import mcp_server.transport_stateless as transport_stateless
 from auth.host_profile_access import add_account_host_profile
 from auth.oauth_token_storage import hash_oauth_token
 from auth.session import SESSION_COOKIE_NAME
+from config.constants import APP_VERSION
 from mcp_server.session import MCPSessionManager
 from mcp_server.tools import invalidate_rate_limit_cache
 from mcp_server.tools._capacity_gate import invalidate_capacity_candidate_cache
 from mcp_server.tools.restricted import RESTRICTED_TOOLS
 from mcp_server.tools.restricted._handlers import caller_scope_of
+from mcp_server.transport import SERVER_INFO_META_KEY
 from models.auth import OAuth2Token, UsageStats
 from models.memory import Memory
 from models.memory_write_receipt import MemoryWriteReceipt
 from services import profile_workspace
 from services.profile_workspace import ensure_profile_workspace
 from services.search_service import SearchService
+from tests._request_limits import keep_request_limit_io, limit_commands
 from tests.auth._host_profiles import THIRD, use_profiles
 from tests.auth.test_oauth_surface_table import SPLIT
 from tests.integration._oauth_profile_pins import (
@@ -146,6 +149,7 @@ async def serve(second: Second, monkeypatch) -> AsyncIterator[Served]:  # noqa: 
     """The endpoint of ``second``, a profile that is in place already."""
     monkeypatch.setattr(transport, "handle_streamable_http_post", HANDLE_POST)
     monkeypatch.setattr(transport_stateless, "handle_stateless_post", HANDLE_STATELESS)
+    keep_request_limit_io(monkeypatch)
     maker, user_id = second.world.maker, second.world.user_id
     monkeypatch.setattr("db.base.async_session_factory", maker)
     monkeypatch.setattr(profile_workspace, "ensure_kagura_memories_collection", AsyncMock())
@@ -298,7 +302,9 @@ async def walk(served: Served, era: str) -> None:
 
     # --- the endpoint
     client.token = issued["access_token"]
-    await client.open()
+    hello = await client.open()
+    named = hello["serverInfo"] if era == "session" else hello["_meta"][SERVER_INFO_META_KEY]
+    assert named == {"name": urlsplit(issuer).hostname, "version": APP_VERSION}
     listed = (await client.ask("tools/list")).json()["result"]["tools"]
     assert [tool["name"] for tool in listed] == list(RESTRICTED_TOOLS)
 
@@ -374,6 +380,15 @@ async def test_a_batch(served: Served) -> None:
 # ---------------------------------------------------- credentials that are refused
 
 LOOKUP = ["SELECT oauth_tokens"]
+
+
+def _counted(kind: str) -> list[tuple[str, str]]:
+    """The commands of the first count of a minute."""
+    return [("incr", kind), ("ttl", kind), ("expire", kind)]
+
+
+#: A token that was read from the header and refused (#3428).
+REFUSED_TOKEN = [("get", "refused"), *_counted("refused"), *_counted("client")]
 #: Token of the default side or of a profile -> the audience it carries.
 TOKENS: dict[str, tuple[str | None, str | None]] = {
     "default-none": (None, None),
@@ -392,11 +407,16 @@ TOKENS: dict[str, tuple[str | None, str | None]] = {
 
 
 async def _refused(
-    served: Served, sent: dict[str, Any], error: str | None, statements: list[str]
+    served: Served,
+    sent: dict[str, Any],
+    error: str | None,
+    statements: list[str],
+    redis: list[tuple[str, str]],
 ) -> None:
     answer = await served.second.world.record("POST", RESOURCE, **sent)
     assert (answer.status, challenge(answer).get("error")) == (401, error)
-    assert (answer.statements, answer.store, answer.redis) == (statements, [], [])
+    assert (answer.statements, answer.store) == (statements, [])
+    assert limit_commands(answer.redis) == redis
     assert served.manager._sessions == {}
     assert await served.written() == []
 
@@ -417,18 +437,19 @@ async def test_a_token_that_is_not_bound_to_the_endpoint(
     profile, resource = TOKENS[name]
     token = await served.token(profile=profile, resource=resource)
     sent = Client(served, era, token).built(*_first(era))
-    await _refused(served, sent, "invalid_token", LOOKUP)
+    await _refused(served, sent, "invalid_token", LOOKUP, REFUSED_TOKEN)
 
 
 @ERAS
 async def test_a_key_and_a_session_are_no_credential(served: Served, era: str) -> None:
     for key in ("kagura_a-key-of-the-account", "kagura_a-key-of-a-connector"):
         sent = Client(served, era, key).built(*_first(era))
-        await _refused(served, sent, "invalid_token", [])
+        await served.second.world.redis.fake.flushall()
+        await _refused(served, sent, "invalid_token", [], REFUSED_TOKEN)
     sent = Client(served, era).built(*_first(era))
     cookie = f"{SESSION_COOKIE_NAME}={served.second.sid}".encode()
     sent["headers"] = sent["headers"] | {b"cookie": cookie}
-    await _refused(served, sent, None, [])
+    await _refused(served, sent, None, [], [])
 
 
 @ERAS
@@ -439,7 +460,7 @@ async def test_two_authorization_headers(served: Served, era: str, valid: str) -
     other = (b"authorization", b"Bearer opaque-other-token")
     pairs = list(sent["headers"].items())
     sent["headers"] = [*pairs, other] if valid == "first" else [other, *pairs]
-    await _refused(served, sent, "invalid_request", [])
+    await _refused(served, sent, "invalid_request", [], [])
 
 
 # ----------------------------------------------------- the profile's token elsewhere
@@ -460,11 +481,12 @@ async def test_the_token_of_the_profile_is_of_no_use_elsewhere(served: Served, e
     assert (elsewhere.status, elsewhere.body["message"]) == (404, "Not Found")
     assert (elsewhere.statements, elsewhere.headers) == ([], {})
 
-    for origin in (ORIGIN, BROWSER, ISSUER):
+    # The REST API is not served on a host of the profile (#3425).
+    for origin, status in ((ORIGIN, 401), (BROWSER, 404), (ISSUER, 404)):
         rest = await served.second.world.request(
             "GET", f"{origin}{REST_PATH}", headers=client.sent()
         )
-        assert rest.status_code == 401, origin
+        assert rest.status_code == status, origin
 
 
 # ----------------------------------------------------------------------- sessions
@@ -582,5 +604,7 @@ async def test_the_statements_before_the_operation(
         "RELEASE SAVEPOINT",
         "SELECT workspaces",
         "SELECT contexts",
+        "SELECT workspaces",
     ]
-    assert (seen.store, seen.redis) == ([], [])
+    assert seen.store == []
+    assert limit_commands(seen.redis) == [("get", "refused"), *_counted("user")]

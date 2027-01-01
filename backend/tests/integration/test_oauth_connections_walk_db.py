@@ -176,7 +176,7 @@ async def test_each_profile_lists_its_own(connected: Connections) -> None:
         (await world.request("GET", CONNECTIONS, headers=world.cookie)).status_code,
         (await world.request("GET", GRANTS, headers=connected.second.cookie)).status_code,
     ]
-    assert statuses == [404, 401]
+    assert statuses == [404, 404]
 
 
 # --- what ends every connection -----------------------------------------------------------------

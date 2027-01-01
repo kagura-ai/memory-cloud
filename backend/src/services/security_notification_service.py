@@ -934,10 +934,14 @@ async def _client_name(db: AsyncSession, client_id: str) -> str | None:
 def earlier_grants(
     session: Session, *, client_id: str, user_id: str
 ) -> list[tuple[str | None, datetime | None]]:
-    """The grants ``user_id`` already gave ``client_id``: ``(scope, latest time)``.
+    """The grants ``user_id`` already gave ``client_id`` on the default host
+    profile: ``(scope, latest time)``.
 
     Tokens (revoked or not), authorization codes and approved device codes,
-    one entry per kind and scope. Empty when there is none.
+    one entry per kind and scope. Empty when there is none. Rows of an
+    additional host profile do not count (#3424): both callers ask for a
+    consent on the default profile, and on an additional one every approval is
+    notified.
     """
     grants: list[tuple[str | None, datetime | None]] = []
     for scope_column, time_column, *conditions in (
@@ -952,7 +956,12 @@ def earlier_grants(
         model = scope_column.class_
         rows = (
             session.query(scope_column, func.max(time_column))
-            .filter(model.client_id == client_id, model.user_id == user_id, *conditions)
+            .filter(
+                model.client_id == client_id,
+                model.user_id == user_id,
+                model.host_profile.is_not_distinct_from(stored_profile(DEFAULT_PROFILE_ID)),
+                *conditions,
+            )
             .group_by(scope_column)
             .all()
         )
@@ -989,13 +998,13 @@ def is_new_client_authorization(
 
     Used for authorization-code consent (device-flow approvals notify every
     time). Called before the new grant is written. Earlier grants of the pair
-    are its ``oauth_tokens`` rows, revoked or not (rows are only deleted with
-    the client, the account or the user's Disconnect of the app, so they
-    remember every past grant until then; expiry, rotation, ``/revoke``, a
-    password reset or an administrator's revocation keep them), its
-    ``oauth_authorization_codes`` rows (consented, not yet exchanged) and its
-    ``oauth_device_codes`` rows with ``authorized_at`` set. The consent is new
-    when:
+    are its rows of the default host profile: its ``oauth_tokens`` rows, revoked
+    or not (rows are only deleted with the client, the account or the user's
+    Disconnect of the app, so they remember every past grant until then; expiry,
+    rotation, ``/revoke``, a password reset or an administrator's revocation
+    keep them), its ``oauth_authorization_codes`` rows (consented, not yet
+    exchanged) and its ``oauth_device_codes`` rows with ``authorized_at`` set.
+    The consent is new when:
 
     - no earlier grant exists (none ever, or the user disconnected the app
       since, #3262);

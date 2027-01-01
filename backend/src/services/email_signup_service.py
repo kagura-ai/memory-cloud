@@ -71,6 +71,7 @@ from auth.host_profile import profile_entry, record_profile_id, stored_profile
 from auth.host_profile_access import add_account_host_profile
 from auth.password import hash_password
 from auth.password_policy import PasswordPolicyError, validate_password_policy
+from auth.profile_display import profile_display_name
 from auth.roles import (
     Role,
     _is_email_unique_violation,
@@ -198,12 +199,15 @@ class PendingSignupEmail:
         verify_url: The link. **Sensitive** — do not log.
         expires_in_minutes: Link lifetime for the body.
         locale: Language of the mail.
+        service_name: The name of the additional host profile the request came
+            from (#3427); None for the default profile.
     """
 
     to_email: str
     verify_url: str
     expires_in_minutes: int
     locale: str | None
+    service_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -216,11 +220,13 @@ class AccountExistsNotice:
         base_url: The base URL of the additional host profile the request came
             from; None for the default profile (the links are built on
             ``FRONTEND_URL``).
+        service_name: The name that profile shows (#3427); None for the default one.
     """
 
     to_email: str
     locale: str | None
     base_url: str | None = None
+    service_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -365,6 +371,7 @@ class EmailSignupService:
             logger.info("email_signup_request_profile_not_offered", email_hmac=email_hmac)
             return None
         base_url = entry.base_url if entry is not None else None
+        service_name = profile_display_name(host_profile)
         locale = locale if is_valid_locale(locale) else None
         timezone = timezone if is_valid_timezone(timezone) else None
         gate = SignupGateService(self.db)
@@ -411,7 +418,10 @@ class EmailSignupService:
                 return None
             logger.info("email_signup_request_existing_account", email_hmac=email_hmac)
             return AccountExistsNotice(
-                to_email=existing[0][0], locale=locale or existing[0][2], base_url=base_url
+                to_email=existing[0][0],
+                locale=locale or existing[0][2],
+                base_url=base_url,
+                service_name=service_name,
             )
 
         if admission == "beta_invite" and beta_invite_token_hash:
@@ -455,10 +465,12 @@ class EmailSignupService:
             verify_url=f"{_frontend_url('/signup/verify', base_url)}?token={raw_token}",
             expires_in_minutes=int(link_ttl().total_seconds() // 60),
             locale=locale,
+            service_name=service_name,
         )
 
     async def send(self, pending: PendingSignupEmail | AccountExistsNotice) -> None:
         """Send what :meth:`request` returned; never raises (after the response)."""
+        named = {} if pending.service_name is None else {"service_name": pending.service_name}
         try:
             if isinstance(pending, PendingSignupEmail):
                 coro = self.email_service.send_signup_verification(
@@ -466,6 +478,7 @@ class EmailSignupService:
                     verify_url=pending.verify_url,
                     expires_in_minutes=pending.expires_in_minutes,
                     locale=pending.locale,
+                    **named,
                 )
             else:
                 coro = self.email_service.send_signup_account_exists(
@@ -473,6 +486,7 @@ class EmailSignupService:
                     sign_in_url=_frontend_url("/login", pending.base_url),
                     reset_url=_frontend_url("/password/forgot", pending.base_url),
                     locale=pending.locale,
+                    **named,
                 )
             sent = await asyncio.wait_for(coro, timeout=_EMAIL_TIMEOUT_SECONDS)
         except Exception as exc:

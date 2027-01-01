@@ -20,6 +20,7 @@ from models.oidc import OIDCClient
 from models.sync_installation import SyncInstallation, SyncService
 from services.permission_service import PermissionService
 from services.workspace_locks import lock_workspace_for_update, lock_workspace_nowait
+from services.workspace_side import request_side, row_in_scope
 from services.workspace_slot_gate import SlotPolicy
 from utils.datetime import utcnow
 from utils.db_helpers import is_lock_not_available
@@ -108,16 +109,21 @@ async def sync_authority(
             )
             if principal.user_id != owner_id or principal.client_id != original_client:
                 raise NotFoundException("Workspace")
+            # #3423: a workspace of another host profile is a foreign one here.
+            if not row_in_scope(workspace):
+                raise NotFoundException("Workspace")
         if principal is None:
             # #2918: the internal billing service keeps reading and writing a
-            # slot-suspended workspace; it never receives SLOT-001.
-            member = await PermissionService(db).check_workspace_access(
-                owner_id,
-                workspace_id,
-                required_role=WorkspaceRole.OWNER,
-                require_seat=False,
-                slot=None,
-            )
+            # slot-suspended workspace; it never receives SLOT-001. #3423: it
+            # acts for no member, so the host it calls decides nothing.
+            with request_side(None):
+                member = await PermissionService(db).check_workspace_access(
+                    owner_id,
+                    workspace_id,
+                    required_role=WorkspaceRole.OWNER,
+                    require_seat=False,
+                    slot=None,
+                )
         else:
             member = await PermissionService(db).check_workspace_access(
                 owner_id,

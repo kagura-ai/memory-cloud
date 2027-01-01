@@ -236,6 +236,11 @@ _PROFILE_MESSAGES: dict[str, dict[str, str]] = {
             "{service} could not check your account just now. Nothing was shared with the "
             "app. Reload this page in a moment."
         ),
+        "access_busy_heading": "Too many requests",
+        "access_busy_body": (
+            "{service} received too many requests from your account in a short time. Nothing "
+            "was shared with the app. Wait a minute, then reload this page."
+        ),
     },
     "ja": {
         "subtitle": "このアプリが {service} にアクセスすることを許可",
@@ -263,6 +268,12 @@ _PROFILE_MESSAGES: dict[str, dict[str, str]] = {
         "access_unavailable_body": (
             "{service} は現在アカウントを確認できません。アプリには何も共有されていません。"
             "しばらくしてからこのページを再読み込みしてください。"
+        ),
+        "access_busy_heading": "リクエストが多すぎます",
+        "access_busy_body": (
+            "短い時間に、このアカウントから {service} へのリクエストが多すぎました。"
+            "アプリには何も共有されていません。"
+            "1 分ほど待ってから、このページを再読み込みしてください。"
         ),
     },
 }

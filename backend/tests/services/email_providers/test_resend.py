@@ -644,6 +644,46 @@ async def test_reset_email_names_what_the_reset_revokes() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reset_email_of_an_additional_host_profile() -> None:
+    """#3427: it names the profile and no page the profile does not have."""
+    svc = ResendEmailService(api_key="re_test", from_email="noreply@example.com")
+    url = f"https://second.example.org/password/reset?token={_PW_TOKEN}"
+    with (
+        patch.object(resend_module.resend.Emails, "send", return_value={"id": "re_pw"}) as send,
+        patch.object(resend_module, "logger") as log,
+    ):
+        ok = await svc.send_password_reset(
+            to_email="user@example.com",
+            reset_url=url,
+            expires_in_minutes=30,
+            service_name="{Second} Notes",
+        )
+    assert ok is True
+    (params,), _ = send.call_args
+    assert params["subject"] == "Reset your {Second} Notes password"
+    assert params["text"] == (
+        "We received a request to reset the password for your {Second} Notes\n"
+        "account.\n"
+        "\n"
+        "Open the link below to choose a new password:\n"
+        "\n"
+        f"  {url}\n"
+        "\n"
+        "The link expires in 30 minutes and works once.\n"
+        "Resetting your password signs you out of every browser session,\n"
+        "disconnects every app and MCP client connected to your account\n"
+        "(they will ask you to sign in again) and removes your passkeys\n"
+        "and your Google / GitHub sign-ins. API keys and other integration\n"
+        "credentials keep working.\n"
+        "\n"
+        "If you did not ask for this, ignore this email — your password\n"
+        "stays unchanged.\n"
+    )
+    logged = repr(log.mock_calls)
+    assert _PW_TOKEN not in logged and "user@example.com" not in logged
+
+
+@pytest.mark.asyncio
 async def test_send_capacity_lock_notice_payload() -> None:
     """#1941: plain text, English, the facts and the links — no memory content."""
     from datetime import UTC, datetime

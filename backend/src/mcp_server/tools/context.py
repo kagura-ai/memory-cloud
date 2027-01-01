@@ -756,12 +756,17 @@ async def _create_context_workspace(
     from sqlalchemy import select
 
     from models.auth import Workspace, WorkspaceMember
+    from services.workspace_side import in_scope_clause
 
     rows = (
         await db.execute(
             select(Workspace.id, Workspace.name, WorkspaceMember.role)
             .join(WorkspaceMember, WorkspaceMember.workspace_id == Workspace.id)
-            .where(WorkspaceMember.user_id == user_id, Workspace.deleted_at.is_(None))
+            .where(
+                WorkspaceMember.user_id == user_id,
+                Workspace.deleted_at.is_(None),
+                *in_scope_clause(),
+            )
             .order_by(Workspace.name, Workspace.id)
         )
     ).all()

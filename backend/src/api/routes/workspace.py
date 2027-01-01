@@ -43,6 +43,7 @@ from models.memory import Memory
 from services.memory_counts import count_live_memories
 from services.permission_service import PermissionService
 from services.plan_seats import member_seat_suspended
+from services.workspace_side import row_in_scope
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import AuthenticationError, AuthorizationError, WorkspaceSlotSuspendedError
 
@@ -157,7 +158,8 @@ async def get_workspace_stats(
         )
         row = user_workspace_result.one_or_none()
 
-        if not row:
+        # #3423: a selected workspace the request does not reach reads as none.
+        if not row or not row_in_scope(row[1]):
             return WorkspaceStatsResponse(
                 total_memories=0,
                 context_count=0,

@@ -49,6 +49,7 @@ from services import profile_workspace
 from services.profile_workspace import ensure_profile_workspace
 from services.quota_service import QuotaService
 from services.search_service import SearchService
+from tests._request_limits import limit_commands
 from tests.api.test_session_mfa_gate import RENEWAL_TTL, RecordingRedis
 from tests.auth._host_profiles import LISTED, SECOND, recording_store, use_profiles
 from tests.integration._sign_in_pins import _rebind, shapes
@@ -261,6 +262,8 @@ async def world(async_engine, monkeypatch) -> AsyncIterator[World]:
 # ------------------------------------------------------- the default host profile
 
 TOKEN_READ = ["SELECT oauth_tokens", "SELECT oauth_grant_settings"]
+#: The kind of the workspace, known by id only (#3423).
+KIND_READ = "SELECT workspaces"
 #: The check of a default context: one statement, whose text begins with the subquery
 #: that reads the linked accounts, then the seat of a member of a shared workspace.
 CONTEXT_CHECK = ["SELECT identity_links", "SELECT workspace_members"]
@@ -292,7 +295,7 @@ async def test_a_request_without_a_default_reads_the_current_workspace(
     """While a profile is enabled; the other two states are recorded in
     ``test_oauth_bearer_audience_pins_db.py``."""
     use_profiles(monkeypatch, SECOND)
-    await _statements_on_the_default_host(world, era, [*TOKEN_READ, "SELECT users"])
+    await _statements_on_the_default_host(world, era, [*TOKEN_READ, "SELECT users", KIND_READ])
 
 
 @STATES
@@ -319,7 +322,13 @@ async def test_a_workspace_in_the_url_on_the_default_host(
     await _statements_on_the_default_host(
         world,
         era,
-        [*TOKEN_READ, "SELECT users", "SELECT workspace_members"],
+        [
+            *TOKEN_READ,
+            "SELECT users",
+            *([KIND_READ] if profiles else []),  # of the current workspace
+            "SELECT workspace_members",
+            *([KIND_READ] if profiles else []),  # of the one in the URL
+        ],
         workspace_id_from_url=str(world.shared.workspace),
     )
 
@@ -743,7 +752,8 @@ async def test_the_statements_of_a_request_on_the_profile(
     confined: Confined, era: str, case: str
 ) -> None:
     """The token, then one session: the access rows (in a SAVEPOINT, so that a
-    failed read leaves the session usable), the workspace and its context."""
+    failed read leaves the session usable), the workspace, its context and its plan.
+    One counter for an accepted request, two for a refused one (#3428)."""
     expected = ["SELECT oauth_tokens", *ACCESS_READ]
     if case == "no-access":
         await confined.end_access()
@@ -756,12 +766,17 @@ async def test_the_statements_of_a_request_on_the_profile(
             .values(deleted_at=utcnow())
         )
     elif case == "accepted":
-        expected.append("SELECT contexts")
+        expected += ["SELECT contexts", "SELECT workspaces"]
     with confined.world.recording() as recorder:
         answer = await confined.ask(era, "ping")
     assert answer.status == (200 if case == "accepted" else 403)
     assert shapes(recorder.statements) == expected
-    assert (confined.world.store.commands, confined.world.redis.commands) == ([], [])
+    counted = ["user"] if case == "accepted" else ["refused", "client"]
+    redis = [("get", "refused")]
+    for kind in counted:
+        redis += [("pipeline", ""), ("expire", kind)]
+    assert confined.world.store.commands == []
+    assert limit_commands(confined.world.redis.commands) == redis
     assert await confined.world.current_workspace() == confined.world.standard.workspace
 
 
@@ -806,7 +821,7 @@ async def test_the_account_on_the_default_host_keeps_its_workspace(
         assert answer["status"] == status, args
     with world.recording() as recorder:
         assert (await world.ask(era, "ping")).status == 200
-    assert shapes(recorder.statements) == [*TOKEN_READ, "SELECT users"]
+    assert shapes(recorder.statements) == [*TOKEN_READ, "SELECT users", KIND_READ]
     # A token belongs to the profile it was issued on.
     assert (await world.ask(era, "ping", host=SECOND_HOST)).status == 401
     assert (await world.ask(era, "ping", token=confined.token)).status == 401

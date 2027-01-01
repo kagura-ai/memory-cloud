@@ -844,4 +844,4 @@ async def test_a_disconnect_of_a_client_with_rows_of_another_profile(db_session)
         db_session.add(_token(client_id, user, "memory:read"))
         await db_session.flush()
         await disconnect_oauth_grant(client_id, {"user_id": user}, db_session)
-    assert await _rows_left(db_session, client_id) == 0
+    assert await _rows_left(db_session, client_id) == 3

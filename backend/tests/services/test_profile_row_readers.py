@@ -5,8 +5,9 @@ each use is a decision of its own; the two errors take any text as the name of
 the operation. A refusal written with these by hand would be in no table of
 ``test_workspace_kind_structure.py`` and could name an operation outside
 ``RESTRICTED_ACTIONS``. The scan reads all of ``backend/src``: only the two
-modules of the checks use them, and the two loops of the account erasure, which
-never hand on a workspace of a host profile. No database.
+modules of the checks use them, the module that says which workspaces a request
+reaches (#3423), and the two loops of the account erasure, which never hand on
+a workspace of a host profile. No database.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from tests.services.test_workspace_kind_structure import _differences, _walk
 
 _FORM = "The refusing form of the same module."
 _FIXED = "The check of the fixed settings: the loaded row or the id."
+_SIDE = "What a request of the default host reaches (#3423); the caller refuses."
 _ERASURE = "Stops the erasure: the workspace is never handed on."
 
 # (file, function) -> (uses of the two readers, reason). One entry per line.
@@ -29,6 +31,8 @@ READERS: dict[tuple[str, str], tuple[int, str]] = {
     ("services/fixed_settings.py", "assert_fixed_settings"): (2, _FIXED),
     ("services/workspace_kind.py", "assert_standard_workspace"): (1, _FORM),
     ("services/workspace_kind.py", "refuse_on_profile_workspace"): (1, _FORM),
+    ("services/workspace_side.py", "id_in_scope"): (1, _SIDE),
+    ("services/workspace_side.py", "row_in_scope"): (1, _SIDE),
 }
 
 # (file, function) -> (constructions of an error of the kind, reason).

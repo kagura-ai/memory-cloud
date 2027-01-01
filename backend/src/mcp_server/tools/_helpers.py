@@ -989,11 +989,13 @@ async def _get_workspace_member_role(
 
     Returns:
         Role string ('owner', 'admin', 'member', 'viewer') or ``None`` if
-        not a member or the workspace is soft-deleted.
+        not a member, the workspace is soft-deleted, or the request does not
+        reach it (``services.workspace_side``, #3423).
     """
     from sqlalchemy import select
 
     from models.auth import Workspace, WorkspaceMember
+    from services.workspace_side import in_scope_clause
 
     result = await db.execute(
         select(WorkspaceMember)
@@ -1002,6 +1004,7 @@ async def _get_workspace_member_role(
             WorkspaceMember.user_id == user_id,
             WorkspaceMember.workspace_id == workspace_id,
             Workspace.deleted_at.is_(None),
+            *in_scope_clause(),
         )
     )
     member = result.scalar_one_or_none()

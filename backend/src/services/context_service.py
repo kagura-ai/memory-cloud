@@ -41,6 +41,7 @@ from models.sleep import SleepMode
 from services.capacity_lock import CapacityPolicy
 from services.identity_link_service import opens_private_context, owned_by
 from services.plan_seats import ensure_member_seated
+from services.workspace_side import id_in_scope
 from services.workspace_slot_gate import SlotPolicy, ensure_slot_active
 from utils.datetime import utcnow
 from utils.exceptions import (
@@ -687,7 +688,8 @@ class ContextService:
 
         # Get workspace membership
         workspace_member = await self._get_workspace_member(user_id, context.workspace_id)
-        if not workspace_member:
+        # #3423: nor one of a workspace the request does not reach.
+        if not workspace_member or not await id_in_scope(self.db, context.workspace_id):
             raise NotFoundException("Context", str(context_id))
         # #1943: remember's authorizer runs through here — a member without a
         # seat is refused after membership (the owner always has one).
@@ -2728,33 +2730,18 @@ class ContextService:
             user_id: User ID
 
         Returns:
-            Workspace UUID or None if user has no workspace
+            Workspace UUID or None if user has no workspace, or a current one
+            the request does not reach (``services.workspace_side``, #3423)
         """
         result = await self.db.execute(select(User).where(User.user_id == user_id))
         user = result.scalar_one_or_none()
 
-        if not user:
+        if not user or user.current_workspace_id is None:
+            return None
+        if not await id_in_scope(self.db, user.current_workspace_id):
             return None
 
         return user.current_workspace_id
-
-    async def _is_workspace_member(self, user_id: str, workspace_id: UUID) -> bool:
-        """Check if user is a member of workspace.
-
-        Args:
-            user_id: User ID
-            workspace_id: Workspace ID
-
-        Returns:
-            True if user is a member
-        """
-        result = await self.db.execute(
-            select(WorkspaceMember).where(
-                WorkspaceMember.workspace_id == workspace_id,
-                WorkspaceMember.user_id == user_id,
-            )
-        )
-        return result.scalar_one_or_none() is not None
 
     async def _get_workspace_member(
         self, user_id: str, workspace_id: UUID

@@ -414,7 +414,14 @@ async def record_memory_access_event(
                         logger.debug("mae_person_row_skipped", operation=operation)
                         return
                     current_workspace_id = live[0]
-                row_workspace_id = workspace_id or caller_scope_workspace_id or current_workspace_id
+                row_workspace_id = workspace_id or caller_scope_workspace_id
+                if row_workspace_id is None and current_workspace_id is not None:
+                    # #3423: the current workspace counts only where the
+                    # request reaches it.
+                    from services.workspace_side import id_in_scope
+
+                    if await id_in_scope(db, current_workspace_id):
+                        row_workspace_id = current_workspace_id
                 if row_workspace_id is None:
                     logger.debug("mae_person_deny_unscoped", operation=operation)
                     return

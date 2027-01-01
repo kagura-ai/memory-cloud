@@ -34,6 +34,7 @@ from services.capacity_lock import capacity_lock_state
 from services.capacity_purge import purge_expired_workspaces, stamp_capacity_locks
 from services.memory_service import MemoryService
 from services.quota_service import QuotaService
+from services.workspace_side import request_side
 from tests.integration._kind_checks import KindWorld, kind_world  # noqa: F401
 from tests.integration._slot_world import SlotWorld
 from tests.integration.test_3022_never_delivered_db import _client, _principal
@@ -195,7 +196,12 @@ async def test_at_the_memory_limit_only_the_addition_is_refused(
     assert details["current_plan"] == "free"
 
 
-async def test_reading_works_at_the_memory_limit(world: KindWorld, at_the_limit) -> None:
+async def test_reading_works_at_the_memory_limit(
+    world: KindWorld, at_the_limit, monkeypatch
+) -> None:
+    """The requests carry no side: the limit is asked here, not which host reaches
+    the workspace (``test_default_side_workspace_db.py``)."""
+    monkeypatch.setattr("api.main.request_side", lambda _profile: request_side(None))
     wid, cid = _of(world, "profile")
     (memory_id,) = await _seed(world, wid, cid)
     await _refused(world, "profile")
@@ -346,7 +352,9 @@ async def test_a_workspace_over_capacity_is_neither_locked_nor_purged(
     after = await _stored(world, wid)
     assert (after["memories"], after["contexts"]) == (3, 1)
     assert after["workspace"]["capacity_locked_since"] is None
-    assert email.mock_calls == []
+    # The sweep covers the whole table, so rows of other tests may send mail too.
+    to_owner = f"{world.owner}@example.com"
+    assert [c for c in email.mock_calls if c.kwargs.get("to_email") == to_owner] == []
 
 
 # --- counted on the workspace the row lands in ----------------------------------------

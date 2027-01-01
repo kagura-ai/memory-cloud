@@ -51,8 +51,11 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from auth.host_profile import profile_entry, stored_profile
 from auth.password import hash_password, verify_password
 from auth.password_policy import PasswordPolicyError, validate_password_policy
+from auth.profile_display import profile_display_name
+from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import get_settings
 from db.base import _get_session_factory
 from models.auth import (
@@ -199,10 +202,14 @@ async def find_password_user_by_email(db: AsyncSession, email: str) -> User | No
     return rows[0]
 
 
-def _frontend_link(path: str, raw_token: str) -> str:
-    """Build the front-end URL a password email points at."""
-    base_url = get_settings().frontend_url.strip().rstrip("/")
-    return f"{base_url}{path}?token={raw_token}"
+def _frontend_link(path: str, raw_token: str, base_url: str | None = None) -> str:
+    """Build the front-end URL a password email points at.
+
+    On the deployment's base URL, or on ``base_url``: the one of the additional
+    host profile a reset was asked on (#3427).
+    """
+    base = (base_url or get_settings().frontend_url).strip().rstrip("/")
+    return f"{base}{path}?token={raw_token}"
 
 
 # Revokes the account's browser sessions; raises when it could not.
@@ -230,11 +237,14 @@ class PendingResetEmail:
         to_email: The account's address. **Personal data** — do not log.
         reset_url: The link. **Sensitive** — do not log.
         expires_in_minutes: Link lifetime for the body.
+        service_name: The name of the additional host profile the reset was asked
+            on; None for the default profile.
     """
 
     to_email: str
     reset_url: str
     expires_in_minutes: int
+    service_name: str | None = None
 
 
 class PasswordAccountService:
@@ -260,6 +270,7 @@ class PasswordAccountService:
         email: str,
         ip_address: str | None = None,
         user_agent: str | None = None,
+        host_profile: str = DEFAULT_PROFILE_ID,
     ) -> PendingResetEmail | None:
         """Issue a reset link when ``email`` names an eligible account.
 
@@ -273,10 +284,22 @@ class PasswordAccountService:
             email: The address as typed.
             ip_address: Client IP for the audit row.
             user_agent: Client user agent for the audit row.
+            host_profile: The host profile the reset was asked on (#3427). The
+                link is built there; it works on every host that serves its page.
 
         Returns:
-            The email to send, or ``None`` when no eligible account matched.
+            The email to send, or ``None`` when no eligible account matched, and
+            for an additional profile without an enabled entry.
         """
+        # #3427: such a profile has no base URL to build a link on, and a link
+        # on the default host would be the wrong one. Whether the account may use
+        # the profile is not asked, unlike for the notice of a sign-up: the
+        # password belongs to the account, and an account that has not started
+        # the profile yet signs in there with its password first.
+        entry = profile_entry(host_profile)
+        if stored_profile(host_profile) is not None and entry is None:
+            logger.info("password_reset_request_profile_not_offered")
+            return None
         user = await find_password_user_by_email(self.db, email)
         if user is None:
             return None
@@ -289,8 +312,11 @@ class PasswordAccountService:
         await self.db.commit()
         return PendingResetEmail(
             to_email=user.email,
-            reset_url=_frontend_link("/password/reset", issued.raw_token),
+            reset_url=_frontend_link(
+                "/password/reset", issued.raw_token, entry.base_url if entry is not None else None
+            ),
             expires_in_minutes=int(token_ttl("reset_password").total_seconds() // 60),
+            service_name=profile_display_name(host_profile),
         )
 
     async def send_reset_email(self, pending: PendingResetEmail) -> None:
@@ -299,12 +325,14 @@ class PasswordAccountService:
         Args:
             pending: What ``request_reset`` returned.
         """
+        named = {} if pending.service_name is None else {"service_name": pending.service_name}
         try:
             sent = await asyncio.wait_for(
                 self.email_service.send_password_reset(
                     to_email=pending.to_email,
                     reset_url=pending.reset_url,
                     expires_in_minutes=pending.expires_in_minutes,
+                    **named,
                 ),
                 timeout=_EMAIL_TIMEOUT_SECONDS,
             )
@@ -727,6 +755,7 @@ async def process_reset_request(
     email: str,
     ip_address: str | None = None,
     user_agent: str | None = None,
+    host_profile: str = DEFAULT_PROFILE_ID,
     session_factory: Callable[[], AsyncSession] | None = None,
     email_service: EmailService | None = None,
 ) -> None:
@@ -741,6 +770,7 @@ async def process_reset_request(
         email: The normalized address. **Personal data** — never logged.
         ip_address: Client IP for the audit row.
         user_agent: Client user agent for the audit row.
+        host_profile: The host profile the reset was asked on (#3427).
         session_factory: Override for tests; defaults to the app's factory.
         email_service: Override for tests; defaults to the configured one.
     """
@@ -749,7 +779,10 @@ async def process_reset_request(
         async with factory() as db:
             service = PasswordAccountService(db, email_service=email_service)
             pending = await service.request_reset(
-                email=email, ip_address=ip_address, user_agent=user_agent
+                email=email,
+                ip_address=ip_address,
+                user_agent=user_agent,
+                host_profile=host_profile,
             )
     except Exception as exc:
         # Type only: a driver error's text could echo the address.

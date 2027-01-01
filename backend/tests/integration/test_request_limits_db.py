@@ -255,14 +255,17 @@ async def test_a_bearer_caller_is_refused_after_its_per_minute_limit(limits, sma
 
 
 @pytest.mark.parametrize(
-    ("profile", "host"),
+    ("profile", "host", "status"),
     [
-        pytest.param("second", "testserver", id="second-on-the-default-host"),
-        pytest.param(None, "second.example.org", id="default-on-the-host-of-second"),
-        pytest.param("second", "second.example.org", id="second-on-its-own-host"),
+        pytest.param("second", "testserver", 401, id="second-on-the-default-host"),
+        # An additional profile does not serve these routes (#3425).
+        pytest.param(None, "second.example.org", 404, id="default-on-the-host-of-second"),
+        pytest.param("second", "second.example.org", 404, id="second-on-its-own-host"),
     ],
 )
-async def test_a_refused_access_token_counts_for_no_account(limits, monkeypatch, profile, host):
+async def test_a_refused_access_token_counts_for_no_account(
+    limits, monkeypatch, profile, host, status
+):
     """A token that is not accepted on the request's host profile (#3408)."""
     use_profiles(monkeypatch, SECOND)
     async with limits.world.maker() as s:
@@ -274,7 +277,7 @@ async def test_a_refused_access_token_counts_for_no_account(limits, monkeypatch,
         await s.commit()
     for url in (GENERAL, MEMORY):
         answer = await limits.get(url, {**limits.oauth, "Host": host})
-        assert answer.status_code == 401
+        assert answer.status_code == status
         assert not [name for name in answer.headers if name.startswith("x-ratelimit")]
     assert await limits.minutes() == {}
     assert (await limits.day("rest"), await limits.day("mcp")) == (0, 0)

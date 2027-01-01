@@ -263,6 +263,7 @@ class EmailService(Protocol):
         to_email: str,
         reset_url: str,
         expires_in_minutes: int,
+        service_name: str | None = None,
     ) -> bool:
         """Deliver a password-reset link (Issue #1678).
 
@@ -280,6 +281,8 @@ class EmailService(Protocol):
             reset_url: Front-end reset URL embedding the raw token.
                 **Sensitive** — do not log.
             expires_in_minutes: Link lifetime, for the body.
+            service_name: The name of the additional host profile the reset was
+                asked on (#3427); None for the default profile.
 
         Returns:
             True on delivery (or logging fallback), False on hard failure.
@@ -317,6 +320,7 @@ class EmailService(Protocol):
         verify_url: str,
         expires_in_minutes: int,
         locale: str | None,
+        service_name: str | None = None,
     ) -> bool:
         """Deliver an email sign-up link (Issue #1734).
 
@@ -333,6 +337,8 @@ class EmailService(Protocol):
                 token. **Sensitive** — do not log.
             expires_in_minutes: Link lifetime, for the body.
             locale: ``ja`` for Japanese, anything else English.
+            service_name: The name of the additional host profile the sign-up
+                was asked on (#3427); None for the default profile.
 
         Returns:
             True on delivery (or logging fallback), False on hard failure.
@@ -346,6 +352,7 @@ class EmailService(Protocol):
         sign_in_url: str,
         reset_url: str,
         locale: str | None,
+        service_name: str | None = None,
     ) -> bool:
         """Tell an address that asked to sign up that it already has an account (#1734).
 
@@ -360,6 +367,8 @@ class EmailService(Protocol):
             sign_in_url: Front-end ``/login`` URL (no token).
             reset_url: Front-end forgotten-password URL (no token).
             locale: ``ja`` for Japanese, anything else English.
+            service_name: The name of the additional host profile the sign-up
+                was asked on (#3427); None for the default profile.
 
         Returns:
             True on delivery (or logging fallback), False on hard failure.
@@ -742,11 +751,12 @@ class LoggingEmailService:
         to_email: str,
         reset_url: str,
         expires_in_minutes: int,
+        service_name: str | None = None,
     ) -> bool:
         # The URL carries the token: never logged. The recipient is logged
         # only as a keyed digest (#1678) — a reset request hints at who has an
         # account, so the address stays out of the log line.
-        del reset_url
+        del reset_url, service_name
         logger.info(
             "password_reset_email",
             recipient_hash=redact_recipient(to_email),
@@ -782,10 +792,11 @@ class LoggingEmailService:
         verify_url: str,
         expires_in_minutes: int,
         locale: str | None,
+        service_name: str | None = None,
     ) -> bool:
         # The URL carries the token: never logged. With this backend no link
         # can be followed, so email sign-up needs a real provider (#1734).
-        del verify_url
+        del verify_url, service_name
         logger.info(
             "signup_verification_email",
             recipient_hash=redact_recipient(to_email),
@@ -804,8 +815,9 @@ class LoggingEmailService:
         sign_in_url: str,
         reset_url: str,
         locale: str | None,
+        service_name: str | None = None,
     ) -> bool:
-        del sign_in_url, reset_url
+        del sign_in_url, reset_url, service_name
         logger.info(
             "signup_account_exists_email",
             recipient_hash=redact_recipient(to_email),

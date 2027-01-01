@@ -572,10 +572,17 @@ async def test_a_rest_row_is_not_exported(pub, writer, hits, client):
         )
         s.add(mcp)
         await s.commit()
-    async with AsyncSession(pub.db.bind) as s:
-        page = await read_usage_events_page(s, workspace_id=pub.ws.id, limit=1000)
-    exported = {e.event_id for e in page.events}
-    assert mcp_event_id in exported
+    exported: set[UUID] = set()
+
+    async def mcp_exported() -> bool:
+        nonlocal exported
+        async with AsyncSession(pub.db.bind) as s:
+            page = await read_usage_events_page(s, workspace_id=pub.ws.id, limit=1000)
+        exported = {e.event_id for e in page.events}
+        return mcp_event_id in exported
+
+    # A write transaction open anywhere on the server holds back the newest rows.
+    await _until(mcp_exported, timeout=60)
     assert rest.event_id not in exported
 
 

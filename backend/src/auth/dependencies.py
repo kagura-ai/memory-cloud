@@ -33,6 +33,7 @@ from config.host_profiles import DEFAULT_PROFILE_ID
 from db.base import get_db
 from models.auth import User
 from services.request_limits import limit_bearer_request
+from services.workspace_side import id_in_scope
 from services.workspace_slot_gate import SlotPolicy
 from utils.exceptions import (
     AuthorizationError,
@@ -106,10 +107,13 @@ async def _get_user_workspace_id(
         db: Database session
 
     Returns:
-        Workspace UUID or None if not set
+        Workspace UUID or None if not set. None also for a workspace the
+        request does not reach (``services.workspace_side``, #3423).
     """
     result = await db.execute(select(User.current_workspace_id).where(User.user_id == user_id))
     workspace_id = result.scalar_one_or_none()
+    if workspace_id is not None and not await id_in_scope(db, workspace_id):
+        return None
     return workspace_id
 
 

@@ -373,7 +373,7 @@ async def test_a_client_of_the_deployment_settings(second: Second, monkeypatch) 
 
 
 async def test_the_limit_is_shared_with_the_default_profile(second: Second, monkeypatch) -> None:
-    """The 11th request of the account in a minute, on whichever host."""
+    """From the 11th request of the account in a minute on, on whichever host."""
     await second.join_default()
     monkeypatch.setattr(request_limits, "increment_counter", increment_counter)
     # One minute, however long the requests take.
@@ -381,12 +381,13 @@ async def test_the_limit_is_shared_with_the_default_profile(second: Second, monk
     monkeypatch.setattr(request_limits, "utcnow", lambda: now)
     world = second.world
     statuses = []
-    for index in range(11):
+    for index in range(12):
         if index % 2:
             url, headers = world.authorize_url(world.web), world.cookie
         else:
             url, headers = world.authorize_url(second.web), second.cookie
         answer = await world.request("GET", url, headers=headers)
-        statuses.append(answer.status_code)
-    assert statuses == [200] * 10 + [429]
-    assert answer.headers["content-type"] == "application/json"
+        statuses.append((answer.status_code, answer.headers["content-type"]))
+    page = "text/html; charset=utf-8"
+    # Refused on the host of ``second`` with a page (#3427), on the default one with JSON.
+    assert statuses == [(200, page)] * 10 + [(429, page), (429, "application/json")]

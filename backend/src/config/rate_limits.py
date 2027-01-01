@@ -60,6 +60,16 @@ WRITE_ONLY_ENDPOINT_LIMITS = frozenset({"/api/v1/auth/", "/api/v1/contexts"})
 
 
 # ============================================================================
+# MCP endpoint of an additional host profile (``mcp_server.profile_limits``, #3428)
+# ============================================================================
+
+#: Refusals of one token from one address in a minute, after which it is not looked up.
+PROFILE_MCP_REFUSED_TOKEN_LIMIT = 30
+#: Refused requests of one address in a minute at which one warning is logged.
+PROFILE_MCP_REFUSED_CLIENT_WARNING = 300
+
+
+# ============================================================================
 # Excluded Paths (No Rate Limiting)
 # ============================================================================
 
@@ -74,7 +84,8 @@ RATE_LIMIT_EXCLUDED_PATHS = {
 # Surfaces with limits of their own, not counted here: the MCP endpoints count
 # tool calls against the plan (``QuotaService.check_mcp_rate_limit``) or per
 # public endpoint; the public API counts per context and per bound key and
-# never reads the caller's session.
+# never reads the caller's session. On an additional host profile the MCP
+# endpoint also counts its requests itself (``mcp_server.profile_limits``).
 RATE_LIMIT_EXCLUDED_PREFIXES = ("/static", "/mcp", "/api/v1/public/")
 
 

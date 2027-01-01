@@ -26,7 +26,7 @@ import hashlib
 import secrets
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -676,8 +676,8 @@ SIGNED_OUT_THERE = {
     "name", sorted(n for n, p in PRESENTATIONS.items() if p.endpoint not in SERVED_ENDPOINTS)
 )
 async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, name: str) -> None:
-    """The other OAuth routes are closed there. The MCP endpoint accepts a token of the
-    profile, whose account may not use it here (#3420); the REST API accepts none."""
+    """The other OAuth routes and the REST API (#3425) are closed there. The MCP endpoint
+    accepts a token of the profile, whose account may not use it here (#3420)."""
     use_profiles(monkeypatch, SECOND)
     values = await walk.rows(walk.second, "second")
     before = await walk.stored()
@@ -691,13 +691,11 @@ async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, na
         assert ("location" in answer.headers) == bool(address)
         assert (answer.statements, answer.redis) == ([], [])
         assert answer.store == [("get", "session:<sid>")]
-    elif PRESENTATIONS[name].endpoint:
-        assert (answer.status, answer.body) == (404, NOT_FOUND)
-        assert (answer.statements, answer.store, answer.redis) == ([], [], [])
     elif name in MCP_PRESENTATIONS:
         assert (answer.status, answer.body) == (403, NO_ACCESS)
     else:
-        assert answer.status == 401
+        assert (answer.status, answer.body) == (404, NOT_FOUND)
+        assert (answer.statements, answer.store, answer.redis) == ([], [], [])
     assert await walk.stored() == before
 
 
@@ -990,7 +988,10 @@ async def test_introspection_on_another_additional_profile(walk: Walk, monkeypat
         )
         assert (answer.status, answer.body) == (200, {"active": False})
         foreign = await walk.send("introspect", Presented(walk.second, values), THIRD_HOST)
-        assert foreign == EXPECTED["introspect_unknown_client"]
+        unknown = EXPECTED["introspect_unknown_client"]
+        # #3427: the challenge names the profile the request came in on.
+        realm = {"www-authenticate": 'Basic realm="third.example.net"'}
+        assert foreign == replace(unknown, headers={**unknown.headers, **realm})
     finally:
         async with world.maker() as session:
             await session.execute(delete(OAuth2Client).where(OAuth2Client.client_id == third_id))

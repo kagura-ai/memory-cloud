@@ -20,7 +20,9 @@ Who is counted, and where the account comes from:
 Not counted: the paths ``config.rate_limits.should_rate_limit_path`` leaves out
 (health, docs, the MCP endpoints and the public API, which have limits of their
 own), a system admin's session, and principals that are no account (resource
-tokens, share keys, service credentials).
+tokens, share keys, service credentials). The MCP endpoint of an additional host
+profile keeps counts of its own (``mcp_server.profile_limits``) and uses
+``count_request`` and ``counted_requests`` for them.
 
 ``REQUEST_LIMITS_MODE=report`` counts the same way and logs
 ``request_limit_would_refuse`` in place of refusing. A counter that cannot be
@@ -30,7 +32,7 @@ read never refuses a request.
 from __future__ import annotations
 
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, NoReturn
 from uuid import UUID
@@ -45,8 +47,9 @@ from config.host_profiles import DEFAULT_PROFILE_ID
 from config.plan_tiers import PlanName, plan_display_name
 from config.rate_limits import get_endpoint_limit, should_rate_limit_path
 from config.settings import get_settings
-from db.redis import increment_counter
+from db.redis import incrby_counter, increment_counter, read_counter
 from models.auth import User, Workspace
+from services.workspace_side import in_scope_clause
 from utils.datetime import utcnow
 from utils.exceptions import QuotaExceededError, RateLimitError, RedisError
 from utils.logger import get_logger
@@ -123,8 +126,10 @@ async def session_allowance(db: AsyncSession, user_id: str, host_profile: str) -
         )
     return await _read_allowance(
         db,
+        # #3423: a current workspace the request does not reach gives no row,
+        # so the allowance of an account without one.
         _ALLOWANCE.join(User, User.current_workspace_id == Workspace.id).where(
-            User.user_id == user_id
+            User.user_id == user_id, *in_scope_clause()
         ),
     )
 
@@ -262,31 +267,60 @@ async def _increment(
 ) -> int | None:
     """Add this request to a counter, at most once per request and counter.
 
-    None when Redis cannot be reached (or the wait for a pooled connection
-    timed out): the check then admits the request, with exactly one
-    ``quota_check_failed_open`` warning, the event operators alert on (#1556).
-    ``key_prefix`` drops the time bucket so the field stays low-cardinality.
+    None as ``count_request`` answers it: the check then admits the request.
     """
     counted: dict[str, int] | None = getattr(request.state, "request_limit_counts", None)
     if counted is None:
         counted = request.state.request_limit_counts = {}
     if key in counted:
         return counted[key]
+    count = await count_request(key, ttl, quota=quota, log=log)
+    if count is not None:
+        counted[key] = count
+    return count
+
+
+async def count_request(
+    key: str, ttl: int, *, quota: str, log: Mapping[str, str | None], amount: int = 1
+) -> int | None:
+    """Add ``amount`` to a counter and return its value.
+
+    None when Redis cannot be reached (or the wait for a pooled connection
+    timed out), with exactly one ``quota_check_failed_open`` warning, the event
+    operators alert on (#1556). ``log`` names the ``user_id`` and the ``path``.
+    """
     try:
-        counted[key] = await increment_counter(key, ttl=ttl)
+        if amount == 1:
+            return await increment_counter(key, ttl=ttl)
+        return await incrby_counter(key, amount, ttl=ttl)
     except RedisError as exc:
-        cause = exc.__cause__ or exc
-        logger.warning(
-            "quota_check_failed_open",
-            quota=quota,
-            key_prefix=key.rsplit(":", 1)[0],
-            error_class=type(cause).__name__,
-            error=str(exc),
-            user_id=log["user_id"],
-            path=log["path"],
-        )
+        _warn_failed_open(key, exc, quota=quota, log=log)
         return None
-    return counted[key]
+
+
+async def counted_requests(key: str, *, quota: str, log: Mapping[str, str | None]) -> int | None:
+    """The value of a counter, 0 for none yet; None as ``count_request`` answers it."""
+    try:
+        return await read_counter(key)
+    except RedisError as exc:
+        _warn_failed_open(key, exc, quota=quota, log=log)
+        return None
+
+
+def _warn_failed_open(
+    key: str, exc: RedisError, *, quota: str, log: Mapping[str, str | None]
+) -> None:
+    """``key_prefix`` drops the time bucket so the field stays low-cardinality."""
+    cause = exc.__cause__ or exc
+    logger.warning(
+        "quota_check_failed_open",
+        quota=quota,
+        key_prefix=key.rsplit(":", 1)[0],
+        error_class=type(cause).__name__,
+        error=str(exc),
+        user_id=log["user_id"],
+        path=log["path"],
+    )
 
 
 def _log_refusal(

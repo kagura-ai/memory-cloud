@@ -203,6 +203,49 @@ def test_an_enabled_entry_is_checked_like_any_other(env) -> None:
     assert "is, or is under, an application host" in _refusal()
 
 
+PORTS = (
+    "entry 1 'base_url' and 'oauth_issuer' have the same host name and different ports: "
+    "use one origin, or two host names"
+)
+
+
+@pytest.mark.parametrize(
+    ("base_url", "oauth_issuer"),
+    [
+        (f"https://{HOST}", f"https://{HOST}:8443"),
+        (f"https://{HOST}:8443", f"https://{HOST}"),
+        (f"https://{HOST}:8443", f"https://{HOST.upper()}:9443"),
+    ],
+)
+def test_one_host_name_has_one_origin(env, base_url: str, oauth_issuer: str) -> None:
+    """Hosts are compared without a port, so two ports could not be told apart (#3425)."""
+    entry = _entry(base_url=base_url, oauth_issuer=oauth_issuer)
+    _accepted(env, entry)
+    assert f"HOST_PROFILES: {PORTS}" in _refusal()
+    with pytest.raises(ValueError, match=re.escape(PORTS)):
+        _ = _constructed(host_profiles=json.dumps([entry])).host_profile_list
+
+    _accepted(env, entry | {"enabled": False})
+    assert Settings(_env_file=None).host_profile_list[0].enabled is False
+
+
+@pytest.mark.parametrize(
+    ("base_url", "oauth_issuer"),
+    [
+        (f"https://{HOST}", ""),
+        (f"https://{HOST}:8443", ""),
+        (f"https://{HOST}", f"https://{HOST}:443"),
+        (f"https://{HOST}:443", f"https://{HOST}"),
+        (f"https://{HOST}:8443", f"https://{HOST}:8443"),
+        (f"https://{HOST}:8443", f"https://www.{HOST}:9443"),
+    ],
+)
+def test_one_origin_or_two_host_names(env, base_url: str, oauth_issuer: str) -> None:
+    hosts = [HOST, f"www.{HOST}"]
+    _accepted(env, _entry(hosts=hosts, base_url=base_url, oauth_issuer=oauth_issuer))
+    assert Settings(_env_file=None).host_profile_list[0].enabled is True
+
+
 def test_no_refusal_repeats_a_configured_value(env) -> None:
     host = "marker-host.example.org"
     _accepted(env, _entry(id="marker-id", hosts=[host], base_url=f"https://{host}"))
@@ -210,6 +253,12 @@ def test_no_refusal_repeats_a_configured_value(env) -> None:
     env.setenv("AUDIT_HMAC_KEY", "marker-key")
     assert RULE in (message := _refusal())
     assert "marker" not in message
+
+    origin = f"https://{host}"
+    _accepted(env, _entry(hosts=[host], base_url=origin, oauth_issuer=f"{origin}:8443"))
+    assert PORTS in (message := _refusal())
+    assert "marker" not in message
+    assert "8443" not in message
 
 
 # ----------------------------------------------------------- read, not remembered

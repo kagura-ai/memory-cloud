@@ -58,3 +58,13 @@ def oauth_profile(host_profile: str) -> OAuthProfile | None:
         authorization_origin=entry.base_url,
         grant_types=(AUTHORIZATION_CODE, REFRESH_TOKEN),
     )
+
+
+def profile_origins(host_profile: str) -> frozenset[str]:
+    """The two origins of an additional profile: its issuer and its ``base_url`` (#3426).
+
+    One origin when both are the same. Empty for an id without an enabled entry, and for
+    the default profile, whose origins are settings of their own (``CORS_ORIGINS``).
+    """
+    found = oauth_profile(host_profile) if host_profile != DEFAULT_PROFILE_ID else None
+    return frozenset() if found is None else frozenset({found.issuer, found.authorization_origin})

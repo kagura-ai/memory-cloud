@@ -22,6 +22,7 @@ from auth.oauth_profile import (
     REFRESH_TOKEN,
     OAuthProfile,
     oauth_profile,
+    profile_origins,
 )
 from tests.auth._host_profiles import LISTED, SECOND, use_profiles
 from utils.public_base_url import frontend_base_url
@@ -98,6 +99,34 @@ def test_no_profile_for_what_no_request_can_have(monkeypatch, value) -> None:
     use_profiles(monkeypatch, LISTED, SECOND)
     assert oauth_profile(value) is None
     assert profile_mcp_resource_identifier(value) is None
+
+
+@pytest.mark.parametrize(
+    ("entry", "origins"),
+    [
+        (SECOND, {"https://second.example.org"}),
+        (OWN_ISSUER, {"https://second.example.org", "https://www.second.example.org"}),
+        (
+            replace(
+                SECOND,
+                base_url="https://second.example.org:8443",
+                oauth_issuer="https://www.second.example.org:9443",
+            ),
+            {"https://second.example.org:8443", "https://www.second.example.org:9443"},
+        ),
+    ],
+    ids=["one", "two", "two-ports"],
+)
+def test_the_origins_of_an_entry(monkeypatch, entry, origins) -> None:
+    use_profiles(monkeypatch, entry)
+    assert profile_origins("second") == frozenset(origins)
+    assert profile_origins("default") == frozenset()
+
+
+@pytest.mark.parametrize("value", NO_PROFILE)
+def test_no_origins_for_what_no_request_can_have(monkeypatch, value) -> None:
+    use_profiles(monkeypatch, LISTED, SECOND)
+    assert profile_origins(value) == frozenset()
 
 
 @pytest.mark.parametrize("base_path", [None, "/m", "/"])

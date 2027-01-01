@@ -1,5 +1,8 @@
 """What ends the OAuth grants of an account covers every host profile (#3407).
 
+A user's Disconnect of an app is the exception: it covers the default one
+(#3424).
+
 One account and one client hold a code, an approved device code and a live
 token twice: with no host profile and no grant id, and with both. Each path
 that ends grants is driven through its own entry point, on PostgreSQL.
@@ -26,6 +29,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import oauth as oauth_routes
+from api.routes.me_oauth_grants import disconnect_oauth_grant
 from auth.mcp_resource import profile_mcp_resource_identifier
 from auth.password import hash_password
 from cli import reset_password
@@ -35,6 +39,7 @@ from models.auth import (
     OAuth2Client,
     OAuth2DeviceCode,
     OAuth2Token,
+    OAuthGrantSetting,
     User,
     Workspace,
     WorkspaceMember,
@@ -43,6 +48,7 @@ from models.operation_history import OperationHistory
 from services.account_erasure_service import AccountErasureService
 from services.member_credentials_service import MemberCredentialsService
 from services.oauth_grant_revocation import (
+    DisconnectedGrant,
     grant_revocation_statements,
     revoke_client_grants,
     revoke_oauth_grants,
@@ -52,11 +58,14 @@ from services.oauth_grant_revocation import (
 from services.password_account_service import PasswordAccountService
 from tests.auth._host_profiles import SECOND, use_profiles
 from tests.auth._oauth_server_layer import USER_ID, OAuthRows, Seeded, client_id_of
+from tests.integration._sign_in_pins import shapes
+from tests.integration._slot_world import StatementRecorder
 from tests.integration.test_account_erasure_integration import (  # noqa: F401 - a fixture
     patched_external_stores,
 )
 from tests.integration.test_oauth_unknown_row_pins_db import pg_rows  # noqa: F401 - a fixture
 from utils.datetime import utcnow
+from utils.exceptions import NotFoundException
 
 pytestmark = pytest.mark.asyncio(loop_scope="session")
 
@@ -243,7 +252,7 @@ async def test_removing_a_member_ends_its_clients_tokens_of_every_profile(
         await db_session.commit()
 
 
-async def test_a_client_revocation_and_a_disconnect_cover_every_profile(
+async def test_a_client_revocation_covers_every_profile_and_a_disconnect_the_default_one(
     db_session: AsyncSession,
     pg_rows: OAuthRows,  # noqa: F811
     grants: Grants,
@@ -254,18 +263,128 @@ async def test_a_client_revocation_and_a_disconnect_cover_every_profile(
 
     await revoke_user_client_grants(db_session, USER_ID, CLIENT)
     await db_session.commit()
-    assert _outcome(pg_rows, grants) == _both(code="gone", device="gone", token="gone")
+    assert _outcome(pg_rows, grants) == {
+        DEFAULT_PROFILE_ID: {"code": "gone", "device": "gone", "token": "gone"},
+        "second": {"code": "gone", "device": "gone", "token": "revoked"},
+    }
 
 
-async def test_a_disconnect_alone_deletes_the_rows_of_every_profile(
+def _rows_of(rows: OAuthRows, grants: Grants, profile: str) -> dict[str, dict[str, Any] | None]:
+    """Every column of the seeded rows of one host profile."""
+    return {
+        kind: rows.columns(seeded) for (name, kind), seeded in grants.items() if name == profile
+    }
+
+
+async def test_a_disconnect_deletes_the_rows_of_the_default_profile_only(
     db_session: AsyncSession,
     pg_rows: OAuthRows,  # noqa: F811
     grants: Grants,
 ) -> None:
+    before = _rows_of(pg_rows, grants, "second")
+    assert None not in before.values()
+
     await revoke_user_client_grants(db_session, USER_ID, CLIENT)
     await db_session.commit()
 
-    assert _outcome(pg_rows, grants) == _both(code="gone", device="gone", token="gone")
+    assert _rows_of(pg_rows, grants, DEFAULT_PROFILE_ID) == dict.fromkeys(before)
+    assert _rows_of(pg_rows, grants, "second") == before
+
+
+async def _add_settings_row(db: AsyncSession) -> None:
+    """Commit a settings row of the pair; it goes with the client in the cleanup."""
+    db.add(OAuthGrantSetting(user_id=USER_ID, client_id=CLIENT))
+    await db.commit()
+
+
+async def test_the_statements_of_a_disconnect(
+    db_session: AsyncSession,
+    pg_rows: OAuthRows,  # noqa: F811
+) -> None:
+    pg_rows.code()
+    pg_rows.device(client=CLIENT, approved=True)
+    pg_rows.token()
+    await _add_settings_row(db_session)
+
+    with StatementRecorder(db_session.bind) as recorder:
+        ended = await revoke_user_client_grants(db_session, USER_ID, CLIENT)
+    await db_session.commit()
+
+    assert shapes(recorder.statements) == [
+        "SELECT users FOR UPDATE",
+        "DELETE oauth_authorization_codes",
+        "DELETE oauth_device_codes",
+        "DELETE oauth_tokens",
+        "DELETE oauth_grant_settings",
+    ]
+    assert not any("RETURNING" in statement for statement in recorder.statements)
+    assert ended == DisconnectedGrant(
+        authorization_codes=1, device_codes=1, tokens=1, grant_settings=1
+    )
+
+
+async def test_each_delete_of_a_disconnect_names_the_default_profile(
+    db_session: AsyncSession,
+    pg_rows: OAuthRows,  # noqa: F811
+) -> None:
+    with StatementRecorder(db_session.bind) as recorder:
+        await revoke_user_client_grants(db_session, USER_ID, CLIENT)
+    await db_session.commit()
+
+    condition = "host_profile_id IS NOT DISTINCT FROM NULL"
+    named = [shape for shape, sql in _shaped(recorder) if condition in sql]
+    assert named == [
+        "DELETE oauth_authorization_codes",
+        "DELETE oauth_device_codes",
+        "DELETE oauth_tokens",
+    ]
+    unnamed = [shape for shape, sql in _shaped(recorder) if "host_profile" not in sql]
+    assert unnamed == ["SELECT users FOR UPDATE", "DELETE oauth_grant_settings"]
+
+
+def _shaped(recorder: StatementRecorder) -> list[tuple[str, str]]:
+    return list(zip(shapes(recorder.statements), recorder.statements, strict=True))
+
+
+async def test_a_connection_of_another_profile_still_refreshes_after_a_disconnect(
+    db_session: AsyncSession,
+    pg_rows: OAuthRows,  # noqa: F811
+    grants: Grants,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await disconnect_oauth_grant(CLIENT, {"user_id": USER_ID}, db_session)
+
+    # A client that moved to another profile is how one pair has rows on two.
+    await db_session.execute(
+        update(OAuth2Client).where(OAuth2Client.client_id == CLIENT).values(host_profile="second")
+    )
+    await db_session.commit()
+    use_profiles(monkeypatch, SECOND)
+    answer = pg_rows.refresh("second", grants["second", "token"].value, client=CLIENT)
+
+    assert answer.status_code == 200
+
+
+async def test_a_settings_row_alone_is_disconnected_without_the_rows_of_another_profile(
+    db_session: AsyncSession,
+    pg_rows: OAuthRows,  # noqa: F811
+    grants: Grants,
+) -> None:
+    for (profile, _kind), seeded in grants.items():
+        if profile == DEFAULT_PROFILE_ID:
+            await db_session.execute(delete(seeded.model).where(seeded.model.id == seeded.id))
+    await _add_settings_row(db_session)
+    before = _rows_of(pg_rows, grants, "second")
+    assert None not in before.values()
+
+    await disconnect_oauth_grant(CLIENT, {"user_id": USER_ID}, db_session)
+
+    settings = select(OAuthGrantSetting.client_id).where(OAuthGrantSetting.client_id == CLIENT)
+    assert await db_session.scalar(settings) is None
+    assert _rows_of(pg_rows, grants, "second") == before
+    with pytest.raises(NotFoundException) as refused:
+        await disconnect_oauth_grant(CLIENT, {"user_id": USER_ID}, db_session)
+    assert refused.value.status_code == 404
 
 
 async def test_the_revocation_statements_name_no_profile_and_no_grant_id() -> None:
@@ -275,7 +394,6 @@ async def test_the_revocation_statements_name_no_profile_and_no_grant_id() -> No
         revoke_oauth_grants,
         revoke_oauth_grants_sync,
         revoke_client_grants,
-        revoke_user_client_grants,
     ):
         source = inspect.getsource(function)
         assert "host_profile" not in source, function.__name__

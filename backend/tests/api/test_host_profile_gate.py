@@ -18,10 +18,10 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 
 from api.middleware.correlation import CorrelationMiddleware
 from api.middleware.host_profile_gate import HostProfileGate, register_host_profile_gate
+from api.middleware.profile_cors import ProfileCORSMiddleware
 from api.middleware.public_mcp_domain_host import PublicMcpDomainHostGuard
 from api.middleware.rate_limit import RateLimitMiddleware
 from api.middleware.request_logger import RequestLoggingMiddleware
@@ -469,7 +469,7 @@ def _wrapped_middleware() -> list[type]:
     from api.main import SessionMiddlewareWrapper
 
     return [
-        CORSMiddleware,
+        ProfileCORSMiddleware,
         SessionMiddlewareWrapper,
         RateLimitMiddleware,
         RequestLoggingMiddleware,

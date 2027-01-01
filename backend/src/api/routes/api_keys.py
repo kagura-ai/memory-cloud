@@ -42,6 +42,7 @@ from utils.exceptions import (
     BadRequestError,
     NotFoundException,
     ValidationError,
+    WorkspaceKindRestrictedError,
     WorkspaceSlotSuspendedError,
 )
 from utils.logger import get_logger
@@ -442,7 +443,7 @@ async def create_api_key(
 
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    except HTTPException:
+    except (HTTPException, WorkspaceKindRestrictedError):
         raise
     except Exception as e:
         logger.error(f"Failed to create API key: {e}")
@@ -801,7 +802,7 @@ async def regenerate_api_key(
         # active, bound context still public) — surface that as a client
         # error like the create route does, not a 500.
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
-    except (HTTPException, WorkspaceSlotSuspendedError):
+    except (HTTPException, WorkspaceKindRestrictedError, WorkspaceSlotSuspendedError):
         raise
     except Exception as e:
         logger.error(f"Failed to regenerate API key: {e}")

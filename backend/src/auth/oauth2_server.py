@@ -94,6 +94,7 @@ from models.auth import (
 from services import sign_in_records
 from services.oauth_client_state import client_state_digest
 from services.oauth_grant_revocation import grant_revoked_since_sync, revoke_grant_sync
+from services.workspace_side import row_in_scope
 from utils.datetime import utcnow
 from utils.logger import get_logger
 
@@ -1796,7 +1797,8 @@ class DeviceAuthorizationGrant(_ResourceBoundGrant, _DeviceCodeGrant):
                         .filter(Workspace.deleted_at.is_(None))
                         .first()
                     )
-                    if workspace:
+                    # #3423: only a workspace the request reaches is named.
+                    if workspace and row_in_scope(workspace):
                         token["workspace_id"] = str(workspace.id)
                         token["workspace_name"] = workspace.name
 
