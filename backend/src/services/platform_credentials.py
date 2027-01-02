@@ -182,16 +182,17 @@ class RerankLane:
 def rerank_lane(settings: Settings) -> RerankLane | None:
     """The platform rerank lane, or ``None`` when the deployment has none.
 
-    Reranking must be on, and served by ``RERANK_BASE_URL`` or by the
+    Reranking must be on and a self-hosted reranker configured
+    (``Settings.self_hosted_reranker_configured``): ``RERANK_BASE_URL``, or the
     self-hosted backend as the default reranker of new contexts.
     """
-    if not settings.enable_reranking:
+    if not (settings.enable_reranking and settings.self_hosted_reranker_configured):
         return None
     if settings.rerank_base_url:
         return RerankLane(
             provider="self_hosted", model=settings.rerank_model or DEFAULT_VLLM_RERANK_MODEL
         )
-    if settings.default_reranker_provider == "self_hosted" and settings.self_hosted_base_url:
+    if settings.default_reranker_provider == "self_hosted":
         return RerankLane(
             provider="self_hosted",
             model=settings.self_hosted_rerank_model or DEFAULT_SELF_HOSTED_RERANK_MODEL,

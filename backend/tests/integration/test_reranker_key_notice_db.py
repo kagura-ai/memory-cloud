@@ -372,7 +372,10 @@ async def test_the_search_config_names_the_external_reranker(
 
 
 async def test_a_recall_over_several_contexts_sends_only_when_each_one_does(
-    world: _World, reranking_context: ContextSearchConfig, monkeypatch: pytest.MonkeyPatch
+    world: _World,
+    deployment: Any,
+    reranking_context: ContextSearchConfig,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A key-based reranker is used for a list of contexts only when every one
     of them reranks with a key it can use, whatever the first one says."""
@@ -429,6 +432,7 @@ async def test_a_recall_over_several_contexts_sends_only_when_each_one_does(
     await world.db.commit()
     assert not await reranked(first, other.context_id)
     # The deployment's own reranker follows the first context.
+    deployment(rerank_base_url="http://reranker.example.com:8002")
     local = await service.get_active_provider(
         "u",
         str(other.context_id),
@@ -436,6 +440,9 @@ async def test_a_recall_over_several_contexts_sends_only_when_each_one_does(
         context_ids=[str(other.context_id), str(first)],
     )
     assert local is not None and local.provider_name in ("self_hosted", "vllm")
+    # A deployment without one reranks such a list with nothing.
+    deployment()
+    assert not await reranked(other.context_id, first)
 
 
 async def test_a_key_scoped_to_one_context_does_not_serve_the_others(

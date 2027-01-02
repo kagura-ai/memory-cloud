@@ -1,5 +1,5 @@
 # =============================================================================
-# Ollama override — local embeddings + reranker
+# Ollama override — local embeddings
 # (sets EMBEDDING_PROVIDER=self_hosted, pointing the self-hosted OpenAI-compatible
 #  slot at the bundled Ollama engine via SELF_HOSTED_BASE_URL)
 # =============================================================================
@@ -12,6 +12,13 @@
 #
 # Model pre-pull is a manual step, run AFTER `up`:
 #   docker compose exec ollama ollama pull nomic-embed-text
+#
+# Reranking on this Ollama is off unless you ask for it. SELF_HOSTED_BASE_URL
+# alone does not turn the self-hosted reranker on; in .env.prod set
+#   ENABLE_RERANKING=true
+#   SELF_HOSTED_RERANK_MODEL=dengcao/Qwen3-Reranker-8B:Q5_K_M
+# and pull that model as above. See docs/deployment.md, "When the self-hosted
+# reranker is available".
 #
 # Sizing:
 #   - Embeddings-only on CPU: n2-highmem-4 (4 vCPU / 32GB) ~ $195/mo recommended

@@ -2353,7 +2353,9 @@ class Settings(BaseSettings):
             "Defaults to the Ollama-registry id; a "
             "pure-vLLM self-hosted stack must override it (env "
             "SELF_HOSTED_RERANK_MODEL) with a model the backend actually serves "
-            "so scoring does not 404 to all-zero relevance. Keep in sync with "
+            "so scoring does not 404 to all-zero relevance. Setting it also says "
+            "that SELF_HOSTED_BASE_URL serves a reranker, which the URL alone does "
+            "not (self_hosted_reranker_configured). Keep in sync with "
             "reranker_service.DEFAULT_SELF_HOSTED_RERANK_MODEL."
         ),
     )
@@ -2374,6 +2376,37 @@ class Settings(BaseSettings):
         # whitespace-only value to "" so a stray-space env var neither enables
         # the vLLM path with an invalid URL nor ships a blank model name.
         return v.strip() if isinstance(v, str) else v
+
+    @property
+    def self_hosted_reranker_configured(self) -> bool:
+        """Whether this deployment runs a reranker of its own.
+
+        The one rule for every surface that offers, stores or calls the
+        ``self_hosted`` reranker. One of:
+
+        - ``RERANK_BASE_URL`` is set;
+        - ``SELF_HOSTED_RERANK_MODEL`` is set to a non-empty value (setting it
+          to the built-in default counts);
+        - ``DEFAULT_RERANKER_PROVIDER=self_hosted`` and ``SELF_HOSTED_BASE_URL``
+          is set.
+
+        The last two score on ``SELF_HOSTED_BASE_URL``, so they need it to be
+        non-empty (unset is the localhost default).
+
+        ``SELF_HOSTED_BASE_URL`` alone is not enough: it also serves embeddings
+        and language models. "Set" reads ``model_fields_set``, so a value equal
+        to the field's default counts. ``ENABLE_RERANKING`` is separate.
+        """
+        if self.rerank_base_url:
+            return True
+        if not self.self_hosted_base_url:
+            return False
+        if "self_hosted_rerank_model" in self.model_fields_set and self.self_hosted_rerank_model:
+            return True
+        return (
+            self.default_reranker_provider == "self_hosted"
+            and "self_hosted_base_url" in self.model_fields_set
+        )
 
     @field_validator("rerank_prompt_format", mode="before")
     @classmethod
@@ -2649,17 +2682,16 @@ class Settings(BaseSettings):
 
         ``DEFAULT_USE_RERANK=true`` with ``DEFAULT_RERANKER_PROVIDER=self_hosted``
         would otherwise stamp every new context with a reranker that has no
-        endpoint and fail open on every recall. ``self_hosted_base_url`` is
-        checked via ``model_fields_set`` (same idiom as the telemetry probe in
-        ``api/routes/system.py``): an operator who sets it *to* the default is
-        still configured. Voyage/Cohere defaults are allowed without a key —
-        BYOK per workspace decides at runtime.
+        endpoint and never rerank. The rule is
+        :attr:`self_hosted_reranker_configured`: an operator who sets
+        ``SELF_HOSTED_BASE_URL`` *to* the default is still configured.
+        Voyage/Cohere defaults are allowed without a key — BYOK per workspace
+        decides at runtime.
         """
         if (
             self.default_use_rerank
             and self.default_reranker_provider == "self_hosted"
-            and not self.rerank_base_url
-            and "self_hosted_base_url" not in self.model_fields_set
+            and not self.self_hosted_reranker_configured
         ):
             raise ValueError(
                 "DEFAULT_USE_RERANK=true with DEFAULT_RERANKER_PROVIDER=self_hosted "

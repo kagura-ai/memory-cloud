@@ -21,6 +21,7 @@ _RERANK_ENV = [
     "RERANK_BASE_URL",
     "RERANK_MODEL",
     "SELF_HOSTED_BASE_URL",
+    "SELF_HOSTED_RERANK_MODEL",
     "DEFAULT_RERANKER_PROVIDER",
     "DEFAULT_USE_RERANK",
     "DEFAULT_RERANKER_MODEL",
@@ -132,10 +133,11 @@ def test_system_info_reranking_false_when_disabled_by_deployment(info_with) -> N
 
 def test_system_info_self_hosted_default_without_endpoint_is_not_available(info_with) -> None:
     """A self_hosted default that is OFF boots fine but has nowhere to rerank —
-    the web UI must not present reranking as available."""
+    the web UI must not present reranking as available, and new contexts get
+    the key-based default."""
     body = info_with(default_reranker_provider="self_hosted").json()
     assert body["features"]["reranking"] is False
-    assert body["search_defaults"]["reranker_provider"] == "self_hosted"
+    assert body["search_defaults"]["reranker_provider"] == "voyage"
 
 
 def test_system_info_self_hosted_default_with_endpoint_exposes_model_not_url(info_with) -> None:
@@ -162,7 +164,28 @@ def test_system_info_self_hosted_default_with_endpoint_exposes_model_not_url(inf
     [
         ({}, False, True, ["llm", "embedding", "reranker"]),
         ({"rerank_base_url": "http://gpu:8002"}, True, True, ["llm", "embedding", "reranker"]),
-        ({"self_hosted_base_url": "http://gpu:8000"}, True, True, ["llm", "embedding", "reranker"]),
+        # The backend of the embeddings is not a reranker by itself.
+        (
+            {"self_hosted_base_url": "http://gpu:8000"},
+            False,
+            True,
+            ["llm", "embedding", "reranker"],
+        ),
+        (
+            {"self_hosted_base_url": "http://gpu:8000", "self_hosted_rerank_model": "rr-local"},
+            True,
+            True,
+            ["llm", "embedding", "reranker"],
+        ),
+        (
+            {
+                "self_hosted_base_url": "http://gpu:8000",
+                "default_reranker_provider": "self_hosted",
+            },
+            True,
+            True,
+            ["llm", "embedding", "reranker"],
+        ),
         ({"byok_key_kinds": "reranker"}, False, True, ["reranker"]),
         # The default provider has no endpoint; an owner can still store a key.
         (

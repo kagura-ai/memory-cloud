@@ -1203,7 +1203,7 @@ Returns: {status, message, merged, merged_observations, source_id, target_id, de
             "name": "update_search_config",
             "description": """Tune a context's search: hybrid weights and fusion, reranker, reinforce re-rank and query routing. Context owner or editor only (changing content_chunks_enabled or user_fact_mark: context owner or workspace owner/admin). semantic_weight + bm25_weight must sum to 1.0; a recall() that omits use_rerank follows this context's use_rerank.
 
-Keyless local reranking: use_rerank=true, reranker_provider='self_hosted' (no reranker_model needed).
+Keyless reranking, if the deployment has a reranker: use_rerank=true, reranker_provider='self_hosted' (no reranker_model needed).
 
 Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fetch_factor, use_rerank, reranker_provider, reranker_model, reinforce_enabled, reinforce_max_boost, reinforce_require_host_arbitration, routing_mode, fusion, fusion_effective, content_chunks_enabled, content_chunks_effective, user_facts_lane, user_fact_mark, user_fact_mark_state?}}.""",
             "inputSchema": {
@@ -1239,7 +1239,7 @@ Returns: {status, message, context_id, config: {semantic_weight, bm25_weight, fe
                     "reranker_provider": {
                         "type": "string",
                         "enum": ["voyage", "cohere", "self_hosted"],
-                        "description": "'voyage', 'cohere', or 'self_hosted' (a local OpenAI-compatible backend such as Ollama or vLLM; no API key).",
+                        "description": "'voyage', 'cohere', or 'self_hosted' (the deployment's own, if it has one; no API key).",
                     },
                     "reranker_model": {
                         "type": "string",

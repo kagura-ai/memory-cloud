@@ -7988,7 +7988,8 @@ or the `update_search_config` MCP tool) and gated three ways at recall time:
 
 Providers: `voyage` and `cohere` are **BYOK** (a workspace-scoped external API
 key resolved at recall time — there is no platform-key tier); `self_hosted` is
-**keyless** and talks to an endpoint you run. See
+**keyless** and talks to an endpoint you run; it exists only where the deployment
+[configures a reranker](#when-the-self-hosted-reranker-is-available). See
 [Key-based reranking](#key-based-reranking--issue-3393) for what such a key sends
 out and for a deployment that accepts no other key.
 
@@ -7999,14 +8000,56 @@ out and for a deployment that accepts no other key.
 | `ENABLE_RERANKING` | `true` | Deployment kill switch. `false` ⇒ no context reranks; `/system/info` reports `features.reranking=false` and the web UI hides the reranker card from the context search settings. |
 | `HYBRID_FUSION` | `weighted` | How a hybrid recall fuses its semantic and keyword legs: the deployment default, which a context's `fusion` setting `auto` follows while the context's weights are 0.6 / 0.4: `weighted` \| `rrf` \| `keyword_floor` (case-insensitive; empty ⇒ `weighted`; any other value refuses start-up). See [Hybrid fusion](#hybrid-fusion--issue-2958). |
 | `DEFAULT_RERANKER_PROVIDER` | `voyage` | `voyage` \| `cohere` \| `self_hosted`. Written to **new** context search configs. |
-| `DEFAULT_USE_RERANK` | `false` | `use_rerank` written to new context search configs. `true` with `self_hosted` requires `RERANK_BASE_URL` or `SELF_HOSTED_BASE_URL`, else the API refuses to start. |
+| `DEFAULT_USE_RERANK` | `false` | `use_rerank` written to new context search configs. `true` with `self_hosted` requires a [configured reranker](#when-the-self-hosted-reranker-is-available) (`RERANK_BASE_URL` or `SELF_HOSTED_BASE_URL`), else the API refuses to start. |
 | `DEFAULT_RERANKER_MODEL` | — | Model written to new configs. Empty ⇒ the provider's default (`rerank-3-lite`, `rerank-v5.0-fast`, or for `self_hosted` `RERANK_MODEL` when `RERANK_BASE_URL` is set, else `SELF_HOSTED_RERANK_MODEL`). For voyage/cohere it must be a model the UI offers. |
 | `RERANK_BASE_URL` | — | OpenAI/Jina-style `/v1/rerank` endpoint (vLLM `--runner pooling`, TEI, Infinity). When set, `self_hosted` makes **one batched** `POST {RERANK_BASE_URL}/v1/rerank` per recall. |
 | `RERANK_MODEL` | `qwen3-reranker-0.6b` | Served model name on that endpoint (vLLM `--served-model-name`). |
 | `RERANK_API_KEY` | — | Bearer token when the `/v1/rerank` endpoint is behind auth. |
 | `RERANK_PROMPT_FORMAT` | `auto` | How the query and documents are sent to `/v1/rerank`. `qwen3` wraps them in the Qwen3-Reranker prompt template (system judge prompt, `<Instruct>` / `<Query>` on the query, `<Document>` plus the empty think block on each document); `raw` sends text verbatim; `auto` picks `qwen3` when the served model name (`RERANK_MODEL`, or a context's `reranker_model`) contains `qwen3-reranker` (case-insensitive), else `raw` — so if `--served-model-name` is something else, set `qwen3` explicitly. In the `qwen3` format the tokenizer's control tokens (`<\|im_start\|>`, `<\|im_end\|>`, `<think>`, …) in the query and in stored memories are broken up so content cannot close the document slot, each document body is cut to 2000 characters and the query to 1000 characters (recall accepts up to 8000), so the whole prompt — about 3100 tokens for common text, CJK included — fits a 4096-token `--max-model-len` and the template's closing tokens survive server-side truncation. With `raw` — including `raw` plus a server-side `--chat-template` — the text is sent as is: no token neutralising or truncation happens on this side. Set `raw` if the server applies the template itself (vLLM `--chat-template`), or the template is applied twice. A forced `qwen3` also templates contexts that override `reranker_model` with a non-Qwen model on the same endpoint; `auto` decides per model. Without `RERANK_BASE_URL` the same setting picks the format of the Ollama path (see [Ollama path](#ollama-path-no-rerank_base_url)). |
 | `RERANK_INSTRUCTION` | — | The `<Instruct>` line of the Qwen3 template (both paths); empty ⇒ the model card default, `Given a web search query, retrieve relevant passages that answer the query`. Ignored for `raw`. |
-| `SELF_HOSTED_RERANK_MODEL` | `dengcao/Qwen3-Reranker-8B:Q5_K_M` | Model scored one call per document on `SELF_HOSTED_BASE_URL`, used only when `RERANK_BASE_URL` is unset — see [Ollama path](#ollama-path-no-rerank_base_url). The default is an Ollama-registry id — a pure-vLLM stack must set a model it actually serves, or better, use `RERANK_BASE_URL`. |
+| `SELF_HOSTED_RERANK_MODEL` | `dengcao/Qwen3-Reranker-8B:Q5_K_M` | Model scored one call per document on `SELF_HOSTED_BASE_URL`, used only when `RERANK_BASE_URL` is unset — see [Ollama path](#ollama-path-no-rerank_base_url). Setting it, also to the default, says that `SELF_HOSTED_BASE_URL` serves a reranker. The default is an Ollama-registry id — a pure-vLLM stack must set a model it actually serves, or better, use `RERANK_BASE_URL`. |
+
+### When the self-hosted reranker is available
+
+`SELF_HOSTED_BASE_URL` also serves embeddings and language models, so on its own
+it does **not** turn the `self_hosted` reranker on. The deployment has one when at
+least one of these is set:
+
+- `RERANK_BASE_URL` (a `/v1/rerank` endpoint);
+- `SELF_HOSTED_RERANK_MODEL`, to any non-empty value, the default included (the
+  model `SELF_HOSTED_BASE_URL` scores with);
+- `DEFAULT_RERANKER_PROVIDER=self_hosted` together with `SELF_HOSTED_BASE_URL`.
+
+The last two score on `SELF_HOSTED_BASE_URL`, so they do not count while it is set
+to an empty value.
+
+Without one, `features.platform_reranker` is `false`; choosing `self_hosted` in a
+context's search settings is refused (`422 VAL-001` over REST,
+`invalid_search_config` from `update_search_config`); new and reset contexts never
+get it; and a context that stores it already is not reranked: nothing is sent, the
+hybrid order stays, and the workspace's Voyage AI or Cohere key is not used in its
+place. Its other search settings stay editable. Keys of a workspace work as before.
+
+> **Upgrade note (releases after v0.241.0).** Until v0.241.0, `SELF_HOSTED_BASE_URL`
+> alone was enough. **If your contexts rerank on `SELF_HOSTED_BASE_URL` with none of
+> the three settings above, reranking stops after the upgrade, without an error**
+> (the API logs the warning `self_hosted_reranker_not_configured` once per process).
+> That includes the `docker-compose.ollama.yml` overlay of `terraform/single-server`.
+> To keep it, name the model before you upgrade; for the built-in default:
+>
+> ```bash
+> SELF_HOSTED_RERANK_MODEL=dengcao/Qwen3-Reranker-8B:Q5_K_M
+> ```
+>
+> `DEFAULT_USE_RERANK=true` with `DEFAULT_RERANKER_PROVIDER=self_hosted` and an empty
+> `SELF_HOSTED_BASE_URL=` now refuses to start, as it does without the URL.
+>
+> Nothing changes with `RERANK_BASE_URL`, with `DEFAULT_RERANKER_PROVIDER=self_hosted`
+> and `SELF_HOSTED_BASE_URL`, or for key-based reranking. Contexts that store
+> `self_hosted`:
+> `SELECT context_id, reranker_model FROM context_search_configs WHERE use_rerank AND reranker_provider = 'self_hosted';`
+
+### Defaults of new contexts
 
 The `DEFAULT_*` values apply to contexts created from now on; **existing rows
 are never rewritten by a migration** (#1207 decision) — see the recipe below.
@@ -8022,11 +8065,12 @@ The stored key decides the provider: when a context names a model of the other
 provider, the default of the key's provider is used.
 
 `GET /api/v1/system/info` (public) exposes `features.reranking`
-(`ENABLE_RERANKING` and, for a `self_hosted` default, an endpoint is configured)
+(`ENABLE_RERANKING` and, for a `self_hosted` default, a reranker is configured)
 and `search_defaults: {use_rerank, reranker_provider, reranker_model,
 content_chunks_enabled}` — names only, never URLs or keys. Three more flags tell
-the ways to rerank apart: `features.platform_reranker` (`ENABLE_RERANKING`, and
-`RERANK_BASE_URL` or `SELF_HOSTED_BASE_URL` is set), `features.reranker_keys`
+the ways to rerank apart: `features.platform_reranker` (`ENABLE_RERANKING`, and a
+[self-hosted reranker is configured](#when-the-self-hosted-reranker-is-available)),
+`features.reranker_keys`
 (`ENABLE_RERANKING`, and an owner can store a Voyage AI or Cohere key) and
 `features.byok_key_kinds` (the kinds of keys that can be stored).
 
@@ -8402,7 +8446,8 @@ the template on the client side. If you name the model something else, set
 ### Ollama path (no `RERANK_BASE_URL`)
 
 Without `RERANK_BASE_URL`, a `self_hosted` context scores each candidate with
-one request to `SELF_HOSTED_BASE_URL` (`SELF_HOSTED_RERANK_MODEL`). This is
+one request to `SELF_HOSTED_BASE_URL` (`SELF_HOSTED_RERANK_MODEL`), where the
+deployment [says that it serves a reranker](#when-the-self-hosted-reranker-is-available). This is
 slower than a batched `/v1/rerank` call and is meant for small Ollama
 installs; **`RERANK_BASE_URL` (vLLM `/v1/rerank`, recipe above) is the
 recommended self-hosted reranker.** `RERANK_PROMPT_FORMAT` picks the format
@@ -10622,7 +10667,7 @@ One entry per platform-paid LLM lane the deployment configures: `embedding`
 (the default embedding model), `sleep_judge`, `supersede_verify` (with
 `SUPERSEDE_VERIFY_MODE=llm`), `analysis` (with
 `MANAGED_LLM_PROVIDER`), and `rerank` (a self-hosted reranker: `RERANK_BASE_URL`,
-or `DEFAULT_RERANKER_PROVIDER=self_hosted`). Lanes served by a workspace's own
+or `DEFAULT_RERANKER_PROVIDER=self_hosted` with `SELF_HOSTED_BASE_URL`). Lanes served by a workspace's own
 key are out of scope.
 
 The leader writes the lane set at scheduler start and every 5 minutes:

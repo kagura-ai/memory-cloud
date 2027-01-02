@@ -204,6 +204,22 @@ class TestRerank:
     def test_remote_default_has_no_platform_lane(self) -> None:
         assert pc.rerank_lane(_settings(default_reranker_provider="voyage")) is None
 
+    def test_self_hosted_default_without_a_backend_has_no_lane(self) -> None:
+        settings = _settings(default_reranker_provider="self_hosted")
+        assert pc.rerank_lane(settings) is None
+        assert pc.platform_reranker(settings) is None
+
+    def test_a_blank_backend_has_no_lane(self) -> None:
+        settings = _settings(default_reranker_provider="self_hosted", self_hosted_base_url="")
+        assert pc.rerank_lane(settings) is None
+        assert pc.platform_reranker(settings) is None
+
+    def test_an_embedding_backend_has_no_rerank_lane(self) -> None:
+        settings = _settings(
+            embedding_provider="self_hosted", self_hosted_base_url="http://inference.example.com"
+        )
+        assert pc.rerank_lane(settings) is None
+
     def test_rerank_endpoint(self) -> None:
         settings = _settings(rerank_base_url="http://rr.example.com", rerank_model="rr-small")
         assert pc.rerank_lane(settings) == pc.RerankLane(provider="self_hosted", model="rr-small")

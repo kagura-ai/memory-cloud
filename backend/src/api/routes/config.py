@@ -938,7 +938,7 @@ def get_config_schema() -> dict[str, ConfigKeySchema]:
             enum_descriptions={
                 "voyage": "Voyage AI (needs a BYOK key per workspace)",
                 "cohere": "Cohere (needs a BYOK key per workspace)",
-                "self_hosted": "Keyless (RERANK_BASE_URL or SELF_HOSTED_BASE_URL)",
+                "self_hosted": "Keyless (needs RERANK_BASE_URL or SELF_HOSTED_BASE_URL)",
             },
             requires_restart=True,
             impact="Applies to contexts created from now on; existing contexts are never rewritten.",
@@ -974,7 +974,9 @@ def get_config_schema() -> dict[str, ConfigKeySchema]:
             requires_restart=True,
             impact=(
                 "When set the self_hosted reranker posts one batched /v1/rerank request here. "
-                "Empty = prompt scoring on SELF_HOSTED_BASE_URL. Embedded credentials are masked."
+                "Empty = prompt scoring on SELF_HOSTED_BASE_URL, only when "
+                "SELF_HOSTED_RERANK_MODEL is set or DEFAULT_RERANKER_PROVIDER is self_hosted. "
+                "Embedded credentials are masked."
             ),
         ),
         "RERANK_MODEL": ConfigKeySchema(

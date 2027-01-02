@@ -245,7 +245,14 @@ async def handle_update_search_config(
                 return _tool_exception_response("update_search_config", gate_err)
 
             # Apply via repository (same as REST API)
-            config = await repo.update(ctx_uuid, update_data)
+            try:
+                config = await repo.update(ctx_uuid, update_data)
+            except ValidationError as config_err:
+                # The self-hosted reranker on a deployment without one.
+                if config_err.details.get("field") != "reranker_provider":
+                    raise
+                await db.rollback()
+                return _error_response("invalid_search_config", config_err.message)
             # #3095: written and committed; nothing is logged when a gate
             # above or the write raised.
             log_user_fact_mark_change(update_data, user_id=user_id, context_id=ctx_uuid)
