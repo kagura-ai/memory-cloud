@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.profile_read_views import profile_memory
 from auth.dependencies import APIKeyOrSessionUser
-from auth.profile_reads import read_workspace
+from auth.profile_reads import read_context, read_workspace
 from config.constants import NEVER_DELIVERED_AGE_DAYS
 from db.base import get_db
 from models.memory import (
@@ -231,6 +231,7 @@ async def reference(
     request: ReferenceRequest,
     user: APIKeyOrSessionUser,
     memory_service: MemoryServiceDep,
+    db: AsyncSession = Depends(get_db),
 ):
     """Get full memory details (Layer 3).
 
@@ -283,6 +284,8 @@ async def reference(
         record_access=request.record_access and not on_additional_profile,
         # #963: a workspace-scoped key reads its own workspace's memories only.
         key_workspace_id=read_workspace(user),
+        # None on the default profile: no limit to one context.
+        context_id=await read_context(db, user),
     )
 
     return profile_memory(result) if on_additional_profile else result
@@ -1661,6 +1664,9 @@ async def list_memories(
         if not user_id:
             raise ValueError("user_id or sub not found in user object")
         read_in = read_workspace(user) if isinstance(user, dict) else None
+        if isinstance(user, dict):
+            # An additional profile lists its one context, also when none is named.
+            context_id = await read_context(db, user, context_id, operation="list")
 
         # #3022: without a context the scope is the caller's own id only (no
         # linked accounts), so "own" would mean less than with one.

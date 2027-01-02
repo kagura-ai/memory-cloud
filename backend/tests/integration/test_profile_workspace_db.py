@@ -22,11 +22,12 @@ import pytest_asyncio
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from cli.transfer_context_creator import transfer_context_creator
 from config.constants import EMBEDDING_MODEL_REGISTRY
 from config.host_profiles import HostProfile, WorkspaceAllocation
 from config.settings import get_settings
 from db.qdrant import get_collection_name
-from models.auth import Context, User, Workspace, WorkspaceMember, WorkspaceRole
+from models.auth import Context, IdentityLink, User, Workspace, WorkspaceMember, WorkspaceRole
 from models.config import ContextSearchConfig
 from models.operation_history import OperationHistory
 from models.referral import ReferralGrant
@@ -44,7 +45,7 @@ from services.workspace_service import WorkspaceService
 from tests.auth._host_profiles import use_profiles
 from tests.integration._slot_world import StatementRecorder, slot_mode
 from utils.datetime import utcnow
-from utils.exceptions import NotFoundException
+from utils.exceptions import ConflictError, NotFoundException
 
 from .test_ensure_personal_workspace_race_db import _until_both_wait
 from .test_erasure_lock_order_db import _assert_global_order, _done_or_blocked, _LockTrace, _pid
@@ -794,14 +795,51 @@ async def test_a_context_of_the_owner_added_while_waiting_is_taken(
     assert await _live_names(maker, workspace_id) == ["work"]
 
 
+async def _settings_rows(maker: Maker, context_id: UUID) -> int:
+    async with maker() as db:
+        found = await db.scalar(
+            select(func.count())
+            .select_from(ContextSearchConfig)
+            .where(ContextSearchConfig.context_id == context_id)
+        )
+    return found or 0
+
+
 @pytest.mark.asyncio(loop_scope="session")
-async def test_the_oldest_live_context_is_taken_without_one_of_the_configured_name(
-    maker, user_id
+@pytest.mark.parametrize("same_time", [False, True], ids=["older", "same-time"])
+async def test_the_first_context_is_taken_and_completed_whatever_its_name(
+    maker, user_id, collections, same_time: bool
 ) -> None:
+    """One of the configured name that came later is not; equal times go by the id."""
+    workspace_id, _ = await _build(maker, user_id)
+    base = utcnow()
+    first, later = sorted([uuid4(), uuid4()])
+    async with maker() as db:
+        for context_id, name, age in ((later, CONTEXT, 1), (first, "work", 2)):
+            db.add(
+                Context(
+                    id=context_id,
+                    workspace_id=workspace_id,
+                    name=name,
+                    created_by=user_id,
+                    created_at=base - timedelta(days=0 if same_time else age),
+                )
+            )
+        await db.commit()
+    for _ in range(2):
+        assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, first)
+    assert await _live_names(maker, workspace_id) == sorted([CONTEXT, "work"])
+    # What a half-prepared context lacks is added to the target and to no other one.
+    assert [await _settings_rows(maker, c) for c in (first, later)] == [1, 0]
+    assert len(collections) == 2
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_deleted_first_context_is_followed_by_no_other(maker, user_id, collections) -> None:
     workspace_id, _ = await _build(maker, user_id)
     base = utcnow()
     async with maker() as db:
-        for name, age, deleted in (("newer", 1, False), ("older", 2, False), ("gone", 3, True)):
+        for name, age, deleted in ((CONTEXT, 1, False), ("older", 2, False), ("gone", 3, True)):
             db.add(
                 Context(
                     workspace_id=workspace_id,
@@ -812,11 +850,73 @@ async def test_the_oldest_live_context_is_taken_without_one_of_the_configured_na
                 )
             )
         await db.commit()
-        older = await db.scalar(
-            select(Context.id).where(Context.workspace_id == workspace_id, Context.name == "older")
+    assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, None)
+    assert await _live_names(maker, workspace_id) == sorted([CONTEXT, "older"])
+    assert collections == []
+
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def creator(maker) -> AsyncIterator[str]:
+    """Another account, which made the first context."""
+    uid = await _add_account(maker)
+    yield uid
+    await _remove_account(maker, uid)
+
+
+async def _first_context_of(maker: Maker, uid: str, creator: str) -> tuple[UUID, UUID]:
+    """A workspace of ``uid`` whose first context is private to ``creator``."""
+    workspace_id, context_id = await _build(maker, uid, context=True)
+    assert context_id is not None
+    async with maker() as db:
+        await db.execute(
+            update(Context)
+            .where(Context.id == context_id)
+            .values(created_by=creator, is_private=True)
         )
-    assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, older)
-    assert await _live_names(maker, workspace_id) == ["newer", "older"]
+        await db.commit()
+    return workspace_id, context_id
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_first_context_private_to_another_person_is_answered_as_none(
+    maker, user_id, creator, collections
+) -> None:
+    """As the requests see it. A restore does not help, a change of its creator does."""
+    workspace_id, context_id = await _first_context_of(maker, user_id, creator)
+    nothing = ProfileWorkspaceResult(READY, workspace_id, None)
+    assert await _ensure(maker, user_id) == nothing
+    async with maker() as db:
+        fixed = await profile_workspace.profile_fixed_context(
+            db, user_id, workspace_id, host_profile="second"
+        )
+        assert fixed == (None, True)
+        with pytest.raises(ConflictError, match="is not deleted"):
+            await restore_deleted_context(db, context_id, dry_run=False, actor_id="t")
+    assert await _settings_rows(maker, context_id) == 0
+    assert (await _context_rows(maker, workspace_id), collections) == (1, [])
+
+    async with maker() as db:
+        await transfer_context_creator(
+            db,
+            from_user_id=creator,
+            to_user_id=user_id,
+            workspace_id=workspace_id,
+            dry_run=False,
+        )
+        await db.commit()
+    await _assert_ready_on(maker, user_id, await _ensure(maker, user_id))
+
+
+@pytest.mark.asyncio(loop_scope="session")
+async def test_a_first_context_of_a_linked_account_is_the_persons_own(
+    maker, user_id, creator
+) -> None:
+    await _first_context_of(maker, user_id, creator)
+    group = uuid4()
+    async with maker() as db:
+        db.add_all(IdentityLink(group_id=group, user_id=uid) for uid in (user_id, creator))
+        await db.commit()
+    await _assert_ready_on(maker, user_id, await _ensure(maker, user_id))
 
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -825,16 +925,16 @@ async def test_a_removed_initial_context_is_not_created_again(maker, user_id, de
     workspace_id, initial = await _assert_ready_on(maker, user_id, first)
     await _delete_context(maker, user_id, initial)
 
-    # The owner removed every context.
     for _ in range(2):
         assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, None)
     assert await _live_names(maker, workspace_id) == []
 
-    own = await _create_context(maker, user_id, workspace_id, "work")
-    assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, own)
+    # Another context does not take its place.
+    await _create_context(maker, user_id, workspace_id, "work")
+    assert await _ensure(maker, user_id) == ProfileWorkspaceResult(READY, workspace_id, None)
     assert await _live_names(maker, workspace_id) == ["work"]
 
-    # Its name is free, so it can come back, and is then the one answered.
+    # Restored, it is the target again.
     async with maker() as db:
         await restore_deleted_context(db, initial, dry_run=False, actor_id="t")
     assert await _ensure(maker, user_id) == first

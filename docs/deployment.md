@@ -3396,7 +3396,33 @@ which happens on an enabled profile only
 | Key | Default | Value |
 |-----|---------|-------|
 | `workspace_plan` | `free` | `free`, `basic`, `pro` or `promax`: the plan written on the workspace when it is created. Changing the entry later does not rewrite existing workspaces. |
-| `initial_context_name` | `default` | 1 to 100 characters of `a-z 0-9 _ -`: the name of the one private context prepared with the workspace. It is created only in a workspace that never held a context. Changing the entry later adds and renames nothing in a workspace that already has one: a caller gets the live context of the configured name if there is one, else the oldest live context, else none (the owner deleted every context). |
+| `initial_context_name` | `default` | 1 to 100 characters of `a-z 0-9 _ -`: the name of the one private context prepared with the workspace. It is created only in a workspace that never held a context. Changing the entry later adds, renames and switches nothing in a workspace that already held one ("The one context of a workspace" below). |
+
+**The one context of a workspace (Issue #3435).** The browser and the MCP
+endpoint of a profile read and write one context: the first one the workspace
+ever held, by creation time and then id. No name, setting, URL or stored choice
+picks another, and a context that is added, renamed or restored later changes
+nothing. Another context of the same workspace is answered like an id that does
+not exist; its rows are left as they are. When the first context is deleted, or
+is private to another person (an administrator who rebuilt it), nothing takes
+its place: requests are refused until an administrator puts it right. A deleted
+one is restored ([Restoring a deleted context](#restoring-a-deleted-context--issue-1804)).
+One that is private to another person is live, so the restore answers `409`; its
+creator has to be changed to the owner of the workspace instead
+([Moving ownership instead](#moving-ownership-instead-issue-1783); the command
+moves every live context which that creator has in the workspace). In a
+workspace that never held a context the next sign-in on the profile prepares
+one. To find the workspaces where more than one context exists:
+
+```sql
+SELECT w.id, w.host_profile_id, count(*) AS contexts,
+       (array_agg(c.id ORDER BY c.created_at, c.id))[1] AS the_one_context,
+       (array_agg(c.deleted_at ORDER BY c.created_at, c.id))[1] AS deleted_at
+FROM workspaces w JOIN contexts c ON c.workspace_id = w.id
+WHERE w.host_profile_id IS NOT NULL AND w.deleted_at IS NULL
+GROUP BY w.id, w.host_profile_id
+HAVING count(*) > 1;
+```
 
 A wrong value fails startup like the other keys. A release older than v0.233.0
 refuses an entry that carries either key, so remove them before rolling back
@@ -3750,7 +3776,10 @@ account and its target. To cancel, leave the page or `POST /api/v1/auth/logout`.
 requests that send a mail answer `403 AUTH-314` and `429` as the sign-in does.
 
 **Reading a person's own data.** Eight reads answer the signed-in person from the
-workspace of the profile and from nothing else. They take the session cookie of
+one context of the workspace of the profile ("The one context of a workspace" in
+[Additional public host names](#additional-public-host-names-issue-3355)) and from
+nothing else; the usage counts the whole workspace, as the limits do, so its numbers
+are higher than what the other reads show when the workspace holds another context. They take the session cookie of
 this host only; a request that carries an `Authorization: Bearer` header is judged
 by it and refused, also with a valid cookie. Any other form of the header is not
 a credential: it is ignored and the cookie decides. The answers carry
@@ -3759,8 +3788,8 @@ deletes a memory or a context is served to a session.
 
 | Request | On an additional profile |
 |---------|--------------------------|
-| `GET /api/v1/contexts` | `contexts` with `id`, `name`, `display_name`, `description`, `is_default`, `memory_count`, `created_at`, `last_activity_at`, newest first, and `total`. `is_default` marks the context a connection works in when it names none: the live one with the entry's `initial_context_name`, else the oldest live one. An empty context has `memory_count` `0`. |
-| `GET /api/v1/memory/list` | As on the default host, with every filter. Without `context_id`: the person's memories in all contexts of the workspace. A missing `measurement_count` means that none is known: there are none, or they could not be counted. |
+| `GET /api/v1/contexts` | `contexts` with `id`, `name`, `display_name`, `description`, `is_default`, `memory_count`, `created_at`, `last_activity_at`, and `total`. At most one entry: the context that connections work in too, with `is_default` `true`. No entry: there is no context to read; show that the storage is not available, not an empty list of memories. An empty context has `memory_count` `0`. |
+| `GET /api/v1/memory/list` | As on the default host, with every filter. Without `context_id`: the same one context. A missing `measurement_count` means that none is known: there are none, or they could not be counted. |
 | `POST /api/v1/memory/reference` | `memory_id`, `summary`, `context_summary`, `content`, `type`, `tags`, `importance`, `created_at`, `updated_at`, `observed_at`, `source_ref`, `version`, `historical`, `unavailable_fields`. The read is never counted as a use of the memory: `record_access` is taken as `false` whatever the request says. |
 | `GET /api/v1/contexts/{context_id}/tags` | As on the default host. |
 | `GET .../measurements`, `.../measurements/metrics` | As on the default host: one row per value, and one per metric and unit. |
@@ -3772,7 +3801,7 @@ deletes a memory or a context is served to a session.
 | Answer | Meaning |
 |--------|---------|
 | `401` | No live session on this host, or the account may not use the profile any more: sign in. |
-| `404` | The id is not one of the workspace: unknown, deleted, of another person, or of another host. Also every one of the eight when the account has no live workspace on the profile (`user.current_workspace_id` of `GET /api/v1/auth/me` is `null`). Judge by the status; the code is `RES-001` or `HTTP-404`. |
+| `404` | The id does not belong to the one context: unknown, deleted, of another context, of another person, or of another host. Also every read but `GET /api/v1/contexts` and the usage while there is no context to read, and every one of the eight when the account has no live workspace on the profile (`user.current_workspace_id` of `GET /api/v1/auth/me` is `null`). Judge by the status; the code is `RES-001` or `HTTP-404`. |
 | `403` | The plan or the capacity of the workspace refuses the read. `GET /api/v1/contexts` also answers it to a request that carries an access token. |
 | `422` | A filter that is not accepted, or a `cursor` of another context or other filters: start from the first page. |
 | `429` | A request limit of the workspace's plan; wait for `Retry-After`. The list and the opening of memories count against its daily allowance too. |
@@ -4183,6 +4212,14 @@ rejected key. What the endpoint serves there (Issues #3417, #3419, #3420):
   `search_memories`, `list_memories`, `read_memory`, `list_memory_tags` and
   `set_memory_pin`. A call without the scope it needs is answered `403
   insufficient_scope`.
+- **Context (Issue #3435).** Every call works in the one context of the account's
+  workspace of the profile ("The one context of a workspace" in
+  [Additional public host names](#additional-public-host-names-issue-3355)). A
+  `context_id` may be left out; any other one is answered `context_not_found`, and
+  a memory of another context `not_found`, like ids that do not exist. Without a
+  context to work in, all six answer `context_not_prepared` (the next sign-in on
+  the profile completes it) or `context_unavailable` (it is deleted or private to
+  another person; only an administrator can put that right, each case in its own way).
 - **Workspace.** Every call works in the account's workspace of the profile. An
   account that may not use the profile, or has no workspace there, is answered
   `403` without a challenge; when that cannot be read, `503` with `Retry-After`.

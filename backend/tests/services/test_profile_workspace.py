@@ -16,19 +16,19 @@ from collections.abc import Iterator
 from dataclasses import FrozenInstanceError, replace
 from pathlib import Path
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
 from config.host_profiles import HostProfile, WorkspaceAllocation
 from config.settings import get_settings
 from services.profile_workspace import (
+    FixedContext,
     HostProfileNotEnabledError,
     ProfileWorkspaceResult,
     ProfileWorkspaceStatus,
-    _Pick,
     ensure_profile_workspace,
-    profile_default_context_id,
+    profile_fixed_context,
 )
 from tests.auth._host_profiles import use_profiles
 
@@ -136,14 +136,14 @@ def _identifiers(tree: ast.AST) -> set[str]:
 
 # File -> the functions that use the module (#3400): the helper that prepares
 # the workspace after a sign-in, the reader for a session of the profile, the
-# plan the request limits read for such a session, the context such a session
-# sees marked as the default one, and the workspace an MCP
+# plan the request limits read for such a session, the one context such a
+# session lists and reads (#3435), and the workspace and context an MCP
 # connection of the profile is confined to (#3419).
 # Each imports it inside the function, after the default profile has returned.
 USERS = {
-    "api/routes/contexts.py": {"_contexts_of_profile"},
     "api/routes/auth.py": {"_prepare_profile_workspace"},
     "auth/dependencies.py": {"_session_workspace_id"},
+    "auth/profile_reads.py": {"fixed_context_id"},
     "mcp_server/profile_connection.py": {"resolve_profile_connection"},
     "services/request_limits.py": {"session_allowance"},
 }
@@ -305,58 +305,53 @@ async def test_no_configured_profile_refuses_every_id() -> None:
         await ensure_profile_workspace(_UntouchedSession(), "u", "second")  # type: ignore[arg-type]
 
 
-# --- the default context of a connection ---
+# --- the one context of a request ---
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("profile_id", ["third", "listed", "default"])
-async def test_the_default_context_of_no_enabled_profile_raises_before_any_statement(
+async def test_the_context_of_no_enabled_profile_raises_before_any_statement(
     monkeypatch, profile_id: str
 ) -> None:
     use_profiles(monkeypatch, SECOND, LISTED)
     with pytest.raises(HostProfileNotEnabledError):
-        await profile_default_context_id(
+        await profile_fixed_context(
             _UntouchedSession(),  # type: ignore[arg-type]
+            "u",
             uuid4(),
             host_profile=profile_id,
         )
 
 
-_CONTEXT = uuid4()
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("pick", "expected"),
-    [
-        (_Pick(_CONTEXT, True), _CONTEXT),
-        (_Pick(_CONTEXT, False), _CONTEXT),
-        (_Pick(None, False), None),
-        (None, None),
-    ],
-    ids=["named", "oldest", "none-live", "never-held"],
+    "pick",
+    [FixedContext(uuid4()), FixedContext(None, unavailable=True), FixedContext(None)],
+    ids=["live", "unavailable", "never-held"],
 )
-async def test_the_default_context_is_the_one_the_allocation_picks(
-    monkeypatch, pick: _Pick | None, expected: UUID | None
+async def test_the_context_of_a_request_is_the_one_the_allocation_picks(
+    monkeypatch, pick: FixedContext
 ) -> None:
+    """The name of the entry is not part of the question."""
     use_profiles(
         monkeypatch, replace(SECOND, workspace=WorkspaceAllocation(initial_context_name="notes"))
     )
     workspace_id, session = uuid4(), _UntouchedSession()
     asked: list[tuple[Any, ...]] = []
 
-    async def pick_context(*args: Any) -> _Pick | None:
+    async def pick_context(*args: Any) -> FixedContext:
         asked.append(args)
         return pick
 
     monkeypatch.setattr("services.profile_workspace._pick_context", pick_context)
-    found = await profile_default_context_id(
+    found = await profile_fixed_context(
         session,  # type: ignore[arg-type]
+        "u",
         workspace_id,
         host_profile="second",
     )
-    assert found == expected
-    assert asked == [(session, workspace_id, "notes")]
+    assert found == pick
+    assert asked == [(session, "u", workspace_id)]
 
 
 # --- the result ---

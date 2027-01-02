@@ -38,6 +38,7 @@ from mcp_server.tools._helpers import (
     _mcp_tool_view_query,
     set_mcp_credential_default_context,
     set_mcp_key_workspace_scope,
+    set_mcp_profile_context_unavailable,
 )
 from mcp_server.tools.restricted import RESTRICTED_INSTRUCTIONS, RESTRICTED_TOOLS
 from mcp_server.tools.restricted._answers import MESSAGES
@@ -106,17 +107,21 @@ REFUSAL = {
 
 
 @contextmanager
-def restricted(*, workspace: Any = WS, default: Any = CTX, client: str = CLIENT):
+def restricted(
+    *, workspace: Any = WS, default: Any = CTX, unavailable: bool = False, client: str = CLIENT
+):
     """The request authenticated with a credential of an additional host profile."""
     set_mcp_profile_credential(ProfileCredential(host_profile="second", client_id=client))
     set_mcp_key_workspace_scope(workspace)
     set_mcp_credential_default_context(default)
+    set_mcp_profile_context_unavailable(unavailable)
     try:
         yield
     finally:
         set_mcp_profile_credential(None)
         set_mcp_key_workspace_scope(None)
         set_mcp_credential_default_context(None)
+        set_mcp_profile_context_unavailable(False)
 
 
 @pytest.fixture
@@ -786,7 +791,9 @@ async def test_a_failing_rate_check_does_not_stop_the_call(dispatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_default_context_is_the_credentials_and_never_the_urls(dispatch) -> None:
+async def test_the_context_is_the_credentials_and_never_the_urls(dispatch) -> None:
+    """What a call names reaches the handler, which refuses another one
+    (``tests/integration/test_restricted_operations_db.py``)."""
     other = uuid4()
     url = f"context={other}".encode()
     with restricted():
@@ -795,20 +802,38 @@ async def test_the_default_context_is_the_credentials_and_never_the_urls(dispatc
         named = {"context_id": str(other)}
         await _session(url, "tools/call", name="list_memories", arguments=named)
         assert dispatch.args["list_memories"].context_id == other
-    handled = len(dispatch.handled)
-    with restricted(default=None):
+
+
+NO_CONTEXT = {
+    "context_not_prepared": (
+        "The storage of this account is not prepared yet. Signing in again on the website "
+        "completes it; then repeat the call."
+    ),
+    "context_unavailable": (
+        "The storage of this account is not available. Only an administrator can restore it."
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", list(NO_CONTEXT))
+async def test_without_a_context_all_six_are_refused(dispatch, code: str) -> None:
+    """Whatever the call names: no other context is used, and none is asked for."""
+    url = f"context={uuid4()}".encode()
+    with restricted(default=None, unavailable=code == "context_unavailable"):
         for name in NAMES:
-            answer = await _session(url, "tools/call", name=name, arguments=ARGUMENTS[name])
-            text = json.loads(answer.body["result"]["content"][0]["text"])
+            sent = [ARGUMENTS[name]]
             if RESTRICTED_TOOLS[name].takes_context:
-                assert text == {
+                sent.append({**ARGUMENTS[name], "context_id": str(uuid4())})
+            for arguments in sent:
+                answer = await _session(url, "tools/call", name=name, arguments=arguments)
+                assert json.loads(answer.body["result"]["content"][0]["text"]) == {
                     "status": "error",
-                    "error": "context_id_required",
-                    "message": "No context is available for this call. Send context_id.",
+                    "error": code,
+                    "message": NO_CONTEXT[code],
                 }
-            else:
-                assert text == {"status": "success"}
-    assert dispatch.handled[handled:] == ["read_memory", "set_memory_pin"]
+    assert dispatch.handled == []
+    assert "context_id" not in NO_CONTEXT[code]
 
 
 # ---------------------------------------------------------------------------
@@ -941,7 +966,8 @@ def test_every_text_is_reached_by_a_case_above() -> None:
     here |= {
         "rate_limit_exceeded",
         "invalid_argument",
-        "context_id_required",
+        "context_not_prepared",
+        "context_unavailable",
         "invalid_context_id_format",
         "invalid_memory_id_format",
     }

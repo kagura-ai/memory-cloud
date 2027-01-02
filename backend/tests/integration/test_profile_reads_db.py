@@ -31,7 +31,7 @@ from services import quota_service
 from services.memory_versions import record_edit, versioned_snapshot
 from services.permission_service import PermissionService
 from tests.auth._host_profiles import SECOND, THIRD, use_profiles
-from tests.integration._side_world import DEFAULT, Place, SideWorld, side_world
+from tests.integration._side_world import DEFAULT, Place, SideWorld, side_world, tool_answer
 from utils.datetime import utcnow
 from utils.exceptions import RedisError
 
@@ -369,25 +369,26 @@ async def test_the_limits_are_those_of_the_workspace_of_the_profile(world: Reads
 # --- the contexts -------------------------------------------------------------------------------
 
 
-async def test_the_contexts_of_the_profile_only(world: Reads) -> None:
+async def _beside(world: Reads, **context: Any) -> Place:
+    """Another context of the person in the workspace of the profile, with a memory."""
+    made = await world.rows.context(world.mine.workspace, world.account, **context)
+    memory = await world.rows.memory(made, source_ref=OTHER, tags=["beside"])
+    return Place(world.mine.workspace, made, memory)
+
+
+async def test_the_one_context_of_the_profile(world: Reads) -> None:
+    """The first one the workspace held: neither a later one with the configured
+    name nor one named ``default`` is listed."""
     created = datetime(2030, 1, 1)
     await world.rows.execute(
         update(Context).where(Context.id == world.mine.context).values(created_at=created)
     )
-    named = {
-        name: await world.rows.context(
-            world.mine.workspace,
-            world.account,
-            name=name,
-            created_at=created + timedelta(days=days),
-        )
-        for name, days in (("default", 1), ("notes", 2), ("empty", 2))
-    }
+    for days, name in enumerate(("default", "notes", "empty"), start=1):
+        await _beside(world, name=name, created_at=created + timedelta(days=days))
     body = await world.get("contexts")
-    assert body["total"] == 4
-    found = {item["id"]: item for item in body["contexts"]}
-    assert set(found) == {str(world.mine.context), *map(str, named.values())}
-    assert set(found[str(world.mine.context)]) == {
+    (found,) = body["contexts"]
+    assert body["total"] == 1
+    assert set(found) == {
         "id",
         "name",
         "display_name",
@@ -397,23 +398,77 @@ async def test_the_contexts_of_the_profile_only(world: Reads) -> None:
         "created_at",
         "last_activity_at",
     }
-    assert found[str(world.mine.context)]["memory_count"] == 1
-    assert found[str(world.mine.context)]["created_at"] == "2030-01-01T00:00:00Z"
-    empty = found[str(named["empty"])]
-    assert (empty["memory_count"], empty["last_activity_at"]) == (0, None)
-    # The configured name decides, not the word ``default``.
-    assert [key for key, item in found.items() if item["is_default"]] == [str(named["notes"])]
-    # Equal times have one order, whatever order the rows come back in.
-    order = [item["id"] for item in body["contexts"]]
-    assert order[:2] == sorted([str(named["notes"]), str(named["empty"])], reverse=True)
-    assert order[2:] == [str(named["default"]), str(world.mine.context)]
+    assert (found["id"], found["is_default"]) == (str(world.mine.context), True)
+    assert (found["memory_count"], found["created_at"]) == (1, "2030-01-01T00:00:00Z")
 
-    # Without a context of that name the oldest live one is the default.
-    await world.rows.execute(
-        update(Context).where(Context.id == named["notes"]).values(deleted_at=utcnow())
+    await world.rows.execute(delete(Memory).where(Memory.id == world.mine.memory))
+    (empty,) = (await world.get("contexts"))["contexts"]
+    assert (empty["memory_count"], empty["last_activity_at"]) == (0, None)
+
+
+@pytest.mark.parametrize("name", WITH_ID)
+async def test_another_context_of_the_workspace_is_an_unknown_one(world: Reads, name: str) -> None:
+    beside = await _beside(world)
+    await world.measure(beside, 70, utcnow() - timedelta(hours=1), unit="kg")
+    answers = []
+    for place in (Place(uuid4(), uuid4(), uuid4()), beside):
+        method, path, sent = _calls(place)[name]
+        answer = await world.send(method, path, **sent)
+        answers.append((answer.status_code, place.named(answer.text)))
+    assert answers[0][0] == 404
+    assert answers[1] == answers[0]
+
+
+async def test_a_list_that_names_no_context_answers_the_one_context(world: Reads) -> None:
+    await _beside(world)
+    bare = await world.get("memory/list")
+    assert [item["id"] for item in bare["memories"]] == [str(world.mine.memory)]
+    assert bare == await world.get("memory/list", context_id=str(world.mine.context))
+    assert (await world.get("memory/list", tags="beside"))["total"] == 0
+
+
+@pytest.mark.parametrize("state", ["removed", "never-held", "not-reached"])
+async def test_without_the_one_context_no_other_is_read(world: Reads, state: str) -> None:
+    mine = Context.id == world.mine.context
+    places = [world.mine]
+    if state == "never-held":
+        await world.rows.execute(delete(Memory).where(Memory.id == world.mine.memory))
+        await world.rows.execute(delete(Context).where(mine))
+    else:
+        places.append(await _beside(world, name="notes"))
+        gone: dict[str, Any] = {"deleted_at": utcnow()}
+        if state == "not-reached":  # private to another person
+            gone = {"is_private": True, "created_by": world.other}
+        await world.rows.execute(update(Context).where(mine).values(**gone))
+    assert await world.get("contexts") == {"contexts": [], "total": 0}
+    bare = await world.send("GET", "memory/list")
+    assert (bare.status_code, bare.json()["error"]) == (404, "RES-001")
+    for place in places:
+        for name in WITH_ID:
+            method, path, sent = _calls(place)[name]
+            answer = await world.send(method, path, **sent)
+            assert answer.status_code == 404, (name, answer.text)
+            assert answer.headers["cache-control"] == "no-store"
+
+
+async def test_the_browser_and_a_connection_work_in_the_same_context(
+    world: Reads, monkeypatch
+) -> None:
+    """Also when a newer context has the configured name."""
+    await _beside(world, name="notes")
+    (shown,) = (await world.get("contexts"))["contexts"]
+    token = await world.token(profile="second", resource=f"{ISSUER}/mcp")
+    stored = tool_answer(
+        await world.mcp(
+            token, "append_memory", {"content": "text", "idempotency_key": "k"}, base=ISSUER
+        )
     )
-    rest = (await world.get("contexts"))["contexts"]
-    assert [item["id"] for item in rest if item["is_default"]] == [str(world.mine.context)]
+    assert stored["status"] == "success"
+    opened = await world.send("POST", "memory/reference", json={"memory_id": stored["memory_id"]})
+    assert (opened.status_code, opened.json()["content"]) == (200, "text")
+    listed = await world.get("memory/list")
+    assert {item["context_id"] for item in listed["memories"]} == {shown["id"]}
+    assert stored["memory_id"] in {item["id"] for item in listed["memories"]}
 
 
 async def test_a_failed_lookup_is_no_empty_list(world: Reads, monkeypatch) -> None:
@@ -430,7 +485,7 @@ async def test_a_failed_lookup_is_no_empty_list(world: Reads, monkeypatch) -> No
 #: What each read asks the database through, after the credential was accepted.
 LOOKUPS = {
     "contexts": "services.permission_service.PermissionService.get_accessible_contexts",
-    "list": "api.routes.memory.reachable_memory_filter",
+    "list": "api.routes.memory.count_measurements_by_memory",
     "reference": "services.memory_service.MemoryService.reference",
     "tags": "services.context_service.ContextService.aggregate_tags",
     "measurements": "services.measurement_service.MeasurementService.list_observations",
@@ -457,6 +512,23 @@ async def test_an_unreadable_database_is_503_on_every_read(
     assert (answer.status_code, answer.json()["error"]) == (503, "DB-002"), answer.text
     assert answer.headers["retry-after"]
     assert answer.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.parametrize("name", ["contexts", *WITH_ID])
+async def test_a_context_that_cannot_be_looked_up_is_503(
+    world: Reads, monkeypatch, name: str
+) -> None:
+    monkeypatch.setattr(
+        "services.profile_workspace._pick_context",
+        AsyncMock(side_effect=OperationalError("x", {}, Exception("down"))),
+    )
+    method, path, sent = _calls(world.mine)[name]
+    answer = await world.send(method, path, **sent)
+    assert (answer.status_code, answer.json()["error"]) == (503, "DB-002"), answer.text
+    # The default host does not ask for it.
+    method, path, sent = _calls(world.standard)[name]
+    there = await world.send(method, path, world.session(), base=DEFAULT, **sent)
+    assert there.status_code == 200
 
 
 @pytest.mark.parametrize("name", ["list", "measurements", "metrics", "series", "usage"])
@@ -711,12 +783,15 @@ async def test_the_pages_of_the_measurements(world: Reads) -> None:
     assert {row["memory_id"] for row in rows} == {str(world.mine.memory)}
 
     # A cursor belongs to its context and filters, and grants nothing.
+    for changed, status in (({"limit": 1}, 200), ({"metric": "other"}, 422)):
+        answer = await world.send("GET", base, params={**query, "cursor": cursor, **changed})
+        assert answer.status_code == status
     another = await world.rows.context(world.mine.workspace, world.account)
-    for context, status in ((another, 422), (world.theirs.context, 404)):
+    for context in (another, world.theirs.context):
         answer = await world.send(
             "GET", f"contexts/{context}/measurements", params={**query, "cursor": cursor}
         )
-        assert answer.status_code == status
+        assert answer.status_code == 404
 
 
 @pytest.mark.parametrize("kind", ["measurements", "measurements/metrics"])
@@ -790,6 +865,15 @@ async def test_the_usage_of_the_workspace_of_the_profile(world: Reads, monkeypat
     assert _meters(await world.get("workspace/usage/current"))["memories_daily"] == (0, 50)
 
 
+async def test_the_usage_counts_the_whole_workspace(world: Reads) -> None:
+    """Like the limits beside it, so it can be more than the one context shows."""
+    await _beside(world)
+    (shown,) = (await world.get("contexts"))["contexts"]
+    assert shown["memory_count"] == 1
+    found = _meters(await world.get("workspace/usage/current"))
+    assert (found["memories"][0], found["contexts"][0]) == (2, 2)
+
+
 async def test_zero_unlimited_and_unavailable_are_three_answers(world: Reads, monkeypatch) -> None:
     monkeypatch.setattr(Workspace, "effective_max_contexts", 999999)
     monkeypatch.setattr(quota_service, "read_counter", AsyncMock(side_effect=RedisError("down")))
@@ -818,6 +902,22 @@ async def test_the_usage_runs_nothing_about_the_account(world: Reads, async_engi
     assert statements
     for table in ("usage_stats", "workspace_invitations", "resource_tokens"):
         assert not [s for s in statements if f"FROM {table}" in s], table
+
+
+async def test_the_default_host_still_reads_every_context(world: Reads) -> None:
+    """The rule of the one context is the one of an additional profile."""
+    later = await world.rows.context(world.standard.workspace, world.account, name="notes")
+    beside = Place(world.standard.workspace, later, await world.rows.memory(later))
+    contexts = await world.send("GET", "contexts", world.session(), base=DEFAULT)
+    listed = {item["id"] for item in contexts.json()["contexts"]}
+    assert {str(world.standard.context), str(later)} <= listed
+    bare = await world.send("GET", "memory/list", world.session(), base=DEFAULT)
+    found = {item["id"] for item in bare.json()["memories"]}
+    assert {str(world.standard.memory), str(beside.memory)} <= found
+    for name in WITH_ID:
+        method, path, sent = _calls(beside)[name]
+        answer = await world.send(method, path, world.session(), base=DEFAULT, **sent)
+        assert answer.status_code == 200, (name, answer.text)
 
 
 async def test_the_default_host_answers_as_without_a_profile(world: Reads, monkeypatch) -> None:

@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.dependencies import APIKeyOrSessionUser
-from auth.profile_reads import read_workspace
+from auth.profile_reads import read_context, read_workspace
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from services.agent_binding_service import binding_memory_sql_predicate
@@ -140,6 +140,7 @@ async def get_measurement_access(
 ) -> MeasurementReadScope:
     """The caller's access facts; the uniform 404 when the context is not readable."""
     user_id = user["user_id"]
+    await read_context(db, user, context_id)
     context = await perm.resolve_context_for_workspace_read(
         user_id,
         context_id,

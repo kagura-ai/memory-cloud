@@ -30,7 +30,7 @@ class ProfileContext(TZAwareBaseModel):
     name: str
     display_name: str | None
     description: str | None
-    #: The one a connection of the profile works in when it names none.
+    #: The one the connections of the profile work in.
     is_default: bool
     memory_count: int
     created_at: datetime

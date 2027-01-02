@@ -2,9 +2,9 @@
 
 ``run_restricted_tool`` takes the steps of the dispatcher in its order
 (arguments, charged workspace, rate limit, default context, slot, capacity,
-handler) with the same functions. Two things differ: the default context comes
-from the credential only, never from the URL, and every failure is rebuilt by
-``_answers``.
+handler) with the same functions. Two things differ: every call works in the
+one context the server found for the request (#3435), never in one of the URL
+or another one the call names, and every failure is rebuilt by ``_answers``.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from mcp_server.tools._helpers import (
     _error_response,
     get_mcp_credential_default_context,
     get_mcp_key_workspace_scope,
+    get_mcp_profile_context_unavailable,
     reset_mcp_capacity_policy,
     reset_mcp_charge_workspace,
     set_mcp_capacity_policy,
@@ -125,12 +126,18 @@ async def _run(tool: RestrictedTool, arguments: Any, user_id: str) -> list[TextC
                 return failure("rate_limit_exceeded", {"used_today": used, "daily_limit": limit})
             mcp_calls = mcp_calls_reading(charged, used, limit)
 
+    fixed = get_mcp_credential_default_context()
+    if fixed is None:
+        # For all six, whatever id the call names: no other context is used instead.
+        return failure(
+            "context_unavailable"
+            if get_mcp_profile_context_unavailable()
+            else "context_not_prepared"
+        )
     if tool.takes_context and named is None:
-        named = get_mcp_credential_default_context()
-        if named is None:
-            return failure("context_id_required")
-        args = args.model_copy(update={"context_id": named})
-        target = {"context_id": str(named)}
+        # A context the call names is compared in the handler, where a refusal is recorded.
+        args = args.model_copy(update={"context_id": fixed})
+        target = {"context_id": str(fixed)}
 
     refusal = await _slot_gate.slot_suspension_refusal(
         tool.gate_name, target, user_id, workspace_id

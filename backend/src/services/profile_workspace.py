@@ -16,9 +16,15 @@ reports ``ready`` only when everything is there, so a call after any failure
 continues on the same workspace and the same context.
 
 The initial context is created only in a workspace that never held a context,
-live or soft-deleted. From its first context on the workspace is its owner's:
-a context the owner deleted is not created again, and none is added beside the
-contexts the owner made (nor past the count the plan allows).
+live or soft-deleted. From its first context on nothing is added: a deleted
+one is not created again, and none is made beside a context that is there.
+
+The workspace has one target context, :class:`FixedContext`: the first one it
+ever held, by ``created_at`` and then id, soft-deleted rows counted. It is read
+from the rows on every request and follows nothing else: not a name, not the
+setting, not a context added, renamed or restored later. While that row is
+deleted, or is private to another person, requests have no target; no other
+context takes its place.
 
 Locks: the per-owner advisory lock of workspace creation and of the first
 sign-in, then the workspace row (the context step only), then the ``users``
@@ -63,6 +69,7 @@ from models.config import ContextSearchConfig
 from repositories.config_repository import new_search_config_row
 from services.content_chunk_policy import new_context_content_chunks
 from services.context_service import ContextService
+from services.identity_link_service import opens_private_context
 from services.workspace_slots import owner_slot_lock
 from utils.exceptions import NotFoundException
 from utils.logger import get_logger
@@ -77,8 +84,8 @@ WORKSPACE_NAME = "Workspace"
 class ProfileWorkspaceStatus(StrEnum):
     """What a call of :func:`ensure_profile_workspace` found or left behind."""
 
-    #: The workspace is prepared. Its context is the initial one with its search
-    #: settings and collection, else one the owner has instead, else none.
+    #: The workspace is prepared. Its target context has its search settings and
+    #: collection, or was removed or is private to another person.
     READY = "ready"
     #: The owner lock stayed busy; nothing was created. Call again.
     BUSY = "busy"
@@ -96,9 +103,10 @@ class ProfileWorkspaceResult:
     Attributes:
         status: See :class:`ProfileWorkspaceStatus`.
         workspace_id: Set on ``ready`` and ``incomplete``.
-        context_id: Only on ``ready``: the live context of the configured name,
-            else the oldest live context of the workspace. None on ``ready``
-            means that the owner removed every context; nothing is re-created,
+        context_id: Only on ``ready``: the target context of the workspace
+            (:class:`FixedContext`), as the requests of the account find it.
+            None on ``ready`` means that it was removed or is private to
+            another person; nothing is re-created and no other one is taken,
             so a caller must handle it.
     """
 
@@ -193,62 +201,73 @@ async def _create_workspace_row(db: AsyncSession, user_id: str, profile: HostPro
     return workspace_id
 
 
-class _Pick(NamedTuple):
-    """The context a workspace answers with."""
+class FixedContext(NamedTuple):
+    """The one context that requests of a host profile work in (#3435)."""
 
-    #: None: the workspace held contexts, all of them are soft-deleted.
+    #: None: there is none to work in, and ``unavailable`` says why.
     context_id: UUID | None
-    #: It has the configured name: its preparation is completed when needed.
-    initial: bool
+    #: True: the first context of the workspace is deleted or private to another
+    #: person, which only an administrator can put right. False without an id:
+    #: the workspace never held a context; the next sign-in on the profile
+    #: completes it.
+    unavailable: bool = False
 
 
-async def _pick_context(db: AsyncSession, workspace_id: UUID, name: str) -> _Pick | None:
-    """The live context of that name, else the oldest live one; None when the
-    workspace never held a context.
+async def _pick_context(db: AsyncSession, user_id: str, workspace_id: UUID) -> FixedContext:
+    """The first context the workspace ever held, if it is live and open to the account.
 
-    Soft-deleted rows count as held: a deletion by the owner keeps the row.
+    Soft-deleted rows count as held: a deletion keeps the row, so a deleted
+    first context is never followed by the next one.
     """
-    live, named = Context.deleted_at.is_(None), Context.name == name
     row = (
         await db.execute(
-            select(Context.id, live.label("live"), named.label("named"))
+            select(Context.id, Context.deleted_at, Context.is_private, Context.created_by)
             .where(Context.workspace_id == workspace_id)
-            .order_by(live.desc(), named.desc(), Context.created_at, Context.id)
+            .order_by(Context.created_at, Context.id)
             .limit(1)
         )
     ).one_or_none()
     if row is None:
-        return None
-    return _Pick(row.id, row.named) if row.live else _Pick(None, False)
+        return FixedContext(None)
+    if row.deleted_at is not None or (
+        row.is_private and not await opens_private_context(db, user_id, row.created_by)
+    ):
+        return FixedContext(None, unavailable=True)
+    return FixedContext(row.id)
 
 
-async def profile_default_context_id(
-    db: AsyncSession, workspace_id: UUID, *, host_profile: str
-) -> UUID | None:
-    """The context a connection of the profile works in when it names none (#3419).
+async def profile_fixed_context(
+    db: AsyncSession, user_id: str, workspace_id: UUID, *, host_profile: str
+) -> FixedContext:
+    """The one context requests of the owner work in, on MCP and in the browser.
 
-    The live context with the configured name, else the oldest live one. None:
-    the workspace holds no live context. One read; creates nothing.
+    One read; creates nothing. A private context another person made (an
+    administrator who rebuilt the row) is unavailable here already, so that
+    every operation refuses alike; the access check of each one still runs.
 
     Raises:
         HostProfileNotEnabledError: The id names no enabled profile.
     """
-    name = _enabled_profile(host_profile).workspace.initial_context_name
-    pick = await _pick_context(db, workspace_id, name)
-    return pick.context_id if pick is not None else None
+    _enabled_profile(host_profile)
+    return await _pick_context(db, user_id, workspace_id)
+
+
+def _held(pick: FixedContext) -> bool:
+    """Whether the workspace ever held a context."""
+    return pick.context_id is not None or pick.unavailable
 
 
 async def _initial_context(
     db: AsyncSession, user_id: str, workspace_id: UUID, name: str
-) -> _Pick | Literal[ProfileWorkspaceStatus.BUSY, ProfileWorkspaceStatus.ENDED]:
-    """The context to answer with; the initial one is created in a workspace that
-    never held a context. ``BUSY``: the owner lock stayed busy. ``ENDED``: the
+) -> FixedContext | Literal[ProfileWorkspaceStatus.BUSY, ProfileWorkspaceStatus.ENDED]:
+    """The target context; the initial one is created in a workspace that never
+    held a context. ``BUSY``: the owner lock stayed busy. ``ENDED``: the
     workspace was deleted since it was read.
 
     The owner lock is not held when this returns.
     """
-    pick = await _pick_context(db, workspace_id, name)
-    if pick is not None:
+    pick = await _pick_context(db, user_id, workspace_id)
+    if _held(pick):
         return pick
     if not await owner_slot_lock(db, user_id, wait=True):
         return ProfileWorkspaceStatus.BUSY
@@ -260,8 +279,8 @@ async def _initial_context(
     if live_workspace is None:
         await db.commit()  # releases the owner lock
         return ProfileWorkspaceStatus.ENDED
-    pick = await _pick_context(db, workspace_id, name)
-    if pick is not None:
+    pick = await _pick_context(db, user_id, workspace_id)
+    if _held(pick):
         # Release the lock: the search settings may take another advisory lock.
         await db.commit()
         return pick
@@ -274,13 +293,13 @@ async def _initial_context(
             is_private=True,
             create_collection=False,
         )
-        return _Pick(context.id, True)
+        return FixedContext(context.id)
     except Exception:
         # The context row is committed before the search settings row, so it may
         # exist; the steps that follow then complete it.
         await db.rollback()
-        pick = await _pick_context(db, workspace_id, name)
-        if pick is None:
+        pick = await _pick_context(db, user_id, workspace_id)
+        if not _held(pick):
             raise
         return pick
 
@@ -340,17 +359,17 @@ async def ensure_profile_workspace(
 
     The context is created only when the workspace never held one, live or
     soft-deleted. Otherwise no context is created or counted: the call answers
-    with the live context of the configured name (missing search settings and
-    collection are added to it), else with the oldest live context as it is,
-    else, when the owner removed every context, with none.
+    with the first one the workspace held, whatever its name (missing search
+    settings and collection are added to it), or with none when that one was
+    removed or is private to another person.
 
     Do not call this in a transaction that holds a row lock or has unwritten
     changes; the function commits the session.
 
     The plan of the profile entry is written when the workspace is created; a
     changed ``workspace_plan`` does not touch existing rows. Neither does a
-    changed ``initial_context_name``: a workspace that already holds a context
-    gets none of the new name, and the call answers with one it has.
+    changed ``initial_context_name``: a workspace that already held a context
+    gets none of the new name, and its target stays the same.
 
     Args:
         db: The session; committed and rolled back by the function.
@@ -359,9 +378,9 @@ async def ensure_profile_workspace(
 
     Returns:
         ``ready`` with the workspace and the context: everything is in place;
-        the collection of a context of the configured name was ensured in this
-        call. ``context_id`` is None when the owner removed every context of
-        the workspace. ``busy``: the owner lock
+        the collection of the context was ensured in this call. ``context_id``
+        is None when the target context was removed or is private to another
+        person. ``busy``: the owner lock
         stayed busy before a workspace existed, nothing was created.
         ``incomplete`` with the workspace: it exists, a later step failed or
         the owner lock stayed busy; the next call continues on the same rows.
@@ -409,7 +428,7 @@ async def ensure_profile_workspace(
             )
             return incomplete
         ready = ProfileWorkspaceResult(ProfileWorkspaceStatus.READY, workspace_id, pick.context_id)
-        if pick.context_id is None or not pick.initial:
+        if pick.context_id is None:
             await db.commit()  # ends the read
             return ready
         model, dimensions = await _search_settings(db, workspace_id, pick.context_id)
