@@ -54,7 +54,8 @@ your-domain.example.com {
   one, bound the container's log file ([Container log rotation](#container-log-rotation))
   and keep credentials out of it — invite tokens (see
   [Closed-beta invite links](#closed-beta-invite-links-issue-1581) and
-  [Workspace invitation links](#workspace-invitation-links)) and the
+  [Workspace invitation links](#workspace-invitation-links)), authorize and sign-in
+  requests ([Authorize requests in the logs](#authorize-requests-in-the-logs)) and the
   `X-Resource-API-Key` header (see
   [Credential headers in the proxy log](#credential-headers-in-the-proxy-log)) —
   the single-server template's `Caddyfile.tpl` does all of this
@@ -258,8 +259,23 @@ the compose option, it only applies to containers created afterwards):
 An OAuth authorize request carries the client's `state` and PKCE challenge in its
 query, and the sign-in routes receive the whole address again as `return_to`. The
 API writes `[REDACTED]` for the query of `/api/v1/oauth/authorize` and for the value
-of `return_to` in its own output, the uvicorn access log included. A reverse proxy in
-front of it keeps its own log and has to leave these out itself.
+of `return_to` in its own output, the uvicorn access log included.
+
+A reverse proxy in front of it keeps its own log and has to leave these out itself. The
+single-server `Caddyfile.tpl` does, in the access log and in the default logger that
+writes the error line of a failed upstream. It writes `REDACTED` for:
+
+| Part of an address | Where it is |
+|---|---|
+| the whole query of `/api/v1/oauth/authorize` | the request: `state` and PKCE challenge of the client |
+| the whole query of `/api/v1/auth/google/callback` and `/api/v1/auth/github/callback` | the request: authorization code and `state` of the provider |
+| the value of `return_to` | the sign-in routes, the sign-in page, and the `Location` that leads to it |
+| the value of `code` | the `Location` that leads back to an app after the consent |
+
+The `state` in a redirect to an app or to a provider stays in the `Location` of the log
+line. Any other proxy or CDN in front of the server needs the same rules, for the request
+address and for the `Location` and `Refresh` headers, in its error log too. Apply a
+changed template as described below; lines written before stay until they are rotated out.
 
 ### Credential headers in the proxy log
 
@@ -3603,8 +3619,9 @@ not set, its sign-in page offers no Google sign-in, whatever a profile has.
 
 `PASSWORD_LOGIN_ENABLED=false` does not switch it off. The query of a provider
 callback (authorization code and state) is replaced by `[REDACTED]` in the log
-of the API. A reverse proxy writes its own log: keep the query of
-`/api/v1/auth/google/callback` out of it.
+of the API. A reverse proxy writes its own log: the single-server `Caddyfile.tpl` leaves
+the query out, any other proxy has to do the same
+([Authorize requests in the logs](#authorize-requests-in-the-logs)).
 
 To take it back remove the client and restart every process. No row is
 changed; an account that has no other sign-in method cannot sign in on the profile

@@ -57,13 +57,14 @@
 	# already is Caddy's default encoding, so `wrap json` only states it).
 	# Access lines are still kept out of this logger by Caddy itself, so nothing
 	# is written twice. The default logger is instance-wide: error lines of
-	# sibling vhosts from the extension point get the same invite-shape scrub
-	# and are otherwise untouched.
+	# sibling vhosts from the extension point get the same scrub, and nothing
+	# else of them changes. So there, too, every `code`, `return_to`, `invite`
+	# and `token` value reads REDACTED, whatever the sibling uses the name for.
 	log default {
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp `(/join/)[^/?#\s]+|(/beta-invites/)[^/?#\s]+(/preview)|([?&]invite=)[^&#\s]+|(/invite/)[^/?#\s]+|(/v1/invitations/)[A-Za-z0-9_-]{20,}|(%2[Ff]invite%2[Ff])[A-Za-z0-9_-]+|(kmc_oidc_(?:code|at|rt)_)[A-Za-z0-9_-]+|([?&]token=)[^&#\s]+` `${1}${2}${4}${5}${6}${7}${8}${9}REDACTED${3}`
+				request>uri regexp `(/join/)[^/?#\s]+|(/beta-invites/)[^/?#\s]+(/preview)|([?&]invite=)[^&#\s]+|(/invite/)[^/?#\s]+|(/v1/invitations/)[A-Za-z0-9_-]{20,}|(%2[Ff]invite%2[Ff])[A-Za-z0-9_-]+|(kmc_oidc_(?:code|at|rt)_)[A-Za-z0-9_-]+|([?&]token=)[^&#\s]+|(/oauth/authorize/?\?)[^#\s]+|(/auth/(?:google|github)/callback/?\?)[^#\s]+|([?&]return_to=)(?:[^&#\s]*/oauth/authorize/?\?[^#\s]+|[^&#\s]+)|([?&]code=(?:kmc_oidc_code_)?)[^&#\s]+` `${1}${2}${4}${5}${6}${7}${8}${9}${10}${11}${12}${13}REDACTED${3}`
 				request>headers>Referer delete
 				request>headers>Cookie delete
 				request>headers>Next-Router-State-Tree delete
@@ -177,8 +178,8 @@ memory.kagura-ai.com {
 	# and in the three that carry a workspace invitation token, a join
 	# credential with a lifetime of up to a year (or none):
 	#     /invite/<token>    /api/v1/invitations/<token>    %2Finvite%2F<token>
-	# (the last is the landing URL percent-encoded in the OAuth login's
-	# return_to; the preview slot is matched by token shape so the token-free
+	# (the last is the landing URL percent-encoded in another address; the
+	# preview slot is matched by token shape so the token-free
 	# /api/v1/invitations/accept and /pending keep their path), and in the two
 	# response headers that repeat a request path (the frontend answers
 	# /join/<token>/ or /invite/<token>/ with a 308 whose Location and Refresh
@@ -191,6 +192,13 @@ memory.kagura-ai.com {
 	# and set-up (#1678) and email sign-up (#1734):
 	#     /password/reset?token=    /password/setup?token=    /signup/verify?token=
 	# — so any `token` query parameter is redacted too.
+	# Sign-in and authorize requests are left out the way the API leaves them
+	# out of its own log: the whole query of /api/v1/oauth/authorize (the
+	# client's state and PKCE challenge) and of the callback of a Google or
+	# GitHub sign-in (authorization code and state), the value of `return_to`,
+	# which repeats an authorize address at the sign-in routes and in the
+	# Location to the sign-in page, and the value of `code`, which the redirect
+	# back to an app carries.
 	# Other requests — /api/v1/memories?..., /mcp, / — retain their diagnostics.
 	#
 	# Six request headers are dropped outright:
@@ -241,16 +249,16 @@ memory.kagura-ai.com {
 	# Lines written before the change stay as they are until rotated out — see
 	# README.md "Logs". Sibling vhosts imported at the bottom of this file
 	# configure their own access logging and are not touched by this block; the
-	# default logger is instance-wide, so their error lines get the same
-	# invite-shape scrub and nothing else.
+	# default logger is instance-wide, so their error lines get the whole scrub
+	# of `log default` (see there), every `code` and `return_to` value included.
 	log {
 		output stdout
 		format filter {
 			wrap json
 			fields {
-				request>uri regexp `(/join/)[^/?#\s]+|(/beta-invites/)[^/?#\s]+(/preview)|([?&]invite=)[^&#\s]+|(/invite/)[^/?#\s]+|(/v1/invitations/)[A-Za-z0-9_-]{20,}|(%2[Ff]invite%2[Ff])[A-Za-z0-9_-]+|(kmc_oidc_(?:code|at|rt)_)[A-Za-z0-9_-]+|([?&]token=)[^&#\s]+` `${1}${2}${4}${5}${6}${7}${8}${9}REDACTED${3}`
-				resp_headers>Location regexp `(/join/)[^/?#\s]+|(/beta-invites/)[^/?#\s]+(/preview)|([?&]invite=)[^&#\s]+|(/invite/)[^/?#\s]+|(/v1/invitations/)[A-Za-z0-9_-]{20,}|(%2[Ff]invite%2[Ff])[A-Za-z0-9_-]+|(kmc_oidc_(?:code|at|rt)_)[A-Za-z0-9_-]+|([?&]token=)[^&#\s]+` `${1}${2}${4}${5}${6}${7}${8}${9}REDACTED${3}`
-				resp_headers>Refresh regexp `(/join/)[^/?#\s]+|(/beta-invites/)[^/?#\s]+(/preview)|([?&]invite=)[^&#\s]+|(/invite/)[^/?#\s]+|(/v1/invitations/)[A-Za-z0-9_-]{20,}|(%2[Ff]invite%2[Ff])[A-Za-z0-9_-]+|(kmc_oidc_(?:code|at|rt)_)[A-Za-z0-9_-]+|([?&]token=)[^&#\s]+` `${1}${2}${4}${5}${6}${7}${8}${9}REDACTED${3}`
+				request>uri regexp `(/join/)[^/?#\s]+|(/beta-invites/)[^/?#\s]+(/preview)|([?&]invite=)[^&#\s]+|(/invite/)[^/?#\s]+|(/v1/invitations/)[A-Za-z0-9_-]{20,}|(%2[Ff]invite%2[Ff])[A-Za-z0-9_-]+|(kmc_oidc_(?:code|at|rt)_)[A-Za-z0-9_-]+|([?&]token=)[^&#\s]+|(/oauth/authorize/?\?)[^#\s]+|(/auth/(?:google|github)/callback/?\?)[^#\s]+|([?&]return_to=)(?:[^&#\s]*/oauth/authorize/?\?[^#\s]+|[^&#\s]+)|([?&]code=(?:kmc_oidc_code_)?)[^&#\s]+` `${1}${2}${4}${5}${6}${7}${8}${9}${10}${11}${12}${13}REDACTED${3}`
+				resp_headers>Location regexp `(/join/)[^/?#\s]+|(/beta-invites/)[^/?#\s]+(/preview)|([?&]invite=)[^&#\s]+|(/invite/)[^/?#\s]+|(/v1/invitations/)[A-Za-z0-9_-]{20,}|(%2[Ff]invite%2[Ff])[A-Za-z0-9_-]+|(kmc_oidc_(?:code|at|rt)_)[A-Za-z0-9_-]+|([?&]token=)[^&#\s]+|(/oauth/authorize/?\?)[^#\s]+|(/auth/(?:google|github)/callback/?\?)[^#\s]+|([?&]return_to=)(?:[^&#\s]*/oauth/authorize/?\?[^#\s]+|[^&#\s]+)|([?&]code=(?:kmc_oidc_code_)?)[^&#\s]+` `${1}${2}${4}${5}${6}${7}${8}${9}${10}${11}${12}${13}REDACTED${3}`
+				resp_headers>Refresh regexp `(/join/)[^/?#\s]+|(/beta-invites/)[^/?#\s]+(/preview)|([?&]invite=)[^&#\s]+|(/invite/)[^/?#\s]+|(/v1/invitations/)[A-Za-z0-9_-]{20,}|(%2[Ff]invite%2[Ff])[A-Za-z0-9_-]+|(kmc_oidc_(?:code|at|rt)_)[A-Za-z0-9_-]+|([?&]token=)[^&#\s]+|(/oauth/authorize/?\?)[^#\s]+|(/auth/(?:google|github)/callback/?\?)[^#\s]+|([?&]return_to=)(?:[^&#\s]*/oauth/authorize/?\?[^#\s]+|[^&#\s]+)|([?&]code=(?:kmc_oidc_code_)?)[^&#\s]+` `${1}${2}${4}${5}${6}${7}${8}${9}${10}${11}${12}${13}REDACTED${3}`
 				request>headers>Referer delete
 				request>headers>Cookie delete
 				request>headers>Next-Router-State-Tree delete

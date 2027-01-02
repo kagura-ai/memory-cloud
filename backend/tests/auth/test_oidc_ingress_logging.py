@@ -50,7 +50,9 @@ def test_default_and_access_log_rules_scrub_oidc_credentials(kind):
         ("/login?invite=private-invite", "/login?invite=REDACTED"),
         ("/invite/private-invite", "/invite/REDACTED"),
         ("/api/v1/invitations/" + "x" * 25, "/api/v1/invitations/REDACTED"),
-        ("/login?return_to=%2Finvite%2Fprivate-invite", "/login?return_to=%2Finvite%2FREDACTED"),
+        # A return target is left out as a whole; elsewhere the landing URL keeps its path.
+        ("/login?return_to=%2Finvite%2Fprivate-invite", "/login?return_to=REDACTED"),
+        ("/login?next=%2Finvite%2Fprivate-invite", "/login?next=%2Finvite%2FREDACTED"),
     ],
 )
 def test_extending_oidc_redaction_preserves_every_existing_invite_shape(original, expected):
