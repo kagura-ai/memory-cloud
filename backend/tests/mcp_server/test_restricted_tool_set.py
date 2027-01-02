@@ -467,6 +467,7 @@ def _plain(prop: dict[str, Any]) -> dict[str, Any]:
         "pattern",
         "minimum",
         "maximum",
+        "minItems",
         "maxItems",
     )
     plain = {key: prop[key] for key in keys if key in prop}
@@ -658,6 +659,22 @@ WRONG: list[tuple[str, Any]] = [
     ("search_memories", {"query": "q", "k": 0}),
     ("search_memories", {"query": "q", "k": 51}),
     ("search_memories", {"query": "q", "tags": [1]}),
+    ("search_memories", {"query": "q", "tag_groups": []}),
+    ("search_memories", {"query": "q", "tag_groups": ["a"]}),
+    ("search_memories", {"query": "q", "tag_groups": [["a"], []]}),
+    ("search_memories", {"query": "q", "tag_groups": [["a"]], "tags": []}),
+    ("list_memories", {"tag_groups": "[["}),
+    ("list_memories", {"tag_groups": "[" * 200_000}),
+    ("search_memories", {"query": "q", "tag_groups": "[" * 200_000}),
+    ("list_memories", {"tag_groups": {"a": "b"}}),
+    ("list_memories", {"tag_groups": [[" "]]}),
+    ("list_memories", {"tag_groups": [[1]]}),
+    ("list_memories", {"tag_groups": [[["a"]]]}),
+    ("list_memories", {"tag_groups": [["a\x00"]]}),
+    ("list_memories", {"tag_groups": [["a"]] * 11}),
+    ("list_memories", {"tag_groups": [["a"] * 51]}),
+    ("list_memories", {"tag_groups": [["a" * 101]]}),
+    ("list_memories", {"tag_groups": [["a"]], "tags": ["a"]}),
     ("list_memories", {"limit": "10"}),
     ("list_memories", {"limit": True}),
     ("list_memories", {"limit": 101}),
@@ -736,6 +753,26 @@ async def test_what_is_put_right_before_validation(dispatch) -> None:
     listed = dispatch.args["list_memories"]
     assert (listed.pinned, listed.cursor, listed.limit) == (False, None, 50)
     assert dispatch.args["set_memory_pin"].pinned is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["search_memories", "list_memories"])
+async def test_the_tag_groups_of_a_read(dispatch, name) -> None:
+    sent: list[tuple[dict[str, Any], Any]] = [
+        ({"tag_groups": [["a", "b", "a"], ["b"]]}, [["a", "b"], ["b"]]),
+        ({"tag_groups": '[["a,b"], ["c"]]', "tags": None}, [["a,b"], ["c"]]),
+        ({"tag_groups": [["x" * 100] * 5] * 10}, [["x" * 100]] * 10),
+        ({"tag_groups": None, "tags": ["a"]}, None),
+        ({}, None),
+    ]
+    with restricted():
+        for args, groups in sent:
+            await call(name, {**ARGUMENTS[name], **args})
+            assert dispatch.args.pop(name).tag_groups == groups
+    for owner, tool in RESTRICTED_TOOLS.items():
+        assert ("tag_groups" in tool.model.model_fields) is (
+            owner in ("search_memories", "list_memories")
+        )
 
 
 @pytest.mark.asyncio

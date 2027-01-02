@@ -26,6 +26,14 @@ class TestTheRequest:
         with pytest.raises(ValidationError):
             ForgetBulkRequest(context_id=uuid4(), tags=[])
 
+    @pytest.mark.parametrize("other", [{"type": "note"}, {"all": True}, {}])
+    @pytest.mark.parametrize("value", [[["A", "B"], ["C"]], [], None])
+    def test_tag_groups_are_refused_and_never_ignored(self, other, value) -> None:
+        """Ignored, the delete would reach memories outside the groups."""
+        body = {"context_id": str(uuid4()), "tag_groups": value, **other}
+        with pytest.raises(ValidationError, match="does not take tag_groups"):
+            ForgetBulkRequest.model_validate(body)
+
     def test_all_true_is_an_explicit_match_everything(self) -> None:
         req = ForgetBulkRequest(context_id=uuid4(), all=True)
         assert req.dry_run is True

@@ -224,6 +224,13 @@ async def append_memory(args: AppendArguments, user_id: str) -> list[TextContent
     return _reply(**fields, **_observed(stored.observed_at))
 
 
+def _tag_filter(args: SearchArguments | ListArguments) -> dict[str, Any]:
+    """The tag filter of a read, as recall and list take it; empty without one."""
+    if args.tag_groups is not None:
+        return {"tag_groups": args.tag_groups}
+    return {"tags": args.tags} if args.tags else {}
+
+
 async def search_memories(args: SearchArguments, user_id: str) -> list[TextContent]:
     """Search one context. No memory, edge or context row changes."""
     from mcp_server.tools.memory import _bound_list_envelope
@@ -235,9 +242,7 @@ async def search_memories(args: SearchArguments, user_id: str) -> list[TextConte
             args.context_id, user_id, operation="recall", access=ACCESS_READ
         )
         context = await _resolve_context_for_read(db, user_id, context_id, operation="recall")
-        request = RecallRequest(
-            query=args.query, k=args.k, filters={"tags": args.tags} if args.tags else None
-        )
+        request = RecallRequest(query=args.query, k=args.k, filters=_tag_filter(args) or None)
         found = await execute_with_timeout(
             MemoryService(db).recall(
                 request,
@@ -288,7 +293,7 @@ async def list_memories(args: ListArguments, user_id: str) -> list[TextContent]:
     from services import memory_listing
     from services.memory_access_event_writer import emit_read_success
 
-    filters: dict[str, Any] = {"tags": args.tags} if args.tags else {}
+    filters = _tag_filter(args)
     if args.pinned is not None:
         filters["delivery_mode"] = "always" if args.pinned else _NOT_PINNED
     predicates = memory_listing.compile_memory_filters(filters)

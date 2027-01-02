@@ -302,6 +302,7 @@ async def handle_list_measurement_metrics(
         flt = build_measurement_filter(
             tags=args.get("tags"),
             tags_match=args.get("tags_match"),
+            tag_groups=args.get("tag_groups"),
             source_ref=args.get("source_ref"),
         )
     except ValueError as exc:
@@ -353,6 +354,7 @@ async def handle_list_measurements(
             end=parse_iso_argument(args["end"], "end") if args.get("end") is not None else None,
             tags=args.get("tags"),
             tags_match=args.get("tags_match"),
+            tag_groups=args.get("tag_groups"),
             source_ref=args.get("source_ref"),
         )
     except ValueError as exc:

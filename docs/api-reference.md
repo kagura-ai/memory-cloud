@@ -201,7 +201,7 @@ Only while `HOST_PROFILES` lists a host profile ([deployment](deployment.md#acco
 
 On an additional host profile a web session reads the person's own data in the one context of the workspace of the profile, and only there: `GET /api/v1/contexts`, `GET /api/v1/memory/list`, `POST /api/v1/memory/reference`, `GET /api/v1/contexts/{context_id}/tags`, `GET /api/v1/contexts/{context_id}/measurements`, `.../measurements/metrics`, `.../measurements/series` and `GET /api/v1/workspace/usage/current`. They are served on the host of `base_url`, take no API key and no access token, and answer with `Cache-Control: no-store`. An id of another workspace or of another context of the same workspace is `404`, and so is every one of them while the account has no live workspace on the profile. They differ from the default host in this:
 
-- `GET /api/v1/contexts` and `POST /api/v1/memory/reference` return fewer fields. The list has at most one context, the one connections of the profile work in, with `is_default` `true`; it is empty while there is none, and the reads that take a context or a memory are then `404`. `GET /api/v1/memory/list` without `context_id` answers that context. `record_access` is always `false`.
+- `GET /api/v1/contexts` and `POST /api/v1/memory/reference` return fewer fields. The list has at most one context, the one connections of the profile work in, with `is_default` `true`; it is empty while there is none, and the reads that take a context or a memory are then `404`. `GET /api/v1/memory/list` without `context_id` answers that context. Its filters and those of the two measurement lists, [`tag_groups`](#tag-groups) included, are the ones of the default host. `record_access` is always `false`.
 - `GET .../measurements/series` without `unit` or `unit_mode=unitless` is `422` `VAL-001`.
 - `GET /api/v1/workspace/usage/current` returns `workspace_id` and three meters in `quota_usage` (`memories`, `memories_daily`, `contexts`). `used` is `null` when it could not be read, `limit` is `null` when there is none.
 
@@ -505,14 +505,14 @@ Search memories using Hybrid Search (60% semantic + 40% BM25) with optional Neur
 |-------|------|----------|-------------|
 | `query` | string | Yes | Natural language search query |
 | `k` | integer | No | Number of results (default: 5, max: 100) |
-| `filters` | object | No | `context_id` (UUID) names the context to search — required. Also filter by type, tags, importance, date ranges. `tags_match: "all"` for AND logic. Date: `created_after`, `created_before`, `updated_after`, `updated_before` (ISO 8601). Event time ([#2330](https://github.com/kagura-ai/memory-cloud/issues/2330)): `observed_after` (inclusive) / `observed_before` (exclusive) on `details.observed_at`, ISO 8601 date or datetime; a date means the start of that day (UTC) and a memory without one never matches. **Trust:** `trust_tier: "trusted"` excludes `external`-tier contexts and `connector`-sourced memories — pass it for behaviour-influencing reads (see [Trust tier](concepts.md#agent-memory-substrate)) |
+| `filters` | object | No | `context_id` (UUID) names the context to search — required. Also filter by type, tags, importance, date ranges. `tags_match: "all"` for AND logic. `tag_groups` (an array of arrays of tags, not a string here) combines tag conditions instead of `tags`, `tags_match` and `tags_normalize`: `[["A","B"],["C"],["D"]]` is (A or B) and C and D on one memory, in every `search_mode`, with the matching rules and the group, tag and character limits of [Tag groups](#tag-groups). Date: `created_after`, `created_before`, `updated_after`, `updated_before` (ISO 8601). Event time ([#2330](https://github.com/kagura-ai/memory-cloud/issues/2330)): `observed_after` (inclusive) / `observed_before` (exclusive) on `details.observed_at`, ISO 8601 date or datetime; a date means the start of that day (UTC) and a memory without one never matches. **Trust:** `trust_tier: "trusted"` excludes `external`-tier contexts and `connector`-sourced memories — pass it for behaviour-influencing reads (see [Trust tier](concepts.md#agent-memory-substrate)) |
 | `use_rerank` | boolean | No | Request reranking (default: false). Only effective if reranking is also enabled in the context's search config and a provider (Voyage/Cohere) is configured. |
 | `search_mode` | string | No | `hybrid` (semantic + BM25), `semantic` (vector only) or `keyword` (BM25 only). Omitted: `hybrid`, or on a context with `routing_mode: "active"` the lane the query router picks for the query (see [Query-intent routing](concepts.md#query-intent-routing-experiment-gated-1212)). |
 | `full` | integer | No | How many of the top results carry `content` (default `0` — summaries only — on REST; `0`-`100`, never more than `k`; the MCP `recall` tool defaults to 3). Each is cut at 1,500 characters; a cut one carries `content_truncated: true` and `content_next_offset` (the `content_offset` that continues it in `reference`). Results past the first `full` carry no `content` key. The share-key `/recall` ignores it and returns summaries only. |
 | `order` | string | No | `relevance` (default: the response as before) or `date` ([#3004](https://github.com/kagura-ai/memory-cloud/issues/3004)): the same results, oldest first, each with `date` (`YYYY-MM-DD`; an event day as stored, the others UTC) and `date_source` (`event`, `observed` or `created`), and `order: "date"` on the response; rows of one day go by their full time (a date without a time as 00:00 UTC), then `created_at`, then id ([#3212](https://github.com/kagura-ai/memory-cloud/issues/3212)). Under `date`, `include_superseded` defaults to `true` unless sent. Any other value is a `422`. The share-key `/recall` takes it too. |
 | `semantic_weight`, `bm25_weight` | number | No | Hybrid weights for this request only ([#3149](https://github.com/kagura-ai/memory-cloud/issues/3149)). Both or neither; each `0`-`1`, the two summing to `1` (within `1e-6`); `search_mode` omitted or `hybrid`. The search then fuses its semantic and keyword legs with the `weighted` fusion and these weights, whatever the context's `semantic_weight` / `bm25_weight` and `fusion`; reranking, when on, still runs after the fusion. Nothing is written: the context's search config, and the lock of a sync-managed context, are unchanged, and any caller allowed to search the context may send them. The response then carries `hybrid_weights: {semantic_weight, bm25_weight, fusion: "weighted"}`; without them the request and its response are as before. A half pair, a value outside `0`-`1`, a pair not summing to `1` or a pair with `search_mode` `semantic` / `keyword` is a `422` `VAL-001`. The share-key `/recall` takes them too. |
 
-Errors: `422` for a missing or malformed `filters.context_id`; a context the caller may not read (unknown, other workspace, private non-creator, not a member, suspended, outside the member's context whitelist, or outside a workspace-scoped key's workspace) is the uniform `404` `Context not found` — the same check as `/memory/list`, `/memory/stats` and the MCP `recall` tool.
+Errors: `422` for a missing or malformed `filters.context_id`, for a malformed `filters.tag_groups` or one beside a flat tag key (nothing is searched), and for a `tag_groups` beside `filters` instead of inside it; a context the caller may not read (unknown, other workspace, private non-creator, not a member, suspended, outside the member's context whitelist, or outside a workspace-scoped key's workspace) is the uniform `404` `Context not found` — the same check as `/memory/list`, `/memory/stats` and the MCP `recall` tool.
 
 When the semantic half of the search is unavailable, a `hybrid` search, and a `semantic` lane the query router chose because `search_mode` was omitted ([#2960](https://github.com/kagura-ai/memory-cloud/issues/2960)), answer from keyword search alone: the response then carries `degraded: true` and `degraded_reason` — `embedding_unavailable` (the embedding provider failed or the self-hosted inference server could not be reached) or `vector_search_unavailable` (the vector store failed). A healthy search carries neither key. An explicit `search_mode: "semantic"` has no keyword arm to fall back to and answers the error: `500` `CFG-001` when a self-hosted inference server cannot be reached, `502` for a provider or vector-store failure.
 
@@ -631,6 +631,7 @@ List memories without ranking, newest first unless ordered otherwise. With `cont
 | `q` | string | Case-insensitive substring of `summary`, at most 200 characters; blank is no filter |
 | `tags` | array[string] | Exact tags; repeat the parameter (`?tags=a&tags=b`). Blank entries are ignored |
 | `tags_match` | string | `any` (default) or `all` of `tags` |
+| `tag_groups` | string | Several tag conditions at once: a JSON array of arrays, URL-encoded. OR inside a group, AND between groups. Instead of `tags` and `tags_match`; see [Tag groups](#tag-groups) |
 | `source_ref` | string | One [creation source](mcp-tools.md#creation-source), or `unknown` |
 | `created_after` | string | Created at or after this time. ISO 8601 date or datetime; naive is UTC, a date is midnight UTC |
 | `created_before` | string | Created before this time (exclusive). Same forms |
@@ -678,11 +679,27 @@ List memories without ranking, newest first unless ordered otherwise. With `cont
 
 **Order and pages** ([#3376](https://github.com/kagura-ai/memory-cloud/issues/3376), [#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)). Rows are ordered by the `order_by` key in its `direction`, then by `id` in the same direction; without either parameter that is `created_at` descending. Rows with the same key therefore have a fixed order, and paging with `offset` returns each of them once. `order_by=event_start` orders by the day the event began, latest first unless `direction=asc`, as the MCP `list` tool does. Memories without an event date come after all dated ones in both directions (among themselves by `id`); add `event_after` or `event_before` to list dated memories only. Likewise, `order_by=trigger_from` puts memories without a trigger last in both directions. `total` is the number of rows that match all the filters and `has_more` says whether rows remain after this page. Paging is by offset: a memory written or removed between two requests can still shift a page.
 
+<a id="tag-groups"></a>**Tag groups.** `tag_groups` takes an array of groups, each an array of tags. A memory matches when it has at least one tag of **every** group: `[["A","B"],["C"],["D"]]` is (A or B) and C and D. One group is `tags_match=any` and groups of one tag are `tags_match=all`. A memory that satisfies a group with several tags, or several groups with one tag, is still one row. On this route the value is one string, the JSON array URL-encoded, so a tag may contain commas or any other character:
+
+```bash
+# tag_groups=[["A","B"],["C"],["D"]]
+curl -G "http://localhost:8080/api/v1/memory/list" \
+  -H "Authorization: Bearer kagura_xxxxxxxxxxxx" \
+  --data-urlencode 'context_id=7c9e6679-7425-40de-944b-e07fc1f90ae7' \
+  --data-urlencode 'tag_groups=[["A","B"],["C"],["D"]]'
+```
+
+- It joins the other filters by AND, before `total`, the order and the page are read.
+- Tags are compared exactly as stored: upper and lower case, the Unicode form and outer spaces all count (`tags`, in contrast, ignores outer spaces around the requested tag). A tag repeated inside a group counts once.
+- Limits: 10 groups, 50 tags in all groups together (repeats included), 100 characters per tag, and 16,000 characters for the URL-encoded value. A proxy in front of the server may accept less: many limit the request line to 8 KB.
+- Nothing is dropped or cut. An empty array or group, a blank tag, anything but strings, deeper nesting, broken JSON, an empty value, the parameter given twice, a limit exceeded, and `tag_groups` together with `tags`, `tags_match` or `tags_normalize` (even with the default value) are each `422` (`VAL-001`, `details.field` is `tag_groups`). The message names the position, for example `tag_groups[1][0] must be a string that is not blank`.
+- `offset` does not remember the condition. After a change of `tag_groups` start again at `offset=0`, as with any other filter.
+
 **Date filters.** All six join the other filters before `total` and the page are read. A lower bound is inclusive and an upper bound exclusive, as in the MCP `list` tool: `created_after=2026-03-01&created_before=2026-04-01` is all of March (UTC). `event_after` and `event_before` read the event's own days: a memory matches when its `event_start` to `event_end` overlaps the window, so `event_after=2026-03-01&event_before=2026-04-01` also returns an event that began in February and ended in March. `POST /api/v1/memory/recall` differs: its `created_before` and `updated_before` are inclusive. A value that is not an ISO 8601 date or datetime is `422` (`VAL-001`), an empty one included; a range that holds nothing is an empty list. Write the `+` of an offset as `%2B` in the URL.
 
 **Fields.** `updated_at` is `created_at` for a memory that was never edited. `location` and `observed_at` are `null` when the memory has none. `event_start` and `event_end` are the days the event began and ended (`YYYY-MM-DD`, equal for a one-day event), both `null` when the memory has no event dates. `tags` is the memory's tags (`[]` when none), `context_id` its context, and `delivery_mode` one of `always` (pinned), `on_recall` or `on_trigger`. `measurement_count` is present only when measurements are stored with the memory, never `0` or `null`: the number of [observations of the memory](#measurement-apis), read with one statement for the whole page; if that read fails the page is returned without the key. `GET /api/v1/contexts/{context_id}/measurements?memory_id=<id>` lists them. `content` and `details` are not listed: read them with `POST /api/v1/memory/reference`.
 
-**Errors.** `422` for a value outside a parameter's form or range, and for `never_delivered` without `context_id`; `404` for a context the caller cannot read, whatever the date bounds and the trigger window say.
+**Errors.** `422` for a value outside a parameter's form or range, and for `never_delivered` without `context_id`; `404` for a context the caller cannot read, whatever the date bounds, the tag groups and the trigger window say.
 
 ---
 
@@ -831,7 +848,7 @@ Delete every memory in one context that matches a filter. Filters combine with A
 | `dry_run` | boolean | No | Count without deleting (default: `true`) |
 | `cursor` | string | No | The previous response's `next_cursor` (ignored on a dry run) |
 
-*At least one filter, or `"all": true`, is required — an empty body is refused with 422.
+*At least one filter, or `"all": true`, is required — an empty body is refused with 422. So is a body with `tag_groups`: this route does not take it, and ignoring it would delete too much.
 
 Permissions are the same as `/forget`: write access to the context (404 otherwise), and a
 memory the caller may not delete is skipped and not counted. Each deleted memory is removed the
@@ -1601,6 +1618,17 @@ The numeric series of a context (written with the `record_measurement` MCP tool,
 
 **Tags.** Both lists take `tags` (repeat the parameter: `?tags=run&tags=morning`) and `tags_match`, and match them against the tags the memory has now, before paging and counting. Editing the memory's tags moves its observations with it. An observation is counted once however many of its memory's tags match, units stay separate, and a standalone observation matches no tag filter.
 
+**Tag groups.** Instead of `tags` and `tags_match`, both lists take `tag_groups`, several tag conditions at once: OR inside a group, AND between groups. `tag_groups=[["A","B"],["C"],["D"]]` keeps the observations whose own memory has A or B, and C, and D, now; tags spread over several memories are never added up. The form, the exact comparison, the limits and the refused values are those of the memory list ([Tag groups](#tag-groups)): on REST one JSON string, URL-encoded, over MCP the array itself. The `422` of these two routes has the same message, but `details.field` is null, as for their other parameters. `count`, `latest_value` and the pages are of the matching observations.
+
+```bash
+# tag_groups=[["A","B"],["C"],["D"]]
+curl -G "http://localhost:8080/api/v1/contexts/7c9e6679-7425-40de-944b-e07fc1f90ae7/measurements/metrics" \
+  -H "Authorization: Bearer kagura_xxxxxxxxxxxx" \
+  --data-urlencode 'tag_groups=[["A","B"],["C"],["D"]]'
+```
+
+The series takes no tag condition: the route ignores `tags`, `tags_match` and `tag_groups`, and the `recall_series` tool refuses them as unknown arguments.
+
 **Source.** `source_ref` ([#3346](https://github.com/kagura-ai/memory-cloud/issues/3346)) keeps the observations of memories whose [creation source](mcp-tools.md#creation-source) is the given reference, or with `unknown` of memories without a recorded one. It joins the other filters, before paging and counting. A standalone observation matches neither. Any other value is `422`.
 
 ### GET /api/v1/contexts/{context_id}/measurements/metrics
@@ -1613,6 +1641,7 @@ What has been recorded: one row per exact `(metric, unit)` pair, sorted by metri
 | `end` | string | Only observations before this time. ISO 8601 (not a Unix time), exclusive; naive is UTC |
 | `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
 | `tags_match` | string | `any` (default) or `all`; needs `tags` |
+| `tag_groups` | string | Instead of `tags`: a JSON array of arrays, URL-encoded. OR inside a group, AND between groups |
 | `source_ref` | string | Only observations of memories with this creation source, or `unknown` |
 | `limit` | integer | 1–100, default 50 |
 | `cursor` | string | `next_cursor` of the previous page |
@@ -1653,6 +1682,7 @@ Single observations, newest first; equal times by descending id. Without filters
 | `end` | string | ISO 8601 (not a Unix time), exclusive; naive is UTC |
 | `tags` | array[string] | Only observations of memories with these tags: exact spelling, at most 50 |
 | `tags_match` | string | `any` (default) or `all`; needs `tags` |
+| `tag_groups` | string | Instead of `tags`: a JSON array of arrays, URL-encoded. OR inside a group, AND between groups |
 | `source_ref` | string | Only observations of memories with this creation source, or `unknown` |
 | `memory_id` | string (UUID) | Only observations stored with this memory |
 | `limit` | integer | 1–100, default 50 |
@@ -1680,7 +1710,7 @@ Single observations, newest first; equal times by descending id. Without filters
 
 **One memory** ([#3380](https://github.com/kagura-ai/memory-cloud/issues/3380)). `memory_id` lists the observations stored with that memory; it joins the other filters, before paging. An id the caller cannot read in this context is an empty list, not an error, whatever the reason: unknown, of another context, in the trash, another person's in a private context, or hidden from an agent by its binding. A value that is not a UUID is `422`.
 
-**Cursors.** `next_cursor` is opaque and belongs to one context, one of the two lists and one set of filters: repeat the same filters with it. `limit` may change between pages. A cursor of another question, or one that is not a cursor, is `422` (`VAL-001`), as are a `start` or `end` that is not ISO 8601, `start >= end`, a `unit_mode` that does not fit `unit` and a `tags_match` without `tags`. A valid question with no match is an empty list. Observations recorded while a client pages never shift a page; one that is newer than the page already read is seen on a new first page.
+**Cursors.** `next_cursor` is opaque and belongs to one context, one of the two lists and one set of filters: repeat the same filters with it (the order of `tag_groups` and of the tags in a group does not matter). `limit` may change between pages. A cursor of another question, or one that is not a cursor, is `422` (`VAL-001`), as are a `start` or `end` that is not ISO 8601, `start >= end`, a `unit_mode` that does not fit `unit`, a `tags_match` without `tags` and a refused `tag_groups`. A valid question with no match is an empty list. Observations recorded while a client pages never shift a page; one that is newer than the page already read is seen on a new first page.
 
 **REST and MCP.** Rows, order, field names, validation messages and cursors are the same, and a cursor of one surface continues on the other. The differences:
 
@@ -1688,6 +1718,7 @@ Single observations, newest first; equal times by descending id. Without filters
 |---|------|-----|
 | `limit` outside 1–100 | `422` | clamped |
 | `tags` | the parameter repeated; none given is no filter | a list; an empty one is `validation_error` |
+| `tag_groups` | one JSON string, URL-encoded, at most 16,000 characters | an array of arrays of strings |
 | `start` / `end` on the metric summary, `memory_id` on the observations | filters | `invalid_argument`; a cursor of such a list continues on REST only |
 | An argument the list does not take | ignored | `invalid_argument` |
 | Envelope | the body above | the same keys plus `status` |
@@ -1803,6 +1834,8 @@ Memory Analysis clusters a context with UMAP + KMeans and labels clusters with t
 | `GET /api/v1/contexts/{context_id}/analyses/{run_id}/clusters` | List cluster summaries |
 | `GET /api/v1/contexts/{context_id}/analyses/{run_id}/positions` | List per-memory 2D positions |
 | `DELETE /api/v1/contexts/{context_id}/analyses/{run_id}` | Cancel a running analysis |
+
+The body of preview and start takes the flat `tags` only. One with `tag_groups` is refused with `422`, whatever its value: ignoring it would analyze more than was asked for.
 
 `ANALYSIS_MAX_MEMORY_COUNT` defaults to 10,000 and is enforced by preview, start, and the pre-materialization count probe. Since v0.47.0, cancellation is all-or-nothing and stops in-flight labeling, deleted-context runs are invisible across REST and MCP, the labeling path disallows platform-key fallback, and a run fails when more than `MAX_CLUSTER_FAILURE_RATIO` (0.5) of labelable clusters fail.
 

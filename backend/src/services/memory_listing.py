@@ -55,6 +55,7 @@ from services.write_provenance import SessionPrincipal, principal_predicate
 from utils.datetime import parse_datetime_filter, to_utc_iso
 from utils.event_dates import parse_event_bound
 from utils.observed_at import parse_observed_bound
+from utils.tag_groups import TAG_GROUPS_KEY, tag_groups_of
 from utils.tag_normalize import mechanical_variant_key
 from utils.user_facts_arm import USER_FACTS_TYPE, arm_author_ids
 
@@ -120,6 +121,7 @@ _KNOWN_FILTERS = {
     "tags",
     "tags_match",
     "tags_normalize",
+    TAG_GROUPS_KEY,
     "importance",
     "source_uri_prefix",
     "source_ref",
@@ -238,6 +240,15 @@ def _details_equals(sub: str, value: bool | int | float | str) -> ColumnElement[
     return and_(func.json_typeof(stored) == json_type, stored.as_string() == text)
 
 
+def tag_groups_predicates(groups: list[list[str]]) -> list[ColumnElement[bool]]:
+    """One array overlap per group on the memory's own tags, to be ANDed.
+
+    Args:
+        groups: Checked groups (``utils.tag_groups``).
+    """
+    return [Memory.tags.overlap(cast(group, Memory.tags.type)) for group in groups]
+
+
 def compile_memory_filters(
     filters: dict[str, Any] | None, *, viewer_user_id: str | None = None
 ) -> list[ColumnElement[bool]]:
@@ -248,6 +259,8 @@ def compile_memory_filters(
     space insensitive — the plural tolerance recall has is not applied here;
     under ``all`` same-fold tags with other numbers stay apart, as in recall:
     ``_all_tag_groups_predicates``);
+    tag_groups instead of those three (at least one tag of every group, exact
+    spelling, ``utils.tag_groups``);
     importance {gte, lte, gt, lt}; created_/updated_/observed_ after/before (ISO
     8601, after inclusive, before exclusive; an observed_* date means the start
     of that day, UTC, and a memory without an event time never matches);
@@ -280,7 +293,8 @@ def compile_memory_filters(
         return []
     if not isinstance(filters, dict):
         raise ValueError("filters must be an object")
-    out: list[ColumnElement[bool]] = []
+    groups = tag_groups_of(filters)
+    out: list[ColumnElement[bool]] = [] if groups is None else tag_groups_predicates(groups)
     tags = None
     tags_match = "any"
     tags_match_given = False
@@ -396,6 +410,8 @@ def recall_row_predicates(filters: Mapping[str, Any] | None) -> list[ColumnEleme
       ``all`` needs one spelling per group; under ``any`` the union of the
       groups. ``tags_normalize`` is not applied again: the widening already
       happened.
+    - ``tag_groups``: one overlap per group. Recall checked the value before it
+      searched, so a malformed one is an error here, never "no filter".
     - ``_user_facts_arm`` (#3068, the user facts lane's filter in place of
       ``type``): ``type = 'fact'`` OR a marked row of one of the arm's
       authors whose mark belongs to the text it was last embedded with
@@ -419,6 +435,9 @@ def recall_row_predicates(filters: Mapping[str, Any] | None) -> list[ColumnEleme
 
     Returns:
         Predicates on ``Memory`` to AND together; empty when nothing applies.
+
+    Raises:
+        ValueError: a ``tag_groups`` recall would have refused.
     """
     if not filters:
         return []
@@ -446,7 +465,10 @@ def recall_row_predicates(filters: Mapping[str, Any] | None) -> list[ColumnEleme
             }
             if bounds:
                 projected["importance"] = bounds
-    group_predicates: list[ColumnElement[bool]] = []
+    tag_groups = tag_groups_of(filters)
+    group_predicates: list[ColumnElement[bool]] = (
+        [] if tag_groups is None else tag_groups_predicates(tag_groups)
+    )
     tags = filters.get("tags")
     tags_match = filters.get("tags_match", "any")
     if isinstance(tags, list) and tags_match in ("any", "all"):

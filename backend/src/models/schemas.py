@@ -30,6 +30,7 @@ from models.api_base import TZAwareBaseModel
 from utils.hybrid_weights import validate_hybrid_weights
 from utils.public_id import PublicIdPrefix, public_id_pattern
 from utils.query_bounds import NO_NUL_PATTERN
+from utils.tag_groups import TAG_GROUPS_KEY
 from utils.user_facts_arm import (
     USER_FACTS_LANE_CHARS_MAX,
     USER_FACTS_LANE_CHARS_MIN,
@@ -483,7 +484,14 @@ class RecallRequest(BaseModel):
             "context's search config; set false to force off."
         ),
     )
-    filters: dict | None = Field(default=None, description="オプショナルフィルタ")
+    filters: dict | None = Field(
+        default=None,
+        description=(
+            "オプショナルフィルタ. `tag_groups`, an array of arrays of tags, combines tag "
+            'conditions: `[["A","B"],["C"]]` is (A or B) and C. Not together with `tags`, '
+            "`tags_match` or `tags_normalize`."
+        ),
+    )
     # #1212: None means "caller did not specify". MemoryService.recall resolves
     # it to "hybrid" — or, when the context opts into routing_mode='active', to
     # the query-router's lane. An explicitly passed search_mode ALWAYS wins.
@@ -564,6 +572,14 @@ class RecallRequest(BaseModel):
         allow_inf_nan=False,
         description="Keyword (BM25) weight for this request only; see semantic_weight.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _tag_groups_is_a_filter(cls, data: Any) -> Any:
+        """Other unknown keys are ignored; this one would leave the search unfiltered."""
+        if isinstance(data, dict) and TAG_GROUPS_KEY in data:
+            raise ValueError("tag_groups is not a field of the request; use filters.tag_groups")
+        return data
 
     @model_validator(mode="after")
     def _date_order_includes_superseded(self) -> "RecallRequest":
@@ -1588,6 +1604,14 @@ class ForgetBulkRequest(BaseModel):
             "may not delete are not rescanned. Ignored on a dry run."
         ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_tag_groups(cls, data: Any) -> Any:
+        """Other unknown keys are ignored; this one would leave the delete too wide."""
+        if isinstance(data, dict) and TAG_GROUPS_KEY in data:
+            raise ValueError("forget-bulk does not take tag_groups; nothing was deleted")
+        return data
 
     @field_validator("cursor")
     @classmethod

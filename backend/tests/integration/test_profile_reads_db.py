@@ -8,6 +8,7 @@ another account has one of ``second`` too. All data is made up.
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -30,6 +31,7 @@ from models.memory import Memory
 from services import quota_service
 from services.memory_versions import record_edit, versioned_snapshot
 from services.permission_service import PermissionService
+from tests._tag_group_cases import CASES, ROWS
 from tests.auth._host_profiles import SECOND, THIRD, use_profiles
 from tests.integration._side_world import DEFAULT, Place, SideWorld, side_world, tool_answer
 from utils.datetime import utcnow
@@ -98,12 +100,14 @@ class Reads(SideWorld):
         assert answer.status_code == 200, answer.text
         return answer.json()
 
-    async def measure(self, place: Place, value: float, at: datetime, **fields: Any) -> UUID:
+    async def measure(
+        self, place: Place, value: float, at: datetime, *, metric: str = "weight", **fields: Any
+    ) -> UUID:
         row = Measurement(
             id=uuid4(),
             context_id=place.context,
             memory_id=place.memory,
-            metric="weight",
+            metric=metric,
             value=value,
             measured_at=at,
             **fields,
@@ -830,6 +834,116 @@ async def test_a_cursor_of_another_side_opens_no_page(world: Reads, kind: str) -
             break
     assert len(seen) == 3
     assert set(seen) == {"kg", "lb", None}
+
+
+# --- tag groups ---------------------------------------------------------------------------------
+
+
+async def _tagged(world: Reads, place: Place) -> dict[str, str]:
+    """One measured memory per row of the shared data; its label by memory id."""
+    labels = {}
+    for label, tags in ROWS.items():
+        memory = await world.rows.memory(place.context, tags=tags or [])
+        await world.measure(replace(place, memory=memory), 1, datetime(2030, 1, 1), metric=label)
+        labels[str(memory)] = label
+    return labels
+
+
+async def test_tag_groups_select_what_they_select_on_the_default_host(world: Reads) -> None:
+    """In the one context: the same rows lie beside it and in the other workspaces."""
+    mine = await _tagged(world, world.mine)
+    standard = await _tagged(world, world.standard)
+    beside = await _beside(world)
+    for place in (beside, world.theirs, world.third):
+        await _tagged(world, place)
+    for place, labels, base, headers in (
+        (world.mine, mine, HERE, world.cookie()),
+        (world.standard, standard, DEFAULT, world.session()),
+    ):
+        measurements = f"contexts/{place.context}/measurements"
+
+        async def read(path: str, base=base, headers=headers, **params: Any) -> Any:
+            answer = await world.send("GET", path, headers, base=base, params=params)
+            assert answer.status_code == 200, answer.text
+            return answer.json()
+
+        for case, (groups, expected) in CASES.items():
+            sent = {"tag_groups": json.dumps(groups), "limit": 100}
+            listed = await read("memory/list", context_id=str(place.context), **sent)
+            # Lists, not sets: a row shown twice would fail. An unknown id is a KeyError.
+            assert sorted(labels[row["id"]] for row in listed["memories"]) == sorted(expected), case
+            assert (listed["total"], listed["has_more"]) == (len(expected), False)
+            rows = (await read(measurements, **sent))["measurements"]
+            assert sorted(labels[row["memory_id"]] for row in rows) == sorted(expected), case
+            metrics = (await read(f"{measurements}/metrics", **sent))["metrics"]
+            found = [(row["metric"], row["count"]) for row in metrics]
+            assert found == [(label, 1) for label in sorted(expected)], case
+    # Without a context the list of the profile is the one context too.
+    bare = await world.get("memory/list", tag_groups='[["A","B"],["C"],["D"]]')
+    assert {mine[row["id"]] for row in bare["memories"]} == {"ACD", "BCD", "ABCD"}
+    assert bare["total"] == 3
+
+
+@pytest.mark.parametrize("name", ["list", "measurements", "metrics"])
+async def test_tag_groups_open_no_other_context(world: Reads, name: str) -> None:
+    """Nor does a malformed value tell a context from an unknown one."""
+    beside = await _beside(world)
+    for value in ('[["beside"]]', "[["):
+        answers = []
+        for place in (Place(uuid4(), uuid4(), uuid4()), beside, world.theirs, world.standard):
+            method, path, sent = _calls(place)[name]
+            params = {**sent.get("params", {}), "tag_groups": value}
+            answer = await world.send(method, path, params=params)
+            answers.append((answer.status_code, place.named(answer.text)))
+        assert answers[0][0] == 404
+        assert answers == [answers[0]] * 4
+
+
+@pytest.mark.parametrize("name", ["list", "measurements", "metrics"])
+async def test_refused_tag_groups_are_refused_as_on_the_default_host(
+    world: Reads, name: str
+) -> None:
+    refused: list[dict[str, Any]] = [
+        {"tag_groups": ""},
+        {"tag_groups": "[["},
+        {"tag_groups": "[]"},
+        {"tag_groups": '[["A"],[]]'},
+        {"tag_groups": '[["A"],[" "]]'},
+        {"tag_groups": ['[["A"]]', '[["B"]]']},
+        {"tag_groups": '[["A"]]', "tags": "A"},
+        {"tag_groups": '[["A"]]', "tags_match": "any"},
+    ]
+    for query in refused:
+        answers = []
+        for place, base, headers in (
+            (world.mine, HERE, world.cookie()),
+            (world.standard, DEFAULT, world.session()),
+        ):
+            method, path, sent = _calls(place)[name]
+            params = {**sent.get("params", {}), **query}
+            answer = await world.send(method, path, headers, base=base, params=params)
+            answers.append((answer.status_code, answer.json()))
+        assert (answers[0][0], answers[0][1]["error"]) == (422, "VAL-001"), query
+        assert answers[0] == answers[1], query
+
+
+async def test_a_connection_lists_by_tag_groups_in_the_one_context(world: Reads) -> None:
+    mine = await _tagged(world, world.mine)
+    beside = await _beside(world)
+    for place in (beside, world.standard, world.theirs):
+        await _tagged(world, place)
+    token = await world.token(profile="second", resource=f"{ISSUER}/mcp")
+
+    async def listed(**args: Any) -> dict[str, Any]:
+        return tool_answer(await world.mcp(token, "list_memories", args, base=ISSUER))
+
+    for case, (groups, expected) in CASES.items():
+        found = await listed(tag_groups=groups, limit=100)
+        labels = sorted(mine[row["memory_id"]] for row in found["memories"])
+        assert (labels, found["total"]) == (sorted(expected), len(expected)), case
+    for context in (beside.context, world.standard.context, uuid4()):
+        answer = await listed(tag_groups=[["A"]], context_id=str(context))
+        assert answer["error"] == "context_not_found"
 
 
 # --- the usage ----------------------------------------------------------------------------------

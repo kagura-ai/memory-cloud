@@ -63,6 +63,7 @@ from utils.geo_location import (
 from utils.logger import get_logger
 from utils.observed_at import parse_observed_bound
 from utils.resource_field_filter import RESOURCE_FIELDS_FILTER_KEY, extract_resource_scope
+from utils.tag_groups import tag_groups_of
 from utils.tokenizer import build_fulltext_query, tokenize_for_search
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -139,14 +140,24 @@ def _distinct_any_groups(groups: list[list[str]]) -> list[list[str]]:
     return out
 
 
+def _any_tag_clause(group: list[str]) -> str:
+    """The row holds at least one tag of ``group``; parenthesised when it is an OR."""
+    any_of = " OR ".join(f"array_has(tags, {_sql_str(t)})" for t in group)
+    return any_of if len(group) == 1 else f"({any_of})"
+
+
 def _build_tag_clause(filters: dict[str, Any]) -> str:
     """Build a list-membership clause for tag filtering (Issue #67 / #79).
 
     #2058: when recall widened the filter, ``all`` ANDs one OR group per
     requested tag (the widening's own groups, #2071), mirroring
     ``db.qdrant._build_tag_filter_conditions``; ``any`` ORs the same groups
-    (#2096), so the cap counts requested tags, not spellings.
+    (#2096), so the cap counts requested tags, not spellings. ``tag_groups``
+    (``utils.tag_groups``) is one OR clause per group, ANDed.
     """
+    tag_groups = tag_groups_of(filters)
+    if tag_groups is not None:
+        return "(" + " AND ".join(_any_tag_clause(group) for group in tag_groups) + ")"
     raw = filters.get("tags")
     if not isinstance(raw, list) or not raw:
         return ""
@@ -164,11 +175,7 @@ def _build_tag_clause(filters: dict[str, Any]) -> str:
             groups = _distinct_any_groups(groups)
         # Each group parenthesised under 'any' too: the expression nests about
         # groups + spellings deep, not one OR chain of every spelling.
-        clauses = []
-        for group in groups:
-            any_of = " OR ".join(f"array_has(tags, {_sql_str(t)})" for t in group)
-            clauses.append(any_of if len(group) == 1 else f"({any_of})")
-        return "(" + joiner.join(clauses) + ")"
+        return "(" + joiner.join(_any_tag_clause(group) for group in groups) + ")"
     clauses = [f"array_has(tags, {_sql_str(t)})" for t in valid]
     return "(" + joiner.join(clauses) + ")"
 

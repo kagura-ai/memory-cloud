@@ -64,6 +64,7 @@ from utils.observed_at import parse_observed_bound
 from utils.resource_field_filter import extract_resource_field_filter, extract_resource_scope
 from utils.sparse_vector import build_query_sparse_vector
 from utils.synonyms import expand_query_tokens
+from utils.tag_groups import tag_groups_of
 from utils.tag_normalize import TAG_GROUPS_FILTER_KEY
 from utils.tokenizer import (
     augment_reading_tokens,
@@ -490,14 +491,24 @@ def _build_tag_filter_conditions(filters: dict[str, Any]) -> list[FieldCondition
     are one MatchAny. The groups are the widening's own (#2071).
     Issue #2096: under "any" the one MatchAny takes the union of the groups,
     so the 50-tag cap counts requested tags, not spellings.
+    ``tag_groups`` (``utils.tag_groups``) replaces all of these: one MatchAny
+    per group, exact spellings.
 
     Args:
         filters: Filter dict with optional tags list, tags_match mode and
-            the widening's ``TAG_GROUPS_FILTER_KEY`` groups
+            the widening's ``TAG_GROUPS_FILTER_KEY`` groups, or ``tag_groups``
 
     Returns:
         List of FieldConditions for tag matching (empty if no tags)
+
+    Raises:
+        ValueError: a malformed ``tag_groups``, one beside the flat keys, or an
+            unknown ``tags_match``.
     """
+    tag_groups = tag_groups_of(filters)
+    if tag_groups is not None:
+        return [FieldCondition(key="tags", match=MatchAny(any=group)) for group in tag_groups]
+
     filter_tags = filters.get("tags")
     if not isinstance(filter_tags, list) or not filter_tags:
         return []

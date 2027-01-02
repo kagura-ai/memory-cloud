@@ -80,6 +80,10 @@ _ALWAYS_ACCEPTED: frozenset[str] = frozenset({"_meta"})
 _MAX_UNKNOWN_SHOWN = 10
 _MAX_NAME_CHARS = 64
 
+# What ``json.loads`` raises for a string that is not usable JSON; too deep a
+# nesting is a RecursionError. The string is then left to the validation.
+_NOT_DECODABLE = (ValueError, TypeError, RecursionError)
+
 
 def _coerce_to_array(value: Any) -> Any:
     if isinstance(value, list):
@@ -87,7 +91,7 @@ def _coerce_to_array(value: Any) -> Any:
     if isinstance(value, str):
         try:
             decoded = json.loads(value)
-        except (ValueError, TypeError):
+        except _NOT_DECODABLE:
             return value
         return decoded if isinstance(decoded, list) else value
     return value
@@ -99,7 +103,7 @@ def _coerce_to_object(value: Any) -> Any:
     if isinstance(value, str):
         try:
             decoded = json.loads(value)
-        except (ValueError, TypeError):
+        except _NOT_DECODABLE:
             return value
         return decoded if isinstance(decoded, dict) else value
     return value
@@ -133,7 +137,7 @@ def _coerce_any(value: Any) -> Any:
         return value
     try:
         decoded = json.loads(value)
-    except (ValueError, TypeError):
+    except _NOT_DECODABLE:
         return value
     return decoded if isinstance(decoded, (dict, list)) else value
 

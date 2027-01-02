@@ -12,6 +12,7 @@ from db.lance_store import (
     _sql_str,
     build_lance_filter,
 )
+from tests._tag_group_cases import CASES, ROWS
 from utils.tag_normalize import TAG_GROUPS_FILTER_KEY
 
 WS = "11111111-1111-1111-1111-111111111111"
@@ -224,6 +225,61 @@ def test_invalid_tags_match_raises():
 def test_empty_tags_list_ignored():
     where = build_lance_filter(WS, CTX, USER, filters={"tags": []})
     assert "array_has" not in where
+
+
+# -- tag_groups: OR inside a group, AND between groups -------------------------
+def test_tag_groups_are_one_or_clause_each():
+    where = build_lance_filter(WS, CTX, USER, filters={"tag_groups": [["A", "B", "A"], ["C"]]})
+    assert where.endswith(
+        " AND ((array_has(tags, 'A') OR array_has(tags, 'B')) AND array_has(tags, 'C'))"
+    )
+    assert f"workspace_id = '{WS}' AND context_id = '{CTX}' AND user_id = '{USER}'" in where
+
+
+def test_one_tag_group_cannot_break_out_of_the_isolation():
+    where = build_lance_filter(WS, CTX, USER, filters={"tag_groups": [["A", "x') OR ('1'='1"]]})
+    assert where.endswith(" AND ((array_has(tags, 'A') OR array_has(tags, 'x'') OR (''1''=''1')))")
+
+
+@pytest.mark.parametrize("value", [None, [], [[]], ["A"], [["A"], [" "]], "A", [["A"]] * 11])
+def test_malformed_tag_groups_raise_and_never_widen(value):
+    with pytest.raises(ValueError, match="^tag_groups"):
+        build_lance_filter(WS, CTX, USER, filters={"tag_groups": value})
+
+
+def test_tag_groups_not_beside_the_flat_keys():
+    with pytest.raises(ValueError, match="cannot be combined"):
+        build_lance_filter(WS, CTX, USER, filters={"tag_groups": [["A"]], "tags": ["A"]})
+
+
+def test_the_internal_groups_alone_are_still_no_filter():
+    where = build_lance_filter(WS, CTX, USER, filters={TAG_GROUPS_FILTER_KEY: [["A"]]})
+    assert "array_has" not in where
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_the_shared_tag_group_cases_on_a_real_table(tmp_path, case):
+    lancedb = pytest.importorskip("lancedb")
+    pa = pytest.importorskip("pyarrow")
+    groups, expected = CASES[case]
+    schema = pa.schema(
+        [
+            ("label", pa.string()),
+            ("workspace_id", pa.string()),
+            ("context_id", pa.string()),
+            ("user_id", pa.string()),
+            ("tags", pa.list_(pa.string())),
+        ]
+    )
+    rows = [
+        {"label": label, "workspace_id": WS, "context_id": CTX, "user_id": USER, "tags": tags}
+        for label, tags in ROWS.items()
+    ]
+    rows.append({**rows[0], "label": "another owner", "user_id": "u2", "tags": list("ABCD")})
+    table = lancedb.connect(str(tmp_path)).create_table("t", rows, schema=schema)
+    where = build_lance_filter(WS, CTX, USER, filters={"tag_groups": groups})
+    found = table.search().where(where).limit(100).to_list()
+    assert sorted(r["label"] for r in found) == sorted(expected)
 
 
 def test_date_clauses():

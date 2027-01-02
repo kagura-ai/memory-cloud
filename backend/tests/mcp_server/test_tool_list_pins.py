@@ -41,12 +41,12 @@ DRIVERS = pytest.mark.parametrize("drive", [_legacy, _stateless], ids=["session"
 
 #: ``(transport, case)`` to the number of tools and the digest of the result.
 RECORDED: dict[tuple[str, str], tuple[int, str]] = {
-    ("session", "plain"): (22, "d6c071164d092cff8a65d2e6b0f9006f"),
-    ("session", "connector"): (7, "66698d38875b6a1ef1d9f9f9b255cc0e"),
-    ("session", "strict"): (22, "d6c071164d092cff8a65d2e6b0f9006f"),
-    ("stateless", "plain"): (22, "4ee86ae09904ddd05acd4cbf4146e2b4"),
-    ("stateless", "connector"): (7, "2a76c412c5fea627b6db3ffbca33273c"),
-    ("stateless", "strict"): (22, "4ee86ae09904ddd05acd4cbf4146e2b4"),
+    ("session", "plain"): (22, "4dbf7f401224610a0d7570b830c96324"),
+    ("session", "connector"): (7, "1db3c0384fd9bbb92d570e1153cb8638"),
+    ("session", "strict"): (22, "4dbf7f401224610a0d7570b830c96324"),
+    ("stateless", "plain"): (22, "73a017f0136e0e05b3a5f5aedd2b4728"),
+    ("stateless", "connector"): (7, "26f69dfd7a93a12989816a0d727a7562"),
+    ("stateless", "strict"): (22, "73a017f0136e0e05b3a5f5aedd2b4728"),
 }
 
 

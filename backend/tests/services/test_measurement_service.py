@@ -481,6 +481,24 @@ class TestMeasurementFilter:
             build_measurement_filter(memory_id=str(memory))
         assert (type(exc.value), str(exc.value)) == (ValueError, "'memory_id' must be a UUID")
 
+    def test_tag_groups(self):
+        """About the parent, so a standalone row cannot match; the order of the
+        tags and of the groups has no meaning."""
+        assert build_measurement_filter().tag_groups == ()
+        flt = build_measurement_filter(tag_groups=[["C"], ["B", "A", "B"], ["C"]])
+        assert flt.tag_groups == (("A", "B"), ("C",), ("C",))
+        assert (flt.tags, flt.tags_match) == ((), "any")
+        assert flt.needs_parent
+
+    @pytest.mark.parametrize("flat", [{"tags": ["A"]}, {"tags": []}, {"tags_match": "any"}])
+    def test_tag_groups_stand_alone(self, flat):
+        with pytest.raises(ValueError) as exc:
+            build_measurement_filter(tag_groups=[["A"]], **flat)
+        assert type(exc.value) is ValueError
+        assert str(exc.value) == (
+            "tag_groups cannot be combined with tags, tags_match or tags_normalize"
+        )
+
 
 class TestMeasurementCursor:
     """#3344: opaque, and bound to the context, the operation and the filters."""
@@ -513,12 +531,31 @@ class TestMeasurementCursor:
             {"start": AT + timedelta(microseconds=1)},
             {"end": None},
             {"memory_id": UUID("22222222-2222-4222-8222-222222222222")},
+            {"tag_groups": (("A",),)},
         ],
     )
     def test_refused_for_other_filters(self, change):
         token = _encode_cursor("o", FIXED_CTX, self.FLT, (AT.isoformat(), str(uuid4())))
         with pytest.raises(ValueError, match="same context and filters"):
             _decode_cursor(token, "o", FIXED_CTX, replace(self.FLT, **change))
+
+    def test_tag_groups_are_part_of_the_question(self):
+        def fingerprint(**filters):
+            return _fingerprint("o", FIXED_CTX, build_measurement_filter(**filters))
+
+        # The flat filter's tokens stay valid.
+        assert fingerprint(tags=["A", "B"]) == "825651a369278481"
+        assert fingerprint(tags=["A", "B"], tags_match="all") == "0ccfe974952a0543"
+        groups = fingerprint(tag_groups=[["A", "B"], ["C"]])
+        assert fingerprint(tag_groups=[["C"], ["B", "A", "A"]]) == groups
+        others = [
+            fingerprint(),
+            fingerprint(tags=["A", "B", "C"]),
+            fingerprint(tag_groups=[["A", "B", "C"]]),
+            fingerprint(tag_groups=[["A"], ["B", "C"]]),
+            fingerprint(tag_groups=[["A,B"], ["C"]]),
+        ]
+        assert len({groups, *others}) == 6
 
     def test_refused_for_another_context_or_operation(self):
         flt = MeasurementFilter()

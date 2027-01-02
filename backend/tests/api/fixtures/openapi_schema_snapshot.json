@@ -30814,6 +30814,21 @@
             }
           },
           {
+            "in": "query",
+            "name": "tag_groups",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
             "in": "header",
             "name": "authorization",
             "required": false,
@@ -30959,6 +30974,21 @@
           {
             "in": "query",
             "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "tag_groups",
             "required": false,
             "schema": {
               "anyOf": [
@@ -36025,6 +36055,21 @@
           {
             "in": "query",
             "name": "event_before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          {
+            "in": "query",
+            "name": "tag_groups",
             "required": false,
             "schema": {
               "anyOf": [

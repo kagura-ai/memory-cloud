@@ -31,6 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.tag_groups_query import TagGroupsParam, tag_groups_param
 from auth.dependencies import APIKeyOrSessionUser
 from auth.profile_reads import read_context, read_workspace
 from db.base import get_db
@@ -163,6 +164,8 @@ Tags = Annotated[
 TagsMatch = Annotated[
     str | None, Query(description="`any` (default) or `all` of `tags`; needs `tags`")
 ]
+TagGroups = Annotated[TagGroupsParam, Depends(tag_groups_param)]
+_NO_TAG_GROUPS = TagGroupsParam()
 SourceRef = Annotated[
     str | None,
     Query(
@@ -217,6 +220,7 @@ async def list_measurement_metrics(
     end: End = None,
     tags: Tags = None,
     tags_match: TagsMatch = None,
+    tag_groups: TagGroups = _NO_TAG_GROUPS,
     source_ref: SourceRef = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
     cursor: str | None = Query(
@@ -230,9 +234,9 @@ async def list_measurement_metrics(
     One row per exact `(metric, unit)` pair, sorted by metric then unit in byte
     order, unitless first. Units are never merged or converted. `count` and the
     latest value are of the observations the caller can read that match `tags`
-    and `source_ref` and lie in the window from `start` (inclusive) to `end`
-    (exclusive); a pair with no observation in it has no row. There is no
-    default window. Takes no metric or unit filter.
+    (or `tag_groups`) and `source_ref` and lie in the window from `start`
+    (inclusive) to `end` (exclusive); a pair with no observation in it has no
+    row. There is no default window. Takes no metric or unit filter.
     """
     try:
         flt = build_measurement_filter(
@@ -240,6 +244,7 @@ async def list_measurement_metrics(
             end=_bound(end, "end"),
             tags=tags,
             tags_match=tags_match,
+            tag_groups=tag_groups.parse(),
             source_ref=source_ref,
         )
         page = await service.list_metrics(context_id, flt, access, limit=limit, cursor=cursor)
@@ -339,6 +344,7 @@ async def list_measurements(
     end: str | None = Query(None, description="ISO 8601, exclusive; naive = UTC"),
     tags: Tags = None,
     tags_match: TagsMatch = None,
+    tag_groups: TagGroups = _NO_TAG_GROUPS,
     source_ref: SourceRef = None,
     memory_id: MemoryId = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
@@ -365,6 +371,7 @@ async def list_measurements(
             end=_bound(end, "end"),
             tags=tags,
             tags_match=tags_match,
+            tag_groups=tag_groups.parse(),
             source_ref=source_ref,
             memory_id=memory_id,
         )

@@ -427,9 +427,9 @@ GOOGLE_PROSE: dict[str, dict[tuple[str, ...], tuple[str, str]]] = {
         ),
         _p("context_id"): ("a28d808187709c36", _CONTEXT_ID),
         _p("filters"): (
-            "0360946ec3e05afb",
+            "aab757d494ac3520",
             "Exact, ANDed: type, scope, source_type, delivery_mode, tags (+ tags_match "
-            "any|all, tags_normalize), importance {gte|lte|gt|lt}, "
+            "any|all, tags_normalize) or tag_groups, importance {gte|lte|gt|lt}, "
             "created_/updated_/observed_after/before, event_after/before (ISO 8601), "
             "source_uri_prefix, source_ref, trust_tier='trusted', "
             "details.<key> (scalar, same JSON type: 2 "

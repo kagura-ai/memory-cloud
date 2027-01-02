@@ -2189,6 +2189,15 @@
             "all"
           ]
         },
+        "tag_groups": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
         "source_ref": {
           "type": "string"
         },
@@ -2245,6 +2254,15 @@
             "any",
             "all"
           ]
+        },
+        "tag_groups": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
         },
         "source_ref": {
           "type": "string"

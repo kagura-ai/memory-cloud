@@ -175,6 +175,7 @@ from utils.observed_at import column_value as observed_at_column_value
 from utils.observed_at import observed_at_from_details
 from utils.query_log import query_log_fields
 from utils.recall_projection import content_slice, effective_full
+from utils.tag_groups import TAG_GROUPS_KEY, tag_groups_of
 from utils.tag_normalize import (
     INTERNAL_RECALL_FILTER_KEYS,
     MAX_TAG_GROUPS,
@@ -8700,6 +8701,12 @@ class MemoryService:
         # a filter of ``list``, and a reply that ignored it would look filtered.
         if request.filters and "source_ref" in request.filters:
             raise ValueError("source_ref is a filter of list; recall does not filter by source")
+        # Refused before any search or embedding; the checked groups stay in the
+        # filters, so every later step that reads those applies them.
+        if request.filters and (groups := tag_groups_of(request.filters)) is not None:
+            request = request.model_copy(
+                update={"filters": {**request.filters, TAG_GROUPS_KEY: groups}}
+            )
         if selection_config is not None and not _is_trusted_recall(request):
             raise ValueError("selection evidence requires trusted-tier recall")
 

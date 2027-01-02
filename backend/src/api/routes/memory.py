@@ -15,6 +15,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.profile_read_views import profile_memory
+from api.tag_groups_query import TagGroupsParam, tag_groups_param
 from auth.dependencies import APIKeyOrSessionUser
 from auth.profile_reads import read_context, read_workspace
 from config.constants import NEVER_DELIVERED_AGE_DAYS
@@ -59,6 +60,7 @@ from services.memory_listing import (
     compile_memory_filters,
     listing_order,
     listing_scope,
+    tag_groups_predicates,
 )
 from services.memory_service import MemoryService
 from services.memory_source import (
@@ -1245,6 +1247,21 @@ def _list_tag_filter(tags_normalized: list[str] | None, tags_match: str) -> Any 
     return Memory.tags.overlap(tags_normalized)
 
 
+def _list_tag_groups(tag_groups: Any) -> list[list[str]]:
+    """The groups of the ``tag_groups`` parameter, ``[]`` when it was not sent.
+
+    Raises:
+        ValidationError: 422 for a value ``utils.tag_groups`` refuses, or one
+            sent beside ``tags`` or ``tags_match``.
+    """
+    if not isinstance(tag_groups, TagGroupsParam):
+        return []
+    try:
+        return tag_groups.parse() or []
+    except ValueError as e:
+        raise ValidationError(str(e), field="tag_groups") from e
+
+
 def _list_window_filters(trigger_from: str | None, trigger_until: str | None) -> list[Any]:
     """Time Memory (#877) window-overlap predicates.
 
@@ -1509,6 +1526,7 @@ async def list_memories(
         "one of the tags, PG array overlap; preserves #618 behavior) or `all` "
         "(memory holds every given tag, PG array contains — #830 drill-down).",
     ),
+    tag_groups: TagGroupsParam = Depends(tag_groups_param),
     trigger_from: str | None = Query(
         None,
         description="Time Memory (#877) window lower bound (naive ISO, e.g. "
@@ -1631,6 +1649,9 @@ async def list_memories(
             ``None`` (no filter). Independent of ``owner_filter`` — works
             for both private (creator-only) and shared (all-members)
             contexts.
+        tag_groups: The ``tag_groups`` parameter as sent: at least one tag of
+            every group, instead of ``tags`` / ``tags_match``. A direct call
+            that omits it passes the ``Depends`` default object, no filter.
         order_by: ``created_at``, ``trigger_from`` or (#3380) ``event_start``,
             the MCP list's order by event day.
         direction: #3380: ``asc`` or ``desc``; left out, the key's own
@@ -1702,6 +1723,7 @@ async def list_memories(
             event_after,
             event_before,
         )
+        groups = _list_tag_groups(tag_groups)
 
         q_normalized, q_pattern = _list_q_pattern(q)
         tags_normalized = _list_tags(tags)
@@ -1763,6 +1785,7 @@ async def list_memories(
         tag_filter = _list_tag_filter(tags_normalized, tags_match)
         if tag_filter is not None:
             filters.append(tag_filter)
+        filters.extend(tag_groups_predicates(groups))
         filters.extend(_list_window_filters(trigger_from, trigger_until))
         filters.extend(_list_geo_filters(lat_min, lat_max, lon_min, lon_max))
         filters.extend(date_filters)
@@ -1803,7 +1826,7 @@ async def list_memories(
             total=total,
             q_present=q_normalized is not None,
             q_len=len(q_normalized) if q_normalized else 0,
-            tag_filter_count=len(tags_normalized) if tags_normalized else 0,
+            tag_filter_count=len(tags_normalized or ()) + sum(map(len, groups)),
             never_delivered=never_delivered is True,
         )
 

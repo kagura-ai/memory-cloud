@@ -135,6 +135,7 @@ def test_reference_passes_version_and_maps_an_unknown_one_to_422() -> None:
         "version": 9,
         "record_access": True,
         "key_workspace_id": None,
+        "context_id": None,
     }
 
 
