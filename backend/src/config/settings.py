@@ -23,6 +23,11 @@ from config.google_connected_apps import (
 from config.google_connected_apps import (
     parse_verification_tokens as parse_google_connected_apps_verification_tokens,
 )
+from config.host_profile_google import (
+    ProfileGoogleClient,
+    google_client_error,
+    parse_profile_google_clients,
+)
 from config.host_profiles import (
     DEFAULT_PROFILE_ID,
     HostProfile,
@@ -529,6 +534,33 @@ class Settings(BaseSettings):
         return parse_host_profiles(
             self.host_profiles, allow_enabled=self._host_profiles_may_be_enabled
         )
+
+    # The Google client of an additional host profile (config/host_profile_google.py).
+    # JSON array; empty (the default): no additional profile offers the Google
+    # sign-in. Holds secrets. A malformed value refuses startup; the error names
+    # entry and key, never a value.
+    host_profile_google_clients: str = Field(
+        default="",
+        repr=False,
+        description=(
+            'JSON array of Google OAuth clients, each {"host_profile", "client_id", '
+            '"client_secret"}: the client the Google sign-in of that HOST_PROFILES entry '
+            "uses. Its callback address is the base_url of the entry followed by "
+            "/api/v1/auth/google/callback. A profile without one offers no Google sign-in."
+        ),
+    )
+
+    @field_validator("host_profile_google_clients")
+    @classmethod
+    def _validate_host_profile_google_clients(cls, value: str) -> str:
+        """Refuse a malformed or half-defined client at startup."""
+        parse_profile_google_clients(value)
+        return value
+
+    @property
+    def host_profile_google_client_list(self) -> tuple[ProfileGoogleClient, ...]:
+        """Parsed ``host_profile_google_clients`` (cached per raw value)."""
+        return parse_profile_google_clients(self.host_profile_google_clients)
 
     # #3360: OAuth clients whose tokens are bound to the audience that names
     # the REST API and the MCP endpoint together
@@ -2024,6 +2056,28 @@ class Settings(BaseSettings):
                     position,
                     "has a 'host_profile' that no HOST_PROFILES entry has (the id of an "
                     "entry or 'default' is required)",
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _profile_google_clients_are_their_own(self) -> "Settings":
+        """A ``HOST_PROFILE_GOOGLE_CLIENTS`` entry names a configured profile and a client of its own.
+
+        The message names the entry and the key, never a value.
+        """
+        clients = self.host_profile_google_client_list
+        if not clients:
+            return self
+        known = {profile.id for profile in self.host_profile_list}
+        for position, client in enumerate(clients, start=1):
+            if client.host_profile not in known:
+                raise google_client_error(
+                    position, "has a 'host_profile' that no HOST_PROFILES entry has"
+                )
+            if client.client_id == self.google_client_id.strip():
+                raise google_client_error(
+                    position,
+                    "has the 'client_id' of GOOGLE_CLIENT_ID (a client of its own is required)",
                 )
         return self
 

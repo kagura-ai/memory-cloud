@@ -20,6 +20,7 @@ from typing import Any, Final, Literal
 
 from auth.host_profile import request_host_is
 from auth.oauth_profile import oauth_profile
+from auth.profile_google import GOOGLE_CALLBACK_PATH, GOOGLE_LOGIN_PATH, profile_google_client
 from auth.profile_route_scope import compiled_route
 from config.host_profiles import DEFAULT_PROFILE_ID
 
@@ -57,6 +58,9 @@ PROFILE_ROUTES: Final[Mapping[tuple[str, str], RouteOrigin]] = MappingProxyType(
         ("POST", "/api/v1/auth/login"): "browser",
         ("POST", "/api/v1/auth/mfa/verify"): "browser",
         ("POST", "/api/v1/auth/logout"): "browser",
+        # The Google sign-in, with a client of the profile only (see ``route_served``).
+        ("GET", GOOGLE_LOGIN_PATH): "browser",
+        ("GET", GOOGLE_CALLBACK_PATH): "browser",
         # Sign-up by e-mail.
         ("POST", "/api/v1/auth/signup/email/request"): "browser",
         ("POST", "/api/v1/auth/signup/email/preview"): "browser",
@@ -70,14 +74,28 @@ PROFILE_ROUTES: Final[Mapping[tuple[str, str], RouteOrigin]] = MappingProxyType(
         # The terms and the connections of the account.
         ("POST", "/api/v1/me/terms-acceptance"): "browser",
         ("GET", "/api/v1/me/oauth/connections"): "browser",
+        # The person's own data in the workspace of the profile, to read only.
+        ("GET", "/api/v1/contexts"): "browser",
+        ("GET", "/api/v1/memory/list"): "browser",
+        ("POST", "/api/v1/memory/reference"): "browser",
+        ("GET", "/api/v1/workspace/usage/current"): "browser",
         # A constant answer, for a monitor of the host name.
         ("GET", "/health"): "either",
     }
 )
 
+#: The rows that exist only while the profile has a Google client.
+_GOOGLE_PATHS: Final = frozenset({GOOGLE_LOGIN_PATH, GOOGLE_CALLBACK_PATH})
+
 #: The same for a path with an id, in the form of ``PROFILE_SESSION_PATTERNS``.
 PROFILE_ROUTE_PATTERNS: Final[Mapping[tuple[str, str], RouteOrigin]] = MappingProxyType(
-    {("DELETE", "/api/v1/me/oauth/connections/{grant_id}"): "browser"}
+    {
+        ("DELETE", "/api/v1/me/oauth/connections/{grant_id}"): "browser",
+        ("GET", "/api/v1/contexts/{context_id}/tags"): "browser",
+        ("GET", "/api/v1/contexts/{context_id}/measurements"): "browser",
+        ("GET", "/api/v1/contexts/{context_id}/measurements/metrics"): "browser",
+        ("GET", "/api/v1/contexts/{context_id}/measurements/series"): "browser",
+    }
 )
 
 _PATTERNS: Final = tuple(
@@ -114,7 +132,8 @@ def route_served(host_profile: str, scope: Mapping[str, Any]) -> bool:
     """Whether the request may reach a route. Always on the default profile.
 
     An ``OPTIONS`` request is served when its path is listed for the origin of the
-    host it came in on, whatever the method of the row.
+    host it came in on, whatever the method of the row. The Google sign-in is
+    served only on a profile with a Google client (``auth.profile_google``).
 
     Args:
         host_profile: The host profile id of the request.
@@ -130,7 +149,10 @@ def route_served(host_profile: str, scope: Mapping[str, Any]) -> bool:
     settings = oauth_profile(host_profile)
     if settings is None:
         return False
-    rows = _rows(scope["path"])
+    path = scope["path"]
+    if path in _GOOGLE_PATHS and profile_google_client(host_profile) is None:
+        return False
+    rows = _rows(path)
     method = scope["method"]
     origins = set(rows.values()) if method == "OPTIONS" else {rows.get(method)}
     return (

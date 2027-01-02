@@ -75,7 +75,8 @@ async def test_the_flags_follow_the_surface(monkeypatch, case) -> None:
     open_provider_surface(monkeypatch)
     set_providers(monkeypatch, *PROVIDERS[case])
 
-    assert await _config(SECOND_HOST) == EXPECTED[case].answer
+    # Google follows the client of the profile, whatever the default host has.
+    assert await _config(SECOND_HOST) == {**EXPECTED[case].answer, "google_oauth_enabled": True}
 
 
 def test_the_answer_has_todays_fields() -> None:

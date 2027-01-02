@@ -29,7 +29,7 @@ import re
 
 from api.routes import auth as auth_module
 
-_DELEGATION_PATTERN = re.compile(r"_safe_redirect_url\s*\(\s*return_to_url\s*\)")
+_DELEGATION_PATTERN = re.compile(r"_safe_redirect_url\s*\(\s*return_to_url\s*[,)]")
 
 
 class TestGoogleCallbackComposition:

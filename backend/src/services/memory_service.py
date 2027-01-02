@@ -175,6 +175,7 @@ from utils.observed_at import column_value as observed_at_column_value
 from utils.observed_at import observed_at_from_details
 from utils.query_log import query_log_fields
 from utils.recall_projection import content_slice, effective_full
+from utils.tag_groups import TAG_GROUPS_KEY, tag_groups_of
 from utils.tag_normalize import (
     INTERNAL_RECALL_FILTER_KEYS,
     MAX_TAG_GROUPS,
@@ -3053,6 +3054,7 @@ class MemoryService:
         user_id: str,
         *,
         key_workspace_id: UUID | None = None,
+        context_id: UUID | None = None,
     ) -> bool:
         """Pin a memory (``delivery_mode`` ``always``) or unpin it (#3417).
 
@@ -3066,6 +3068,8 @@ class MemoryService:
             pinned: What it is to be.
             user_id: The account that changes it.
             key_workspace_id: The workspace the credential is limited to.
+            context_id: The one context the request works in (#3435): a memory
+                of another one is not found. None: no such limit.
 
         Returns:
             Whether the row changed.
@@ -3074,7 +3078,7 @@ class MemoryService:
             NotFoundException: No such memory, or the account may not write it.
         """
         memory = await self._update_load_authorized(
-            memory_id, user_id, key_workspace_id=key_workspace_id
+            memory_id, user_id, key_workspace_id=key_workspace_id, context_id=context_id
         )
         # After the access check, so the lock is no existence oracle.
         await self._ensure_capacity(
@@ -3702,6 +3706,7 @@ class MemoryService:
         user_id: str,
         *,
         key_workspace_id: UUID | None = None,
+        context_id: UUID | None = None,
     ) -> Any:
         """Load the update target, or 404 (MCP-reachable in-place update path).
 
@@ -3715,10 +3720,11 @@ class MemoryService:
             user_id: The caller.
             key_workspace_id: #963 pure key scope: a memory of another
                 workspace is not found.
+            context_id: When given, a memory of another context is not found.
 
         Raises:
             NotFoundException: no such memory, the caller may not write it, or
-                it is outside ``key_workspace_id``.
+                it is outside ``key_workspace_id`` or ``context_id``.
         """
         from services.permission_service import (
             CallerId,
@@ -3751,6 +3757,9 @@ class MemoryService:
         if not can_access:
             if not slot_refusal(perm_service):
                 await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
+            raise NotFoundException("Memory", str(memory_id))
+        if context_id is not None and memory.context_id != context_id:
+            await emit_request_deny("update", user_id, access="write", memory_id=memory_id)
             raise NotFoundException("Memory", str(memory_id))
 
         return memory
@@ -4862,6 +4871,7 @@ class MemoryService:
         record_access: bool = True,
         version: int | None = None,
         key_workspace_id: UUID | None = None,
+        context_id: UUID | None = None,
     ) -> ReferenceResponse:
         """Get full memory details (Layer 3).
 
@@ -4887,6 +4897,8 @@ class MemoryService:
             key_workspace_id: #963 pure key scope: a memory of another
                 workspace is not found. None when the caller is not using a
                 workspace-scoped key.
+            context_id: The one context the request works in (#3435): a memory
+                of another one is not found. None: no such limit.
 
         Returns:
             ReferenceResponse with full details
@@ -4898,7 +4910,7 @@ class MemoryService:
                 (a ``ValidationError``: 422 / ``validation_error``).
         """
         memory = await self._load_readable_memory(
-            memory_id, user_id, key_workspace_id=key_workspace_id
+            memory_id, user_id, key_workspace_id=key_workspace_id, context_id=context_id
         )
         if version is not None and version != memory.version:
             return await self._reference_historical(
@@ -8689,6 +8701,12 @@ class MemoryService:
         # a filter of ``list``, and a reply that ignored it would look filtered.
         if request.filters and "source_ref" in request.filters:
             raise ValueError("source_ref is a filter of list; recall does not filter by source")
+        # Refused before any search or embedding; the checked groups stay in the
+        # filters, so every later step that reads those applies them.
+        if request.filters and (groups := tag_groups_of(request.filters)) is not None:
+            request = request.model_copy(
+                update={"filters": {**request.filters, TAG_GROUPS_KEY: groups}}
+            )
         if selection_config is not None and not _is_trusted_recall(request):
             raise ValueError("selection evidence requires trusted-tier recall")
 

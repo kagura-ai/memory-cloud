@@ -161,6 +161,25 @@ def get_mcp_credential_default_context() -> "UUID | None":
     return _mcp_credential_default_context.get()
 
 
+# #3435: on an additional host profile the value above is the one context the
+# request works in. Without one this says why: it is deleted or not the account's, or
+# (False) none was prepared yet. Set beside it on every such request and read by the fixed
+# tool set only.
+_mcp_profile_context_unavailable: ContextVar[bool] = ContextVar(
+    "mcp_profile_context_unavailable", default=False
+)
+
+
+def set_mcp_profile_context_unavailable(unavailable: bool) -> None:
+    """Store whether the one context of the request exists but is unavailable (#3435)."""
+    _mcp_profile_context_unavailable.set(unavailable)
+
+
+def get_mcp_profile_context_unavailable() -> bool:
+    """Read it; meaningful only while there is no context."""
+    return _mcp_profile_context_unavailable.get()
+
+
 # ============================================================================
 # #3001: the workspace a tool call is charged to
 # ============================================================================

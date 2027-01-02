@@ -15,10 +15,12 @@ from datetime import timedelta
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.profile_read_views import profile_usage
 from api.routes.usage import (
     CapacityLockInfo,
     CurrentUsage,
@@ -35,6 +37,7 @@ from api.routes.usage import (
 )
 from api.routes.workspace_quota_usage import build_workspace_quota_usage
 from auth.dependencies import get_user_from_api_key_or_session
+from auth.profile_reads import read_workspace
 from auth.workspace_roles import reachable_context_ids
 from db.base import get_db
 from models.auth import Context, User, Workspace, WorkspaceMember
@@ -42,8 +45,8 @@ from models.auth import UsageStats as UsageStatsModel
 from models.memory import Memory
 from services.memory_counts import count_live_memories
 from services.permission_service import PermissionService
-from services.plan_seats import member_seat_suspended
-from services.workspace_side import row_in_scope
+from services.plan_seats import live_contexts, member_seat_suspended
+from services.workspace_side import additional_profile, row_in_scope
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import AuthenticationError, AuthorizationError, WorkspaceSlotSuspendedError
 
@@ -371,6 +374,33 @@ async def _require_workspace_member(db: AsyncSession, user: dict, workspace_id: 
     )
 
 
+async def _profile_usage(db: AsyncSession, workspace: Workspace) -> JSONResponse:
+    """The three meters an additional host profile shows, of its workspace alone.
+
+    The limits are the ones the write gates read. Nothing about the account or
+    the plan is asked.
+    """
+    from services import daily_limit_reset
+    from services.effective_quota_service import EffectiveQuotaService
+    from services.quota_service import QuotaService
+
+    quotas = await EffectiveQuotaService(db).get_effective_quotas(workspace.id)
+    today = utcnow().date()
+    per_day = quotas["memories_per_day"]
+    if per_day > 0:
+        per_day += daily_limit_reset.extra_today(workspace, today)
+    contexts = await db.scalar(select(func.count(Context.id)).where(live_contexts(workspace.id)))
+    return profile_usage(
+        workspace.id,
+        memories=(await count_live_memories(db, workspace.id), quotas["memory_limit"]),
+        memories_daily=(
+            await QuotaService(db).read_memories_created_on(workspace.id, today),
+            per_day,
+        ),
+        contexts=(contexts or 0, workspace.effective_max_contexts),
+    )
+
+
 @router.get("/usage/current", response_model=UsageCurrentResponse)
 async def get_workspace_usage_current(
     user: dict = Depends(get_user_from_api_key_or_session),
@@ -390,7 +420,10 @@ async def get_workspace_usage_current(
     """
     from utils import db_transaction
 
-    workspace_id = user.get("current_workspace_id")
+    on_additional_profile = additional_profile() is not None
+    workspace_id = (
+        read_workspace(user) if on_additional_profile else user.get("current_workspace_id")
+    )
     if not workspace_id:
         raise HTTPException(
             status_code=400,
@@ -405,6 +438,10 @@ async def get_workspace_usage_current(
 
         if not workspace:
             raise HTTPException(status_code=404, detail="Workspace not found")
+
+        # Three meters of this workspace, and no query about the account.
+        if on_additional_profile:
+            return await _profile_usage(db, workspace)
 
         # Calculate effective limits (base + addon bonuses) via shared service.
         # Issue #198: include weekly + per-tier values; the legacy "* 7"

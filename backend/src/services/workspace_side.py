@@ -53,6 +53,15 @@ def request_side(profile_id: str | None) -> Iterator[None]:
         _request_side.reset(token)
 
 
+def additional_profile() -> str | None:
+    """The additional host profile the request belongs to.
+
+    None on the default profile and outside a request.
+    """
+    side = _request_side.get()
+    return None if side == DEFAULT_PROFILE_ID else side
+
+
 def _listed() -> bool:
     return bool(configured_profiles())
 

@@ -2156,6 +2156,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             set_mcp_default_context_selection,
             set_mcp_guardrails_selection,
             set_mcp_key_workspace_scope,
+            set_mcp_profile_context_unavailable,
             set_mcp_tool_view_query,
         )
 
@@ -2166,6 +2167,7 @@ async def mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
             query = b""
             set_mcp_key_workspace_scope(connection.workspace_id)
             set_mcp_credential_default_context(connection.context_id)
+            set_mcp_profile_context_unavailable(connection.context_unavailable)
 
         # #1621: the URL's ``?guardrails=`` switch, parsed once per request
         # (pure, no I/O) at the same seam so the ``get_context_info`` handler

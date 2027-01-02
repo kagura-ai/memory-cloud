@@ -240,6 +240,21 @@ class TestPreview:
         assert "51" in response.text
 
 
+@pytest.mark.parametrize("path", ["analyses/preview", "analyses"])
+@pytest.mark.parametrize("other", [{}, {"tags": ["A"]}])
+@pytest.mark.parametrize("value", [[["A", "B"], ["C"]], [], None])
+def test_tag_groups_are_refused_and_never_ignored(client, db_mock, path, other, value):
+    """Ignored, the run would analyze (and pay for) memories outside the groups."""
+    with patch("api.routes.analyses.AnalysisOrchestrator") as orchestrator:
+        response = client.post(
+            f"/api/v1/contexts/{_TEST_CONTEXT_ID}/{path}", json={"tag_groups": value, **other}
+        )
+    assert response.status_code == 422, response.text
+    assert "analyses do not take tag_groups" in response.text
+    orchestrator.assert_not_called()
+    db_mock.execute.assert_not_called()
+
+
 # ============================================================================
 # POST / (start)
 # ============================================================================

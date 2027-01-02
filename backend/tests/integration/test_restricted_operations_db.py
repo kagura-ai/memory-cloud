@@ -171,7 +171,9 @@ async def test_search_answers_the_named_fields_only(world: TurnWorld, candidates
     await _measure(world, ctx, first, 2)
     candidates[:] = [first, second]
 
-    answer = await _call(owner, ws, "search_memories", query="key", context_id=str(ctx))
+    answer = await _call(
+        owner, ws, "search_memories", default=ctx, query="key", context_id=str(ctx)
+    )
     results = answer.pop("results")
     assert answer.pop("confidence") in ("high", "medium", "low", "none")
     assert answer == {"status": "success", "count": 2}
@@ -262,7 +264,7 @@ async def test_a_long_text_is_read_page_by_page(world: TurnWorld) -> None:
     memory = await world.memory(ctx, content=content, tags=["long"])
     offset, pages = 0, []
     while True:
-        with restricted(workspace=ws):
+        with restricted(workspace=ws, default=ctx):
             result = await execute_tool_call(
                 "read_memory", {"memory_id": str(memory), "content_offset": offset}, owner, None
             )
@@ -285,10 +287,17 @@ async def test_a_long_text_is_read_page_by_page(world: TurnWorld) -> None:
     assert len(pages) > 2
     assert "".join(pages) == content
 
-    end = await _call(owner, ws, "read_memory", memory_id=str(memory), content_offset=len(content))
+    end = await _call(
+        owner, ws, "read_memory", default=ctx, memory_id=str(memory), content_offset=len(content)
+    )
     assert end["memory"]["content"] == ""
     past = await _call(
-        owner, ws, "read_memory", memory_id=str(memory), content_offset=len(content) + 1
+        owner,
+        ws,
+        "read_memory",
+        default=ctx,
+        memory_id=str(memory),
+        content_offset=len(content) + 1,
     )
     assert past == {
         "status": "error",
@@ -382,7 +391,7 @@ async def test_the_fields_of_a_listed_memory(world: TurnWorld) -> None:
         "pinned",
         "measurement_count",
     }
-    read = await _call(owner, ws, "read_memory", memory_id=str(memory))
+    read = await _call(owner, ws, "read_memory", default=ctx, memory_id=str(memory))
     assert set(read["memory"]) == set(row) | {"content"}
     assert {key: read["memory"][key] for key in row} == row
 
@@ -439,7 +448,9 @@ async def test_pin_and_unpin_write_only_a_change(world: TurnWorld, async_engine)
 
     async def pin(value: bool) -> tuple[bool, dict[str, Any], list[str]]:
         with _statements(async_engine) as statements:
-            answer = await _call(owner, ws, "set_memory_pin", memory_id=str(memory), pinned=value)
+            answer = await _call(
+                owner, ws, "set_memory_pin", default=ctx, memory_id=str(memory), pinned=value
+            )
         changed = answer.pop("changed")
         assert answer == {"status": "success", "memory_id": str(memory), "pinned": value}
         return changed, await _row(world, memory), statements
@@ -476,10 +487,14 @@ async def test_an_unpin_leaves_a_memory_with_a_trigger_alone(world: TurnWorld) -
     owner, ws, ctx = await _setup(world)
     memory = await world.memory(ctx, delivery_mode="on_trigger", scope="persistent")
     before = await _row(world, memory)
-    answer = await _call(owner, ws, "set_memory_pin", memory_id=str(memory), pinned=False)
+    answer = await _call(
+        owner, ws, "set_memory_pin", default=ctx, memory_id=str(memory), pinned=False
+    )
     assert answer["changed"] is False
     assert await _row(world, memory) == before
-    answer = await _call(owner, ws, "set_memory_pin", memory_id=str(memory), pinned=True)
+    answer = await _call(
+        owner, ws, "set_memory_pin", default=ctx, memory_id=str(memory), pinned=True
+    )
     assert answer["changed"] is True
     assert (await _row(world, memory))["delivery_mode"] == "always"
 
@@ -670,7 +685,7 @@ async def test_a_text_over_the_limit(world: TurnWorld) -> None:
 async def test_another_workspace_of_the_same_user_is_not_found(
     world: TurnWorld, candidates
 ) -> None:
-    owner, ws, _ctx = await _setup(world)
+    owner, ws, ctx = await _setup(world)
     other = await world.workspace(owner)
     foreign_ctx = await world.context(other, owner)
     foreign = await world.memory(foreign_ctx, tags=["home"])
@@ -686,11 +701,61 @@ async def test_another_workspace_of_the_same_user_is_not_found(
             ("set_memory_pin", {"memory_id": memory, "pinned": True}),
         ):
             sent = {k: str(v) if isinstance(v, UUID) else v for k, v in args.items()}
-            answer = await _call(owner, ws, name, **sent)
+            answer = await _call(owner, ws, name, default=ctx, **sent)
             code = "context_not_found" if "context_id" in args else "not_found"
             assert answer == {"status": "error", "error": code, "message": NOT_FOUND}, name
     assert await _rows(world, other, owner) == before
     assert [row[1:] for row in await _usage(world, owner)] == [(404, ws, None)] * 12
+
+
+async def test_another_context_of_the_workspace_is_not_found(world: TurnWorld, candidates) -> None:
+    """All six, like ids that do not exist, in the answer and in the usage row (#3435)."""
+    owner, ws, ctx = await _setup(world)
+    other = ws
+    foreign_ctx = await world.context(ws, owner)
+    foreign = await world.memory(foreign_ctx, tags=["home"])
+    candidates[:] = [foreign]
+    before = await _rows(world, other, owner)
+    for context, memory in ((foreign_ctx, foreign), (uuid4(), uuid4())):
+        for name, args in (
+            ("append_memory", {"content": "c", "idempotency_key": "k", "context_id": context}),
+            ("search_memories", {"query": "q", "context_id": context}),
+            ("list_memories", {"context_id": context}),
+            ("list_memory_tags", {"context_id": context}),
+            ("read_memory", {"memory_id": memory}),
+            ("set_memory_pin", {"memory_id": memory, "pinned": True}),
+        ):
+            sent = {k: str(v) if isinstance(v, UUID) else v for k, v in args.items()}
+            answer = await _call(owner, ws, name, default=ctx, **sent)
+            code = "context_not_found" if "context_id" in args else "not_found"
+            assert answer == {"status": "error", "error": code, "message": NOT_FOUND}, name
+    assert await _rows(world, other, owner) == before
+    assert [row[1:] for row in await _usage(world, owner)] == [(404, ws, None)] * 12
+
+
+async def test_a_refused_context_is_recorded_like_an_unknown_one(world: TurnWorld) -> None:
+    """The one access event of a refusal holds the id the caller named and no reason (#3165)."""
+    owner, ws, ctx = await _setup(world)
+    beside = await world.context(ws, owner)
+    recorded = []
+    for context in (beside, uuid4()):
+        with patch("services.memory_access_event_writer.emit_request_deny") as deny:
+            for name, args in (
+                ("append_memory", {"content": "c", "idempotency_key": "k"}),
+                ("search_memories", {"query": "q"}),
+                ("list_memories", {}),
+                ("list_memory_tags", {}),
+            ):
+                await _call(owner, ws, name, default=ctx, context_id=str(context), **args)
+        assert {call.kwargs.pop("context_id") for call in deny.await_args_list} == {context}
+        recorded.append([(call.args, call.kwargs) for call in deny.await_args_list])
+    assert recorded[0] == recorded[1]
+    assert [(args[0], kwargs) for args, kwargs in recorded[0]] == [
+        ("remember", {"access": "write"}),
+        ("recall", {"access": "read"}),
+        ("list", {"access": "read"}),
+        ("list", {"access": "read"}),
+    ]
 
 
 async def test_a_member_who_may_only_read(world: TurnWorld, candidates) -> None:
@@ -706,7 +771,7 @@ async def test_a_member_who_may_only_read(world: TurnWorld, candidates) -> None:
         "permission_denied",
         "This is not allowed with this credential.",
     )
-    pin = await _call(reader, ws, "set_memory_pin", memory_id=str(memory), pinned=True)
+    pin = await _call(reader, ws, "set_memory_pin", default=ctx, memory_id=str(memory), pinned=True)
     assert pin["status"] == "error"
     assert pin["message"] in (NOT_FOUND, "This is not allowed with this credential.")
     assert await _row(world, memory) == before
@@ -739,7 +804,7 @@ async def test_the_calls_do_not_pick_the_context_of_other_connections(
     await _call(owner, ws, "search_memories", default=ctx, query="q")
     await _call(owner, ws, "list_memories", default=ctx)
     await _call(owner, ws, "list_memory_tags", default=ctx)
-    await _call(owner, ws, "read_memory", memory_id=str(memory))
-    await _call(owner, ws, "set_memory_pin", memory_id=str(memory), pinned=True)
+    await _call(owner, ws, "read_memory", default=ctx, memory_id=str(memory))
+    await _call(owner, ws, "set_memory_pin", default=ctx, memory_id=str(memory), pinned=True)
     assert len(await _usage(world, owner)) == 7
     assert await picked() == used

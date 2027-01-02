@@ -22,6 +22,7 @@ from auth.exceptions import (
     NotAuthenticatedError,
     TokenRefreshError,
 )
+from config.host_profile_google import ProfileGoogleClient
 from utils.datetime import utcnow
 
 logger = logging.getLogger(__name__)
@@ -408,6 +409,7 @@ class OAuth2Manager:
         state: str,
         select_account: bool = False,
         request_auth_time: bool = False,
+        client: ProfileGoogleClient | None = None,
     ) -> str:
         """Get OAuth2 authorization URL for Web flow.
 
@@ -420,6 +422,8 @@ class OAuth2Manager:
                 link. Google returns it only to a verified app with Session age
                 claims enabled. It does not change the prompt: Google has no
                 ``prompt=login`` and does not honour ``max_age``.
+            client: The client of an additional host profile; absent: the one
+                of the default host (``GOOGLE_CLIENT_ID``).
 
         Returns:
             Authorization URL to redirect user to
@@ -431,7 +435,7 @@ class OAuth2Manager:
             ...     state="random_csrf_token"
             ... )
         """
-        client_id = os.getenv("GOOGLE_CLIENT_ID")
+        client_id = client.client_id if client else os.getenv("GOOGLE_CLIENT_ID")
         if not client_id:
             raise ValueError("GOOGLE_CLIENT_ID environment variable not set")
 
@@ -468,12 +472,15 @@ class OAuth2Manager:
 
         return auth_url
 
-    def exchange_code_web(self, code: str, redirect_uri: str) -> Credentials:
+    def exchange_code_web(
+        self, code: str, redirect_uri: str, client: ProfileGoogleClient | None = None
+    ) -> Credentials:
         """Exchange authorization code for credentials (Web flow).
 
         Args:
             code: Authorization code from Google
             redirect_uri: Same redirect_uri used in authorization
+            client: As for ``get_authorization_url_web``
 
         Returns:
             Google OAuth2 credentials
@@ -483,8 +490,8 @@ class OAuth2Manager:
 
         Blocking (HTTP to Google's token endpoint): call it off the event loop.
         """
-        client_id = os.getenv("GOOGLE_CLIENT_ID")
-        client_secret = os.getenv("GOOGLE_CLIENT_SECRET")
+        client_id = client.client_id if client else os.getenv("GOOGLE_CLIENT_ID")
+        client_secret = client.client_secret if client else os.getenv("GOOGLE_CLIENT_SECRET")
 
         if not client_id or not client_secret:
             raise ValueError("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET required")

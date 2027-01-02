@@ -45,9 +45,17 @@ from tests.api.test_session_mfa_gate import (
     manager,  # noqa: F401
     stack,  # noqa: F401
 )
-from tests.auth._host_profiles import LISTED, http_scope, recording_store, use_access, use_profiles
+from tests.auth._host_profiles import (
+    LISTED,
+    SECOND_GOOGLE,
+    http_scope,
+    recording_store,
+    use_access,
+    use_google_clients,
+    use_profiles,
+)
 from tests.auth._mfa_policy import set_policy
-from tests.auth.test_profile_routes import GRANT_ID, THREE_NAMES
+from tests.auth.test_profile_routes import THREE_NAMES, with_ids
 
 HOSTS = THREE_NAMES.hosts
 MAIN, WWW, _ALIAS = HOSTS
@@ -264,13 +272,13 @@ def test_one_line_is_logged(monkeypatch, client) -> None:
 
 
 def _listed_requests() -> list[tuple[str, str, str]]:
-    return [
-        (method, path.replace("{grant_id}", GRANT_ID), origin)
-        for (method, path), origin in LISTED_ROWS.items()
-    ]
+    return [(method, with_ids(path), origin) for (method, path), origin in LISTED_ROWS.items()]
 
 
-def test_a_listed_route_answers_on_the_host_of_its_origin_only(answering) -> None:
+def test_a_listed_route_answers_on_the_host_of_its_origin_only(monkeypatch, answering) -> None:
+    use_google_clients(monkeypatch, SECOND_GOOGLE)
+    google = MagicMock(**{"get_authorization_url_web.return_value": "https://idp.example.org/"})
+    monkeypatch.setattr(auth_routes, "_oauth2_manager", google)
     wrong: list[str] = []
     for method, path, origin in _listed_requests():
         extra = {"data": FORMS[method, path]} if (method, path) in FORMS else {}

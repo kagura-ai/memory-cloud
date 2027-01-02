@@ -103,7 +103,10 @@ SKELETON_PATH = Path(__file__).parent / "fixtures" / "tool_schema_skeleton.json"
 # full list 117,068, under its unchanged ceiling.
 # #3368 named list_contexts in bootstrap's text, paid for inside that description:
 # full list 117,083, core list 42,102; no ceiling moved.
-FULL_LIST_BUDGET = 117_100  # (#3346) was 116,900 (#3345), 115,700 (#3344)
+# The two measurement lists took tag_groups (non-core): full list 117,376 (+293).
+# The filters of recall and list name it too, paid for in part by list's "(ISO 8601)":
+# full list 117,393, the core list under its unchanged ceiling.
+FULL_LIST_BUDGET = 117_400  # was 117,100 (#3346), 116,900 (#3345), 115,700 (#3344)
 # #1973 added create_context / update_context / delete_context: core list 39,575.
 # #2353 added create_edge (1,398) and moved Returns detail of reference, remember
 # and bootstrap into the guide: core list 41,331 under an unchanged ceiling.

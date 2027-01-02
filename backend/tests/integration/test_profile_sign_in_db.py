@@ -42,6 +42,7 @@ from tests.api._profile_requests import (
 )
 from tests.auth._host_profiles import LISTED, SECOND, use_access, use_profiles
 from tests.integration import test_sign_in_route_pins_db as pins
+from tests.integration.test_profile_workspace_db import _remove_account
 from tests.integration.test_sign_in_route_pins_db import (  # noqa: F401
     World,
     _email_account,
@@ -157,9 +158,12 @@ async def test_an_account_created_on_a_profile_has_its_rows_in_one_commit(
         terms = await db.scalar(select(TermsAcceptance).where(TermsAcceptance.user_id == sub))
         assert terms is not None
         assert (terms.host_profile, terms.version, terms.source) == ("second", VERSION, "login")
-    assert (await _rows(world, sub))["workspace_members"] == []
+    # The Google sign-in prepares the workspace of the profile.
+    workspaces = (await _rows(world, sub))["workspace_members"]
+    assert len(workspaces) == (1 if provider == "google" else 0)
     assert await host_profile_access(sub, "second") == "allow"
     assert await host_profile_access(sub, "default") == "refuse"
+    await _remove_account(world.maker, sub)
 
 
 @pytest.mark.parametrize("provider", ["google", "github"])

@@ -32,7 +32,13 @@ _NOT_FOUND = "Not found."
 MESSAGES: dict[str, str] = {
     "invalid_argument": _NOT_VALID,
     "validation_error": _NOT_VALID,
-    "context_id_required": "No context is available for this call. Send context_id.",
+    "context_not_prepared": (
+        "The storage of this account is not prepared yet. Signing in again on the website "
+        "completes it; then repeat the call."
+    ),
+    "context_unavailable": (
+        "The storage of this account is not available. Only an administrator can restore it."
+    ),
     "invalid_context_id_format": INVALID_ID,
     "invalid_memory_id_format": INVALID_ID,
     "context_not_found": _NOT_FOUND,

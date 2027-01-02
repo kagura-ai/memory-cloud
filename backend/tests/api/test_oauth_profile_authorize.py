@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 from markupsafe import escape
+from structlog.testing import capture_logs
 
 import api.main as api_main
 import auth.session as auth_session
@@ -276,14 +277,87 @@ def test_a_submission_without_a_session(site) -> None:
     assert site.opened == 0
 
 
-@pytest.mark.parametrize("verdict", ["enrol", "reauth"])
-def test_a_session_the_sign_in_policy_holds(site, monkeypatch, verdict: str) -> None:
+def test_a_session_that_has_to_sign_in_again(site, monkeypatch) -> None:
+    """The account has a second factor, this session was opened without it."""
     sid = site.session()
-    _verdict(monkeypatch, verdict)
+    _verdict(monkeypatch, "reauth")
     assert _return_to(site.get(sid)).startswith(BASE + PATH)
     refused = site.post(sid)
+    assert (refused.status_code, refused.json()["error"]) == (401, "AUTH-313")
+    assert site.opened == 0
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+@pytest.mark.parametrize(
+    ("language", "heading"),
+    [("en", "Set up a second factor"), ("ja", "2 段階認証の設定が必要です")],
+)
+def test_an_account_without_a_second_factor_gets_a_page(
+    site, monkeypatch, language: str, heading: str, method: str
+) -> None:
+    """The sign-in page would send the browser back here, again and again."""
+    sid = site.session()
+    _verdict(monkeypatch, "enrol")
+    site.store.commands.clear()
+    with capture_logs() as lines:
+        answer = getattr(site, method)(
+            sid, params={"state": "the-state"}, headers={"accept-language": language}
+        )
+
+    assert answer.status_code == 403
+    assert _headers(answer) == HEADERS["page"]
+    assert f'<html lang="{language}">' in answer.text
+    assert f"<h1>{heading}</h1>" in answer.text
+    assert HOST in answer.text
+    for absent in (CLIENT, str(escape(CLIENT_NAME)), EMAIL, "app.example", "the-state"):
+        assert absent not in answer.text
+    assert site.opened == 0
+    # The session is read, and not renewed.
+    assert site.store.commands == [("get", f"session:{sid}")]
+    site.grant.assert_not_called()
+    site.notices.assert_not_called()
+
+    (line,) = [x for x in lines if x["event"] == "oauth_authorize_profile_access_refused"]
+    assert (line["outcome"], line["method"]) == ("second_factor", method.upper())
+    for secret in (sid, "the-state", CHALLENGE, EMAIL):
+        assert secret not in repr(lines)
+
+
+@pytest.mark.parametrize("method", ["get", "post"])
+def test_a_sign_in_policy_that_cannot_be_read_gets_a_page(site, monkeypatch, method: str) -> None:
+    """A new sign-in would come back here as long as the read fails."""
+    sid = site.session()
+    _verdict(monkeypatch, "unavailable")
+    with capture_logs() as lines:
+        answer = getattr(site, method)(sid, params={"state": "the-state"})
+
+    assert answer.status_code == 503
+    assert _headers(answer) == HEADERS["page"]
+    assert "<h1>Please try again</h1>" in answer.text
+    for absent in (CLIENT, str(escape(CLIENT_NAME)), EMAIL, "app.example", "the-state"):
+        assert absent not in answer.text
+    assert site.opened == 0
+    site.grant.assert_not_called()
+    (line,) = [x for x in lines if x["event"] == "oauth_authorize_profile_access_refused"]
+    assert (line["outcome"], line["method"]) == ("unavailable", method.upper())
+
+
+@pytest.mark.parametrize("verdict", ["enrol", "reauth", "unavailable"])
+def test_the_default_host_sends_a_held_session_to_its_sign_in_page(
+    site, monkeypatch, verdict: str
+) -> None:
+    """The sign-in page of the default host shows the set-up of the second factor itself."""
+    host = "app.example.com"
+    signed_out = site.get(host=host)
+    sid = site.session("default")
+    _verdict(monkeypatch, verdict)
+    held = site.get(sid, host=host)
+    assert (held.status_code, held.content) == (307, b"")
+    assert held.headers["location"] == signed_out.headers["location"]
+    assert held.headers["location"].startswith("https://memory.example.test/login?return_to=")
+    refused = site.post(sid, host=host)
     assert (refused.status_code, refused.json()["error"]) == (
-        (403, "AUTH-311") if verdict == "enrol" else (401, "AUTH-313")
+        {"enrol": (403, "AUTH-311"), "reauth": (401, "AUTH-313")}.get(verdict, (503, "AUTH-304"))
     )
     assert site.opened == 0
 

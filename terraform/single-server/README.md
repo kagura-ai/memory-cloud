@@ -765,6 +765,11 @@ they are rotated out or the container is recreated. Sibling vhosts dropped into
 lines pass through the same default logger. See
 [`docs/deployment.md` → Closed-beta invite links](../../docs/deployment.md#closed-beta-invite-links-issue-1581).
 
+**Sign-in and authorize requests.** Both `log` blocks also write `REDACTED` for the
+query of `/api/v1/oauth/authorize` and of the Google and GitHub callbacks, and for the
+values of `return_to` and `code`. See
+[`docs/deployment.md` → Authorize requests in the logs](../../docs/deployment.md#authorize-requests-in-the-logs).
+
 **Resource tokens.** Both `log` blocks also drop the `X-Resource-Api-Key`
 request header — the resource token an ingester authenticates
 `POST /api/v1/resources/<slug>/events` with. Caddy redacts only `Cookie` and

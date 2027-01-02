@@ -19,6 +19,7 @@ from fastapi import Request
 
 from auth.host_profile import request_host_is, request_profile_id
 from auth.oauth_profile import oauth_profile
+from auth.profile_google import profile_google_client
 from config.host_profiles import DEFAULT_PROFILE_ID
 from utils.exceptions import SurfaceSwitchedOffError
 
@@ -47,12 +48,21 @@ _MCP_PATHS: Final = frozenset({"/mcp", "/mcp/"})
 
 
 def provider_sign_in_offered(host_profile: str) -> bool:
-    """Whether a provider (external) sign-in can start or finish on the profile.
+    """Whether every provider start and callback exists on the profile.
 
-    Only on the default profile in this release: a ``HOST_PROFILES`` entry has
-    no provider settings. Its own function: a test replaces it.
+    Only on the default one: the GitHub sign-in, and the connect and refresh
+    starts of a signed-in session. For the Google sign-in ask
+    ``google_sign_in_offered``. Its own function: a test replaces it.
     """
     return host_profile == DEFAULT_PROFILE_ID
+
+
+def google_sign_in_offered(host_profile: str) -> bool:
+    """Whether a Google sign-in can start and finish on the profile.
+
+    On an additional one only with a client of its own (``auth.profile_google``).
+    """
+    return host_profile == DEFAULT_PROFILE_ID or profile_google_client(host_profile) is not None
 
 
 async def require_default_profile(request: Request) -> None:

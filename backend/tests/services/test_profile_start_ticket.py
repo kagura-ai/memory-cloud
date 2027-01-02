@@ -41,7 +41,10 @@ KEYS = {
     "method",
     "identity_proven_at",
     "expires_at",
+    "return_to",
 }
+#: The one key whose value may be null.
+REQUIRED = KEYS - {"return_to"}
 VALUE = "A" * 43
 
 
@@ -116,6 +119,7 @@ async def test_the_record_holds_these_keys_and_nothing_else(store) -> None:
         "host_profile": "second",
         "amr": "pwd+mfa",
         "method": "password_totp",
+        "return_to": None,
     }
     secrets = {
         account.email,
@@ -169,6 +173,19 @@ async def test_reading_consumes_nothing(store) -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_target_is_kept_as_it_was_given(store) -> None:
+    target = "https://second.example.org/notes?state=a%2Bb%26c&x=\u65e5"
+    value = await issue_start_ticket(
+        _account(), amr="pwd", method="password", host_profile="second", return_to=target
+    )
+
+    assert store.sent == ["SET"]
+    read = await read_start_ticket(value)
+    assert read is not None and read.return_to == target
+    assert await take_start_ticket(value) == read
+
+
+@pytest.mark.asyncio
 async def test_a_ticket_is_taken_once(store) -> None:
     value = await _issue()
     read = await read_start_ticket(value)
@@ -215,6 +232,7 @@ def _record(**changed: Any) -> dict[str, Any]:
         "method": "password",
         "identity_proven_at": now.isoformat(),
         "expires_at": (now + timedelta(seconds=600)).isoformat(),
+        "return_to": None,
         **changed,
     }
 
@@ -229,6 +247,7 @@ NO_RECORDS: dict[str, Any] = {
     },
     **{f"empty {key}": json.dumps(_record(**{key: ""})) for key in sorted(KEYS)},
     **{f"{key} is a number": json.dumps(_record(**{key: 5})) for key in sorted(KEYS)},
+    **{f"{key} is null": json.dumps(_record(**{key: None})) for key in sorted(REQUIRED)},
     "one more key": json.dumps(_record(email="person@example.test")),
     "another amr": json.dumps(_record(amr="passkey")),
     "another method": json.dumps(_record(method="passkey")),

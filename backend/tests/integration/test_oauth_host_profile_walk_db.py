@@ -97,6 +97,11 @@ THIRD_HOST = "third.example.net"
 SECOND_RESOURCE = "https://second.example.org/mcp"
 TOKEN_URL = "/api/v1/oauth/token"
 NOT_FOUND = {"error": "HTTP-404", "message": "Not Found", "details": {}}
+INVALID_TOKEN = {
+    "error": "HTTP-401",
+    "message": "Invalid or expired Bearer token",
+    "details": {},
+}
 ROLES = ("web", "kept", "device", "secret", "basic")
 TABLES = (
     "oauth_clients",
@@ -676,8 +681,9 @@ SIGNED_OUT_THERE = {
     "name", sorted(n for n, p in PRESENTATIONS.items() if p.endpoint not in SERVED_ENDPOINTS)
 )
 async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, name: str) -> None:
-    """The other OAuth routes and the REST API (#3425) are closed there. The MCP endpoint
-    accepts a token of the profile, whose account may not use it here (#3420)."""
+    """The other OAuth routes are closed there (#3425). The MCP endpoint accepts a token
+    of the profile, whose account may not use it here (#3420). A REST read takes a
+    session only: the token is refused like an unknown one."""
     use_profiles(monkeypatch, SECOND)
     values = await walk.rows(walk.second, "second")
     before = await walk.stored()
@@ -693,6 +699,11 @@ async def test_the_rows_of_a_profile_at_its_own_host(walk: Walk, monkeypatch, na
         assert answer.store == [("get", "session:<sid>")]
     elif name in MCP_PRESENTATIONS:
         assert (answer.status, answer.body) == (403, NO_ACCESS)
+    elif name.startswith("rest"):
+        assert (answer.status, answer.body) == (401, INVALID_TOKEN)
+        # The lookup of the token, and nothing after it.
+        assert answer.statements == ["SELECT oauth_tokens"]
+        assert (answer.store, answer.redis) == ([], [])
     else:
         assert (answer.status, answer.body) == (404, NOT_FOUND)
         assert (answer.statements, answer.store, answer.redis) == ([], [], [])

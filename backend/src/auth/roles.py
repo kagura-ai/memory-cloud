@@ -32,6 +32,7 @@ from config.settings import get_settings
 from utils.datetime import to_utc_iso, utcnow
 from utils.exceptions import (
     ConflictError,
+    HostProfileAccessRefusedError,
     ProviderLinkConfirmable,
     UnlinkedProviderSignInError,
 )
@@ -718,8 +719,9 @@ class RoleManager:
                 its sub as ``user_id`` — the account removed this sign-in
                 method. No role is returned and nothing is written.
             HostProfileAccessRefusedError: When this identity would be linked
-                automatically to an account that may not use ``host_profile``.
-                Nothing is written.
+                automatically to an account that may not use ``host_profile``,
+                or would create an account where that profile offers no
+                sign-up. Nothing is written.
             HostProfileAccessUnavailableError: When that could not be read;
                 likewise.
             ValueError: A new account on an additional host profile without
@@ -1001,6 +1003,18 @@ class RoleManager:
                     if entry is None or (version and accepted_terms != version):
                         raise ValueError("The account cannot be created on this host profile")
                     await db.flush()
+                    # Whether the profile offers sign-up is asked again here,
+                    # under the address lock: a caller that saw an account
+                    # hold the address did not ask, and that account may be
+                    # gone by now. After the flush, so that an identity whose
+                    # user id exists takes the handling below.
+                    from auth.session_grant import require_profile_access
+
+                    try:
+                        await require_profile_access(None, host_profile=host_profile)
+                    except HostProfileAccessRefusedError:
+                        await db.rollback()
+                        raise
                     await add_account_host_profile(db, user_id, host_profile, via="signup")
                     if version:
                         from services.terms_service import TermsService

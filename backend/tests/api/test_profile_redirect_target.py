@@ -142,16 +142,19 @@ def test_the_frontend_base_is_not_read_on_an_additional_profile(monkeypatch) -> 
 PROFILE_CALLERS = {
     ("auth.py", "password_login"),
     ("auth.py", "mfa_verify"),
+    ("auth.py", "_answer_profile_start"),
+    ("profile_start.py", "confirm_start"),
+    ("auth.py", "google_callback"),
+    ("auth.py", "_answer_google_start"),
+    ("auth.py", "_email_in_use_redirect"),
+    ("auth.py", "_terms_required_redirect"),
     ("email_signup.py", "complete_email_signup"),
 }
 # Never reached on an additional profile: they ask without one.
 DEFAULT_ONLY_CALLERS = {
-    ("auth.py", "google_callback"),
     ("auth.py", "github_callback"),
     ("auth.py", "_maybe_link_redirect"),
     ("auth.py", "_offer_link_confirmation"),
-    ("auth.py", "_email_in_use_redirect"),
-    ("auth.py", "_terms_required_redirect"),
     ("auth.py", "_invite_terms_bounce"),
     ("passkeys.py", "authenticate_verify"),
     ("passkeys.py", "second_step_verify"),
@@ -175,7 +178,7 @@ def _redirect_calls(file: str) -> Iterator[tuple[tuple[str, str], str | None]]:
                 yield (file, function.name), given[0] if given else None
 
 
-def test_the_three_routes_pass_their_profile() -> None:
+def test_the_routes_pass_their_profile() -> None:
     """Which other call passes a profile is the table of the session-store ratchet."""
     given: dict[tuple[str, str], set[str | None]] = defaultdict(set)
     for file in sorted({file for file, _ in PROFILE_CALLERS | DEFAULT_ONLY_CALLERS}):

@@ -35,7 +35,7 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import ObjectDeletedError
 
@@ -58,6 +58,7 @@ from services.capacity_lock import ensure_not_capacity_locked
 from tasks.analysis_tasks import cancel_run_task, register_run_task, run_analysis_task
 from utils.exceptions import ConflictError, NotFoundException, ValidationError
 from utils.logger import get_logger
+from utils.tag_groups import TAG_GROUPS_KEY
 
 logger = get_logger(__name__)
 
@@ -127,6 +128,14 @@ class AnalysisPreviewRequest(BaseModel):
     model_id: int | None = None
 
     model_config = {"populate_by_name": True}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_tag_groups(cls, data: Any) -> Any:
+        """Other unknown keys are ignored; this one would leave the run too wide."""
+        if isinstance(data, dict) and TAG_GROUPS_KEY in data:
+            raise ValueError("analyses do not take tag_groups; nothing was analyzed")
+        return data
 
     @field_validator("from_dt", "to_dt", mode="after")
     @classmethod

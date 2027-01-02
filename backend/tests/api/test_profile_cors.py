@@ -22,9 +22,16 @@ from auth.profile_routes import PROFILE_ROUTE_PATTERNS, PROFILE_ROUTES
 from auth.session import SESSION_COOKIE_NAME
 from config.host_profiles import HostProfile
 from config.settings import get_settings
-from tests.auth._host_profiles import SECOND, THIRD, recording_store, use_profiles
+from tests.auth._host_profiles import (
+    SECOND,
+    SECOND_GOOGLE,
+    THIRD,
+    recording_store,
+    use_google_clients,
+    use_profiles,
+)
 from tests.auth.test_oauth_surface_table import SPLIT
-from tests.auth.test_profile_routes import GRANT_ID
+from tests.auth.test_profile_routes import GRANT_ID, with_ids
 from tests.integration._oauth_profile_pins import AsyncRedisRecorder
 from tests.mcp_server.test_mcp_host_profile_pins import INITIALIZE
 
@@ -226,11 +233,12 @@ def _rows() -> dict[tuple[str, str], set[str]]:
     rows: dict[tuple[str, str], set[str]] = {}
     for (method, path), origin in {**PROFILE_ROUTES, **PROFILE_ROUTE_PATTERNS}.items():
         for host in hosts[origin]:
-            rows.setdefault((host, path.replace("{grant_id}", GRANT_ID)), set()).add(method)
+            rows.setdefault((host, with_ids(path)), set()).add(method)
     return rows
 
 
-def test_the_methods_are_those_of_the_table(served) -> None:
+def test_the_methods_are_those_of_the_table(monkeypatch, served) -> None:
+    use_google_clients(monkeypatch, SECOND_GOOGLE)
     rows = _rows()
     assert len(rows) >= 27
     for (host, path), methods in rows.items():

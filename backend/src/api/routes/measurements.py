@@ -31,7 +31,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.tag_groups_query import TagGroupsParam, tag_groups_param
 from auth.dependencies import APIKeyOrSessionUser
+from auth.profile_reads import read_context, read_workspace
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from services.agent_binding_service import binding_memory_sql_predicate
@@ -45,6 +47,7 @@ from services.measurement_service import (
     parse_iso_argument,
 )
 from services.permission_service import PermissionService
+from services.workspace_side import additional_profile
 from utils.exceptions import ValidationError
 from utils.logger import get_logger
 
@@ -138,10 +141,11 @@ async def get_measurement_access(
 ) -> MeasurementReadScope:
     """The caller's access facts; the uniform 404 when the context is not readable."""
     user_id = user["user_id"]
+    await read_context(db, user, context_id)
     context = await perm.resolve_context_for_workspace_read(
         user_id,
         context_id,
-        key_workspace_id=user.get("api_key_workspace_id"),
+        key_workspace_id=read_workspace(user),
         capacity=CapacityPolicy.BLOCKED,
     )
     return MeasurementReadScope(
@@ -160,6 +164,8 @@ Tags = Annotated[
 TagsMatch = Annotated[
     str | None, Query(description="`any` (default) or `all` of `tags`; needs `tags`")
 ]
+TagGroups = Annotated[TagGroupsParam, Depends(tag_groups_param)]
+_NO_TAG_GROUPS = TagGroupsParam()
 SourceRef = Annotated[
     str | None,
     Query(
@@ -214,6 +220,7 @@ async def list_measurement_metrics(
     end: End = None,
     tags: Tags = None,
     tags_match: TagsMatch = None,
+    tag_groups: TagGroups = _NO_TAG_GROUPS,
     source_ref: SourceRef = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
     cursor: str | None = Query(
@@ -227,9 +234,9 @@ async def list_measurement_metrics(
     One row per exact `(metric, unit)` pair, sorted by metric then unit in byte
     order, unitless first. Units are never merged or converted. `count` and the
     latest value are of the observations the caller can read that match `tags`
-    and `source_ref` and lie in the window from `start` (inclusive) to `end`
-    (exclusive); a pair with no observation in it has no row. There is no
-    default window. Takes no metric or unit filter.
+    (or `tag_groups`) and `source_ref` and lie in the window from `start`
+    (inclusive) to `end` (exclusive); a pair with no observation in it has no
+    row. There is no default window. Takes no metric or unit filter.
     """
     try:
         flt = build_measurement_filter(
@@ -237,6 +244,7 @@ async def list_measurement_metrics(
             end=_bound(end, "end"),
             tags=tags,
             tags_match=tags_match,
+            tag_groups=tag_groups.parse(),
             source_ref=source_ref,
         )
         page = await service.list_metrics(context_id, flt, access, limit=limit, cursor=cursor)
@@ -290,6 +298,11 @@ async def read_measurement_series(
     try:
         # Resolved here because the reply states it; the service checks it again.
         flt = build_measurement_filter(metric=metric, unit_mode=unit_mode, unit=unit)
+        # An additional host profile shows a person their own values: never a mix of units.
+        if flt.unit_mode == "all" and additional_profile() is not None:
+            raise ValueError(
+                "select unit, or unit_mode=unitless: units are not aggregated together"
+            )
         series = await service.recall_series(
             context_id,
             metric,
@@ -331,6 +344,7 @@ async def list_measurements(
     end: str | None = Query(None, description="ISO 8601, exclusive; naive = UTC"),
     tags: Tags = None,
     tags_match: TagsMatch = None,
+    tag_groups: TagGroups = _NO_TAG_GROUPS,
     source_ref: SourceRef = None,
     memory_id: MemoryId = None,
     limit: Limit = DEFAULT_PAGE_SIZE,
@@ -357,6 +371,7 @@ async def list_measurements(
             end=_bound(end, "end"),
             tags=tags,
             tags_match=tags_match,
+            tag_groups=tag_groups.parse(),
             source_ref=source_ref,
             memory_id=memory_id,
         )

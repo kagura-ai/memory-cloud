@@ -33,13 +33,15 @@ logger = get_logger(__name__)
 
 @dataclass(frozen=True)
 class ProfileConnection:
-    """The workspace of the request, the context of a call that names none, and the plan."""
+    """The workspace of the request, the one context its calls work in, and the plan."""
 
     workspace_id: UUID
-    #: None: the workspace holds no live context.
+    #: None: there is no context to work in; ``context_unavailable`` says why.
     context_id: UUID | None
     #: None: the plan could not be read; the request is not limited (#3428).
     allowance: RequestAllowance | None = None
+    #: The context is deleted or not the account's; False without a context: none was prepared yet (#3435).
+    context_unavailable: bool = False
 
 
 #: ``no_access``: the account may not use the profile. ``no_workspace``: it has
@@ -69,7 +71,7 @@ async def _plan_allowance(db: AsyncSession, workspace_id: UUID) -> RequestAllowa
 async def resolve_profile_connection(
     user_id: str, *, host_profile: str
 ) -> ProfileConnection | ProfileConnectionRefusal:
-    """The workspace, the default context and the plan of an accepted request.
+    """The workspace, its one context and the plan of an accepted request.
 
     Four reads in one short session, which ends before the request goes on.
 
@@ -92,7 +94,7 @@ async def resolve_profile_connection(
         return ProfileConnectionRefusal("no_access")
 
     from db.base import get_db
-    from services.profile_workspace import owned_profile_workspace_id, profile_default_context_id
+    from services.profile_workspace import owned_profile_workspace_id, profile_fixed_context
 
     async with contextlib.aclosing(get_db()) as sessions:
         async for db in sessions:
@@ -104,9 +106,13 @@ async def resolve_profile_connection(
             workspace_id = await owned_profile_workspace_id(db, user_id, host_profile=host_profile)
             if workspace_id is None:
                 return ProfileConnectionRefusal("no_workspace")
+            fixed = await profile_fixed_context(
+                db, user_id, workspace_id, host_profile=host_profile
+            )
             return ProfileConnection(
                 workspace_id,
-                await profile_default_context_id(db, workspace_id, host_profile=host_profile),
+                fixed.context_id,
                 await _plan_allowance(db, workspace_id),
+                context_unavailable=fixed.unavailable,
             )
     raise RuntimeError("get_db yielded no session")  # pragma: no cover - it always yields

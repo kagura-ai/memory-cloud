@@ -363,7 +363,7 @@ Returns: {confidence: {level, ...}, status, results: [{memory_id, date?, date_so
                     },
                     "filters": {
                         "type": "object",
-                        "description": "ANDed: type, scope, tags (tags_match, tags_normalize), importance {gte|lte|gt|lt}, created_/updated_/observed_after/before, event_after/before, source_uri_prefix, source_type, trust_tier='trusted', near, within.",
+                        "description": "ANDed: type, scope, tags (tags_match, tags_normalize) or tag_groups, importance {gte|lte|gt|lt}, created_/updated_/observed_after/before, event_after/before, source_uri_prefix, source_type, trust_tier='trusted', near, within.",
                     },
                     "context_id": {
                         "type": "string",
@@ -2153,7 +2153,7 @@ Manual: guide(["list"]).""",
                     },
                     "filters": {
                         "type": "object",
-                        "description": 'Exact, ANDed: type, scope, source_type, delivery_mode, tags (+ tags_match any|all, tags_normalize), importance {gte|lte|gt|lt}, created_/updated_/observed_after/before, event_after/before (ISO 8601), source_uri_prefix, source_ref, trust_tier=\'trusted\', details.<key> (scalar, same JSON type: 2 is not "2"). near/within: recall_nearby, outside the core profile (describe_tools(["recall_nearby"])).',
+                        "description": 'Exact, ANDed: type, scope, source_type, delivery_mode, tags (+ tags_match any|all, tags_normalize) or tag_groups, importance {gte|lte|gt|lt}, created_/updated_/observed_after/before, event_after/before, source_uri_prefix, source_ref, trust_tier=\'trusted\', details.<key> (scalar, same JSON type: 2 is not "2"). near/within: recall_nearby, outside the core profile (describe_tools(["recall_nearby"])).',
                     },
                     "order_by": {
                         "type": "string",
@@ -2463,6 +2463,11 @@ Returns: {status, metrics: [{metric, unit, count, latest_value, latest_measured_
                         "enum": ["any", "all"],
                         "description": "Default 'any'.",
                     },
+                    "tag_groups": {
+                        "type": "array",
+                        "items": {"type": "array", "items": {"type": "string"}},
+                        "description": "Instead of tags: [[A,B],[C]] = (A or B) and C.",
+                    },
                     "source_ref": {
                         "type": "string",
                         "description": "Observations of memories with this source_ref, or 'unknown'.",
@@ -2523,6 +2528,11 @@ Returns: {status, measurements: [{id, metric, value, unit, measured_at, memory_i
                         "type": "string",
                         "enum": ["any", "all"],
                         "description": "Default 'any'.",
+                    },
+                    "tag_groups": {
+                        "type": "array",
+                        "items": {"type": "array", "items": {"type": "string"}},
+                        "description": "Instead of tags: [[A,B],[C]] = (A or B) and C.",
                     },
                     "source_ref": {
                         "type": "string",

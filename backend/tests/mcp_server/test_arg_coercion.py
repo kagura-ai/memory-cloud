@@ -29,6 +29,17 @@ class TestArrayCoercion:
         result = coerce_mcp_arguments("remember", {"tags": "not-json"})
         assert result["tags"] == "not-json"
 
+    def test_too_deep_json_string_passes_through(self):
+        """``json.loads`` answers deep nesting with a RecursionError, not a ValueError."""
+        deep = "[" * 200_000
+        for tool, name in (
+            ("remember", "tags"),
+            ("list_measurements", "tag_groups"),
+            ("recall", "filters"),
+            ("set_state", "value"),
+        ):
+            assert coerce_mcp_arguments(tool, {name: deep}) == {name: deep}
+
     def test_non_array_json_string_passes_through(self):
         """JSON-decodable but not an array (e.g. a number): leave for pydantic."""
         result = coerce_mcp_arguments("remember", {"tags": "42"})

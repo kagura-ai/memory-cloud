@@ -835,6 +835,10 @@ def test_the_parser_is_pure() -> None:
     }
 
 
-def test_the_settings_are_two_fields() -> None:
+def test_the_settings_are_three_fields() -> None:
     names = {n for n in Settings.model_fields if "host_profile" in n}
-    assert names == {"host_profiles", "host_profiles_allow_enabled"}
+    assert names == {
+        "host_profiles",
+        "host_profiles_allow_enabled",
+        "host_profile_google_clients",
+    }

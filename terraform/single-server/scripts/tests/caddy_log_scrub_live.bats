@@ -51,8 +51,8 @@ OIDC_CODE="kmc_oidc_code_k2781CodeAbCdEfGhIjKlMnOpQrStUvWxYz01234567"
 OIDC_ACCESS="kmc_oidc_at_k2781AccessAbCdEfGhIjKlMnOpQrStUvWxYz012345"
 OIDC_REFRESH="kmc_oidc_rt_k2781RefreshAbCdEfGhIjKlMnOpQrStUvWxYz01234"
 
-EXPECTED_CASES=39   # access-log lines: one per fire() below
-EXPECTED_ERRORS=10  # error-log lines: one per *-down case
+EXPECTED_CASES=46   # access-log lines: one per fire() below
+EXPECTED_ERRORS=12  # error-log lines: one per *-down case
 
 # A workspace invitation id as the API's management routes carry it: it must
 # NOT be mistaken for a token.
@@ -215,6 +215,16 @@ CADDYEOF
     fire oidc-code-redirect "/oidc/authorize?code=$OIDC_CODE&state=kept" "${redirect[@]}"
     fire oidc-access-redirect "/oidc/authorize?access_token=$OIDC_ACCESS&state=kept" "${redirect[@]}"
     fire oidc-refresh-redirect "/oidc/authorize?refresh_token=$OIDC_REFRESH&state=kept" "${redirect[@]}"
+    # An OAuth authorize request, the same request as the return_to of a
+    # sign-in, and the callback of a provider: client state, PKCE challenge,
+    # authorization code. The two redirects repeat them in Location.
+    local asked="client_id=c&state=$TOKEN&code_challenge=$TOKEN"
+    fire authorize     "/api/v1/oauth/authorize?$asked"
+    fire callback      "/api/v1/auth/google/callback?state=$TOKEN&code=$TOKEN"
+    fire app-redirect  "/api/v1/redirect?code=$TOKEN&iss=x" "${redirect[@]}"
+    fire login-redirect "/api/v1/redirect?return_to=https%3A%2F%2Fmemory.example.test%2Fapi%2Fv1%2Foauth%2Fauthorize%3Fstate%3D$TOKEN&iss=x" "${redirect[@]}"
+    # A sign-in page whose target was not percent-encoded.
+    fire login-bare    "/login?return_to=/api/v1/oauth/authorize?$asked"
     # The invite shapes again, an ordinary request and the ingest shape,
     # against a failing upstream (join/invite reach `web`, the others the API).
     local down=(-H "X-Stub-Down: 1")
@@ -228,6 +238,8 @@ CADDYEOF
     fire oidc-code-down "/oidc/token?code=$OIDC_CODE&state=kept"              "${down[@]}"
     fire oidc-access-down "/oidc/userinfo?access_token=$OIDC_ACCESS&details=kept" "${down[@]}"
     fire oidc-refresh-down "/oidc/token?refresh_token=$OIDC_REFRESH&details=kept" "${down[@]}"
+    fire authorize-down "/api/v1/oauth/authorize?$asked"                      "${down[@]}"
+    fire callback-down "/api/v1/auth/github/callback?code=$TOKEN&state=$TOKEN" "${down[@]}"
 
     # The access-log line is written after the response completes; give the
     # last one a moment to land. stdout = access log (`output stdout`),
@@ -353,8 +365,8 @@ PYEOF
     # Both encoders: the default logger (error lines) and the site's access
     # logger (log0).
     # shellcheck disable=SC2016  # literal ${N}: the regexp's capture references
-    expect "$output" 'default regexp ${1}${2}${4}${5}${6}${7}${8}${9}REDACTED${3}
-log0 regexp ${1}${2}${4}${5}${6}${7}${8}${9}REDACTED${3}'
+    expect "$output" 'default regexp ${1}${2}${4}${5}${6}${7}${8}${9}${10}${11}${12}${13}REDACTED${3}
+log0 regexp ${1}${2}${4}${5}${6}${7}${8}${9}${10}${11}${12}${13}REDACTED${3}'
 }
 
 @test "live: customising the default logger does not copy the access log onto stderr" {
@@ -421,9 +433,9 @@ log0 writes to: stdout'
 @test "live: invite=<token> is redacted wherever it sits in the query" {
     require_live
     run logged login uri
-    expect "$output" "/api/v1/auth/google/login?return_to=x&invite=REDACTED"
+    expect "$output" "/api/v1/auth/google/login?return_to=REDACTED&invite=REDACTED"
     run logged login-first uri
-    expect "$output" "/api/v1/auth/github/login?invite=REDACTED&return_to=x"
+    expect "$output" "/api/v1/auth/github/login?invite=REDACTED&return_to=REDACTED"
 }
 
 @test "live: token=<token> in an emailed link is redacted, first or later in the query" {
@@ -460,12 +472,12 @@ log0 writes to: stdout'
     expect "$output" "/api/v1/invitations/REDACTED"
 }
 
-@test "live: the percent-encoded /invite/<token> in return_to is redacted, either hex case" {
+@test "live: a return_to that names /invite/<token> is left out as a whole, either hex case" {
     require_live
     run logged login-return uri
-    expect "$output" "/api/v1/auth/google/login?return_to=https%3A%2F%2Fmemory.example.test%2Finvite%2FREDACTED&accepted_terms=2026-01"
+    expect "$output" "/api/v1/auth/google/login?return_to=REDACTED&accepted_terms=2026-01"
     run logged login-return-lc uri
-    expect "$output" "/api/v1/auth/github/login?return_to=https%3a%2f%2fmemory.example.test%2finvite%2fREDACTED"
+    expect "$output" "/api/v1/auth/github/login?return_to=REDACTED"
 }
 
 @test "live: the invite page's trailing-slash 308 does not leak the token through Location / Refresh" {
@@ -503,6 +515,36 @@ log0 writes to: stdout'
     expect "$output" "/oidc/userinfo?access_token=kmc_oidc_at_REDACTED&details=kept"
     run logged oidc-refresh uri
     expect "$output" "/oidc/token?refresh_token=kmc_oidc_rt_REDACTED&details=kept"
+}
+
+@test "live: authorize requests, return targets and provider callbacks keep their path only" {
+    require_live
+    run logged authorize uri
+    expect "$output" "/api/v1/oauth/authorize?REDACTED"
+    run logged callback uri
+    expect "$output" "/api/v1/auth/google/callback?REDACTED"
+    run logged login-bare uri
+    expect "$output" "/login?return_to=REDACTED"
+    local c query
+    for c in app login; do
+        query="code=REDACTED&iss=x"
+        [ "$c" = app ] || query="return_to=REDACTED&iss=x"
+        run logged "$c-redirect" status
+        expect "$output" "302"
+        run logged "$c-redirect" uri
+        expect "$output" "/api/v1/redirect?$query"
+        run logged "$c-redirect" resp:Location
+        expect "$output" "https://client.example.test/auth/callback?$query"
+        run logged "$c-redirect" resp:Refresh
+        expect "$output" "0;url=https://client.example.test/auth/callback?$query"
+    done
+    # Both loggers, when the upstream fails.
+    for c in logged err_logged; do
+        run "$c" authorize-down uri
+        expect "$output" "/api/v1/oauth/authorize?REDACTED"
+        run "$c" callback-down uri
+        expect "$output" "/api/v1/auth/github/callback?REDACTED"
+    done
 }
 
 @test "live: OIDC redirect Location and Refresh retain diagnostics without credential values" {
@@ -587,7 +629,7 @@ log0 writes to: stdout'
     run logged preview-down uri
     expect "$output" "/api/v1/beta-invites/REDACTED/preview"
     run logged login-down uri
-    expect "$output" "/api/v1/auth/google/login?return_to=x&invite=REDACTED"
+    expect "$output" "/api/v1/auth/google/login?return_to=REDACTED&invite=REDACTED"
     run logged invite-down uri
     expect "$output" "/invite/REDACTED"
     run logged invitation-down uri
@@ -607,7 +649,7 @@ log0 writes to: stdout'
     run err_logged preview-down uri
     expect "$output" "/api/v1/beta-invites/REDACTED/preview"
     run err_logged login-down uri
-    expect "$output" "/api/v1/auth/google/login?return_to=x&invite=REDACTED"
+    expect "$output" "/api/v1/auth/google/login?return_to=REDACTED&invite=REDACTED"
     run err_logged invite-down uri
     expect "$output" "/invite/REDACTED"
     run err_logged invitation-down uri

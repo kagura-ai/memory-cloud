@@ -4,6 +4,7 @@ Issue #67: Verify tags are properly indexed, filtered, and searched.
 Issue #79: Verify AND logic for tag filters (tags_match="all").
 """
 
+import pytest
 from qdrant_client import QdrantClient
 from qdrant_client.models import (
     Distance,
@@ -15,7 +16,8 @@ from qdrant_client.models import (
     VectorParams,
 )
 
-from db.qdrant import _build_tag_filter_conditions
+from db.qdrant import _build_search_filter, _build_tag_filter_conditions
+from tests._tag_group_cases import CASES, ROWS
 from utils.tag_normalize import TAG_GROUPS_FILTER_KEY
 
 
@@ -306,3 +308,70 @@ class TestTagFilterAnyWithNormalize:
     def test_a_group_never_adds_a_tag_the_filter_lacks(self):
         filters = {"tags": ["a", "b"], TAG_GROUPS_FILTER_KEY: [["a", "evil"], ["b"]]}
         assert _build_tag_filter_conditions(filters)[0].match.any == ["a", "b"]
+
+
+class TestTagGroups:
+    """``filters.tag_groups``: OR inside a group, AND between groups."""
+
+    def test_one_condition_per_group(self):
+        conditions = _build_tag_filter_conditions({"tag_groups": [["A", "B", "A"], ["C"], ["A"]]})
+        assert [c.key for c in conditions] == ["tags"] * 3
+        assert [c.match.any for c in conditions] == [["A", "B"], ["C"], ["A"]]
+
+    def test_the_conditions_join_the_isolation_and_the_other_filters(self):
+        built = _build_search_filter(
+            "ws", "ctx", "user", filters={"type": "note", "tag_groups": [["A"], ["B", "C"]]}
+        )
+        assert built is not None and built.should is None and built.must_not is None
+        assert [c.key for c in built.must] == [
+            "workspace_id",
+            "context_id",
+            "user_id",
+            "type",
+            "tags",
+            "tags",
+        ]
+
+    @pytest.mark.parametrize("value", [None, [], [[]], ["A"], [["A"], [""]], "A", [["A"]] * 11])
+    def test_a_malformed_value_raises_and_never_widens(self, value):
+        with pytest.raises(ValueError, match="^tag_groups"):
+            _build_tag_filter_conditions({"tag_groups": value})
+
+    @pytest.mark.parametrize(
+        "flat", [{"tags": ["A"]}, {"tags_match": "any"}, {"tags_normalize": False}]
+    )
+    def test_not_beside_the_flat_keys(self, flat):
+        with pytest.raises(ValueError, match="cannot be combined"):
+            _build_tag_filter_conditions({"tag_groups": [["A"]], **flat})
+
+    def test_the_internal_key_alone_is_still_no_filter(self):
+        assert _build_tag_filter_conditions({TAG_GROUPS_FILTER_KEY: [["A"]]}) == []
+
+    def test_the_internal_key_changes_nothing_beside_it(self):
+        conditions = _build_tag_filter_conditions(
+            {"tag_groups": [["A"]], TAG_GROUPS_FILTER_KEY: [["B"]]}
+        )
+        assert [c.match.any for c in conditions] == [["A"]]
+
+    @pytest.mark.parametrize("case", CASES)
+    def test_the_shared_cases(self, case):
+        groups, expected = CASES[case]
+        client = QdrantClient(":memory:")
+        client.create_collection(
+            "tag_groups", vectors_config=VectorParams(size=2, distance=Distance.COSINE)
+        )
+        labels = list(ROWS)
+        client.upsert(
+            "tag_groups",
+            points=[
+                PointStruct(id=i, vector=[1.0, 0.0], payload={"tags": ROWS[label]})
+                for i, label in enumerate(labels)
+            ],
+        )
+        found = client.query_points(
+            "tag_groups",
+            query=[1.0, 0.0],
+            query_filter=Filter(must=_build_tag_filter_conditions({"tag_groups": groups})),
+            limit=100,
+        ).points
+        assert sorted(labels[p.id] for p in found) == sorted(expected)

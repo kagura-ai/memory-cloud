@@ -316,9 +316,9 @@ async def test_a_session_not_full_cannot_add_an_account(
     refusals: list[tuple[str, str]] = []
     real_redirect = auth_routes._oauth_error_redirect
 
-    def _spy(name: str, reason: str):
+    def _spy(name: str, reason: str, **profile: str):
         refusals.append((name, reason))
-        return real_redirect(name, reason)
+        return real_redirect(name, reason, **profile)
 
     monkeypatch.setattr(auth_routes, "_oauth_error_redirect", _spy)
 

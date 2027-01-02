@@ -24,8 +24,9 @@ caller may read; resolved again for every page, never part of the cursor).
 Visibility (#3345): an observation attached to a memory is read, by all three
 reads, only while the caller can read that memory now: a trashed memory hides
 its observations and a restore brings back those that are left. A tag filter
-matches the memory's current tags and a source filter (#3346) its creation
-source, so a standalone observation never matches either, ``unknown`` included.
+(``tags`` or ``tag_groups``) matches the memory's current tags and a source
+filter (#3346) its creation source, so a standalone observation never matches
+either, ``unknown`` included.
 ``count_measurements_by_memory`` (#3372) puts the same rows' number on the
 memories a read reply shows.
 
@@ -77,10 +78,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from db.qdrant import _MAX_FILTER_TAGS
 from models.measurement import Measurement
 from models.memory import Memory
-from services.memory_listing import listing_scope
+from services.memory_listing import listing_scope, tag_groups_predicates
 from services.memory_source import parse_source_ref_filter, source_ref_predicate
 from utils.datetime import utcnow
 from utils.logger import get_logger
+from utils.tag_groups import CONFLICT_MESSAGE, parse_tag_groups
 
 logger = get_logger(__name__)
 
@@ -278,6 +280,9 @@ class MeasurementFilter:
     end: datetime | None = None  # naive UTC, exclusive
     tags: tuple[str, ...] = ()  # of the parent memory; sorted, no duplicates
     tags_match: str = "any"
+    # Of the parent memory, instead of ``tags``: a tag of every group. Tags sorted
+    # inside a group and groups sorted, as their order has no meaning.
+    tag_groups: tuple[tuple[str, ...], ...] = ()
     source_ref: str | None = None  # of the parent memory; 'unknown' = none recorded
     memory_id: UUID | None = None  # the memory an observation was stored with
 
@@ -285,7 +290,11 @@ class MeasurementFilter:
     def needs_parent(self) -> bool:
         """Whether a filter is about the memory an observation belongs to, so
         that a standalone observation cannot match it."""
-        return bool(self.tags) or self.source_ref is not None or self.memory_id is not None
+        return (
+            bool(self.tags or self.tag_groups)
+            or self.source_ref is not None
+            or self.memory_id is not None
+        )
 
 
 @dataclass(frozen=True, eq=False)
@@ -335,6 +344,17 @@ def _validate_tags(tags: Any, tags_match: Any) -> tuple[tuple[str, ...], str]:
     return tuple(distinct), tags_match or "any"
 
 
+def _validate_tag_groups(
+    tag_groups: Any, tags: Any, tags_match: Any
+) -> tuple[tuple[str, ...], ...]:
+    """The groups in canonical order; ``()`` when the caller sent none."""
+    if tag_groups is None:
+        return ()
+    if tags is not None or tags_match is not None:
+        raise ValueError(CONFLICT_MESSAGE)
+    return tuple(sorted(tuple(sorted(group)) for group in parse_tag_groups(tag_groups)))
+
+
 def build_measurement_filter(
     *,
     metric: Any = None,
@@ -344,13 +364,16 @@ def build_measurement_filter(
     end: datetime | None = None,
     tags: Any = None,
     tags_match: Any = None,
+    tag_groups: Any = None,
     source_ref: Any = None,
     memory_id: Any = None,
 ) -> MeasurementFilter:
     """Validate the caller's filters (MCP arguments or REST query parameters).
 
     ``unit_mode`` left out means ``exact`` when ``unit`` is given, else ``all``.
-    ``memory_id`` is a ``UUID``: one the caller cannot read matches nothing.
+    ``tag_groups`` (``utils.tag_groups``) cannot be given beside ``tags`` or
+    ``tags_match``. ``memory_id`` is a ``UUID``: one the caller cannot read
+    matches nothing.
 
     Raises:
         ValueError: On any invalid value or combination.
@@ -371,6 +394,7 @@ def build_measurement_filter(
     end_at = _validate_bound(end, "end")
     if start_at is not None and end_at is not None and start_at >= end_at:
         raise ValueError("'start' must be before 'end'")
+    groups = _validate_tag_groups(tag_groups, tags, tags_match)
     tag_filter, match = _validate_tags(tags, tags_match)
     if memory_id is not None and not isinstance(memory_id, UUID):
         raise ValueError("'memory_id' must be a UUID")
@@ -382,6 +406,7 @@ def build_measurement_filter(
         end=end_at,
         tags=tag_filter,
         tags_match=match,
+        tag_groups=groups,
         source_ref=None if source_ref is None else parse_source_ref_filter(source_ref),
         memory_id=memory_id,
     )
@@ -407,6 +432,8 @@ def _fingerprint(op: str, context_id: UUID, flt: MeasurementFilter) -> str:
     if flt.tags:
         f["tags"] = list(flt.tags)
         f["tags_match"] = flt.tags_match
+    if flt.tag_groups:
+        f["tag_groups"] = [list(group) for group in flt.tag_groups]
     if flt.source_ref is not None:
         f["source_ref"] = flt.source_ref
     if flt.memory_id is not None:
@@ -497,6 +524,7 @@ def _readable_parent(
         where.append(
             Memory.tags.contains(tags) if flt.tags_match == "all" else Memory.tags.overlap(tags)
         )
+    where.extend(tag_groups_predicates([list(group) for group in flt.tag_groups]))
     if flt.source_ref is not None:
         where.append(source_ref_predicate(flt.source_ref))
     return (

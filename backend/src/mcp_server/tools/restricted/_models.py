@@ -10,7 +10,15 @@ from __future__ import annotations
 from typing import Annotated, Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from config.constants import MAX_OBSERVATIONS_PER_MEMORY
 from mcp_server.tools._arg_coercion import _coerce_to_array, _coerce_to_boolean
@@ -25,6 +33,12 @@ from services.measurement_service import validate_observation
 from services.memory_listing import DEFAULT_LIMIT, MAX_LIMIT
 from utils.observed_at import canonical_observed_at
 from utils.response_budget import parse_offset_cursor
+from utils.tag_groups import (
+    TAG_GROUPS_MAX_GROUPS,
+    TAG_GROUPS_MAX_TAGS,
+    TAG_GROUPS_TAG_MAX_CHARS,
+    parse_tag_groups,
+)
 
 QUERY_MAX_CHARS = 8000
 SEARCH_DEFAULT = 10
@@ -39,6 +53,14 @@ _MAX_PROBLEMS = 5
 
 Tag = Annotated[str, Field(min_length=1, max_length=MEMORY_TAG_MAX_CHARS)]
 Tags = Annotated[list[Tag], Field(max_length=MEMORY_TAGS_MAX_COUNT)]
+GroupTag = Annotated[str, Field(min_length=1, max_length=TAG_GROUPS_TAG_MAX_CHARS)]
+TagGroup = Annotated[list[GroupTag], Field(min_length=1, max_length=TAG_GROUPS_MAX_TAGS)]
+# The one check of every path runs first; the bounds are for the JSON schema.
+TagGroups = Annotated[
+    list[TagGroup],
+    Field(min_length=1, max_length=TAG_GROUPS_MAX_GROUPS),
+    BeforeValidator(parse_tag_groups),
+]
 StrictInt = Annotated[int, Field(strict=True)]
 StrictBool = Annotated[bool, Field(strict=True)]
 
@@ -117,17 +139,30 @@ class AppendRequest(RememberRequest):
     summary: str = Field(min_length=1, max_length=SUMMARY_MAX_LENGTH)
 
 
+def _refuse_both_tag_filters(args: BaseModel) -> None:
+    """An empty ``tags`` counts: it was sent."""
+    if {"tags", "tag_groups"} <= args.model_fields_set:
+        raise ValueError("tag_groups cannot be combined with tags")
+
+
 class SearchArguments(Arguments):
     query: str = Field(min_length=1, max_length=QUERY_MAX_CHARS)
     k: StrictInt = Field(default=SEARCH_DEFAULT, ge=1, le=SEARCH_MAX)
     tags: Tags = Field(default_factory=list)
+    tag_groups: TagGroups | None = None
     context_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def _one_tag_filter(self) -> SearchArguments:
+        _refuse_both_tag_filters(self)
+        return self
 
 
 class ListArguments(Arguments):
     limit: StrictInt = Field(default=DEFAULT_LIMIT, ge=1, le=MAX_LIMIT)
     cursor: str | None = Field(default=None, max_length=CURSOR_MAX_CHARS)
     tags: Tags = Field(default_factory=list)
+    tag_groups: TagGroups | None = None
     pinned: StrictBool | None = None
     context_id: UUID | None = None
 
@@ -136,6 +171,11 @@ class ListArguments(Arguments):
     def _is_a_cursor(cls, value: str | None) -> str | None:
         parse_offset_cursor(value)
         return value
+
+    @model_validator(mode="after")
+    def _one_tag_filter(self) -> ListArguments:
+        _refuse_both_tag_filters(self)
+        return self
 
 
 class ReadArguments(Arguments):
@@ -175,6 +215,20 @@ def _tags(description: str) -> dict[str, Any]:
     }
 
 
+_TAG_FILTER = _tags("Only memories with at least one of these tags.")
+_TAG_GROUPS = {
+    "type": "array",
+    "items": {
+        "type": "array",
+        "items": {"type": "string", "minLength": 1, "maxLength": TAG_GROUPS_TAG_MAX_CHARS},
+        "minItems": 1,
+        "maxItems": TAG_GROUPS_MAX_TAGS,
+    },
+    "minItems": 1,
+    "maxItems": TAG_GROUPS_MAX_GROUPS,
+    "description": "Instead of tags: only memories with at least one tag of every group. "
+    f'[["A","B"],["C"]] means (A or B) and C. At most {TAG_GROUPS_MAX_TAGS} tags in all.',
+}
 _CONTEXT_ID = {
     "type": "string",
     "format": "uuid",
@@ -247,7 +301,8 @@ SEARCH_SCHEMA = _schema(
         "default": SEARCH_DEFAULT,
         "description": "How many results at most.",
     },
-    tags=_tags("Only memories with at least one of these tags."),
+    tags=_TAG_FILTER,
+    tag_groups=_TAG_GROUPS,
     context_id=_CONTEXT_ID,
 )
 LIST_SCHEMA = _schema(
@@ -264,7 +319,8 @@ LIST_SCHEMA = _schema(
         "maxLength": CURSOR_MAX_CHARS,
         "description": "The next_cursor of the previous page.",
     },
-    tags=_tags("Only memories with at least one of these tags."),
+    tags=_TAG_FILTER,
+    tag_groups=_TAG_GROUPS,
     pinned={
         "type": "boolean",
         "description": "true: pinned memories only. false: the others only.",
@@ -351,7 +407,7 @@ def parse_arguments(model: type[Arguments], arguments: Any) -> Arguments:
         field = model.model_fields.get(name)
         if name == "_meta" or (value is None and field is not None and not field.is_required()):
             continue
-        if name in ("tags", "observations"):
+        if name in ("tags", "tag_groups", "observations"):
             value = _coerce_to_array(value)
         elif name == "pinned":
             value = _coerce_to_boolean(value)

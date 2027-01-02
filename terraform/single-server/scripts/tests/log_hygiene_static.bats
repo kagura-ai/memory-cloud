@@ -356,7 +356,7 @@ PYEOF
     [ "$log_at" -lt "$site_at" ]
 }
 
-@test "scrub: request>uri is rewritten by ONE regexp covering the six invite URL shapes" {
+@test "scrub: request>uri is rewritten by ONE regexp covering the invite and sign-in URL shapes" {
     for block in "$(log_block "$TPL")" "$(default_log_block "$TPL")"; do
         run grep -cE '^[[:space:]]*request>uri[[:space:]]' <<< "$block"
         [ "$output" -eq 1 ]
@@ -367,13 +367,18 @@ PYEOF
         [[ "$line" == *"(/beta-invites/)"*"(/preview)"* ]]
         [[ "$line" == *"([?&]invite=)"* ]]
         # Workspace invitation links: the landing page, the preview API call,
-        # and the landing URL percent-encoded in the OAuth login's return_to.
+        # and the landing URL percent-encoded in another address.
         [[ "$line" == *"(/invite/)"* ]]
         [[ "$line" == *"(/v1/invitations/)"* ]]
         [[ "$line" == *"(%2[Ff]invite%2[Ff])"* ]]
         # Emailed one-time links (#1678, #1734): /password/reset?token=,
         # /password/setup?token=, /signup/verify?token=.
         [[ "$line" == *"([?&]token=)"* ]]
+        # Authorize requests, provider callbacks, return targets and codes.
+        [[ "$line" == *"(/oauth/authorize/?\?)[^#"* ]]
+        [[ "$line" == *"(/auth/(?:google|github)/callback/?\?)[^#"* ]]
+        [[ "$line" == *"([?&]return_to=)"* ]]
+        [[ "$line" == *"([?&]code=(?:kmc_oidc_code_)?)"* ]]
         # Plain `regexp` only: multi_regexp needs a newer Caddy than an
         # operator's own proxy image is guaranteed to have.
         run grep -c 'multi_regexp' <<< "$block"

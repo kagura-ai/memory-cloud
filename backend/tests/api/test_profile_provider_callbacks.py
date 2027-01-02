@@ -32,7 +32,7 @@ from tests.api._profile_requests import (
     profile_request,
     record_rows,
 )
-from tests.auth._host_profiles import SECOND, use_access, use_profiles
+from tests.auth._host_profiles import SECOND, use_access, use_google_clients, use_profiles
 from tests.oauth_browser_helpers import BOUND_NONCE, bind_browser
 from utils.exceptions import ProviderLinkConfirmable, SurfaceSwitchedOffError
 
@@ -150,11 +150,20 @@ class Flow:
     def records(self) -> list[tuple[str, str, str | None, bool]]:
         return record_rows(self.sink.rows)
 
-    def refused_with(self, response: Any, error: str) -> None:
+    def origin(self, error: str, profile: str) -> str:
+        """Whose sign-in page shows ``error``.
+
+        The profile's own after Google. GitHub is offered on no additional
+        profile: it names one only where it shares a helper with Google.
+        """
+        own = profile != "default" and (self.provider == "google" or error == "terms_required")
+        return SECOND.base_url if own else "http://localhost:3000"
+
+    def refused_with(self, response: Any, error: str, profile: str = "second") -> None:
         """``response`` is the answer ``error`` on the sign-in page and nothing more."""
         assert response.status_code == 303
         assert response.headers["location"] == (
-            f"http://localhost:3000/login?error={error}&provider={self.provider}"
+            f"{self.origin(error, profile)}/login?error={error}&provider={self.provider}"
         )
         assert SESSION_COOKIE_NAME not in response.headers.get("set-cookie", "")
         for effect in ("sweep", "session", "added", "workspace"):
@@ -179,6 +188,7 @@ async def test_a_callback_is_a_404_where_the_surface_is_not_offered(
     monkeypatch.setattr(
         "auth.profile_surfaces.provider_sign_in_offered", lambda profile: profile == "default"
     )
+    use_google_clients(monkeypatch)
     access = use_access(monkeypatch)
     flow.started()
     before = flow.keys()
@@ -203,7 +213,7 @@ async def test_a_state_of_another_profile_is_an_expired_state(
 
     response = await flow.callback(finished)
 
-    flow.refused_with(response, "oauth_expired")
+    flow.refused_with(response, "oauth_expired", finished)
     assert flow.keys() == before
     assert flow.log == [] and access.calls == []
     flow.google.exchange_code_web.assert_not_called()
@@ -242,7 +252,7 @@ async def test_the_owner_of_a_link_row_is_decided_before_the_gates(
         "sweep",
         "sweep",
         "session",
-        *(["workspace"] if profile == "default" else []),
+        *(["workspace"] if profile == "default" or flow.provider == "google" else []),
     ]
     assert access.sessions == [None, None]
 
@@ -294,7 +304,7 @@ async def test_a_holder_is_not_decided_before_ensure_user(monkeypatch, flow) -> 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", ["allow", "refuse", "unavailable", "start"])
-async def test_a_link_candidate_without_access_gets_no_mail(monkeypatch, flow, outcome) -> None:
+async def test_a_link_candidate_gets_no_mail_on_a_profile(monkeypatch, flow, outcome) -> None:
     access = use_access(monkeypatch, {("email:abc", "second"): outcome})
     spawn = MagicMock()
     monkeypatch.setattr(auth_routes, "spawn_link_offer", spawn)
@@ -306,17 +316,13 @@ async def test_a_link_candidate_without_access_gets_no_mail(monkeypatch, flow, o
 
     response = await flow.callback()
 
-    plain = auth_routes._email_in_use_redirect()
+    plain = auth_routes._email_in_use_redirect(host_profile="second")
     assert response.raw_headers == plain.raw_headers
     assert (response.status_code, response.body) == (303, plain.body)
-    assert access.calls == [("email:abc", "second")]
+    # The page and the route of the mailed link belong to the default host.
+    assert access.calls == []
     assert flow.records() == [("sign_in_failed", flow.provider, "email_in_use", False)]
-    if outcome == "allow":
-        spawn.assert_called_once()
-        assert spawn.call_args.kwargs["host_profile"] == "second"
-        assert spawn.call_args.kwargs["account_user_id"] == "email:abc"
-    else:
-        spawn.assert_not_called()
+    spawn.assert_not_called()
 
 
 # --- the late decision ---------------------------------------------------------------------------
@@ -404,7 +410,9 @@ async def test_the_sweeps_and_the_workspace_follow_the_profile(monkeypatch, flow
         for account in (OWNER, SUBS[flow.provider])
     ]
     assert flow.manager.create_session.call_args.kwargs["host_profile"] == profile
-    assert flow.log.count("workspace") == (1 if profile == "default" else 0)
+    assert flow.log.count("workspace") == (
+        1 if profile == "default" or flow.provider == "google" else 0
+    )
 
 
 @pytest.mark.asyncio

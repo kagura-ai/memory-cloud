@@ -19,6 +19,7 @@ from services.sleep.related_index import (
     index_enabled,
 )
 from utils.logger import get_logger
+from utils.tag_groups import TAG_GROUPS_KEY
 from utils.tag_normalize import TAG_GROUPS_FILTER_KEY
 
 logger = get_logger(__name__)
@@ -68,6 +69,7 @@ async def expand_recall(
             "tags_match",
             "tags_normalize",
             TAG_GROUPS_FILTER_KEY,
+            TAG_GROUPS_KEY,
             "context_id",
             "workspace_id",
             "analysis_cluster",

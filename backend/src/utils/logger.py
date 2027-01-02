@@ -36,8 +36,32 @@ _TLS_PERMISSION_QUERY_RE = re.compile(
 )
 _TLS_PERMISSION_QUERY_REDACTED = r"\1domain=[REDACTED]"
 
+# An authorize request carries the client's ``state`` and PKCE challenge in its
+# query, and ``return_to`` repeats the whole address at the sign-in routes; the
+# access line prints both. The value goes up to the next blank (``return_to``:
+# or ``&``), quotes included: the sender chooses the bytes, so none may end it.
+# Closing characters right before that end stay, as they mostly belong to the
+# text around the address (``(url=...): ``, a JSON string); ``]`` is none of
+# them, so that a text scrubbed twice reads the same.
+_AUTHORIZE_MARKER = "/oauth/authorize"
+_AUTHORIZE_QUERY_RE = re.compile(r"(/oauth/authorize/?\?)(\S+)")
+_RETURN_TO_MARKER = "return_to="
+_RETURN_TO_RE = re.compile(r"(\breturn_to=)([^\s&]+)")
+_CLOSING = "\"'`)}>,;:\\"
+
+# The callback of a Google or GitHub sign-in carries the authorization code and the
+# state in its query, which uvicorn's access line prints. The whole query is
+# replaced, whatever it holds; the path stays.
+_PROVIDER_CALLBACK_RE = re.compile(r"(/auth/(?:google|github)/callback/?\?)[^\s\"'#<>]*")
+
 # Whether setup_logger() has run in this process (see ensure_logger_configured).
 _configured = False
+
+
+def _redact_value(match: re.Match[str]) -> str:
+    """``[REDACTED]`` for the value of ``match``; the closing characters after it stay."""
+    value = match[2].rstrip(_CLOSING)
+    return f"{match[1]}[REDACTED]{match[2][len(value) :]}" if value else match[0]
 
 
 def _scrub_text(text: str) -> str:
@@ -51,11 +75,21 @@ def _scrub_text(text: str) -> str:
 
     #2809: the query of the custom-domain permission call names a customer
     host; it becomes ``domain=[REDACTED]``.
+
+    The query of an OAuth authorize request, the value of ``return_to`` and the
+    query of a provider callback (authorization code, state) become
+    ``[REDACTED]``.
     """
     if "DETAIL:" in text:
         text = _PG_DETAIL_RE.sub(_REDACTED, text)
     if _TLS_PERMISSION_MARKER in text:
         text = _TLS_PERMISSION_QUERY_RE.sub(_TLS_PERMISSION_QUERY_REDACTED, text)
+    if _AUTHORIZE_MARKER in text:
+        text = _AUTHORIZE_QUERY_RE.sub(_redact_value, text)
+    if _RETURN_TO_MARKER in text:
+        text = _RETURN_TO_RE.sub(_redact_value, text)
+    if "/callback" in text:
+        text = _PROVIDER_CALLBACK_RE.sub(r"\1[REDACTED]", text)
     return redact_oidc_credentials(redact_invite_tokens(text))
 
 

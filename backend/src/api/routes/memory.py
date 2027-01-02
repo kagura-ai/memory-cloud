@@ -14,7 +14,10 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.profile_read_views import profile_memory
+from api.tag_groups_query import TagGroupsParam, tag_groups_param
 from auth.dependencies import APIKeyOrSessionUser
+from auth.profile_reads import read_context, read_workspace
 from config.constants import NEVER_DELIVERED_AGE_DAYS
 from db.base import get_db
 from models.memory import (
@@ -57,6 +60,7 @@ from services.memory_listing import (
     compile_memory_filters,
     listing_order,
     listing_scope,
+    tag_groups_predicates,
 )
 from services.memory_service import MemoryService
 from services.memory_source import (
@@ -67,6 +71,7 @@ from services.memory_source import (
 from services.never_delivered import never_delivered_predicates
 from services.permission_service import PermissionService, reachable_memory_filter
 from services.sleep_jobs_policy import own_credential
+from services.workspace_side import additional_profile
 from utils.datetime import DateArgumentError, to_utc_iso, utcnow
 from utils.event_dates import event_row_kwargs
 from utils.exceptions import (
@@ -228,6 +233,7 @@ async def reference(
     request: ReferenceRequest,
     user: APIKeyOrSessionUser,
     memory_service: MemoryServiceDep,
+    db: AsyncSession = Depends(get_db),
 ):
     """Get full memory details (Layer 3).
 
@@ -270,16 +276,21 @@ async def reference(
     """
     logger.info("reference_request", user_id=user["user_id"], memory_id=str(request.memory_id))
 
+    # There the read is never recorded, whatever the request says, and the answer
+    # has the fields to show only.
+    on_additional_profile = additional_profile() is not None
     result = await memory_service.reference(
         request.memory_id,
         user_id=user["user_id"],
         version=request.version,
-        record_access=request.record_access,
+        record_access=request.record_access and not on_additional_profile,
         # #963: a workspace-scoped key reads its own workspace's memories only.
-        key_workspace_id=user.get("api_key_workspace_id"),
+        key_workspace_id=read_workspace(user),
+        # None on the default profile: no limit to one context.
+        context_id=await read_context(db, user),
     )
 
-    return result
+    return profile_memory(result) if on_additional_profile else result
 
 
 @router.post("/recall", response_model=RecallResponse, response_model_exclude_none=True)
@@ -1236,6 +1247,21 @@ def _list_tag_filter(tags_normalized: list[str] | None, tags_match: str) -> Any 
     return Memory.tags.overlap(tags_normalized)
 
 
+def _list_tag_groups(tag_groups: Any) -> list[list[str]]:
+    """The groups of the ``tag_groups`` parameter, ``[]`` when it was not sent.
+
+    Raises:
+        ValidationError: 422 for a value ``utils.tag_groups`` refuses, or one
+            sent beside ``tags`` or ``tags_match``.
+    """
+    if not isinstance(tag_groups, TagGroupsParam):
+        return []
+    try:
+        return tag_groups.parse() or []
+    except ValueError as e:
+        raise ValidationError(str(e), field="tag_groups") from e
+
+
 def _list_window_filters(trigger_from: str | None, trigger_until: str | None) -> list[Any]:
     """Time Memory (#877) window-overlap predicates.
 
@@ -1500,6 +1526,7 @@ async def list_memories(
         "one of the tags, PG array overlap; preserves #618 behavior) or `all` "
         "(memory holds every given tag, PG array contains — #830 drill-down).",
     ),
+    tag_groups: TagGroupsParam = Depends(tag_groups_param),
     trigger_from: str | None = Query(
         None,
         description="Time Memory (#877) window lower bound (naive ISO, e.g. "
@@ -1622,6 +1649,9 @@ async def list_memories(
             ``None`` (no filter). Independent of ``owner_filter`` — works
             for both private (creator-only) and shared (all-members)
             contexts.
+        tag_groups: The ``tag_groups`` parameter as sent: at least one tag of
+            every group, instead of ``tags`` / ``tags_match``. A direct call
+            that omits it passes the ``Depends`` default object, no filter.
         order_by: ``created_at``, ``trigger_from`` or (#3380) ``event_start``,
             the MCP list's order by event day.
         direction: #3380: ``asc`` or ``desc``; left out, the key's own
@@ -1654,6 +1684,10 @@ async def list_memories(
 
         if not user_id:
             raise ValueError("user_id or sub not found in user object")
+        read_in = read_workspace(user) if isinstance(user, dict) else None
+        if isinstance(user, dict):
+            # An additional profile lists its one context, also when none is named.
+            context_id = await read_context(db, user, context_id, operation="list")
 
         # #3022: without a context the scope is the caller's own id only (no
         # linked accounts), so "own" would mean less than with one.
@@ -1671,7 +1705,7 @@ async def list_memories(
             context = await PermissionService(db).resolve_context_for_workspace_read(
                 user_id=user_id,
                 context_id=context_id,
-                key_workspace_id=user.get("api_key_workspace_id"),
+                key_workspace_id=read_in,
                 # list: the cleanup surface stays usable under the lock
                 capacity=CapacityPolicy.ALLOWED,
                 # #3165: a refused list writes its access-event deny row.
@@ -1689,6 +1723,7 @@ async def list_memories(
             event_after,
             event_before,
         )
+        groups = _list_tag_groups(tag_groups)
 
         q_normalized, q_pattern = _list_q_pattern(q)
         tags_normalized = _list_tags(tags)
@@ -1739,9 +1774,7 @@ async def list_memories(
                 # context-addressed path, so a row in a workspace the caller
                 # left or a context outside its list stays out of the view.
                 filters.append(
-                    await reachable_memory_filter(
-                        db, owner_filter, key_workspace_id=user.get("api_key_workspace_id")
-                    )
+                    await reachable_memory_filter(db, owner_filter, key_workspace_id=read_in)
                 )
         if scope:
             filters.append(Memory.scope == scope)
@@ -1752,6 +1785,7 @@ async def list_memories(
         tag_filter = _list_tag_filter(tags_normalized, tags_match)
         if tag_filter is not None:
             filters.append(tag_filter)
+        filters.extend(tag_groups_predicates(groups))
         filters.extend(_list_window_filters(trigger_from, trigger_until))
         filters.extend(_list_geo_filters(lat_min, lat_max, lon_min, lon_max))
         filters.extend(date_filters)
@@ -1792,7 +1826,7 @@ async def list_memories(
             total=total,
             q_present=q_normalized is not None,
             q_len=len(q_normalized) if q_normalized else 0,
-            tag_filter_count=len(tags_normalized) if tags_normalized else 0,
+            tag_filter_count=len(tags_normalized or ()) + sum(map(len, groups)),
             never_delivered=never_delivered is True,
         )
 

@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 from services.sign_in_records import ANONYMOUS_ACTOR
-from tests.auth._host_profiles import http_scope
+from tests.auth._host_profiles import SECOND_GOOGLE, http_scope, use_google_clients
 from utils.exceptions import MemoryCloudException
 
 DEFAULT_HOST = b"app.example.com"
@@ -55,7 +55,11 @@ async def call_route(fn: Callable[..., Any], **kwargs: Any) -> Any:
 
 
 def open_provider_surface(monkeypatch) -> None:
-    """Offer provider sign-in on every host profile, as a later release may."""
+    """Offer every provider start on every host profile, as a later release may.
+
+    Google on the additional profile ``second`` by a client of its own.
+    """
+    use_google_clients(monkeypatch, SECOND_GOOGLE)
     monkeypatch.setattr("auth.profile_surfaces.provider_sign_in_offered", lambda _profile: True)
 
 

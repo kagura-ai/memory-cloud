@@ -1,7 +1,7 @@
 """The handlers of the fixed tool set, over the existing services (#3417).
 
-Each one takes its validated arguments, works in the workspace the request is
-confined to, and builds its reply from an explicit list of fields. A failure is
+Each one takes its validated arguments, works in the one context of the
+workspace the request is confined to, and builds its reply from an explicit list of fields. A failure is
 an exception; ``_dispatch`` turns it into the answer.
 """
 
@@ -18,6 +18,7 @@ from mcp.types import TextContent
 from pydantic import ValidationError
 from sqlalchemy import select
 
+from auth.workspace_roles import ACCESS_READ, ACCESS_WRITE, Access
 from mcp_server.auth import get_mcp_profile_credential
 from mcp_server.tools._constants import REFERENCE_DEFAULT_MAX_CHARS
 from mcp_server.tools._errors import is_caller_value_error
@@ -30,6 +31,7 @@ from mcp_server.tools._helpers import (
     _touch_context_last_used,
     _WriteRoleRefusedError,
     execute_with_timeout,
+    get_mcp_credential_default_context,
     get_mcp_key_workspace_scope,
     lane_row,
 )
@@ -63,6 +65,32 @@ def _workspace() -> UUID:
     if workspace_id is None:
         raise RuntimeError("the request is not confined to a workspace")
     return workspace_id
+
+
+def _context() -> UUID:
+    """The one context the request works in. The dispatch refused a call without one."""
+    context_id = get_mcp_credential_default_context()
+    if context_id is None:
+        raise RuntimeError("the request has no context")
+    return context_id
+
+
+async def _only_context(
+    named: UUID | None, user_id: str, *, operation: str, access: Access
+) -> UUID:
+    """The context of a call that takes one: the one of the request (#3435).
+
+    Any other id is an unknown one, also an id of the same workspace. It is not
+    looked up, so nothing tells the two apart; the refusal is recorded like
+    that of an unknown id.
+    """
+    from services.memory_access_event_writer import emit_request_deny
+
+    context_id = _context()
+    if named is not None and named != context_id:
+        await emit_request_deny(operation, user_id, access=access, context_id=named)
+        raise _ContextNotFoundError(named, "Context not found or you don't have access to it.")
+    return context_id
 
 
 def _status_code(exc: Exception) -> int:
@@ -167,11 +195,14 @@ async def append_memory(args: AppendArguments, user_id: str) -> list[TextContent
     from services.memory_service import MemoryService
 
     credential = get_mcp_profile_credential()
-    assert credential is not None and args.context_id is not None  # the dispatch saw to both
+    assert credential is not None  # the dispatch saw to it
     async with _operation("append_memory", user_id) as db:
         request = _append_request(args)
+        context_id = await _only_context(
+            args.context_id, user_id, operation="remember", access=ACCESS_WRITE
+        )
         context = await _resolve_context(
-            db, user_id, args.context_id, operation="remember", write_role="create memories"
+            db, user_id, context_id, operation="remember", write_role="create memories"
         )
         stored = await execute_with_timeout(
             MemoryService(db).append_memory(
@@ -179,7 +210,7 @@ async def append_memory(args: AppendArguments, user_id: str) -> list[TextContent
                 user_id,
                 caller_scope=caller_scope_of(credential.client_id),
                 client="mcp",
-                current_context_id=args.context_id,
+                current_context_id=context_id,
                 current_workspace_id=_workspace(),
                 key_workspace_id=_workspace(),
             ),
@@ -193,23 +224,30 @@ async def append_memory(args: AppendArguments, user_id: str) -> list[TextContent
     return _reply(**fields, **_observed(stored.observed_at))
 
 
+def _tag_filter(args: SearchArguments | ListArguments) -> dict[str, Any]:
+    """The tag filter of a read, as recall and list take it; empty without one."""
+    if args.tag_groups is not None:
+        return {"tag_groups": args.tag_groups}
+    return {"tags": args.tags} if args.tags else {}
+
+
 async def search_memories(args: SearchArguments, user_id: str) -> list[TextContent]:
     """Search one context. No memory, edge or context row changes."""
     from mcp_server.tools.memory import _bound_list_envelope
     from models.schemas import RecallRequest
     from services.memory_service import MemoryService
 
-    assert args.context_id is not None  # filled by the dispatch
     async with _operation("search_memories", user_id) as db:
-        context = await _resolve_context_for_read(db, user_id, args.context_id, operation="recall")
-        request = RecallRequest(
-            query=args.query, k=args.k, filters={"tags": args.tags} if args.tags else None
+        context_id = await _only_context(
+            args.context_id, user_id, operation="recall", access=ACCESS_READ
         )
+        context = await _resolve_context_for_read(db, user_id, context_id, operation="recall")
+        request = RecallRequest(query=args.query, k=args.k, filters=_tag_filter(args) or None)
         found = await execute_with_timeout(
             MemoryService(db).recall(
                 request,
                 user_id=user_id,
-                current_context_id=args.context_id,
+                current_context_id=context_id,
                 current_workspace_id=_workspace(),
                 context_workspace_id=context.workspace_id,
                 supersede_acceptance=False,
@@ -255,20 +293,22 @@ async def list_memories(args: ListArguments, user_id: str) -> list[TextContent]:
     from services import memory_listing
     from services.memory_access_event_writer import emit_read_success
 
-    assert args.context_id is not None  # filled by the dispatch
-    filters: dict[str, Any] = {"tags": args.tags} if args.tags else {}
+    filters = _tag_filter(args)
     if args.pinned is not None:
         filters["delivery_mode"] = "always" if args.pinned else _NOT_PINNED
     predicates = memory_listing.compile_memory_filters(filters)
     offset = parse_offset_cursor(args.cursor)
     start = time.time()
     async with _operation("list_memories", user_id) as db:
+        context_id = await _only_context(
+            args.context_id, user_id, operation="list", access=ACCESS_READ
+        )
         # The listing itself checks no access.
-        context = await _resolve_context_for_read(db, user_id, args.context_id, operation="list")
+        context = await _resolve_context_for_read(db, user_id, context_id, operation="list")
         page = await execute_with_timeout(
             memory_listing.list_memories(
                 db,
-                context_id=args.context_id,
+                context_id=context_id,
                 owner_user_id=user_id if context.is_private else None,
                 predicates=predicates,
                 order_by="created_at",
@@ -320,6 +360,7 @@ async def read_memory(args: ReadArguments, user_id: str) -> list[TextContent]:
                 user_id,
                 record_access=False,
                 key_workspace_id=_workspace(),
+                context_id=_context(),
             ),
             operation_name="reference",
         )
@@ -355,13 +396,15 @@ async def list_memory_tags(args: TagsArguments, user_id: str) -> list[TextConten
     """The tags of one context, most used first."""
     from services.context_service import ContextService
 
-    assert args.context_id is not None  # filled by the dispatch
     async with _operation("list_memory_tags", user_id) as db:
-        await _resolve_context_for_read(db, user_id, args.context_id, operation="list")
+        context_id = await _only_context(
+            args.context_id, user_id, operation="list", access=ACCESS_READ
+        )
+        await _resolve_context_for_read(db, user_id, context_id, operation="list")
         found = await execute_with_timeout(
             ContextService(db).aggregate_tags(
                 user_id,
-                args.context_id,
+                context_id,
                 # One more than a reply holds tells whether there are more.
                 limit=TAGS_MAX + 1,
                 key_workspace_id=_workspace(),
@@ -380,7 +423,11 @@ async def set_memory_pin(args: PinArguments, user_id: str) -> list[TextContent]:
     async with _operation("set_memory_pin", user_id) as db:
         changed = await execute_with_timeout(
             MemoryService(db).set_pinned(
-                args.memory_id, args.pinned, user_id, key_workspace_id=_workspace()
+                args.memory_id,
+                args.pinned,
+                user_id,
+                key_workspace_id=_workspace(),
+                context_id=_context(),
             ),
             operation_name="update_memory",
         )

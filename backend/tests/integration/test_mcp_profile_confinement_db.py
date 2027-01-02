@@ -502,64 +502,137 @@ async def test_the_six_operations_reach_the_workspace_of_the_profile(
         assert (await confined.tool(era, name, args))["status"] == "success", name
 
 
-# -------------------------------------------------------------- the default context
+# ------------------------------------------------------------------ the one context
+
+
+async def _all_six(confined: Confined, era: str, place: Place) -> dict[str, dict[str, Any]]:
+    """The answers of the six operations that name the context or the memory of ``place``."""
+    calls = [*_named_by_context(place.context), *_named_by_memory(place.memory)]
+    return {name: await confined.tool(era, name, args) for name, args in calls}
+
+
+async def _beside(confined: Confined, **context: Any) -> Place:
+    """Another context of the account's workspace of the profile, with a memory."""
+    rows, own = confined.world.rows, confined.own
+    made = await rows.context(own.workspace, confined.world.account, **context)
+    return Place(own.workspace, made, await rows.memory(made, tags=["beside"]))
 
 
 @ERAS
-async def test_a_call_without_a_context_works_in_the_initial_one(
-    confined: Confined, era: str
+@pytest.mark.parametrize("plan", ["free", "pro"])
+async def test_the_first_context_stays_the_one_of_every_call(
+    confined: Confined, era: str, plan: str
 ) -> None:
+    """On ``free`` only the oldest context takes writes: it is the one worked in."""
     own = confined.own
-    rows = confined.world.rows
-    first = Context.id == own.context
-    # A plan that writes in several contexts.
     await confined.change(
-        update(Workspace).where(Workspace.id == own.workspace).values(plan_name="pro")
+        update(Workspace).where(Workspace.id == own.workspace).values(plan_name=plan)
     )
     assert await confined.works_in(era) == own.context
 
-    # Another name: still the oldest live context.
-    await confined.change(update(Context).where(first).values(name="renamed"))
-    later = await rows.context(own.workspace, confined.world.account)
+    renamed = update(Context).where(Context.id == own.context).values(name="renamed")
+    await confined.change(renamed)
+    named = await _beside(confined, name="default")
     assert await confined.works_in(era) == own.context
-    # An older one goes first, one with the configured name before that.
-    older = await rows.context(own.workspace, confined.world.account)
-    before = text("created_at - interval '1 day'")
-    await confined.change(update(Context).where(Context.id == older).values(created_at=before))
-    assert await confined.works_in(era) == older
-    named = await rows.context(own.workspace, confined.world.account, name="default")
-    assert await confined.works_in(era) == named
-    # A deleted one is no candidate.
-    gone = update(Context).values(deleted_at=utcnow())
-    await confined.change(gone.where(Context.id.in_([named, older])))
+    listed = await confined.tool(era, "list_memories", {"limit": 100})
+    assert str(own.memory) in {row["memory_id"] for row in listed["memories"]}
+    assert str(named.memory) not in {row["memory_id"] for row in listed["memories"]}
+    tags = await confined.tool(era, "list_memory_tags", {})
+    assert [row["tag"] for row in tags["tags"]] == ["home"]
+    # The end of the other one changes nothing either.
+    await confined.change(
+        update(Context).where(Context.id == named.context).values(deleted_at=utcnow())
+    )
     assert await confined.works_in(era) == own.context
-    await confined.change(gone.where(first))
-    assert await confined.works_in(era) == later
 
 
 @ERAS
-async def test_a_workspace_without_a_live_context(confined: Confined, era: str) -> None:
-    held = Context.workspace_id == confined.own.workspace
-    await confined.change(update(Context).where(held).values(deleted_at=utcnow()))
-    count = await confined.count(Context, held)
+async def test_another_context_of_the_workspace_answers_like_a_random_id(
+    confined: Confined, era: str
+) -> None:
+    """Its id and the id of a memory in it, in all six; it is the account's own, too."""
+    beside = await _beside(confined)
+    unknown = Place(confined.own.workspace, uuid4(), uuid4())
+    confined.world.candidates[:] = [beside.memory]
+    before = await confined.rows(confined.own)
+    answers = [await _all_six(confined, era, place) for place in (beside, unknown)]
+    assert set(answers[0]) == set(RESTRICTED_TOOLS)
+    assert answers[0] == answers[1]
+    for name, answer in answers[0].items():
+        code = "context_not_found" if RESTRICTED_TOOLS[name].takes_context else "not_found"
+        assert answer == {"status": "error", "error": code, "message": NOT_FOUND}, name
+    assert await confined.rows(confined.own) == before
 
+
+UNAVAILABLE = {
+    "status": "error",
+    "error": "context_unavailable",
+    "message": "The storage of this account is not available. Only an administrator can restore it.",
+}
+NOT_PREPARED = {
+    "status": "error",
+    "error": "context_not_prepared",
+    "message": (
+        "The storage of this account is not prepared yet. Signing in again on the website "
+        "completes it; then repeat the call."
+    ),
+}
+
+
+async def _assert_served_without_a_context(
+    confined: Confined, era: str, expected: dict[str, str], *places: Place
+) -> None:
+    """The handshake and the list answer; all six calls give the one refusal."""
     hello = "initialize" if era == "session" else "server/discover"
     assert (await confined.ask(era, hello)).status == 200
     listed = await confined.ask(era, "tools/list")
     assert len(json.loads(listed.body)["result"]["tools"]) == len(RESTRICTED_TOOLS)
-    assert await confined.append(era) == {
-        "status": "error",
-        "error": "context_id_required",
-        "message": "No context is available for this call. Send context_id.",
-    }
-    # These two take no context, so their answer asks for none.
-    for name, args in _named_by_memory(uuid4()):
-        assert await confined.tool(era, name, args) == {
-            "status": "error",
-            "error": "not_found",
-            "message": NOT_FOUND,
-        }
-    assert await confined.count(Context, held) == count
+    assert await confined.append(era) == expected
+    for place in (*places, Place(confined.own.workspace, uuid4(), uuid4())):
+        answers = await _all_six(confined, era, place)
+        assert answers == dict.fromkeys(RESTRICTED_TOOLS, expected)
+
+
+@ERAS
+async def test_a_removed_context_is_replaced_by_no_other(confined: Confined, era: str) -> None:
+    beside = await _beside(confined, name="notes")
+    own = update(Context).where(Context.id == confined.own.context)
+    await confined.change(own.values(deleted_at=utcnow()))
+    before = await confined.rows(confined.own)
+    await _assert_served_without_a_context(confined, era, UNAVAILABLE, confined.own, beside)
+    assert await confined.rows(confined.own) == before
+    # Restored, it is worked in again.
+    await confined.change(own.values(deleted_at=None))
+    assert await confined.works_in(era) == confined.own.context
+
+
+@ERAS
+async def test_before_the_context_is_prepared(confined: Confined, era: str) -> None:
+    held = Context.workspace_id == confined.own.workspace
+    await confined.change(delete(Memory).where(Memory.workspace_id == confined.own.workspace))
+    await confined.change(delete(Context).where(held))
+    await _assert_served_without_a_context(confined, era, NOT_PREPARED)
+    assert await confined.count(Context, held) == 0
+    # The next sign-in completes it.
+    async with confined.world.rows.maker() as session:
+        prepared = await ensure_profile_workspace(session, confined.world.account, "second")
+    assert await confined.works_in(era) == prepared.context_id
+
+
+@ERAS
+async def test_a_first_context_the_account_does_not_reach_is_refused(
+    confined: Confined, era: str
+) -> None:
+    """Private to another person, as one an administrator made again is."""
+    beside = await _beside(confined, name="notes")
+    administrator = await confined.world.rows.user("administrator")
+    await confined.change(
+        update(Context).where(Context.id == confined.own.context).values(created_by=administrator)
+    )
+    before = await confined.rows(confined.own)
+    # Its memories are the account's own, and are refused with it.
+    await _assert_served_without_a_context(confined, era, UNAVAILABLE, confined.own, beside)
+    assert await confined.rows(confined.own) == before
 
 
 @ERAS

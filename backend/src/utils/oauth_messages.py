@@ -241,6 +241,13 @@ _PROFILE_MESSAGES: dict[str, dict[str, str]] = {
             "{service} received too many requests from your account in a short time. Nothing "
             "was shared with the app. Wait a minute, then reload this page."
         ),
+        "access_second_factor_heading": "Set up a second factor",
+        "access_second_factor_body": (
+            "{service} requires a second sign-in factor, such as an authenticator app, and "
+            "your account has none. It cannot be set up on this page. Nothing was shared "
+            "with the app. Once your account has a second factor, sign in again and connect "
+            "from the app once more."
+        ),
     },
     "ja": {
         "subtitle": "このアプリが {service} にアクセスすることを許可",
@@ -274,6 +281,13 @@ _PROFILE_MESSAGES: dict[str, dict[str, str]] = {
             "短い時間に、このアカウントから {service} へのリクエストが多すぎました。"
             "アプリには何も共有されていません。"
             "1 分ほど待ってから、このページを再読み込みしてください。"
+        ),
+        "access_second_factor_heading": "2 段階認証の設定が必要です",
+        "access_second_factor_body": (
+            "{service} の利用には、認証アプリなどの 2 段階認証が必要ですが、"
+            "このアカウントにはまだ設定されていません。このページでは設定できません。"
+            "アプリには何も共有されていません。"
+            "2 段階認証を設定した後、もう一度サインインし、アプリから接続し直してください。"
         ),
     },
 }

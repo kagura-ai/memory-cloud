@@ -255,16 +255,17 @@ async def test_a_bearer_caller_is_refused_after_its_per_minute_limit(limits, sma
 
 
 @pytest.mark.parametrize(
-    ("profile", "host", "status"),
+    ("profile", "host", "general"),
     [
         pytest.param("second", "testserver", 401, id="second-on-the-default-host"),
-        # An additional profile does not serve these routes (#3425).
+        # An additional profile does not serve the first route (#3425), and the second to
+        # a session only.
         pytest.param(None, "second.example.org", 404, id="default-on-the-host-of-second"),
         pytest.param("second", "second.example.org", 404, id="second-on-its-own-host"),
     ],
 )
 async def test_a_refused_access_token_counts_for_no_account(
-    limits, monkeypatch, profile, host, status
+    limits, monkeypatch, profile, host, general
 ):
     """A token that is not accepted on the request's host profile (#3408)."""
     use_profiles(monkeypatch, SECOND)
@@ -275,7 +276,7 @@ async def test_a_refused_access_token_counts_for_no_account(
             .values(host_profile=profile)
         )
         await s.commit()
-    for url in (GENERAL, MEMORY):
+    for url, status in ((GENERAL, general), (MEMORY, 401)):
         answer = await limits.get(url, {**limits.oauth, "Host": host})
         assert answer.status_code == status
         assert not [name for name in answer.headers if name.startswith("x-ratelimit")]

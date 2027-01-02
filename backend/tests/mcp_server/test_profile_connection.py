@@ -39,11 +39,14 @@ from mcp_server.tools._helpers import (
     get_mcp_default_context_selection,
     get_mcp_guardrails_selection,
     get_mcp_key_workspace_scope,
+    get_mcp_profile_context_unavailable,
     get_mcp_tool_view_query,
     set_mcp_credential_default_context,
+    set_mcp_profile_context_unavailable,
 )
 from mcp_server.tools._workspace_binding import connection_is_unbound, get_mcp_workspace_binding
 from services.guardrail_digest import GuardrailSelection
+from services.profile_workspace import FixedContext
 from services.request_limits import RequestAllowance
 from tests.auth._host_profiles import SECOND, use_profiles
 from tests.mcp_server.test_mcp_host_profile_pins import (
@@ -80,6 +83,7 @@ def _credential() -> Iterator[None]:
     yield
     set_mcp_profile_credential(None)
     set_mcp_credential_default_context(None)
+    set_mcp_profile_context_unavailable(False)
 
 
 # ---------------------------------------------------------------- the four reads
@@ -98,7 +102,7 @@ class Reads:
 
     access: Any = "allow"
     workspace: Any = WORKSPACE
-    context: Any = CONTEXT
+    context: Any = FixedContext(CONTEXT)
     plan: Any = PLAN
     calls: list[tuple[Any, ...]] = field(default_factory=list)
     opened: int = 0
@@ -132,9 +136,9 @@ def reads(monkeypatch) -> Reads:
         state.calls.append(("workspace", user_id, host_profile))
         return state.answer(state.workspace)
 
-    async def context(db: Any, workspace_id: UUID, *, host_profile: str) -> Any:
+    async def context(db: Any, user_id: str, workspace_id: UUID, *, host_profile: str) -> Any:
         assert db is session
-        state.calls.append(("context", workspace_id, host_profile))
+        state.calls.append(("context", user_id, workspace_id, host_profile))
         return state.answer(state.context)
 
     async def plan(db: Any, workspace_id: UUID) -> Any:
@@ -145,14 +149,14 @@ def reads(monkeypatch) -> Reads:
     monkeypatch.setattr("db.base.get_db", get_db)
     monkeypatch.setattr("mcp_server.profile_connection.profile_access", access)
     monkeypatch.setattr("services.profile_workspace.owned_profile_workspace_id", workspace)
-    monkeypatch.setattr("services.profile_workspace.profile_default_context_id", context)
+    monkeypatch.setattr("services.profile_workspace.profile_fixed_context", context)
     monkeypatch.setattr("services.request_limits.workspace_allowance", plan)
     return state
 
 
 ACCESS = ("access", ACCOUNT, "second")
 OWNED = ("workspace", ACCOUNT, "second")
-DEFAULT_CONTEXT = ("context", WORKSPACE, "second")
+FIXED_CONTEXT = ("context", ACCOUNT, WORKSPACE, "second")
 THE_PLAN = ("plan", WORKSPACE)
 
 
@@ -162,19 +166,24 @@ THE_PLAN = ("plan", WORKSPACE)
         (
             {},
             ProfileConnection(WORKSPACE, CONTEXT, PLAN),
-            [ACCESS, OWNED, DEFAULT_CONTEXT, THE_PLAN],
+            [ACCESS, OWNED, FIXED_CONTEXT, THE_PLAN],
         ),
         (
-            {"context": None},
+            {"context": FixedContext(None)},
             ProfileConnection(WORKSPACE, None, PLAN),
-            [ACCESS, OWNED, DEFAULT_CONTEXT, THE_PLAN],
+            [ACCESS, OWNED, FIXED_CONTEXT, THE_PLAN],
+        ),
+        (
+            {"context": FixedContext(None, unavailable=True)},
+            ProfileConnection(WORKSPACE, None, PLAN, context_unavailable=True),
+            [ACCESS, OWNED, FIXED_CONTEXT, THE_PLAN],
         ),
         ({"workspace": None}, NO_WORKSPACE, [ACCESS, OWNED]),
         ({"access": "refuse"}, NO_ACCESS, [ACCESS]),
         ({"access": "start"}, NO_ACCESS, [ACCESS]),
         ({"access": "a-new-outcome"}, NO_ACCESS, [ACCESS]),
     ],
-    ids=["allow", "no-context", "no-workspace", "refuse", "start", "unknown"],
+    ids=["allow", "not-prepared", "unavailable", "no-workspace", "refuse", "start", "unknown"],
 )
 async def test_the_outcomes(
     reads: Reads, answers: dict[str, Any], expected: Any, calls: list[tuple[Any, ...]]
@@ -191,7 +200,7 @@ async def test_the_outcomes(
     [
         ({"access": "unavailable"}, HostProfileAccessUnavailableError, [ACCESS]),
         ({"workspace": OSError("down")}, OSError, [ACCESS, OWNED]),
-        ({"context": OSError("down")}, OSError, [ACCESS, OWNED, DEFAULT_CONTEXT]),
+        ({"context": OSError("down")}, OSError, [ACCESS, OWNED, FIXED_CONTEXT]),
     ],
     ids=["access", "workspace", "context"],
 )
@@ -218,6 +227,9 @@ async def test_a_plan_that_is_not_read_limits_nothing(monkeypatch) -> None:
     async def found(*_args: Any, **_kwargs: Any) -> Any:
         return WORKSPACE
 
+    async def fixed(*_args: Any, **_kwargs: Any) -> Any:
+        return FixedContext(CONTEXT)
+
     async def fails(_db: Any, _workspace_id: UUID) -> Any:
         raise OSError("a detail")
 
@@ -227,11 +239,11 @@ async def test_a_plan_that_is_not_read_limits_nothing(monkeypatch) -> None:
     monkeypatch.setattr("db.base.get_db", get_db)
     monkeypatch.setattr("mcp_server.profile_connection.profile_access", allowed)
     monkeypatch.setattr("services.profile_workspace.owned_profile_workspace_id", found)
-    monkeypatch.setattr("services.profile_workspace.profile_default_context_id", found)
+    monkeypatch.setattr("services.profile_workspace.profile_fixed_context", fixed)
     monkeypatch.setattr("services.request_limits.workspace_allowance", fails)
     with capture_logs() as logs:
         connection = await resolve_profile_connection(ACCOUNT, host_profile="second")
-    assert connection == ProfileConnection(WORKSPACE, WORKSPACE, None)
+    assert connection == ProfileConnection(WORKSPACE, CONTEXT, None)
     assert rolled_back == [True]
     assert logs == [{"event": "mcp_profile_plan_unread", "log_level": "error", "error": "OSError"}]
 
@@ -317,6 +329,7 @@ async def _look(workspace_id: UUID | None) -> SimpleNamespace:
         unbound=connection_is_unbound(),
         charged=await _charge_workspace("remember", {}, ACCOUNT, workspace_id),
         default=get_mcp_credential_default_context(),
+        unavailable=get_mcp_profile_context_unavailable(),
         url_default=get_mcp_default_context_selection(),
         guardrails=get_mcp_guardrails_selection(),
         view=get_mcp_tool_view_query(),
@@ -331,6 +344,7 @@ CONFINED = SimpleNamespace(
     unbound=False,
     charged=WORKSPACE,
     default=CONTEXT,
+    unavailable=False,
     url_default=NO_DEFAULT_CONTEXT,
     guardrails=GuardrailSelection("off"),
     view=b"",
@@ -456,9 +470,11 @@ async def test_a_workspace_named_by_the_scope_is_not_read(door: Door, era_name: 
 
 @ERAS
 async def test_a_workspace_without_a_context_is_served(door: Door, era_name: str) -> None:
-    door.resolved = ProfileConnection(WORKSPACE, None)
-    assert (await door.send(*era(era_name))).status == 200
-    assert door.seen == [SimpleNamespace(**(vars(CONFINED) | {"default": None}))]
+    for unavailable in (True, False):
+        door.resolved = ProfileConnection(WORKSPACE, None, context_unavailable=unavailable)
+        assert (await door.send(*era(era_name))).status == 200
+        expected = {"default": None, "unavailable": unavailable}
+        assert door.seen.pop() == SimpleNamespace(**(vars(CONFINED) | expected))
 
 
 @ERAS
