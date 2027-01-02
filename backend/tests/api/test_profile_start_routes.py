@@ -78,7 +78,7 @@ SIGN_IN_AGAIN = "Your account can be used here now. Sign in again."
 class World(SimpleNamespace):
     """The routes and everything they call, sharing one log."""
 
-    async def ticket(self, host_profile: str = "second") -> str:
+    async def ticket(self, host_profile: str = "second", return_to: str | None = None) -> str:
         user: Any = SimpleNamespace(
             id=7,
             user_id="u-1",
@@ -90,7 +90,11 @@ class World(SimpleNamespace):
             provider_auto_link_blocked_at=None,
         )
         return await issue_start_ticket(
-            user, amr="pwd+mfa", method="password_totp", host_profile=host_profile
+            user,
+            amr="pwd+mfa",
+            method="password_totp",
+            host_profile=host_profile,
+            return_to=return_to,
         )
 
     async def stored(self) -> set[str]:
@@ -362,6 +366,22 @@ async def test_a_profile_without_terms_ignores_the_version(monkeypatch, world) -
 
     assert answer.status_code == 200
     assert world.transaction.await_args.kwargs["accepted_terms"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kept", "target"),
+    [
+        (None, "https://second.example.org/"),
+        ("/notes?a=%2B", "/notes?a=%2B"),
+        ("https://second.example.org/notes", "https://second.example.org/notes"),
+        # Kept while the profile had another base URL: judged again.
+        ("https://earlier.example.org/notes", "https://second.example.org/"),
+    ],
+)
+async def test_where_a_confirmation_sends_the_browser(world, kept, target) -> None:
+    answer = await world.confirm(await world.ticket(return_to=kept))
+    assert json.loads(answer.body) == {"redirect_url": target}
 
 
 @pytest.mark.asyncio

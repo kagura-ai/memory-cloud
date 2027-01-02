@@ -175,6 +175,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/me_account.py", "list_identity_links", "profile_access"): 1,
     # #3401: the start path issues its ticket for the request's profile.
     ("api/routes/auth.py", "_answer_profile_start", "issue_start_ticket"): 1,
+    # The ticket keeps a target the profile accepts.
+    ("api/routes/auth.py", "_answer_profile_start", "_safe_redirect_url"): 1,
 }
 
 PROFILE_COMPARISONS: dict[tuple[str, str, str], int] = {

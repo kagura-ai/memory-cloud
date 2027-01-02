@@ -253,6 +253,14 @@ the compose option, it only applies to containers created afterwards):
 }
 ```
 
+### Authorize requests in the logs
+
+An OAuth authorize request carries the client's `state` and PKCE challenge in its
+query, and the sign-in routes receive the whole address again as `return_to`. The
+API writes `[REDACTED]` for the query of `/api/v1/oauth/authorize` and for the value
+of `return_to` in its own output, the uvicorn access log included. A reverse proxy in
+front of it keeps its own log and has to leave these out itself.
+
 ### Credential headers in the proxy log
 
 Caddy's JSON access log writes **every request header** by value, and Caddy
@@ -991,7 +999,7 @@ the callback then repeats in its `Location` header.
 
 The same scrub as for closed-beta links covers these three shapes: structured
 logs, the uvicorn access log and the `usage_stats.endpoint` column record the
-literal `{token}`, and the single-server `Caddyfile.tpl` writes `REDACTED` into
+literal `{token}` (the logs write `[REDACTED]` for a whole `return_to`), and the single-server `Caddyfile.tpl` writes `REDACTED` into
 the token slot of the request URI (both loggers) and of the `Location` /
 `Refresh` response headers. `/api/v1/invitations/accept`, `/api/v1/invitations/pending`
 and `/api/v1/workspaces/{id}/invitations/{invitation_id}` carry no token and are
@@ -3540,10 +3548,11 @@ has no pages. The front calls the API on its own origin, with cookies.
 | `/signup/verify` | the sign-up mail | `token` |
 | `/password/forgot` | the notice to an address that already has an account | |
 | `/password/reset` | a password reset | `token` |
-| `/` | a sign-in without a `return_to`, a start, a sign-up | |
+| `/` | a sign-in, a start or a sign-up without a usable `return_to` | |
 
-The pages that read a `token` send `Referrer-Policy: no-referrer`, so that the
-link does not leave with a request to another site.
+The pages that read a `token`, and `/login`, send `Referrer-Policy: no-referrer`,
+so that the link, or the authorize request in `return_to`, does not leave with a
+request to another site. The front does not log the addresses of these pages.
 
 The confirmation of a start, the terms and the connections are pages of the
 front's own choice; the API uses no address of them.
@@ -3554,9 +3563,9 @@ its answer:
 
 | Answer of `login` or `mfa/verify` | Next |
 |-----------------------------------|------|
-| `200` with `redirect_url` | The session cookie is set. Go to `redirect_url`. |
+| `200` with `redirect_url` | The session cookie is set. Read `GET /api/v1/auth/me` (below), then go to `redirect_url`. |
 | `200`, `mfa_required` (`login` only) | Keep `mfa_session_token`, ask for a code, `POST /api/v1/auth/mfa/verify` with `mfa_session_token` and `totp_code`. The step is usable for five minutes and for one code: after a wrong one start again. |
-| `200`, `profile_start_required` | A start cookie is set, no session. `POST /api/v1/auth/profile-start/preview`, show the terms, then `POST /api/v1/auth/profile-start/confirm` with `{"accepted_terms": <terms_version of the preview>}`; its `200` sets the session and has `redirect_url`. |
+| `200`, `profile_start_required` | A start cookie is set, no session. `POST /api/v1/auth/profile-start/preview`, show the terms, then `POST /api/v1/auth/profile-start/confirm` with `{"accepted_terms": <terms_version of the preview>}`; its `200` sets the session and has `redirect_url`: read `GET /api/v1/auth/me` (below), then go there, as after an ordinary sign-in. |
 | `401` | Wrong credentials, a wrong code, or a second step that expired. |
 | `403 AUTH-312` | Password sign-in is switched off. |
 | `403 AUTH-314` (`login` only) | The Turnstile token is missing or not accepted. |
@@ -3569,15 +3578,42 @@ on as it came and the API judges it: `redirect_url` is that address when it is a
 path or on the origin of `base_url`, and `<base_url>/` otherwise. The front never follows
 `return_to` by itself.
 
+**Before the front goes to `redirect_url`**, after a sign-in, a start or a sign-up, it
+reads `GET /api/v1/auth/me` with the new session:
+
+- `mfa_enrolment_required` is true (only with
+  [`REQUIRE_MFA_FOR_PASSWORD`](#requiring-a-second-step-for-password-sign-in-issue-3162)
+  on, for an account without a second step): do not go to `redirect_url`. The session
+  is held, other routes answer `403 AUTH-311`, and the authorize page sends the browser
+  back to `/login`, so that a front that follows the address sends the person round in
+  a loop. The routes that set up a second step are not served on an additional profile.
+  Say that the account needs a second step and offer the sign-out. A person who may use
+  the default profile sets it up there and signs in here again, with the same
+  `return_to`.
+- `terms_acceptance_required` is true: show the terms first ("Terms" below), then go to
+  `redirect_url`.
+
+When the answer is `profile_start_required`, the API keeps the `return_to` of that
+request with the start (at most 8192 characters; a longer one counts as none), and the
+`redirect_url` of the confirmation is that address. So send it on `login` and
+again on `mfa/verify`, and nothing with the confirmation. A person who came from
+an authorize page is back on it after the start, and decides there; the start
+approves nothing. Open `redirect_url` with a full page load, without decoding or
+rebuilding it.
+
 A confirmation of a start answers `400 AUTH-316` without a usable start (sign in
-again), `409 AUTH-317` when the terms changed (preview again) and `503` when the
-profile was started but no session could be opened (sign in again).
+again), `409 AUTH-317` when the terms changed (preview again; the start and its
+target are kept) and `503` when the profile was started but no session could be
+opened (sign in again). To sign in again go to `/login` with the same `return_to`:
+these answers do not carry it, so the front keeps it in the address of its page.
+A browser has one start at a time: with two tabs, the last sign-in counts, with its
+account and its target. To cancel, leave the page or `POST /api/v1/auth/logout`.
 
 **The other ways.**
 
 | Way | Requests, in order |
 |-----|--------------------|
-| Sign-up | `POST .../signup/email/request` with `email` (always `202`; `403 AUTH-315` when the profile offers no sign-up). From the link: `.../preview` with `token` (the address), `.../complete` with `token`, `new_password`, `accepted_terms`: the session is set, go to `redirect_url`. `400 AUTH-301`: the link is not usable; `409 AUTH-309`: the address has an account; `503`: the account exists, sign in. |
+| Sign-up | `POST .../signup/email/request` with `email` (always `202`; `403 AUTH-315` when the profile offers no sign-up). From the link: `.../preview` with `token` (the address), `.../complete` with `token`, `new_password`, `accepted_terms` and, when the front kept one, `return_to` (at most 2048 characters): the session is set; read `me` as after a sign-in, then go to `redirect_url`. `400 AUTH-301`: the link is not usable; `409 AUTH-309`: the address has an account; `503`: the account exists, sign in. |
 | Forgotten password | `POST .../password/reset-request` with `email` (always `202`). With the token of the mail: `.../password/reset` with `token` and `new_password` (`204`, no session), then sign in. |
 | Terms | `GET /api/v1/auth/me` with `terms_acceptance_required`: show the document of `terms_version`, `POST /api/v1/me/terms-acceptance` with `{"version": <terms_version>}`. `409`: the version changed, read `me` again. |
 | Connections | `GET /api/v1/me/oauth/connections`; `DELETE /api/v1/me/oauth/connections/{grant_id}` with the id as it was listed. |
@@ -3710,7 +3746,7 @@ refused, which takes an enabled profile
 | It may not (also when it could start using the profile itself, `self_start`; only a password sign-in answers that differently, see "Starting a profile" below) | `403 AUTH-315`, "This sign-in is not available here." | redirect to `/login?error=profile_not_allowed` | the session is not accepted |
 | The account's rows could not be read | `503 AUTH-304` | redirect to `/login?error=oauth_failed` | the session is not accepted |
 
-**Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, and how and when the identity was proven; no address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The Google, GitHub and passkey routes and the account switch answer `404` on an additional profile, whichever account asks. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. Tickets are issued on an enabled profile only ([outside production](#trying-a-host-profile-outside-production-issue-3421)).
+**Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, how and when the identity was proven, and the `return_to` of the sign-in when the profile accepts it (at most 8192 characters); no mail address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. Its `redirect_url` is the kept `return_to`, judged once more against the `base_url` of the entry, and `<base_url>/` without one: an authorize request that led to the sign-in goes on at its consent page. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The Google, GitHub and passkey routes and the account switch answer `404` on an additional profile, whichever account asks. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. Tickets are issued on an enabled profile only ([outside production](#trying-a-host-profile-outside-production-issue-3421)).
 
 The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK and without the column `caller_scope` of `g05_3416_receipt_caller_scope` and its place in the key of `memory_write_receipts`, the index of `g04_3410_oauth_grant_id_index`, the columns of `g03_3405_oauth_host_profile` and the table of `g02_3393_reranker_key_notice`, whose downgrades ran first (the step commits around its validation): run the downgrade again, or stamp the revision before this one and upgrade before this release serves again. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
 

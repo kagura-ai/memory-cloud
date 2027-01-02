@@ -11,7 +11,9 @@ random value in a cookie of the browser that signed in; its record is kept in
 Redis under a hash of the value for ten minutes and is taken once. The record
 holds the account id, a digest of the account's security state
 (``auth.roles.account_stamp``), the host profile, how and when the identity
-was proven and when the ticket expires: no address and no password material.
+was proven, when the ticket expires and the target of the sign-in, when it named
+one the profile accepts: no mail address and no password material. The target can
+be an authorize request of an OAuth client, so it is never logged.
 
 A ticket is issued on an enabled profile only, and a profile is enabled only
 outside production (``HOST_PROFILES_ALLOW_ENABLED``, ``config/settings.py``).
@@ -78,6 +80,8 @@ class StartTicket:
         method: The same, as the sign-in record will say it.
         identity_proven_at: When (naive UTC).
         expires_at: When the ticket stops being good (naive UTC).
+        return_to: Where the sign-in was to lead, or None for the root of the
+            profile. Judged when it was stored and again when it is used.
     """
 
     user_id: str
@@ -87,6 +91,7 @@ class StartTicket:
     method: ProofMethod
     identity_proven_at: datetime
     expires_at: datetime
+    return_to: str | None = None
 
     def to_json(self) -> str:
         """The stored record: the field names, times as ISO strings."""
@@ -103,7 +108,10 @@ class StartTicket:
             return None
         if not isinstance(values, dict) or set(values) != {field.name for field in fields(cls)}:
             return None
-        if not all(isinstance(value, str) and value for value in values.values()):
+        if not all(
+            (isinstance(value, str) and value) or (name == "return_to" and value is None)
+            for name, value in values.items()
+        ):
             return None
         stored_on = values["host_profile"]
         if stored_on == DEFAULT_PROFILE_ID:
@@ -131,6 +139,7 @@ class StartTicket:
             method=values["method"],
             identity_proven_at=proven,
             expires_at=expires,
+            return_to=values["return_to"],
         )
 
 
@@ -155,7 +164,12 @@ def _live(raw: object) -> StartTicket | None:
 
 
 async def issue_start_ticket(
-    user: User, *, amr: Literal["pwd", "pwd+mfa"], method: ProofMethod, host_profile: str
+    user: User,
+    *,
+    amr: Literal["pwd", "pwd+mfa"],
+    method: ProofMethod,
+    host_profile: str,
+    return_to: str | None = None,
 ) -> str:
     """Store the ticket of a proven identity and return its cookie value.
 
@@ -166,6 +180,8 @@ async def issue_start_ticket(
         amr: How the identity was proven, for the session.
         method: The same, for the sign-in record.
         host_profile: The host profile of the request.
+        return_to: The target of the sign-in, already judged by the caller for
+            ``host_profile``; None for the root.
 
     Raises:
         ValueError: ``host_profile`` is not an enabled additional profile.
@@ -182,6 +198,7 @@ async def issue_start_ticket(
         method=method,
         identity_proven_at=now,
         expires_at=now + timedelta(seconds=PROFILE_START_TTL),
+        return_to=return_to,
     )
     value = secrets.token_urlsafe(32)
     await get_redis_client().set(_record_key(value), ticket.to_json(), ex=PROFILE_START_TTL)

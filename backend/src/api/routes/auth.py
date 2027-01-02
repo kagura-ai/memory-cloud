@@ -4720,6 +4720,10 @@ class ProfileStartStep(BaseModel):
     profile_start_required: bool = True
 
 
+#: The longest target a start ticket keeps; a longer one is left out.
+_START_RETURN_TO_MAX = 8192
+
+
 async def _answer_profile_start(
     request: Request,
     user: User,
@@ -4728,8 +4732,12 @@ async def _answer_profile_start(
     amr: Literal["pwd", "pwd+mfa"],
     method: ProofMethod,
     host_profile: str,
+    return_to: str | None,
 ) -> Response:
     """Answer a proven identity that may start the host profile: a start ticket, no session (#3401).
+
+    The ticket keeps ``return_to`` when the profile accepts it as it is, so
+    that the confirmation can go on where the sign-in was to lead.
 
     The password is re-read first, as after a session write: at the second
     step ``user`` was read again, so only ``fingerprint`` says whether the
@@ -4748,8 +4756,17 @@ async def _answer_profile_start(
         logger.warning("profile_start_superseded", account_id=user.id)
         await _record_superseded_password(request, user.user_id, method)
         raise InvalidCredentialsError()
+    kept = (
+        return_to
+        if return_to
+        and len(return_to) <= _START_RETURN_TO_MAX
+        and _safe_redirect_url(return_to, host_profile=host_profile) == return_to
+        else None
+    )
     try:
-        value = await issue_start_ticket(user, amr=amr, method=method, host_profile=host_profile)
+        value = await issue_start_ticket(
+            user, amr=amr, method=method, host_profile=host_profile, return_to=kept
+        )
     except Exception as exc:
         logger.error(
             "profile_start_ticket_failed", account_id=user.id, error_type=type(exc).__name__
@@ -5001,7 +5018,13 @@ async def password_login(
         # #3401: the identity is proven; the account confirms the start of
         # the host profile before any session is written.
         response = await _answer_profile_start(
-            request, user, verified, amr="pwd", method="password", host_profile=host_profile
+            request,
+            user,
+            verified,
+            amr="pwd",
+            method="password",
+            host_profile=host_profile,
+            return_to=return_to,
         )
         _clear_login_failures(rate_key)
         return response
@@ -5148,7 +5171,13 @@ async def mfa_verify(
         _session_manager._redis.delete(f"mfa_pending:{body.mfa_session_token}")
         if access == "start":
             response = await _answer_profile_start(
-                request, user, verified, amr="pwd+mfa", method=method, host_profile=host_profile
+                request,
+                user,
+                verified,
+                amr="pwd+mfa",
+                method=method,
+                host_profile=host_profile,
+                return_to=return_to,
             )
         else:
             try:

@@ -10,6 +10,8 @@ as an unknown path does (router-level dependency). They are registered while
   send back and when the ticket expires. Consumes nothing.
 - ``POST /auth/profile-start/confirm``: uses the ticket once, writes the access
   rows (and the acceptance of the profile's terms) and signs this browser in.
+  ``redirect_url`` is the target the sign-in was sent with, when the profile
+  accepts it, and the root of the profile otherwise.
   400 ``AUTH-316`` without a usable ticket, 409 ``AUTH-317`` for another terms
   version (the ticket is kept), 503 when the profile was started but the
   session could not be opened (sign in again).
@@ -270,7 +272,7 @@ async def confirm_start(
 
     response = Response(
         content=ProfileStartConfirmResponse(
-            redirect_url=auth_module._safe_redirect_url(None, host_profile=host_profile)
+            redirect_url=auth_module._safe_redirect_url(ticket.return_to, host_profile=host_profile)
         ).model_dump_json(),
         media_type="application/json",
     )
