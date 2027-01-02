@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth.dependencies import APIKeyOrSessionUser
+from auth.profile_reads import read_workspace
 from db.base import get_db
 from models.api_base import TZAwareBaseModel
 from services.agent_binding_service import binding_memory_sql_predicate
@@ -45,6 +46,7 @@ from services.measurement_service import (
     parse_iso_argument,
 )
 from services.permission_service import PermissionService
+from services.workspace_side import additional_profile
 from utils.exceptions import ValidationError
 from utils.logger import get_logger
 
@@ -141,7 +143,7 @@ async def get_measurement_access(
     context = await perm.resolve_context_for_workspace_read(
         user_id,
         context_id,
-        key_workspace_id=user.get("api_key_workspace_id"),
+        key_workspace_id=read_workspace(user),
         capacity=CapacityPolicy.BLOCKED,
     )
     return MeasurementReadScope(
@@ -290,6 +292,11 @@ async def read_measurement_series(
     try:
         # Resolved here because the reply states it; the service checks it again.
         flt = build_measurement_filter(metric=metric, unit_mode=unit_mode, unit=unit)
+        # An additional host profile shows a person their own values: never a mix of units.
+        if flt.unit_mode == "all" and additional_profile() is not None:
+            raise ValueError(
+                "select unit, or unit_mode=unitless: units are not aggregated together"
+            )
         series = await service.recall_series(
             context_id,
             metric,

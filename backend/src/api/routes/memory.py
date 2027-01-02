@@ -14,7 +14,9 @@ from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_seri
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.profile_read_views import profile_memory
 from auth.dependencies import APIKeyOrSessionUser
+from auth.profile_reads import read_workspace
 from config.constants import NEVER_DELIVERED_AGE_DAYS
 from db.base import get_db
 from models.memory import (
@@ -67,6 +69,7 @@ from services.memory_source import (
 from services.never_delivered import never_delivered_predicates
 from services.permission_service import PermissionService, reachable_memory_filter
 from services.sleep_jobs_policy import own_credential
+from services.workspace_side import additional_profile
 from utils.datetime import DateArgumentError, to_utc_iso, utcnow
 from utils.event_dates import event_row_kwargs
 from utils.exceptions import (
@@ -270,16 +273,19 @@ async def reference(
     """
     logger.info("reference_request", user_id=user["user_id"], memory_id=str(request.memory_id))
 
+    # There the read is never recorded, whatever the request says, and the answer
+    # has the fields to show only.
+    on_additional_profile = additional_profile() is not None
     result = await memory_service.reference(
         request.memory_id,
         user_id=user["user_id"],
         version=request.version,
-        record_access=request.record_access,
+        record_access=request.record_access and not on_additional_profile,
         # #963: a workspace-scoped key reads its own workspace's memories only.
-        key_workspace_id=user.get("api_key_workspace_id"),
+        key_workspace_id=read_workspace(user),
     )
 
-    return result
+    return profile_memory(result) if on_additional_profile else result
 
 
 @router.post("/recall", response_model=RecallResponse, response_model_exclude_none=True)
@@ -1654,6 +1660,7 @@ async def list_memories(
 
         if not user_id:
             raise ValueError("user_id or sub not found in user object")
+        read_in = read_workspace(user) if isinstance(user, dict) else None
 
         # #3022: without a context the scope is the caller's own id only (no
         # linked accounts), so "own" would mean less than with one.
@@ -1671,7 +1678,7 @@ async def list_memories(
             context = await PermissionService(db).resolve_context_for_workspace_read(
                 user_id=user_id,
                 context_id=context_id,
-                key_workspace_id=user.get("api_key_workspace_id"),
+                key_workspace_id=read_in,
                 # list: the cleanup surface stays usable under the lock
                 capacity=CapacityPolicy.ALLOWED,
                 # #3165: a refused list writes its access-event deny row.
@@ -1739,9 +1746,7 @@ async def list_memories(
                 # context-addressed path, so a row in a workspace the caller
                 # left or a context outside its list stays out of the view.
                 filters.append(
-                    await reachable_memory_filter(
-                        db, owner_filter, key_workspace_id=user.get("api_key_workspace_id")
-                    )
+                    await reachable_memory_filter(db, owner_filter, key_workspace_id=read_in)
                 )
         if scope:
             filters.append(Memory.scope == scope)

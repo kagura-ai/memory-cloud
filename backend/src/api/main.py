@@ -764,8 +764,9 @@ _session_middleware_manager = None
 
 # Wrapper middleware to use global SessionManager
 from auth.host_profile import request_profile_id  # noqa: E402
+from auth.profile_route_scope import is_profile_read  # noqa: E402
 from auth.profile_routes import route_served  # noqa: E402
-from services.workspace_side import request_side  # noqa: E402
+from services.workspace_side import additional_profile, request_side  # noqa: E402
 
 
 def _unlisted_route(request: Request, host_profile: str) -> JSONResponse:
@@ -804,10 +805,14 @@ class SessionMiddlewareWrapper(BaseHTTPMiddleware):
                 from api.middleware.session import SessionMiddleware
 
                 middleware = SessionMiddleware(app, _session_middleware_manager)
-                return await middleware.dispatch(request, call_next)
+                response = await middleware.dispatch(request, call_next)
             else:
                 # Before initialization, skip session check
-                return await call_next(request)
+                response = await call_next(request)
+            if is_profile_read(host_profile, request.method, request.scope["path"]):
+                # The data of the person the cookie names, and refusals of it.
+                response.headers.setdefault("Cache-Control", "no-store")
+            return response
 
 
 app.add_middleware(SessionMiddlewareWrapper)
@@ -960,7 +965,12 @@ async def http_exception_handler(request: Request, exc: StarletteHTTPException) 
     strip that ``memory_cloud_exception_handler`` does. The remaining raw 403
     detail strings were audited for forensic leakage in the #992 review; the one
     cross-workspace existence-oracle smell is tracked in #1011.
+
+    On the reads of an additional host profile a 500 a route raised from a
+    database error is answered as that error, 503 ``DB-002``.
     """
+    if exc.status_code == 500 and (unavailable := await _unreadable_store(request, exc.__cause__)):
+        return unavailable
     detail = exc.detail
     if isinstance(detail, str):
         message = detail
@@ -1075,13 +1085,30 @@ async def connection_error_handler(request: Request, exc: ConnectionError) -> JS
 
 # Register on specific OSError subclasses raised by asyncpg / low-level
 # socket code, NOT on the base ConnectionError. See docstring above.
-for _exc_cls in (
+_DB_NETWORK_ERRORS = (
     ConnectionRefusedError,
     ConnectionResetError,
     ConnectionAbortedError,
     BrokenPipeError,
-):
+)
+for _exc_cls in _DB_NETWORK_ERRORS:
     app.add_exception_handler(_exc_cls, connection_error_handler)
+
+
+async def _unreadable_store(request: Request, cause: BaseException | None) -> JSONResponse | None:
+    """The 503 for a read of an additional host profile that a database error ended.
+
+    Some of these routes turn every error into a 500. There the person is told
+    to try again. None for another cause, another route and the default host.
+    """
+    profile = additional_profile()
+    if profile is None or not is_profile_read(profile, request.method, request.scope["path"]):
+        return None
+    if isinstance(cause, SQLAlchemyError):
+        return await sqlalchemy_exception_handler(request, cause)
+    if isinstance(cause, _DB_NETWORK_ERRORS):
+        return await connection_error_handler(request, cause)
+    return None
 
 
 # ============================================================================

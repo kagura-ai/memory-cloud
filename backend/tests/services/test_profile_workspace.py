@@ -136,10 +136,12 @@ def _identifiers(tree: ast.AST) -> set[str]:
 
 # File -> the functions that use the module (#3400): the helper that prepares
 # the workspace after a sign-in, the reader for a session of the profile, the
-# plan the request limits read for such a session, and the workspace an MCP
+# plan the request limits read for such a session, the context such a session
+# sees marked as the default one, and the workspace an MCP
 # connection of the profile is confined to (#3419).
 # Each imports it inside the function, after the default profile has returned.
 USERS = {
+    "api/routes/contexts.py": {"_contexts_of_profile"},
     "api/routes/auth.py": {"_prepare_profile_workspace"},
     "auth/dependencies.py": {"_session_workspace_id"},
     "mcp_server/profile_connection.py": {"resolve_profile_connection"},

@@ -39,7 +39,7 @@ from api.routes.profile_start import register_profile_start_routes
 from auth.api_keys import APIKeyManager
 from auth.oauth_token_storage import hash_oauth_token
 from auth.profile_account_id import profile_account_id
-from auth.profile_route_scope import PROFILE_SESSION_ROUTES
+from auth.profile_route_scope import PROFILE_SESSION_PATTERNS, PROFILE_SESSION_ROUTES
 from auth.session import SESSION_COOKIE_NAME
 from config.settings import get_settings
 from mcp_server.session import MCPSessionManager
@@ -249,7 +249,7 @@ async def _every_other_route(journey: Journey, monkeypatch, sid: str) -> list[st
         async with journey.client(HERE) as client:
             for method, path, route in _routes():
                 key = (method, path)
-                if key in PROFILE_SESSION_ROUTES:
+                if key in PROFILE_SESSION_ROUTES | PROFILE_SESSION_PATTERNS:
                     continue
                 asked += 1
                 body: dict[str, Any] = {}

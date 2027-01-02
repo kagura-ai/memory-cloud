@@ -65,6 +65,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
         "resolve_profile_connection",
         "profile_default_context_id",
     ): 1,
+    # The context marked as the default one in the list of a web session.
+    ("api/routes/contexts.py", "_contexts_of_profile", "profile_default_context_id"): 1,
     # #3405, #3420: each challenge names the metadata document of the request's profile.
     ("mcp_server/transport.py", "mcp_asgi_app", "_bearer_challenge"): 2,
     ("mcp_server/transport.py", "_dispatch_message", "_reject_insufficient_scope"): 1,

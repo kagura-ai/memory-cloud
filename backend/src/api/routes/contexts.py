@@ -19,7 +19,9 @@ from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.profile_read_views import profile_contexts
 from auth.dependencies import APIKeyOrSessionUser, SessionUser, get_current_user
+from auth.profile_reads import read_workspace
 from auth.workspace_roles import ContextRole, WorkspaceRole, reaches_context
 from config.constants import (
     CONTEXT_DESCRIPTION_MAX_LENGTH,
@@ -36,12 +38,13 @@ from models.schemas import ContextExportResponse, RelatedTagItem
 from models.sleep import SleepMode
 from services.audit_rows import add_context_export_row
 from services.capacity_lock import CapacityPolicy
-from services.context_service import ContextService, TagSortMode
+from services.context_service import ContextListingFailedError, ContextService, TagSortMode
 from services.exempt_tags import exempt_tags
 from services.identity_link_service import linked_user_ids
 from services.memory_listing import count_never_delivered
 from services.permission_service import PermissionService
 from services.plan_seats import writes_paused_context_ids
+from services.workspace_side import additional_profile
 from utils.datetime import to_utc_iso
 from utils.exceptions import (
     AuthorizationError,
@@ -375,12 +378,30 @@ async def get_context_service(db: AsyncSession = Depends(get_db)) -> ContextServ
 # ============================================================================
 
 
+async def _contexts_of_profile(
+    service: ContextService, db: AsyncSession, user: dict, host_profile: str
+) -> tuple[list[Context], UUID | None]:
+    """The contexts of the account's workspace on the profile, and its default one."""
+    from services.profile_workspace import profile_default_context_id
+
+    workspace_id = read_workspace(user)
+    try:
+        contexts = await service.list_contexts(
+            user["user_id"], workspace_id=workspace_id, raise_on_lookup_error=True
+        )
+    except ContextListingFailedError as e:
+        # Not an empty list: the person would read it as having nothing.
+        raise (e.__cause__ or e) from None
+    default_id = await profile_default_context_id(db, workspace_id, host_profile=host_profile)
+    return contexts, default_id
+
+
 @router.get("", response_model=ContextListResponse)
 async def list_contexts(
     user: SessionUser,
     service: ContextService = Depends(get_context_service),
     db: AsyncSession = Depends(get_db),
-) -> ContextListResponse:
+) -> Any:
     """List all contexts for current user.
 
     Returns:
@@ -389,7 +410,14 @@ async def list_contexts(
     user_id = user.get("user_id")
     # Issue #246: current_context_id removed
 
-    contexts_list = await service.list_contexts(user_id)
+    # On an additional host profile: the contexts of its workspace, with the
+    # fields to show only (``api.profile_read_views``).
+    profile = additional_profile()
+    default_context_id: UUID | None = None
+    if profile is None:
+        contexts_list = await service.list_contexts(user_id)
+    else:
+        contexts_list, default_context_id = await _contexts_of_profile(service, db, user, profile)
     # #1943: the live contexts beyond the plan's writable slots.
     writes_paused_ids: set[UUID] = set()
     if user.get("current_workspace_id"):
@@ -545,6 +573,8 @@ async def list_contexts(
             )
         )
 
+    if profile is not None:
+        return profile_contexts(context_responses, default_context_id)
     return ContextListResponse(
         contexts=context_responses,
         # Issue #246: current_context_id removed
@@ -980,6 +1010,7 @@ async def list_context_tags(
         422: Invalid ``sort`` or ``min_count`` (FastAPI bound checks).
     """
     user_id = user.get("user_id")
+    read_in = read_workspace(user)  # #963
 
     try:
         result = await service.aggregate_tags(
@@ -991,7 +1022,7 @@ async def list_context_tags(
             prefix=prefix,
             q=q,
             with_tags=with_tags,
-            key_workspace_id=user.get("api_key_workspace_id"),  # #963
+            key_workspace_id=read_in,
         )
     except NotFoundException as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e

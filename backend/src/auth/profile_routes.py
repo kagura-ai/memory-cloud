@@ -70,6 +70,11 @@ PROFILE_ROUTES: Final[Mapping[tuple[str, str], RouteOrigin]] = MappingProxyType(
         # The terms and the connections of the account.
         ("POST", "/api/v1/me/terms-acceptance"): "browser",
         ("GET", "/api/v1/me/oauth/connections"): "browser",
+        # The person's own data in the workspace of the profile, to read only.
+        ("GET", "/api/v1/contexts"): "browser",
+        ("GET", "/api/v1/memory/list"): "browser",
+        ("POST", "/api/v1/memory/reference"): "browser",
+        ("GET", "/api/v1/workspace/usage/current"): "browser",
         # A constant answer, for a monitor of the host name.
         ("GET", "/health"): "either",
     }
@@ -77,7 +82,13 @@ PROFILE_ROUTES: Final[Mapping[tuple[str, str], RouteOrigin]] = MappingProxyType(
 
 #: The same for a path with an id, in the form of ``PROFILE_SESSION_PATTERNS``.
 PROFILE_ROUTE_PATTERNS: Final[Mapping[tuple[str, str], RouteOrigin]] = MappingProxyType(
-    {("DELETE", "/api/v1/me/oauth/connections/{grant_id}"): "browser"}
+    {
+        ("DELETE", "/api/v1/me/oauth/connections/{grant_id}"): "browser",
+        ("GET", "/api/v1/contexts/{context_id}/tags"): "browser",
+        ("GET", "/api/v1/contexts/{context_id}/measurements"): "browser",
+        ("GET", "/api/v1/contexts/{context_id}/measurements/metrics"): "browser",
+        ("GET", "/api/v1/contexts/{context_id}/measurements/series"): "browser",
+    }
 )
 
 _PATTERNS: Final = tuple(

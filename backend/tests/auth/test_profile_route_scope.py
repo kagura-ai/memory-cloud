@@ -17,8 +17,12 @@ import pytest
 import auth.profile_route_scope as scope_module
 from api.middleware.session import SessionMiddleware
 from auth.profile_route_scope import (
+    PROFILE_READ_PATTERNS,
+    PROFILE_READ_ROUTES,
     PROFILE_SESSION_PATTERNS,
     PROFILE_SESSION_ROUTES,
+    compiled_route,
+    is_profile_read,
     session_route_in_scope,
 )
 from auth.session_grant import PROFILE_GATE_EXEMPT
@@ -66,7 +70,30 @@ OUTSIDE = [
     ("DELETE", f"{CONNECTIONS}//{GRANT_ID}"),
     ("DELETE", ITEM),
     ("DELETE", f"/root{CONNECTIONS}/{GRANT_ID}"),
+    # The reads: another method, another spelling, another route of the same data.
+    ("POST", "/api/v1/contexts"),
+    ("GET", "/api/v1/contexts/"),
+    ("GET", f"/api/v1/contexts/{GRANT_ID}"),
+    ("GET", f"/api/v1/contexts/{GRANT_ID.upper()}/tags"),
+    ("GET", f"/api/v1/contexts/{GRANT_ID}/tags/"),
+    ("DELETE", f"/api/v1/contexts/{GRANT_ID}/measurements"),
+    ("GET", "/api/v1/contexts/{context_id}/tags"),
+    ("GET", "/api/v1/memory/reference"),
+    ("POST", "/api/v1/memory/list"),
 ]
+#: The reads of a person's own data.
+READS = {
+    ("GET", "/api/v1/contexts"),
+    ("GET", "/api/v1/memory/list"),
+    ("POST", "/api/v1/memory/reference"),
+    ("GET", "/api/v1/workspace/usage/current"),
+}
+READS_OF_A_CONTEXT = {
+    ("GET", "/api/v1/contexts/{context_id}/tags"),
+    ("GET", "/api/v1/contexts/{context_id}/measurements"),
+    ("GET", "/api/v1/contexts/{context_id}/measurements/metrics"),
+    ("GET", "/api/v1/contexts/{context_id}/measurements/series"),
+}
 
 
 def test_the_scope_is_exactly_these_routes():
@@ -79,11 +106,14 @@ def test_the_scope_is_exactly_these_routes():
             ("GET", "/api/v1/oauth/authorize"),
             ("POST", "/api/v1/oauth/authorize"),
             ("GET", "/api/v1/me/oauth/connections"),
+            *READS,
         }
     )
     assert PROFILE_SESSION_PATTERNS == frozenset(
-        {("DELETE", "/api/v1/me/oauth/connections/{grant_id}")}
+        {("DELETE", "/api/v1/me/oauth/connections/{grant_id}"), *READS_OF_A_CONTEXT}
     )
+    assert PROFILE_READ_ROUTES == READS
+    assert PROFILE_READ_PATTERNS == READS_OF_A_CONTEXT
 
 
 def test_every_route_of_the_scope_is_registered(monkeypatch):
@@ -108,7 +138,25 @@ def test_an_additional_profile_is_in_scope_on_the_listed_pairs_only():
         assert session_route_in_scope("second", method, path)
     for grant_id in (GRANT_ID, str(uuid4())):
         assert session_route_in_scope("second", "DELETE", f"{CONNECTIONS}/{grant_id}")
+    for method, path in READS_OF_A_CONTEXT:
+        assert session_route_in_scope("second", method, path.replace("{context_id}", GRANT_ID))
     assert [pair for pair in OUTSIDE if session_route_in_scope("second", *pair)] == []
+
+
+def test_the_reads_are_told_apart_on_an_additional_profile_only():
+    reads = READS | {
+        (method, path.replace("{context_id}", GRANT_ID)) for method, path in READS_OF_A_CONTEXT
+    }
+    for method, path in reads:
+        assert is_profile_read("second", method, path)
+        assert not is_profile_read("default", method, path)
+    others = [*(PROFILE_SESSION_ROUTES - READS), *OUTSIDE]
+    assert [pair for pair in others if is_profile_read("second", *pair)] == []
+
+
+def test_an_unknown_placeholder_is_refused():
+    with pytest.raises(ValueError, match="memory_id"):
+        compiled_route("/api/v1/memory/{memory_id}")
 
 
 def test_the_scope_shares_the_account_list_with_the_exempt_routes():

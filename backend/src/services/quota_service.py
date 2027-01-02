@@ -28,7 +28,7 @@ from config.plan_tiers import (
     quota_gate_details,
     upgrade_tier_holding,
 )
-from db.redis import get_cache, incrby_counter
+from db.redis import get_cache, incrby_counter, read_counter
 from models.auth import (
     Context,
     UsageStats,
@@ -657,6 +657,18 @@ class QuotaService:
             return int(cached) if cached else 0
         except ValueError:
             return 0
+
+    async def read_memories_created_on(self, workspace_id: UUID, today: date) -> int | None:
+        """``count_memories_created_today`` that tells "none" from "not readable".
+
+        Returns:
+            The count of the UTC day ``today``, 0 when nothing was counted, and
+            None when the counter could not be read.
+        """
+        try:
+            return await read_counter(_memories_per_day_key(workspace_id, today))
+        except RedisError:
+            return None
 
     # ------------------------------------------------------------------------
     # #3091: the stored-turn day counter (key ``...:turns:{YYYY-MM-DD}``)

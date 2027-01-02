@@ -3315,6 +3315,10 @@ key is absent; the port is not compared.
 | browser | `POST /api/v1/auth/password/reset-request`, `POST /api/v1/auth/password/reset` |
 | browser | `POST /api/v1/me/terms-acceptance` |
 | browser | `GET /api/v1/me/oauth/connections`, `DELETE /api/v1/me/oauth/connections/{grant_id}` |
+| browser | `GET /api/v1/contexts`, `GET /api/v1/contexts/{context_id}/tags` |
+| browser | `GET /api/v1/memory/list`, `POST /api/v1/memory/reference` |
+| browser | `GET /api/v1/contexts/{context_id}/measurements`, `.../measurements/metrics`, `.../measurements/series` |
+| browser | `GET /api/v1/workspace/usage/current` |
 | issuer | `POST /api/v1/oauth/token`, `POST /api/v1/oauth/revoke`, `POST /api/v1/oauth/introspect` |
 | issuer | `GET /.well-known/oauth-authorization-server`, `GET /.well-known/openid-configuration`, `GET /.well-known/oauth-protected-resource`, `GET /.well-known/oauth-protected-resource/mcp` |
 | issuer | `GET`, `HEAD`, `POST`, `DELETE /mcp` and `/mcp/` |
@@ -3418,8 +3422,9 @@ names a host of a configured entry (Issue #3408), and the MCP endpoint accepts
 a token without an audience, one bound to its MCP resource and one bound to the
 API and MCP audience. On an additional profile the MCP endpoint accepts a token
 of that profile whose audience is exactly the profile's own MCP resource (Issue
-#3420); the REST API accepts none there, and its routes that take one are not
-served (Issue #3425).
+#3420); the REST API accepts none there: the reads of a person's own data refuse it
+(`401`; `403` on `GET /api/v1/contexts`), and its other routes that take one are
+not served (Issue #3425).
 While no profile is enabled, which is always so except
 [outside production](#trying-a-host-profile-outside-production-issue-3421), every request resolves to
 the default profile; with `HOST_PROFILES` empty no token is refused for the
@@ -3576,10 +3581,50 @@ profile was started but no session could be opened (sign in again).
 | Forgotten password | `POST .../password/reset-request` with `email` (always `202`). With the token of the mail: `.../password/reset` with `token` and `new_password` (`204`, no session), then sign in. |
 | Terms | `GET /api/v1/auth/me` with `terms_acceptance_required`: show the document of `terms_version`, `POST /api/v1/me/terms-acceptance` with `{"version": <terms_version>}`. `409`: the version changed, read `me` again. |
 | Connections | `GET /api/v1/me/oauth/connections`; `DELETE /api/v1/me/oauth/connections/{grant_id}` with the id as it was listed. |
+| The person's memories | The reads under "Reading a person's own data" below. |
 | Sign-out | `POST /api/v1/auth/logout`. |
 
 `.../signup/` and `.../password/` stand for the paths under `/api/v1/auth`. The
 requests that send a mail answer `403 AUTH-314` and `429` as the sign-in does.
+
+**Reading a person's own data.** Eight reads answer the signed-in person from the
+workspace of the profile and from nothing else. They take the session cookie of
+this host only; a request that carries an `Authorization: Bearer` header is judged
+by it and refused, also with a valid cookie. Any other form of the header is not
+a credential: it is ignored and the cookie decides. The answers carry
+`Cache-Control: no-store`. No route that creates, changes, pins, shares or
+deletes a memory or a context is served to a session.
+
+| Request | On an additional profile |
+|---------|--------------------------|
+| `GET /api/v1/contexts` | `contexts` with `id`, `name`, `display_name`, `description`, `is_default`, `memory_count`, `created_at`, `last_activity_at`, newest first, and `total`. `is_default` marks the context a connection works in when it names none: the live one with the entry's `initial_context_name`, else the oldest live one. An empty context has `memory_count` `0`. |
+| `GET /api/v1/memory/list` | As on the default host, with every filter. Without `context_id`: the person's memories in all contexts of the workspace. A missing `measurement_count` means that none is known: there are none, or they could not be counted. |
+| `POST /api/v1/memory/reference` | `memory_id`, `summary`, `context_summary`, `content`, `type`, `tags`, `importance`, `created_at`, `updated_at`, `observed_at`, `source_ref`, `version`, `historical`, `unavailable_fields`. The read is never counted as a use of the memory: `record_access` is taken as `false` whatever the request says. |
+| `GET /api/v1/contexts/{context_id}/tags` | As on the default host. |
+| `GET .../measurements`, `.../measurements/metrics` | As on the default host: one row per value, and one per metric and unit. |
+| `GET .../measurements/series` | Needs `unit`, or `unit_mode=unitless`; without one, and with `unit_mode=all`, `422`. |
+| `GET /api/v1/workspace/usage/current` | `workspace_id` and `quota_usage` with the meters `memories`, `memories_daily` and `contexts`, each with `id`, `used`, `limit`, `unit`, `period`. `used` `null`: it could not be read now. `limit` `null`: no limit; `0`: none allowed. The day is a UTC day. |
+
+`{context_id}` is the id as it was listed: a UUID in lower case.
+
+| Answer | Meaning |
+|--------|---------|
+| `401` | No live session on this host, or the account may not use the profile any more: sign in. |
+| `404` | The id is not one of the workspace: unknown, deleted, of another person, or of another host. Also every one of the eight when the account has no live workspace on the profile (`user.current_workspace_id` of `GET /api/v1/auth/me` is `null`). Judge by the status; the code is `RES-001` or `HTTP-404`. |
+| `403` | The plan or the capacity of the workspace refuses the read. `GET /api/v1/contexts` also answers it to a request that carries an access token. |
+| `422` | A filter that is not accepted, or a `cursor` of another context or other filters: start from the first page. |
+| `429` | A request limit of the workspace's plan; wait for `Retry-After`. The list and the opening of memories count against its daily allowance too. |
+| `503` | It could not be read; try again, after `Retry-After` when it is there. Never an empty list. |
+| `500` | An unexpected failure, not one of the database. The body can be plain text. Show an error, never an empty list. |
+
+A front that keeps display settings per person takes the key from `user.id` of
+`GET /api/v1/auth/me`, asked on its own origin with the cookie of the person, and
+never an id that a page sent. The id is the same for one account on one profile
+and unrelated on every other. It is derived from `AUDIT_HMAC_KEY`: a new key
+gives every account a new id at once, and settings kept under the old ids are no
+longer found. The API keeps no list of old and new ids.
+`user.current_workspace_id` does not depend on the key, so settings that are kept
+with both can be moved.
 
 **The terms version at sign-up.** No route names the `terms_version` of the entry
 before there is an account. Configure the front with the value of the entry: a
@@ -3802,16 +3847,18 @@ takes that outcome (on an additional profile the endpoint reads no cookie).
 - API keys and OAuth access tokens are not part of this decision.
 
 **Routes a session of an additional profile reaches.** On an additional
-profile a web session is a credential on eight routes only:
+profile a web session is a credential on sixteen routes only:
 `GET /api/v1/auth/me`, `POST /api/v1/auth/logout`, `GET /api/v1/auth/accounts`,
 `POST /api/v1/me/terms-acceptance`, `GET` and `POST /api/v1/oauth/authorize`
 (Issue #3412), `GET /api/v1/me/oauth/connections` and
-`DELETE /api/v1/me/oauth/connections/{grant_id}` (Issue #3414). Each is compared
+`DELETE /api/v1/me/oauth/connections/{grant_id}` (Issue #3414), and the eight
+reads of ["Reading a person's own data"](#the-web-front-of-a-host-profile-issue-3425).
+Each is compared
 exactly with the method and the path of the request as the server hands them
 over (a root path the server is started with is not taken off, so none of the
-eight is reached under one). `{grant_id}` is a UUID in its canonical form in
+sixteen is reached under one). `{grant_id}` and `{context_id}` are a UUID in its canonical form in
 lower case; with any other spelling of the id, a trailing slash or a further
-segment the request is outside the eight. On every other route the profile
+segment the request is outside the sixteen. On every other route the profile
 serves the session cookie is not read: nothing is read from the
 session store, the session is not renewed and no access decision is asked. Every
 route it does not serve is the `404` of an unknown path ("Routes a host profile
@@ -3841,9 +3888,11 @@ reaches.
   has none, `409` for another version.
 - An API key is no credential on an additional profile: the routes above that
   need a session answer it `401` ("Invalid or expired API key") without looking
-  it up, and so does the MCP endpoint (`401 invalid_token`). The routes that take
-  an API key, a share key, a token of an integration or an OAuth access token
-  over REST, the public search included, are not served there (`404`).
+  it up, and so does the MCP endpoint (`401 invalid_token`). The reads of a
+  person's own data refuse an API key (`401`) and an OAuth access token (`401`;
+  `403` on `GET /api/v1/contexts`). The other routes that take an API key, a
+  share key, a token of an integration or an OAuth access token over REST, the
+  public search included, are not served there (`404`).
 - `GET /api/v1/auth/providers` is not served there; `GET /api/v1/auth/config`
   says which sign-in the profile offers.
 - On every profile, `POST /api/v1/auth/logout` ends only a session of the
@@ -4056,8 +4105,9 @@ occurred in the window:
 
 **Tokens and host profiles (Issue #3408).** A Bearer token is looked up
 within the host profile of the request: a token that belongs to another
-profile is answered as an unknown token on the REST API (which only the default
-host serves) and on the MCP endpoint, and is not counted. While `HOST_PROFILES` lists an entry, the two
+profile is answered as an unknown token on the REST API (of which an additional
+profile serves no route that accepts a token) and on the MCP endpoint, and is not
+counted. While `HOST_PROFILES` lists an entry, the two
 checks know two more audience classes. `other_profile`: the token's audience
 names a host of a configured entry, enabled or not, that is not the host
 profile of the request (the host is compared in lower case without a trailing

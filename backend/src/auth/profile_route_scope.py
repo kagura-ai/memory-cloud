@@ -18,8 +18,28 @@ from typing import Final
 
 from config.host_profiles import DEFAULT_PROFILE_ID
 
+#: The reads of a person's own data: of these routes an additional host profile
+#: answers the workspace of the profile only (``auth.profile_reads``).
+PROFILE_READ_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("GET", "/api/v1/contexts"),
+        ("GET", "/api/v1/memory/list"),
+        ("POST", "/api/v1/memory/reference"),
+        ("GET", "/api/v1/workspace/usage/current"),
+    }
+)
+#: The same with an id in the path.
+PROFILE_READ_PATTERNS: Final[frozenset[tuple[str, str]]] = frozenset(
+    {
+        ("GET", "/api/v1/contexts/{context_id}/tags"),
+        ("GET", "/api/v1/contexts/{context_id}/measurements"),
+        ("GET", "/api/v1/contexts/{context_id}/measurements/metrics"),
+        ("GET", "/api/v1/contexts/{context_id}/measurements/series"),
+    }
+)
+
 #: (method, path) on which a web session is a credential on an additional host profile.
-PROFILE_SESSION_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
+PROFILE_SESSION_ROUTES: Final[frozenset[tuple[str, str]]] = PROFILE_READ_ROUTES | frozenset(
     {
         ("GET", "/api/v1/auth/me"),
         ("POST", "/api/v1/auth/logout"),
@@ -33,23 +53,49 @@ PROFILE_SESSION_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
     }
 )
 
-#: (method, route template) of the same kind. ``{grant_id}`` is the one placeholder
-#: known: a UUID in its canonical form, in lower case.
-PROFILE_SESSION_PATTERNS: Final[frozenset[tuple[str, str]]] = frozenset(
+#: (method, route template) of the same kind. ``{grant_id}`` and ``{context_id}`` are
+#: the placeholders known: a UUID in its canonical form, in lower case.
+PROFILE_SESSION_PATTERNS: Final[frozenset[tuple[str, str]]] = PROFILE_READ_PATTERNS | frozenset(
     {("DELETE", "/api/v1/me/oauth/connections/{grant_id}")}
 )
 
-_GRANT_ID: Final = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_UUID: Final = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_PLACEHOLDER: Final = re.compile(r"\{(?:grant_id|context_id)\}")
 
 
 def compiled_route(template: str) -> re.Pattern[str]:
-    """The template as an expression for ``fullmatch``; everything but the id is literal."""
-    return re.compile(_GRANT_ID.join(re.escape(part) for part in template.split("{grant_id}")))
+    """The template as an expression for ``fullmatch``; everything but the id is literal.
+
+    Raises:
+        ValueError: The template has a placeholder that is not known.
+    """
+    parts = _PLACEHOLDER.split(template)
+    if any("{" in part for part in parts):
+        raise ValueError(f"Unknown placeholder in {template!r}")
+    return re.compile(_UUID.join(re.escape(part) for part in parts))
 
 
 _PATTERNS: Final = tuple(
     (method, compiled_route(template)) for method, template in sorted(PROFILE_SESSION_PATTERNS)
 )
+_READ_PATTERNS: Final = tuple(
+    (method, compiled_route(template)) for method, template in sorted(PROFILE_READ_PATTERNS)
+)
+
+
+def is_profile_read(host_profile: str, method: str, path: str) -> bool:
+    """Whether the request is one of the reads of an additional host profile.
+
+    Never on the default profile. The path is compared as in
+    :func:`session_route_in_scope`.
+    """
+    return host_profile != DEFAULT_PROFILE_ID and (
+        (method, path) in PROFILE_READ_ROUTES
+        or any(
+            method == listed and pattern.fullmatch(path) is not None
+            for listed, pattern in _READ_PATTERNS
+        )
+    )
 
 
 def session_route_in_scope(host_profile: str, method: str, path: str) -> bool:

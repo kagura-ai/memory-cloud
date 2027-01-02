@@ -24,7 +24,7 @@ from config.host_profiles import HostProfile
 from config.settings import get_settings
 from tests.auth._host_profiles import SECOND, THIRD, recording_store, use_profiles
 from tests.auth.test_oauth_surface_table import SPLIT
-from tests.auth.test_profile_routes import GRANT_ID
+from tests.auth.test_profile_routes import GRANT_ID, with_ids
 from tests.integration._oauth_profile_pins import AsyncRedisRecorder
 from tests.mcp_server.test_mcp_host_profile_pins import INITIALIZE
 
@@ -226,7 +226,7 @@ def _rows() -> dict[tuple[str, str], set[str]]:
     rows: dict[tuple[str, str], set[str]] = {}
     for (method, path), origin in {**PROFILE_ROUTES, **PROFILE_ROUTE_PATTERNS}.items():
         for host in hosts[origin]:
-            rows.setdefault((host, path.replace("{grant_id}", GRANT_ID)), set()).add(method)
+            rows.setdefault((host, with_ids(path)), set()).add(method)
     return rows
 
 

@@ -29,6 +29,12 @@ from tests.auth.test_oauth_surface_table import SPLIT
 CONNECTION = "/api/v1/me/oauth/connections/{grant_id}"
 GRANT_ID = "5f0c0f5e-7d2e-4b1a-9d0e-3c3f5b0f6a11"
 ONE = CONNECTION.replace("{grant_id}", GRANT_ID)
+CONTEXT = "/api/v1/contexts/{context_id}"
+OF_A_CONTEXT = {
+    f"{CONTEXT}/{rest}"
+    for rest in ("tags", "measurements", "measurements/metrics", "measurements/series")
+}
+TAGS = f"/api/v1/contexts/{GRANT_ID}/tags"
 
 ISSUER_ROWS = {
     ("POST", "/api/v1/oauth/token"),
@@ -65,6 +71,10 @@ BROWSER_ROWS = {
     ("POST", "/api/v1/auth/password/reset"),
     ("POST", "/api/v1/me/terms-acceptance"),
     ("GET", "/api/v1/me/oauth/connections"),
+    ("GET", "/api/v1/contexts"),
+    ("GET", "/api/v1/memory/list"),
+    ("POST", "/api/v1/memory/reference"),
+    ("GET", "/api/v1/workspace/usage/current"),
 }
 EXPECTED = {
     **dict.fromkeys(ISSUER_ROWS, "issuer"),
@@ -83,11 +93,19 @@ def _served(host: bytes, method: str, path: str, profile: str = "second") -> boo
     return route_served(profile, {**http_scope(host), "method": method, "path": path})
 
 
+def with_ids(template: str) -> str:
+    """An address of a listed template."""
+    return template.replace("{grant_id}", GRANT_ID).replace("{context_id}", GRANT_ID)
+
+
 def _requests() -> list[tuple[str, str, str]]:
-    """``(method, path, origin)`` of every row, the pattern with an id."""
+    """``(method, path, origin)`` of every row, each pattern with an id."""
     return [
         *((method, path, origin) for (method, path), origin in PROFILE_ROUTES.items()),
-        ("DELETE", ONE, "browser"),
+        *(
+            (method, with_ids(path), origin)
+            for (method, path), origin in PROFILE_ROUTE_PATTERNS.items()
+        ),
     ]
 
 
@@ -96,8 +114,11 @@ def _requests() -> list[tuple[str, str, str]]:
 
 def test_the_table() -> None:
     assert dict(PROFILE_ROUTES) == EXPECTED
-    assert len(PROFILE_ROUTES) == 33
-    assert dict(PROFILE_ROUTE_PATTERNS) == {("DELETE", CONNECTION): "browser"}
+    assert len(PROFILE_ROUTES) == 37
+    assert dict(PROFILE_ROUTE_PATTERNS) == {
+        ("DELETE", CONNECTION): "browser",
+        **{("GET", path): "browser" for path in OF_A_CONTEXT},
+    }
     for table in (PROFILE_ROUTES, PROFILE_ROUTE_PATTERNS):
         changed: Any = table
         with pytest.raises(TypeError):
@@ -153,6 +174,10 @@ def test_the_module_does_not_import_the_application() -> None:
         ("/health", {"GET"}),
         (ONE, {"DELETE"}),
         (f"{ONE}\n", set()),
+        ("/api/v1/contexts", {"GET"}),
+        ("/api/v1/memory/reference", {"POST"}),
+        (TAGS, {"GET"}),
+        (f"/api/v1/contexts/{GRANT_ID}", set()),
         ("/api/v1/workspaces", set()),
         ("/no-such-path", set()),
     ],
@@ -204,6 +229,19 @@ def test_a_row_is_served_on_the_host_of_its_origin_only(monkeypatch, profile, ho
         ("DELETE", CONNECTION.replace("{grant_id}", GRANT_ID.upper())),
         ("DELETE", f"{ONE}/"),
         ("DELETE", f"{ONE}\n"),
+        ("GET", TAGS.replace(GRANT_ID, GRANT_ID.upper())),
+        ("GET", TAGS.replace(GRANT_ID, f"{GRANT_ID}0")),
+        ("GET", f"{TAGS}/"),
+        ("GET", f"{CONTEXT}/tags"),
+        # What changes, shares or administers the data that can be read.
+        ("POST", "/api/v1/contexts"),
+        ("PUT", f"/api/v1/contexts/{GRANT_ID}"),
+        ("DELETE", f"/api/v1/contexts/{GRANT_ID}"),
+        ("POST", "/api/v1/memory/remember"),
+        ("POST", "/api/v1/memory/recall"),
+        ("POST", "/api/v1/memory/forget"),
+        ("POST", "/api/v1/memory/pinned"),
+        ("GET", "/api/v1/workspace/usage/history"),
         # Not listed.
         ("GET", "/"),
         ("GET", "/readiness"),
