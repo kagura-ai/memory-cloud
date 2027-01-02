@@ -425,9 +425,9 @@ async def test_a_held_session_says_so_before_the_target_is_opened(
 ) -> None:
     """``REQUIRE_MFA_FOR_PASSWORD`` covers an account without a second step.
 
-    The start opens a session that is held, and the authorize address leads a held
-    session back to the sign-in page. So the front asks ``/auth/me`` first and does not
-    open ``redirect_url`` (docs/deployment.md, "The web front of a host profile").
+    The start opens a session that is held, and the authorize address answers it with a
+    page, not with the way back to the sign-in page. The front can say so earlier: it
+    asks ``/auth/me`` first (docs/deployment.md, "The web front of a host profile").
     """
     set_policy(monkeypatch, "all")
     monkeypatch.setattr(sign_in_policy, "_policy_db", starting.served.second.world.maker)
@@ -437,7 +437,10 @@ async def test_a_held_session_says_so_before_the_target_is_opened(
     assert target == asked
 
     assert (await starting.front.user())["mfa_enrolment_required"] is True
-    assert await starting.sent_to_sign_in(target) == asked
+    shown = await starting.front.browser.get(target)
+    assert (shown.status_code, "location" in shown.headers) == (403, False)
+    assert "<h1>Set up a second factor</h1>" in shown.text
+    assert await starting.count(OAuth2AuthorizationCode) == 0
     terms = await starting.front.browser.post("/api/v1/me/terms-acceptance", json={"version": "x"})
     assert (terms.status_code, terms.json()["error"]) == (403, "AUTH-311")
 
@@ -445,10 +448,13 @@ async def test_a_held_session_says_so_before_the_target_is_opened(
     entered = await starting.front.sign_in(starting.login_id, return_to=asked)
     assert (entered.status_code, entered.json()["redirect_url"]) == (200, asked)
     assert (await starting.front.user())["mfa_enrolment_required"] is True
+    assert (await starting.front.browser.get(asked)).status_code == 403
 
-    # With a second step set up elsewhere, a new sign-in asks for it and goes on.
+    # With a second step set up elsewhere the same address leads to the sign-in page
+    # once more, and a new sign-in asks for the step and goes on.
     secret = generate_totp_secret()
     await starting.set_account(totp_enabled=True, totp_secret=get_encryptor().encrypt(secret))
+    assert await starting.sent_to_sign_in(asked) == asked
     step = await starting.front.sign_in(starting.login_id, return_to=asked)
     verified = await starting.front.browser.post(
         f"{AUTH}/mfa/verify",

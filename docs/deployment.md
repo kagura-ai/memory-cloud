@@ -3262,7 +3262,12 @@ The authorize page, `GET` and `POST /api/v1/oauth/authorize`, is on the host of
   not from the headers of the request. A submission without a session answers
   `401`.
 - An account that is signed in but may not use the profile gets an error page:
-  `403`, or `503` when that could not be read.
+  `403`, or `503` when that, or the sign-in policy of the next item, could not be read.
+- An account that [`REQUIRE_MFA_FOR_PASSWORD`](#requiring-a-second-step-for-password-sign-in-issue-3162)
+  covers and that has no second factor gets an error page too (`403`), in English or
+  Japanese: it says that one must be set up. It is not sent to the sign-in page, which
+  would send it back. On the default host the sign-in page shows the set-up itself, so
+  the redirect stays there.
 - An account over its [request limit](#request-limits-of-the-rest-api) gets an
   error page as well, `429` with `Retry-After` and the `X-RateLimit-*` headers (Issue #3427). On the
   default profile this answer is JSON. The limit is one for all profiles.
@@ -3665,9 +3670,9 @@ reads `GET /api/v1/auth/me` with the new session:
 - `mfa_enrolment_required` is true (only with
   [`REQUIRE_MFA_FOR_PASSWORD`](#requiring-a-second-step-for-password-sign-in-issue-3162)
   on, for an account without a second step): do not go to `redirect_url`. The session
-  is held, other routes answer `403 AUTH-311`, and the authorize page sends the browser
-  back to `/login`, so that a front that follows the address sends the person round in
-  a loop. The routes that set up a second step are not served on an additional profile.
+  is held, other routes answer `403 AUTH-311`, and an authorize address answers a page
+  that says a second factor must be set up.
+  The routes that set up a second step are not served on an additional profile.
   Say that the account needs a second step and offer the sign-out. A person who may use
   the default profile sets it up there and signs in here again, with the same
   `return_to`.

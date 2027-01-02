@@ -2206,20 +2206,30 @@ def _validate_authorize_redirect_uri(
 
 
 def _render_profile_access_error(request: Request) -> HTMLResponse | None:
-    """The page for a session held for the host profile of the request (#3412).
+    """The page for a held session on an additional host profile (#3412).
 
-    On an additional profile only: the account is signed in there but may not use the
-    profile, or that could not be read. A redirect to the sign-in page would loop.
-    The page names neither the client nor the account.
+    The account is signed in there but may not use the profile, or that could not be
+    read, or ``REQUIRE_MFA_FOR_PASSWORD`` covers it and it has no second factor, or the
+    sign-in policy could not be read. A redirect to the sign-in page would loop: signing
+    in again opens a session that is held the same way. The page names neither the client
+    nor the account.
+
+    On the default profile the sign-in page itself shows the set-up of a second factor,
+    so that one keeps the redirect.
 
     Returns:
         The page (403, or 503 when the decision could not be read), or ``None`` on
-        the default profile and when the session is not held for its profile.
+        the default profile and for a session that a new sign-in can replace.
     """
     if request_profile_id(request) == DEFAULT_PROFILE_ID:
         return None
     outcome = profile_gate_outcome(request)
-    if outcome not in ("refused", "unavailable"):
+    if outcome is None:
+        # "reauth" is left out: there a new sign-in replaces the session.
+        outcome = {"enrol": "second_factor", "unavailable": "unavailable"}.get(
+            getattr(request.state, "mfa_gate", None) or ""
+        )
+    if outcome not in ("refused", "unavailable", "second_factor"):
         return None
     logger.info(
         "oauth_authorize_profile_access_refused",
@@ -2233,7 +2243,7 @@ def _render_profile_access_error(request: Request) -> HTMLResponse | None:
         request,
         template,
         {**texts, "locale": locale, "access": outcome},
-        status_code=403 if outcome == "refused" else 503,
+        status_code=503 if outcome == "unavailable" else 403,
         headers=CONSENT_PAGE_HEADERS,
     )
 
@@ -2619,7 +2629,7 @@ async def oauth_authorize_get(
     # a session without one is treated like no session.
     if not user or not isinstance(user.session_id, str) or not user.session_id:
         # #3412: an additional host profile has a sign-in page of its own, and a page
-        # for an account that may not use it.
+        # for an account that may not use it or has to set up a second factor first.
         if request_profile_id(request) != DEFAULT_PROFILE_ID:
             held = _render_profile_access_error(request)
             return held if held is not None else RedirectResponse(_profile_login_url(request))
