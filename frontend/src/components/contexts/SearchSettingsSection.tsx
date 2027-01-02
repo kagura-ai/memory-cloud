@@ -252,7 +252,7 @@ export function SearchSettingsSection({
   // unavailable (Copilot review). Only a successful load makes key presence
   // "known".
   const [externalKeysLoaded, setExternalKeysLoaded] = useState(false);
-  const [selfHostedAvailable, setSelfHostedAvailable] = useState(false);
+  const [selfHostedReachable, setSelfHostedReachable] = useState(false);
   // #2104: the content chunk confirmation. The target is kept apart from
   // `open` so the dialog keeps its wording through the close animation.
   const [chunkDialogOpen, setChunkDialogOpen] = useState(false);
@@ -275,6 +275,9 @@ export function SearchSettingsSection({
   // with BYOK on: keys can be stored, but none for a reranker, and recalls
   // ignore a stored one, so there is no key to look for and none to add.
   const platformReranker = systemFeatures?.platform_reranker;
+  // The telemetry answers for the self-hosted backend, which may serve
+  // embeddings only; the flag says whether there is a reranker.
+  const selfHostedAvailable = selfHostedReachable && platformReranker !== false;
   const rerankerKeysRefused =
     byokEnabled && systemFeatures?.reranker_keys === false;
   // #1572: the deployment default new contexts get, and whether the deployment
@@ -351,9 +354,9 @@ export function SearchSettingsSection({
       const telemetry = await apiClient.get<TelemetryResponse>(
         "/api/v1/system/telemetry",
       );
-      setSelfHostedAvailable(telemetry.services?.self_hosted?.status === "ok");
+      setSelfHostedReachable(telemetry.services?.self_hosted?.status === "ok");
     } catch {
-      setSelfHostedAvailable(false);
+      setSelfHostedReachable(false);
     }
   }, []);
 
@@ -869,6 +872,16 @@ export function SearchSettingsSection({
       : searchDefaults;
   const controlsDisabled =
     rerank.state !== "allowed" || !hasAnyRerankerAvailable;
+  // A context can still store the self-hosted reranker of a deployment that
+  // has none. The server accepts the stored values back and reranking can be
+  // turned off, so neither waits for an API key.
+  const storesMissingReranker =
+    platformReranker === false &&
+    config.use_rerank &&
+    config.reranker_provider === "self_hosted";
+  const rerankSwitchDisabled =
+    controlsDisabled &&
+    !(storesMissingReranker && rerank.state === "allowed");
 
   const currentProvider = getCurrentValue("reranker_provider");
   const currentModel = getCurrentValue("reranker_model");
@@ -891,13 +904,18 @@ export function SearchSettingsSection({
     (currentProvider === "self_hosted" && !selfHostedAvailable);
 
   const useRerank = getCurrentValue("use_rerank");
+  const rerankerDirty =
+    dirtyFields.includes("use_rerank") ||
+    dirtyFields.includes("reranker_provider") ||
+    dirtyFields.includes("reranker_model");
   // #1580: with the card hidden the provider can be neither seen nor fixed,
   // and the deployment never calls it — don't block saving the other settings.
   const cannotSave =
     !rerankingDisabledByDeployment &&
     isDirty &&
     useRerank &&
-    selectedProviderUnavailable;
+    selectedProviderUnavailable &&
+    !(storesMissingReranker && !rerankerDirty);
 
   // ── #2104: content chunk vectors ──
   // Every answer is the server's (GET search-config, #2091 / #2103): the
@@ -979,10 +997,6 @@ export function SearchSettingsSection({
     dirtyFields.includes("semantic_weight") ||
     dirtyFields.includes("bm25_weight");
   const fetchFactorDirty = dirtyFields.includes("fetch_factor");
-  const rerankerDirty =
-    dirtyFields.includes("use_rerank") ||
-    dirtyFields.includes("reranker_provider") ||
-    dirtyFields.includes("reranker_model");
   const dirtyNames = [
     ...(weightsDirty ? [t("unsavedFieldSemanticWeight")] : []),
     ...(fetchFactorDirty ? [t("unsavedFieldFetchFactor")] : []),
@@ -1501,7 +1515,7 @@ export function SearchSettingsSection({
               <div
                 className={cn(
                   "space-y-6",
-                  controlsDisabled && "opacity-50 pointer-events-none",
+                  rerankSwitchDisabled && "opacity-50 pointer-events-none",
                 )}
               >
                 <div className="flex items-center justify-between">
@@ -1525,7 +1539,7 @@ export function SearchSettingsSection({
                     onCheckedChange={(checked) =>
                       setEditedConfig({ ...editedConfig, use_rerank: checked })
                     }
-                    disabled={controlsDisabled}
+                    disabled={rerankSwitchDisabled}
                   />
                 </div>
 

@@ -4,6 +4,20 @@ Release notes are published on [GitHub Releases](https://github.com/kagura-ai/me
 which is the canonical source for the complete release history. This file highlights the current
 release train and preserves selected historical development notes.
 
+## [v0.241.1](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.241.1) — 2027-01-02
+
+The self-hosted reranker is offered only when the deployment configures one. An endpoint set for embeddings alone (`SELF_HOSTED_BASE_URL`) no longer counts. No migration, no new setting.
+
+### Upgrade notes
+- **If your contexts rerank on `SELF_HOSTED_BASE_URL`, set or left at its default, check your settings before the upgrade.** Reranking goes on only when at least one of these is set: `RERANK_BASE_URL`, `SELF_HOSTED_RERANK_MODEL`, or `DEFAULT_RERANKER_PROVIDER=self_hosted` together with `SELF_HOSTED_BASE_URL`. With none of them it stops without an error; the API logs a warning. Name the model to keep it; for the built-in default: `SELF_HOSTED_RERANK_MODEL=dengcao/Qwen3-Reranker-8B:Q5_K_M`. This includes a deployment that turned reranking on with the `docker-compose.ollama.yml` overlay of `terraform/single-server`.
+- `DEFAULT_USE_RERANK=true` with `DEFAULT_RERANKER_PROVIDER=self_hosted` and an empty `SELF_HOSTED_BASE_URL` now refuses to start, unless `RERANK_BASE_URL` is set. It already did with `SELF_HOSTED_BASE_URL` unset.
+- Nothing has to be set where the endpoint serves embeddings only, where `RERANK_BASE_URL` is set, or for reranking with a Voyage AI or Cohere key.
+- The query that lists the contexts which store the provider is in `docs/deployment.md`, "When the self-hosted reranker is available".
+
+### Fixed
+- **Self-hosted reranker without a configured one** ([#3438](https://github.com/kagura-ai/memory-cloud/issues/3438)): one rule now decides for every place that offers, stores or uses it. Where the deployment has none, `features.platform_reranker` is `false`, the web UI disables the option, and choosing `self_hosted` in the search settings of a context is refused (REST `422` `VAL-001`, MCP `invalid_search_config`). New and reset contexts never get it there. A context that stores it is not reranked: nothing is sent, the hybrid order stays, and a key of the workspace is not used in its place. Its other search settings stay editable, and reranking can be turned off. The warning `self_hosted_reranker_not_configured` is logged once per process.
+- **Model named without an endpoint** ([#3438](https://github.com/kagura-ai/memory-cloud/issues/3438)): with `SELF_HOSTED_RERANK_MODEL` set and `SELF_HOSTED_BASE_URL` left at its default, system info now reports the reranker, and `DEFAULT_USE_RERANK=true` with `DEFAULT_RERANKER_PROVIDER=self_hosted` starts.
+
 ## [v0.241.0](https://github.com/kagura-ai/memory-cloud/releases/tag/v0.241.0) — 2027-01-02
 
 The memory list, the measurement lists, recall and the MCP tools over them take `tag_groups`, tag conditions with OR inside a group and AND between groups. An additional host profile can show people their own memories in the browser, can offer the Google sign-in with a client of its own, brings a person who came from an app back to the consent page after a first start, and works in one fixed context. The profile changes concern a deployment that uses `HOST_PROFILES`; a profile can still be enabled outside production only. Everywhere, the API and the single-server proxy example now leave authorize requests, return targets and provider callbacks out of their logs. On the default host a request without `tag_groups` is answered as before. No migration, one new optional setting.

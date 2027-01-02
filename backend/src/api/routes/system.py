@@ -126,11 +126,9 @@ async def system_info():
 
     # #1572: reranking is available when the deployment toggle is on AND the
     # default provider can run at all — voyage/cohere may have a BYOK key per
-    # workspace (unknowable here), self_hosted needs an endpoint. Same
-    # model_fields_set idiom as the telemetry probe below.
-    platform_reranker = (
-        bool(settings.rerank_base_url) or "self_hosted_base_url" in settings.model_fields_set
-    )
+    # workspace (unknowable here), self_hosted needs a configured reranker
+    # (SELF_HOSTED_BASE_URL alone may serve embeddings only).
+    platform_reranker = settings.self_hosted_reranker_configured
     rerank_configured = settings.default_reranker_provider != "self_hosted" or platform_reranker
 
     return {
@@ -237,10 +235,10 @@ async def system_info():
             # would tell anyone whether other accounts are password-only.
             "require_mfa_for_password": enforcement_mode() != "off",
             # Issue #1572: false when ENABLE_RERANKING is off or the self_hosted
-            # default has no endpoint; the web UI then disables the reranker card.
+            # default has no reranker; the web UI then disables the reranker card.
             "reranking": settings.enable_reranking and rerank_configured,
             # Issue #3393: the two ways to rerank, each on its own. The
-            # deployment's own (self-hosted) reranker has an endpoint; a
+            # deployment's own (self-hosted) reranker is configured; a
             # workspace owner can store a Voyage AI or Cohere key. And the kinds
             # of keys that can be stored now ([] with ENABLE_BYOK=false).
             "platform_reranker": settings.enable_reranking and platform_reranker,
@@ -367,17 +365,19 @@ async def get_system_telemetry(
         self_hosted_status = ServiceStatus(status="not_configured")
         # "Explicitly configured" = provider is self_hosted, the operator set
         # SELF_HOSTED_BASE_URL, OR a dedicated /v1/rerank rig is configured
-        # (RERANK_BASE_URL). The last case matters because the frontend gates the
-        # self-hosted *reranker* option on this single ``self_hosted`` signal, so
-        # a rerank-only deployment (embeddings on OpenAI, rerank on a vLLM rig)
-        # must still report available or the UI blocks enabling/saving it (#1161).
+        # (RERANK_BASE_URL, or a self-hosted reranker configured another way). The
+        # last case matters because the frontend offers the self-hosted *reranker*
+        # only while this ``self_hosted`` signal is ok, so a rerank-only deployment
+        # (embeddings on OpenAI, rerank on a vLLM rig) must still report available
+        # or the UI blocks enabling/saving it (#1161). The signal alone does not say
+        # that there is a reranker: ``features.platform_reranker`` does.
         # SELF_HOSTED_BASE_URL is detected via model_fields_set rather than a
         # value compare — an operator who sets it *to* the default (common for a
         # local Ollama/vLLM) must still be treated as configured.
         self_hosted_explicitly_configured = (
             settings.embedding_provider == "self_hosted"
             or "self_hosted_base_url" in settings.model_fields_set
-            or bool(settings.rerank_base_url)
+            or settings.self_hosted_reranker_configured
         )
         if self_hosted_explicitly_configured:
             # Probe the embedding/LLM backend when it is the configured one;
@@ -389,6 +389,7 @@ async def get_system_telemetry(
             if (
                 settings.embedding_provider == "self_hosted"
                 or "self_hosted_base_url" in settings.model_fields_set
+                or not settings.rerank_base_url
             ):
                 probe_targets.append((settings.self_hosted_base_url, settings.self_hosted_api_key))
             if settings.rerank_base_url:

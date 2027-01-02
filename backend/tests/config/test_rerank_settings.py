@@ -12,6 +12,7 @@ import pytest
 from pydantic import ValidationError
 
 from config.settings import Settings
+from services.reranker_service import DEFAULT_SELF_HOSTED_RERANK_MODEL
 
 _RERANK_ENV_KEYS = [
     "RERANK_BASE_URL",
@@ -19,6 +20,7 @@ _RERANK_ENV_KEYS = [
     "RERANK_PROMPT_FORMAT",
     "RERANK_INSTRUCTION",
     "SELF_HOSTED_BASE_URL",
+    "SELF_HOSTED_RERANK_MODEL",
     "DEFAULT_RERANKER_PROVIDER",
     "DEFAULT_USE_RERANK",
     "DEFAULT_RERANKER_MODEL",
@@ -210,3 +212,48 @@ def test_default_reranker_model_whitespace_collapses(clean_rerank_env):
     assert _fresh_settings().default_reranker_model == ""
     clean_rerank_env.setenv("DEFAULT_RERANKER_MODEL", " bge-reranker-v2-m3 ")
     assert _fresh_settings().default_reranker_model == "bge-reranker-v2-m3"
+
+
+@pytest.mark.parametrize(
+    ("env", "configured"),
+    [
+        ({}, False),
+        ({"SELF_HOSTED_BASE_URL": "http://gpu:8000"}, False),
+        ({"SELF_HOSTED_BASE_URL": "http://gpu:8000", "SELF_HOSTED_RERANK_MODEL": " "}, False),
+        ({"RERANK_MODEL": "rr-small", "RERANK_BASE_URL": " "}, False),
+        ({"DEFAULT_RERANKER_PROVIDER": "self_hosted"}, False),
+        # Blank endpoint (a compose default): nothing to call.
+        ({"DEFAULT_RERANKER_PROVIDER": "self_hosted", "SELF_HOSTED_BASE_URL": ""}, False),
+        ({"SELF_HOSTED_RERANK_MODEL": "rr-local", "SELF_HOSTED_BASE_URL": ""}, False),
+        ({"RERANK_BASE_URL": "http://gpu:8002", "SELF_HOSTED_BASE_URL": ""}, True),
+        ({"RERANK_BASE_URL": "http://gpu:8002"}, True),
+        # Set to the built-in default: still set.
+        ({"SELF_HOSTED_RERANK_MODEL": DEFAULT_SELF_HOSTED_RERANK_MODEL}, True),
+        (
+            {
+                "DEFAULT_RERANKER_PROVIDER": "self_hosted",
+                "SELF_HOSTED_BASE_URL": "http://localhost:11434",
+            },
+            True,
+        ),
+    ],
+)
+def test_self_hosted_reranker_configured(clean_rerank_env, env, configured):
+    """SELF_HOSTED_BASE_URL alone also serves embeddings: not a reranker."""
+    for name, value in env.items():
+        clean_rerank_env.setenv(name, value)
+    assert _fresh_settings().self_hosted_reranker_configured is configured
+
+
+def test_self_hosted_default_on_a_blank_backend_refuses_to_start(clean_rerank_env):
+    clean_rerank_env.setenv("DEFAULT_USE_RERANK", "true")
+    clean_rerank_env.setenv("DEFAULT_RERANKER_PROVIDER", "self_hosted")
+    clean_rerank_env.setenv("SELF_HOSTED_BASE_URL", "")
+    with pytest.raises(ValidationError, match="SELF_HOSTED_BASE_URL"):
+        _fresh_settings()
+
+
+def test_self_hosted_reranker_configured_reads_the_env_file(clean_rerank_env, tmp_path):
+    env_file = tmp_path / "deployment.env"
+    env_file.write_text("SELF_HOSTED_RERANK_MODEL=rr-local\n")
+    assert Settings(_env_file=env_file).self_hosted_reranker_configured is True

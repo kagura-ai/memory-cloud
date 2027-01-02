@@ -180,7 +180,7 @@ export type SystemFeatures = Record<string, boolean> & {
    */
   sleep_experimental_jobs?: boolean;
   /**
-   * #3393: the deployment's own (self-hosted) reranker has an endpoint. An
+   * #3393: the deployment's own (self-hosted) reranker is configured. An
    * older backend omits it: unknown.
    */
   platform_reranker?: boolean;

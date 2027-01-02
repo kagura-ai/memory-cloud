@@ -13,6 +13,7 @@ import {
   waitFor,
   cleanup,
   fireEvent,
+  within,
 } from "@testing-library/react";
 import type { PlanTierFeature } from "@/lib/api/workspaces";
 
@@ -173,6 +174,106 @@ describe("without a reranker of the deployment (#3393)", () => {
       use_rerank: true,
       reranker_provider: "voyage",
       reranker_model: "rerank-3-lite",
+    });
+  });
+
+  it("does not offer the backend of the embeddings as a reranker", async () => {
+    api.get.mockResolvedValue({ services: { self_hosted: { status: "ok" } } });
+    api.listKeys.mockResolvedValue([key("voyage")]);
+    render(<SearchSettingsSection contextId="ctx-1" />);
+    expect(await screen.findByText("noPlatformReranker")).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByLabelText("provider"), { key: "Enter" });
+    expect(
+      await screen.findByRole("option", { name: /selfHostedLocal/ }),
+    ).toHaveAttribute("aria-disabled", "true");
+  });
+
+  describe("a context that stores its provider, no key stored", () => {
+    const editFetchFactor = () =>
+      fireEvent.change(screen.getByLabelText("fetchFactorLabel"), {
+        target: { value: "4" },
+      });
+    const save = () =>
+      within(screen.getByTestId("search-settings-save-bar")).findByRole(
+        "button",
+        { name: "saveChanges" },
+      );
+
+    beforeEach(() => {
+      api.get.mockResolvedValue({
+        services: { self_hosted: { status: "ok" } },
+      });
+      api.update.mockResolvedValue(config());
+    });
+
+    it("keeps its other settings editable", async () => {
+      render(<SearchSettingsSection contextId="ctx-1" />);
+      expect(await screen.findByText("noRerankerKeys")).toBeInTheDocument();
+      editFetchFactor();
+      expect(await save()).toBeEnabled();
+      expect(screen.queryByText("providerUnavailableCannotSave")).toBeNull();
+      fireEvent.click(await save());
+      await waitFor(() => expect(api.update).toHaveBeenCalled());
+      expect(api.update.mock.calls[0][1]).toMatchObject({
+        fetch_factor: 4,
+        use_rerank: true,
+        reranker_provider: "self_hosted",
+      });
+    });
+
+    it("lets the owner turn reranking off, and back on before saving", async () => {
+      render(<SearchSettingsSection contextId="ctx-1" />);
+      expect(await screen.findByText("noRerankerKeys")).toBeInTheDocument();
+      const toggle = screen.getByRole("switch", { name: "enableReranking" });
+      expect(toggle).toBeEnabled();
+      expect(toggle.closest(".pointer-events-none")).toBeNull();
+      // Nothing to choose without a key.
+      expect(screen.getByLabelText("provider")).toBeDisabled();
+      expect(screen.getByLabelText("model")).toBeDisabled();
+      fireEvent.click(toggle);
+      expect(toggle).not.toBeChecked();
+      expect(toggle).toBeEnabled();
+      fireEvent.click(toggle);
+      expect(toggle).toBeChecked();
+      fireEvent.click(toggle);
+      fireEvent.click(await save());
+      await waitFor(() => expect(api.update).toHaveBeenCalled());
+      expect(api.update.mock.calls[0][1]).toMatchObject({ use_rerank: false });
+    });
+
+    it("cannot be turned on again once it is stored off", async () => {
+      api.getConfig.mockResolvedValue(
+        config({ use_rerank: false, reranker_provider: "self_hosted" }),
+      );
+      render(<SearchSettingsSection contextId="ctx-1" />);
+      expect(await screen.findByText("noRerankerKeys")).toBeInTheDocument();
+      expect(
+        screen.getByRole("switch", { name: "enableReranking" }),
+      ).toBeDisabled();
+    });
+
+    it("does not save another model for the missing reranker", async () => {
+      api.listKeys.mockResolvedValue([key("voyage")]);
+      render(<SearchSettingsSection contextId="ctx-1" />);
+      expect(await screen.findByText("noPlatformReranker")).toBeInTheDocument();
+      const model = screen.getByLabelText("model");
+      await waitFor(() => expect(model).toBeEnabled());
+      fireEvent.keyDown(model, { key: "Enter" });
+      fireEvent.click((await screen.findAllByRole("option"))[0]);
+      expect(
+        await screen.findByText("providerUnavailableCannotSave"),
+      ).toBeInTheDocument();
+      expect(await save()).toBeDisabled();
+    });
+
+    it("still waits for a configured reranker that cannot be reached", async () => {
+      features.platform_reranker = true;
+      features.reranking = true;
+      api.get.mockResolvedValue({ services: {} });
+      render(<SearchSettingsSection contextId="ctx-1" />);
+      expect(await screen.findByText("noRerankerKeys")).toBeInTheDocument();
+      editFetchFactor();
+      expect(await save()).toBeDisabled();
     });
   });
 

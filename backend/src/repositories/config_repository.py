@@ -5,6 +5,7 @@ Issue #130: Context-scoped Search & Reranker Settings UI
 Issue #1220: Per-context router calibration store (stage 4)
 """
 
+from collections.abc import Mapping
 from datetime import datetime  # noqa: TC003 - runtime annotation in upsert()
 from typing import Any
 from uuid import UUID
@@ -22,9 +23,15 @@ from models.config import (
     RouterCalibration,
 )
 from models.schemas import ContextSearchConfigUpdate
+from utils.exceptions import ValidationError
 from utils.logger import get_logger
 
 logger = get_logger(__name__)
+
+SELF_HOSTED_RERANKER_NOT_CONFIGURED_MESSAGE = (
+    "reranker_provider 'self_hosted' is not available: this deployment has no reranker "
+    "of its own. Use 'voyage' or 'cohere' with an API key of the workspace."
+)
 
 
 def search_config_defaults(settings: Settings) -> dict[str, Any]:
@@ -50,18 +57,54 @@ def search_config_defaults(settings: Settings) -> dict[str, Any]:
     Returns:
         ``{"use_rerank", "reranker_provider", "reranker_model"}`` ready to
         splat into ``ContextSearchConfig(...)`` or ``ContextSearchConfigUpdate(...)``.
-        With the DEFAULT_* env unset this is ``False / "voyage" / "rerank-3-lite"``.
+        With the DEFAULT_* env unset this is ``False / "voyage" / "rerank-3-lite"``,
+        and so it is for a ``self_hosted`` default on a deployment that has no
+        such reranker (``Settings.self_hosted_reranker_configured``).
     """
     # Lazy: reranker_service imports this module at import time.
     from services.reranker_service import default_reranker_model_for
 
     provider = settings.default_reranker_provider
+    if provider == "self_hosted" and not settings.self_hosted_reranker_configured:
+        # DEFAULT_RERANKER_MODEL names a model of the missing reranker.
+        return {
+            "use_rerank": False,
+            "reranker_provider": "voyage",
+            "reranker_model": default_reranker_model_for("voyage"),
+        }
     return {
         "use_rerank": settings.default_use_rerank,
         "reranker_provider": provider,
         "reranker_model": settings.default_reranker_model
         or default_reranker_model_for(provider, settings),
     }
+
+
+def refuse_unconfigured_self_hosted_reranker(
+    current: ContextSearchConfig, changes: Mapping[str, Any]
+) -> None:
+    """Refuse to choose the self-hosted reranker where the deployment has none.
+
+    Choosing is storing the provider, naming another model for it or turning
+    reranking on with it. Clients send the whole reranker block back with any
+    other change, so the stored values are no change: a context that stores the
+    provider already keeps its other settings editable (its recalls do not
+    rerank).
+
+    Raises:
+        ValidationError: 422, field ``reranker_provider``.
+    """
+    if changes.get("reranker_provider") != "self_hosted":
+        return
+    if get_settings().self_hosted_reranker_configured:
+        return
+    same_model = current.reranker_model is None or (
+        changes.get("reranker_model", current.reranker_model) == current.reranker_model
+    )
+    turned_on = bool(changes.get("use_rerank")) and not current.use_rerank
+    if current.reranker_provider == "self_hosted" and same_model and not turned_on:
+        return
+    raise ValidationError(SELF_HOSTED_RERANKER_NOT_CONFIGURED_MESSAGE, field="reranker_provider")
 
 
 def new_search_config_defaults(settings: Settings) -> dict[str, Any]:
@@ -222,6 +265,8 @@ class ContextSearchConfigRepository:
             ValueError: If config not found for context
             FixedSettingError: A fixed setting of a profile workspace would get
                 another value
+            ValidationError: The self-hosted reranker is chosen on a deployment
+                without one
         """
         config = await self.get_by_context(context_id)
         if not config:
@@ -235,6 +280,7 @@ class ContextSearchConfigRepository:
         await assert_context_mutable(self.db, context_id)
         backfill_queued: int | None = None
         update_dict = update_data.model_dump(exclude_unset=True)
+        refuse_unconfigured_self_hosted_reranker(config, update_dict)
         # #3395: refused only while ``fixed_settings`` lists one of the columns.
         from services.fixed_settings import assert_fixed_context_settings
 

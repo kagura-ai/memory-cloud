@@ -390,6 +390,11 @@ docker compose \
 docker compose exec ollama ollama pull nomic-embed-text
 ```
 
+The override provides embeddings only. To rerank on the same Ollama, set
+`ENABLE_RERANKING=true` and `SELF_HOSTED_RERANK_MODEL` in `.env.prod` and pull
+that model; see [docs/deployment.md, "When the self-hosted reranker is
+available"](../../docs/deployment.md#when-the-self-hosted-reranker-is-available).
+
 ## Optional: ClamAV upload malware scan
 
 Uploaded files can be scanned by a clamd you run next to the stack

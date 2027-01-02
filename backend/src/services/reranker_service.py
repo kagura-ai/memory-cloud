@@ -132,6 +132,9 @@ class RerankGenerateUnsupportedError(RuntimeError):
 # self_hosted_rerank_generate_unsupported is logged once per process.
 _GENERATE_UNSUPPORTED_WARNED = False
 
+# self_hosted_reranker_not_configured is logged once per process.
+_SELF_HOSTED_NOT_CONFIGURED_WARNED = False
+
 # Share of documents SelfHostedReranker may leave unscored (failed or
 # unparseable) before the call fails open (#2033). Up to it, unscored
 # documents keep their hybrid order after the scored ones, with a score
@@ -1390,7 +1393,10 @@ class RerankerService:
 
         Returns:
             RerankerProvider instance, or None if no reranker key configured
-            or the key does not serve every context of ``context_ids``.
+            or the key does not serve every context of ``context_ids``. Also
+            None for a context that stores ``self_hosted`` on a deployment
+            without such a reranker: the workspace's key is not used instead,
+            the context did not choose its provider.
         """
         from uuid import UUID
 
@@ -1411,6 +1417,25 @@ class RerankerService:
                 and ctx_config.use_rerank
             ):
                 settings = get_settings()
+                if not settings.self_hosted_reranker_configured:
+                    global _SELF_HOSTED_NOT_CONFIGURED_WARNED
+                    if not _SELF_HOSTED_NOT_CONFIGURED_WARNED:
+                        _SELF_HOSTED_NOT_CONFIGURED_WARNED = True
+                        logger.warning(
+                            "self_hosted_reranker_not_configured",
+                            hint=(
+                                "A context stores the self_hosted reranker and is not reranked: "
+                                "set RERANK_BASE_URL, or SELF_HOSTED_RERANK_MODEL if "
+                                "SELF_HOSTED_BASE_URL serves a reranker."
+                            ),
+                        )
+                    logger.debug(
+                        "no_reranker_configured",
+                        user_id=user_id,
+                        context_id=context_id,
+                        reason="self_hosted_reranker_not_configured",
+                    )
+                    return None
                 # Avoid non-local default models left over from a previous
                 # remote provider (Voyage / Cohere) — otherwise a stale remote
                 # default model name would be sent to the local reranker.
