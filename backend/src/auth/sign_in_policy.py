@@ -696,7 +696,8 @@ def configured_sign_in_providers() -> tuple[str, ...]:
 
     The login page offers Google or GitHub only then (``/auth/config`` reads
     the same variables), so a linked provider whose client id is unset is not
-    a way in.
+    a way in. The default host only: the Google client of an additional host
+    profile (``HOST_PROFILE_GOOGLE_CLIENTS``) does not count.
     """
     return tuple(name for name, env in _PROVIDER_CLIENT_ID_ENV.items() if os.getenv(env))
 

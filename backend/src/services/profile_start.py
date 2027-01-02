@@ -2,8 +2,8 @@
 
 An account without an access row for an additional profile whose
 ``HOST_PROFILES`` entry sets ``self_start`` proves its identity with the
-password sign-in (and its second step), gets a start ticket instead of a
-session, and confirms. The confirmation writes the access rows and, when the
+password sign-in (and its second step), or with a Google identity that is linked
+to it, gets a start ticket instead of a session, and confirms. The confirmation writes the access rows and, when the
 profile has a terms version, the acceptance of it.
 
 The start ticket stands for the proven identity between the two. It is a
@@ -64,8 +64,8 @@ _RECORD_KEY = "profile_start:{digest}"
 _VALUE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 
 #: The proofs a ticket can stand for, as the sign-in records name them.
-ProofMethod = Literal["password", "password_totp", "password_recovery_code"]
-_ProofAmr = Literal["pwd", "pwd+mfa"]
+ProofMethod = Literal["password", "password_totp", "password_recovery_code", "google"]
+_ProofAmr = Literal["pwd", "pwd+mfa", "oauth"]
 
 
 @dataclass(frozen=True)
@@ -120,6 +120,8 @@ class StartTicket:
             ProofMethod
         ):
             return None
+        if (values["amr"] == "oauth") != (values["method"] == "google"):
+            return None
         return cls._build(values, stored_on)
 
     @classmethod
@@ -166,7 +168,7 @@ def _live(raw: object) -> StartTicket | None:
 async def issue_start_ticket(
     user: User,
     *,
-    amr: Literal["pwd", "pwd+mfa"],
+    amr: _ProofAmr,
     method: ProofMethod,
     host_profile: str,
     return_to: str | None = None,

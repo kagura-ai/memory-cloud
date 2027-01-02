@@ -188,7 +188,21 @@ async def lifespan(app: FastAPI):
     google_client_id = os.getenv("GOOGLE_CLIENT_ID", "")
     oauth2_manager = OAuth2Manager(provider="google") if google_client_id else None
     _session_middleware_manager = SessionManager(redis_url=get_redis_url())
-    initialize_auth_routes(oauth2_manager, _session_middleware_manager)
+    # An additional host profile signs people in with a Google client of its own,
+    # also when the default host has none. The manager then built is for the
+    # profiles only, so the default host keeps its answers.
+    from auth.profile_google import any_profile_google_client
+
+    profile_oauth2_manager = (
+        OAuth2Manager(provider="google")
+        if oauth2_manager is None and any_profile_google_client()
+        else None
+    )
+    initialize_auth_routes(
+        oauth2_manager,
+        _session_middleware_manager,
+        profile_oauth2_manager=profile_oauth2_manager,
+    )
     if oauth2_manager:
         logger.info("auth_routes_initialized (google oauth enabled)")
     else:

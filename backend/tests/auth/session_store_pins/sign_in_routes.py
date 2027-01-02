@@ -150,10 +150,27 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("api/routes/auth.py", "google_callback", "flow_profile_matches"): 1,
     ("api/routes/auth.py", "google_callback", "_take_accepted_terms"): 1,
     ("api/routes/auth.py", "google_callback", "require_profile_access"): 1,
+    # The owner of the identity may also start an additional profile: a ticket.
+    ("api/routes/auth.py", "google_callback", "profile_access"): 1,
+    ("api/routes/auth.py", "google_callback", "_answer_google_start"): 1,
+    ("api/routes/auth.py", "_answer_google_start", "issue_start_ticket"): 1,
     ("api/routes/auth.py", "google_callback", "_terms_refusal"): 1,
     ("api/routes/auth.py", "google_callback", "ensure_user"): 1,
     ("api/routes/auth.py", "google_callback", "delete_user_sessions"): 2,
     ("api/routes/auth.py", "google_callback", "_offer_link_confirmation"): 1,
+    ("api/routes/auth.py", "google_callback", "_prepare_profile_workspace"): 1,
+    # Every answer of the Google callback stays on the origin of the profile.
+    ("api/routes/auth.py", "google_callback", "_safe_redirect_url"): 2,
+    ("api/routes/auth.py", "google_callback", "_oauth_error_redirect"): 13,
+    ("api/routes/auth.py", "google_callback", "_oauth_cancel_redirect"): 1,
+    ("api/routes/auth.py", "google_callback", "_other_browser_refusal"): 3,
+    ("api/routes/auth.py", "google_callback", "_email_in_use_redirect"): 1,
+    ("api/routes/auth.py", "_answer_google_start", "_safe_redirect_url"): 1,
+    ("api/routes/auth.py", "_other_browser_refusal", "_oauth_error_redirect"): 1,
+    ("api/routes/auth.py", "_offer_link_confirmation", "_email_in_use_redirect"): 1,
+    ("api/routes/auth.py", "_email_in_use_redirect", "_safe_redirect_url"): 1,
+    ("api/routes/auth.py", "_terms_refusal", "_terms_required_redirect"): 1,
+    ("api/routes/auth.py", "_terms_required_redirect", "_safe_redirect_url"): 1,
     ("api/routes/auth.py", "github_callback", "flow_profile_matches"): 1,
     ("api/routes/auth.py", "github_callback", "_take_accepted_terms"): 1,
     ("api/routes/auth.py", "github_callback", "require_profile_access"): 1,
@@ -167,6 +184,8 @@ HOST_PROFILE_CALLS: dict[tuple[str, str, str], int] = {
     ("auth/roles.py", "RoleManager._ensure_user_postgres", "_link_or_refuse_address_holder"): 1,
     ("auth/roles.py", "RoleManager._ensure_user_postgres", "stage_initial_acceptance"): 1,
     ("auth/roles.py", "RoleManager._link_or_refuse_address_holder", "require_profile_access"): 1,
+    # Asked again for a new account, in the transaction that creates it.
+    ("auth/roles.py", "RoleManager._ensure_user_postgres", "require_profile_access"): 1,
     # #3402: the identity route asks about the terms document of the profile.
     ("api/routes/auth.py", "get_current_user_info", "acceptance_required"): 1,
     # #3402: the readers about another account of the session ask for it.

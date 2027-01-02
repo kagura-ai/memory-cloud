@@ -2343,8 +2343,10 @@ Operator notes:
   stream with `cookie_present=false` right after a deploy means the cookie does
   not come back (proxy or host mismatch above). Rollback is the previous image;
   there is no data change.
-- The Google sign-in always uses the configured `GOOGLE_REDIRECT_URI`; the
-  `redirect_uri` query parameter of `/auth/google/login` is ignored.
+- The Google sign-in always uses the configured `GOOGLE_REDIRECT_URI` (on an
+  additional host profile the callback address of that profile,
+  [The Google sign-in of a host profile](#the-google-sign-in-of-a-host-profile));
+  the `redirect_uri` query parameter of `/auth/google/login` is ignored.
 
 ## Which sign-in provider syncs the account's email (Issues #1811, #1875)
 
@@ -3164,6 +3166,7 @@ and nothing more is read.
 |----------|---------|--------|
 | `HOST_PROFILES` | *(empty)* | JSON array, one object per additional host profile. Required keys: `id`, `hosts`, `base_url`, `enabled`; optional: `self_signup`, `self_start`, `terms_version`, `workspace_plan`, `initial_context_name`, `oauth_issuer`, `display_name` (described below the table). Any other key, a missing key or an invalid value fails startup with a message that names the entry and the key, never a value. |
 | `HOST_PROFILES_ALLOW_ENABLED` | `false` | Whether an entry with `"enabled": true` is accepted. Only with `ENVIRONMENT` set explicitly to `development` or `staging` and a private `AUDIT_HMAC_KEY` ([Trying a host profile outside production](#trying-a-host-profile-outside-production-issue-3421)). Without such an entry it has no effect. |
+| `HOST_PROFILE_GOOGLE_CLIENTS` | *(empty)* | JSON array, one object per Google OAuth client of a profile, with the keys `host_profile`, `client_id` and `client_secret` ([The Google sign-in of a host profile](#the-google-sign-in-of-a-host-profile)). Holds secrets. Empty: no additional profile offers the Google sign-in. |
 
 The keys:
 
@@ -3318,6 +3321,7 @@ key is absent; the port is not compared.
 | browser | `GET`, `POST /api/v1/oauth/authorize` |
 | browser | `GET /api/v1/auth/config`, `GET /api/v1/auth/me`, `GET /api/v1/auth/accounts` |
 | browser | `POST /api/v1/auth/login`, `POST /api/v1/auth/mfa/verify`, `POST /api/v1/auth/logout` |
+| browser | `GET /api/v1/auth/google/login`, `GET /api/v1/auth/google/callback`: only on a profile with a Google client ([The Google sign-in of a host profile](#the-google-sign-in-of-a-host-profile)) |
 | browser | `POST /api/v1/auth/signup/email/request`, `.../preview`, `.../complete` |
 | browser | `POST /api/v1/auth/profile-start/preview`, `.../confirm` |
 | browser | `POST /api/v1/auth/password/reset-request`, `POST /api/v1/auth/password/reset` |
@@ -3456,7 +3460,8 @@ of these hold:
 Otherwise the API, the workers, `alembic` and the CLI commands stop at startup
 with a message that names the entry by its position and these variables, never a
 value. **Give every process the same four values**: `HOST_PROFILES`,
-`HOST_PROFILES_ALLOW_ENABLED`, `ENVIRONMENT` and `AUDIT_HMAC_KEY`. While an entry
+`HOST_PROFILES_ALLOW_ENABLED`, `ENVIRONMENT` and `AUDIT_HMAC_KEY`, and
+`HOST_PROFILE_GOOGLE_CLIENTS` when it is set. While an entry
 is enabled each process logs one warning at startup with the number of enabled
 entries and the environment. Without an enabled entry the switch has no effect.
 
@@ -3498,7 +3503,8 @@ With [public MCP custom domains](public-mcp-domains.md) on, the hosts of an
 enabled entry are application hosts, matched exactly, and are named in the
 startup line that lists those. They still cannot be added as a custom domain.
 
-**What works there.** Password sign-in, e-mail sign-up and the start of the
+**What works there.** Password sign-in, the Google sign-in when the profile has a
+client of its own, e-mail sign-up and the start of the
 profile as the entry allows them, and the workspace of the profile
 ([Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391));
 the authorize page and the OAuth routes of the profile
@@ -3510,8 +3516,8 @@ The workspace of the profile is reached on its hosts only, and the standard
 workspaces of the account on the default hosts only
 ([Workspaces of a host profile and the host of a request](#workspaces-of-a-host-profile-and-the-host-of-a-request-issue-3423)).
 
-**What is not part of a profile yet.** Provider sign-in, passkeys, and setting up a
-second step. Therefore use test accounts and invented data only.
+**What is not part of a profile yet.** The GitHub sign-in, connecting a provider,
+passkeys, and setting up a second step. Therefore use test accounts and invented data only.
 
 **Going back.**
 
@@ -3527,6 +3533,81 @@ second step. Therefore use test accounts and invented data only.
 The gate of the listed hosts, which also refuses a request with more than one
 `Host` header with `400`, exists only while an entry that is not enabled is
 listed.
+
+## The Google sign-in of a host profile
+
+An additional host profile offers the Google sign-in only with an OAuth client
+of its own. Without one both routes answer as an unknown path there, and
+`GET /api/v1/auth/config` reports `google_oauth_enabled` as `false`. The client
+of the default host (`GOOGLE_CLIENT_ID`) is never used for a profile.
+
+**At Google.** Create an OAuth client of the type "Web application" and register
+one authorized redirect URI, exactly:
+
+`<base_url of the entry>/api/v1/auth/google/callback`
+
+for example `https://second.example.org/api/v1/auth/google/callback`. The scopes
+are `openid`, `email` and `profile`.
+
+**In the deployment** (placeholders only):
+
+```bash
+HOST_PROFILE_GOOGLE_CLIENTS='[{"host_profile":"second","client_id":"example-client-id","client_secret":"<secret>"}]'
+```
+
+- `host_profile`: the `id` of a `HOST_PROFILES` entry; one client per profile. An
+  entry that is not enabled may have one; it is not used until it is enabled.
+- `client_id`: 1 to 255 characters of `A-Z a-z 0-9 . _ -`. Neither the one of
+  another entry nor `GOOGLE_CLIENT_ID`.
+- `client_secret`: 1 to 255 printable ASCII characters without a space.
+
+The value holds secrets: keep it where the other secrets of the deployment are.
+A malformed value, an unknown or missing key, or a profile that is not listed
+fails startup with a message that names the entry by its position and the key,
+never a value. There is no setting for the callback address: it is built from
+`base_url`, and the `redirect_uri` parameter of the start is ignored.
+
+The default host needs no Google client for this. While `GOOGLE_CLIENT_ID` is
+not set, its sign-in page offers no Google sign-in, whatever a profile has.
+
+**What a sign-in does there.**
+
+- It starts and finishes on the host of `base_url`, in the same browser. A sign-in
+  started on another host, the default one included, is "expired" there and stays
+  usable where it was started.
+- It ends on the origin of `base_url`, a failed one on `<base_url>/login`. A
+  `return_to` is kept by the rule of the password sign-in
+  ([The web front of a host profile](#the-web-front-of-a-host-profile-issue-3425)).
+- An account that may use the profile is signed in, there only.
+- An account whose owner signs in with its connected Google identity, and that
+  may start using the profile (`self_start`), gets a start ticket instead of a
+  session and confirms on the sign-in page ("Starting a profile" in
+  [Account access per host profile](#account-access-per-host-profile-issues-3388-3389-3390-3391)).
+  Nothing is written before the confirmation.
+- A new account is created only when the entry sets `self_signup`, the sign-up
+  controls of the deployment admit the address, and the current `terms_version`
+  of the entry was accepted at the start of the sign-in. It belongs to this
+  profile only.
+- An account that only has the same address is never given access by it. When it
+  already uses the profile, the rules of
+  [email sign-up](#email-sign-up-issue-1734) for a later Google sign-in apply,
+  except that no confirmation by e-mail is offered: its page belongs to the
+  default host. The answer is then `email_in_use`.
+- Connecting Google to a signed-in account, "add another account" and "Confirm
+  with Google" are not offered there.
+
+`PASSWORD_LOGIN_ENABLED=false` does not switch it off. The query of a provider
+callback (authorization code and state) is replaced by `[REDACTED]` in the log
+of the API. A reverse proxy writes its own log: keep the query of
+`/api/v1/auth/google/callback` out of it.
+
+To take it back remove the client and restart every process. No row is
+changed; an account that has no other sign-in method cannot sign in on the profile
+until a client is set again.
+
+The count of the `password_login_disabled` startup line and the `sign_in_status`
+report look at `GOOGLE_CLIENT_ID` only: without it they show a connected Google
+identity as not configured, also for an account that signs in with it on a profile.
 
 ## The web front of a host profile (Issue #3425)
 
@@ -3544,7 +3625,7 @@ has no pages. The front calls the API on its own origin, with cookies.
 
 | Page | Reached from | Reads |
 |------|--------------|-------|
-| `/login` | the authorize page without a session | `return_to` |
+| `/login` | the authorize page without a session, and a Google sign-in that opened no session | `return_to`, and the parameters under "Sign-in with Google" below |
 | `/signup/verify` | the sign-up mail | `token` |
 | `/password/forgot` | the notice to an address that already has an account | |
 | `/password/reset` | a password reset | `token` |
@@ -3599,7 +3680,30 @@ request with the start (at most 8192 characters; a longer one counts as none), a
 again on `mfa/verify`, and nothing with the confirmation. A person who came from
 an authorize page is back on it after the start, and decides there; the start
 approves nothing. Open `redirect_url` with a full page load, without decoding or
-rebuilding it.
+rebuilding it. The start of a Google sign-in (below) keeps its `return_to` the same way.
+
+**Sign-in with Google.** Offered when `google_oauth_enabled` of
+`GET /api/v1/auth/config` is `true`. The button opens
+`GET /api/v1/auth/google/login` in the browser (not with `fetch`) with `return_to`
+(`/` when there is none) and, when the person accepted the terms on the page,
+`accepted_terms` with the version shown; also `locale` and `timezone` for a new
+account. A completed sign-in goes to `return_to`. Otherwise the browser comes back to
+`/login` with:
+
+| Query of `/login` | Meaning |
+|-------------------|---------|
+| `profile_start_required=1`, `provider=google`, perhaps `return_to` | A start cookie is set, no session. Go on as for `profile_start_required` above, then open the `redirect_url` of the confirmation. |
+| `cancelled=1` | The person cancelled at Google. |
+| `error=terms_required`, perhaps `return_to` | A new account needs the current terms: show them and start again with `accepted_terms`. |
+| `error=registration_disabled` | The sign-up controls do not admit the address. |
+| `error=email_in_use` | An account with this address exists and Google is not connected to it: sign in with the password. |
+| `error=profile_not_allowed` | The account may not use the profile. |
+| `error=provider_unlinked` | Google was disconnected from the account. |
+| `error=oauth_expired`, `error=oauth_other_browser` | The sign-in took too long, was used already or was started elsewhere: start again here. |
+| `error=oauth_failed` | Anything else: try again. |
+
+The front treats an `error` it does not know as `oauth_failed`, and never follows
+the `return_to` by itself: it hands it to the next sign-in.
 
 A confirmation of a start answers `400 AUTH-316` without a usable start (sign in
 again), `409 AUTH-317` when the terms changed (preview again; the start and its
@@ -3743,10 +3847,10 @@ refused, which takes an enabled profile
 | Outcome | REST API | Google / GitHub callback | MCP cookie sign-in |
 |---|---|---|---|
 | The account may use the profile | as before | as before | as before |
-| It may not (also when it could start using the profile itself, `self_start`; only a password sign-in answers that differently, see "Starting a profile" below) | `403 AUTH-315`, "This sign-in is not available here." | redirect to `/login?error=profile_not_allowed` | the session is not accepted |
+| It may not (also when it could start using the profile itself, `self_start`; only a password sign-in and a Google sign-in on that profile answer that differently, see "Starting a profile" below) | `403 AUTH-315`, "This sign-in is not available here." | redirect to `/login?error=profile_not_allowed` | the session is not accepted |
 | The account's rows could not be read | `503 AUTH-304` | redirect to `/login?error=oauth_failed` | the session is not accepted |
 
-**Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket: a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, how and when the identity was proven, and the `return_to` of the sign-in when the profile accepts it (at most 8192 characters); no mail address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. Its `redirect_url` is the kept `return_to`, judged once more against the `base_url` of the entry, and `<base_url>/` without one: an authorize request that led to the sign-in goes on at its consent page. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The Google, GitHub and passkey routes and the account switch answer `404` on an additional profile, whichever account asks. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. Tickets are issued on an enabled profile only ([outside production](#trying-a-host-profile-outside-production-issue-3421)).
+**Starting a profile.** An account that has no row for an additional profile whose entry sets `self_start` can take the profile into use by itself. It signs in on that profile with its password (and its second step, when it has one); instead of a session, `POST /api/v1/auth/login` or `POST /api/v1/auth/mfa/verify` answers `200 {"success": true, "mfa_required": false, "profile_start_required": true}` and sets a start ticket (a sign-in with a Google identity that is connected to the account does the same and redirects to `/login?profile_start_required=1&provider=google`; an account that only has the address of the identity gets no ticket): a random value in the cookie `kagura_profile_start` (`HttpOnly`, host-only, `Path=/api/v1/auth/profile-start`, ten minutes). Its record is kept in Redis under a hash of the value for the same ten minutes and holds the account, a digest of the account's security state, the profile, how and when the identity was proven, and the `return_to` of the sign-in when the profile accepts it (at most 8192 characters); no mail address and no password material. `POST /api/v1/auth/profile-start/preview` answers the terms version a confirmation has to send back (`null` when the profile has no terms document of its own) and consumes nothing. `POST /api/v1/auth/profile-start/confirm` uses the ticket once and, in one transaction under the row lock of the account, checks that the account has not changed since it signed in and may still start the profile, writes its row for the profile with `started_via` `start` (and the `default` row with `implicit` for an account that had no row) and, when the profile has a terms version, the acceptance with the source `start` and its `terms.accepted` audit row. Then it opens the session, ends the account's other sessions of that profile, prepares the workspace of the profile ("The workspace of a profile" below) and records the sign-in under the method that proved the identity. Its `redirect_url` is the kept `return_to`, judged once more against the `base_url` of the entry, and `<base_url>/` without one: an authorize request that led to the sign-in goes on at its consent page. A second step or a recovery code used at the sign-in stays used when the confirmation is not made. A sign-out on the profile (`POST /api/v1/auth/logout`) also removes the ticket's cookie from the browser. A ticket that is missing, unknown, used, expired or of another profile, an account that changed since it signed in and an account that cannot start the profile any more are answered `400 AUTH-316` and write no access row, acceptance or session (an account that is no longer allowed leaves one `sign_in_failed` record with the reason `profile_not_allowed`); a request that carries more than one cookie of the ticket's name is answered as one without a ticket; a terms version other than the current one is `409 AUTH-317` and keeps the ticket. When the rows were written but no session could be opened the answer is `503` ("Your account can be used here now. Sign in again."), and the next sign-in is an ordinary one. With `PASSWORD_LOGIN_ENABLED=false` both routes answer `403 AUTH-312` and keep the ticket; on a profile with a Google client only a ticket of a password sign-in is answered so, and one of a Google sign-in works as long as the profile has the client. No e-mail is sent about a start and no audit action is added: the trail is the row, the acceptance and the sign-in record. An account that could start but has not is treated everywhere else as one that may not use the profile: a link confirmation is refused, and a session of that profile whose active account is in this state gives a request no user (`401`), except that `GET /api/v1/auth/accounts` still answers and a sign-out still ends the session. The GitHub and passkey routes and the account switch answer `404` on an additional profile, whichever account asks, and so do the Google routes on one without a Google client. With `HOST_PROFILES` empty the two routes are not registered and nothing changes. With an entry listed they are registered and answer `404` on the default profile with the body of an unknown path, and the OpenAPI document lists their two paths; what the router answers before the profile is looked at differs from an unknown path there: another method is `405`, a confirmation body that is not valid JSON is `422`, and a path with a trailing slash is redirected (`307`) to the one without; the sign-in reads what it read before. Tickets are issued on an enabled profile only ([outside production](#trying-a-host-profile-outside-production-issue-3421)).
 
 The release adds one alembic revision. It replaces the CHECK `valid_terms_acceptance_source` on `terms_acceptances` by one that also accepts the source `start`, added `NOT VALID` and then validated: a short `ACCESS EXCLUSIVE` lock on the table for the swap, and a scan under `SHARE UPDATE EXCLUSIVE` for the validation. It commits the revisions before it in the same upgrade first, so the lock one of them takes on `users` is not held while it waits. It can run before or after the new code. Rolling the code back to the previous release needs no schema step: that release never writes the new value and works with the wider CHECK. The downgrade of the revision refuses, before changing anything, while a row with the source `start` exists; it is a registered floor, so a command to a lower revision refuses the same way. When a downgrade to a lower revision fails in a later step, after this revision's own step has finished, the database stays stamped at this revision with the previous CHECK and without the column `caller_scope` of `g05_3416_receipt_caller_scope` and its place in the key of `memory_write_receipts`, the index of `g04_3410_oauth_grant_id_index`, the columns of `g03_3405_oauth_host_profile` and the table of `g02_3393_reranker_key_notice`, whose downgrades ran first (the step commits around its validation): run the downgrade again, or stamp the revision before this one and upgrade before this release serves again. Nothing else in the release changes the schema, and nothing in it changes a row of an existing deployment. The revision is `g01_3401_terms_source_start`, after `g00_3385_host_profile_access`.
 
@@ -3807,9 +3911,11 @@ right before the session is written; once where nothing lies in between.
   be read, no mail is sent and the answer is the usual `email_in_use` one. An
   account that such a sign-in creates on an additional profile gets its
   `account_host_profiles` row and terms acceptance in the transaction that
-  creates it, as an e-mail sign-up does (below); no additional profile offers a
-  Google or GitHub sign-in yet (see "Not offered on an additional profile"
-  below).
+  creates it, as an e-mail sign-up does (below). An additional profile offers
+  the Google sign-in only with a client of its own
+  ([The Google sign-in of a host profile](#the-google-sign-in-of-a-host-profile))
+  and mails no link confirmation; it offers no GitHub sign-in (see "Not offered
+  on an additional profile" below).
 - **Link confirmation by e-mail**: before the link is consumed, again under
   the lock of the account's row before the provider is connected, then before
   the session is written. A refusal at the first two is `403 AUTH-315` and
@@ -3966,7 +4072,7 @@ before. With `HOST_PROFILES` empty every session counts, as before.
 
 **The workspace of a profile.** When a web session is written for an account
 on an additional profile (a completed password sign-in, with or without a
-second step, or a completed e-mail sign-up), the workspace of that profile is
+second step, a completed Google sign-in or a completed e-mail sign-up), the workspace of that profile is
 prepared for the account: one workspace, its owner membership and the initial
 context of the entry (`workspace_plan`, `initial_context_name`). This happens
 after the session was written and the account's other sessions of the profile
@@ -3995,13 +4101,16 @@ differs.
 
 **Not offered on an additional profile.** These answer `404` with the body of
 an unknown path there: every route under `/api/v1/auth/passkeys`; the start
-and the callback of a Google or GitHub sign-in
-(`GET /api/v1/auth/google/login`, `GET /api/v1/auth/google/callback`,
-`GET /api/v1/auth/github/login`, `GET /api/v1/auth/github/callback`: an entry
-has no provider settings), "add another account" included. The two provider
+and the callback of a GitHub sign-in (`GET /api/v1/auth/github/login`,
+`GET /api/v1/auth/github/callback`), and those of a Google sign-in
+(`GET /api/v1/auth/google/login`, `GET /api/v1/auth/google/callback`) unless the
+profile has a Google client
+([The Google sign-in of a host profile](#the-google-sign-in-of-a-host-profile));
+"add another account" in every case. The two provider
 starts of a signed-in session (`POST /api/v1/me/account/link-provider`,
 `POST /api/v1/me/refresh-oauth`) answer `404` there as well. `GET /api/v1/auth/config` reports
-`google_oauth_enabled` and `github_oauth_enabled` as `false` there. A
+`github_oauth_enabled` as `false` there, and `google_oauth_enabled` as `true` only
+with such a client. A
 password sign-in offers no passkey step there (`mfa_methods` lists only what
 the profile offers), and one whose only possible second step is a passkey is
 refused (`403 AUTH-315`). The default profile offers all of them as before.

@@ -49,6 +49,11 @@ _RETURN_TO_MARKER = "return_to="
 _RETURN_TO_RE = re.compile(r"(\breturn_to=)([^\s&]+)")
 _CLOSING = "\"'`)}>,;:\\"
 
+# The callback of a Google or GitHub sign-in carries the authorization code and the
+# state in its query, which uvicorn's access line prints. The whole query is
+# replaced, whatever it holds; the path stays.
+_PROVIDER_CALLBACK_RE = re.compile(r"(/auth/(?:google|github)/callback/?\?)[^\s\"'#<>]*")
+
 # Whether setup_logger() has run in this process (see ensure_logger_configured).
 _configured = False
 
@@ -71,8 +76,9 @@ def _scrub_text(text: str) -> str:
     #2809: the query of the custom-domain permission call names a customer
     host; it becomes ``domain=[REDACTED]``.
 
-    The query of an OAuth authorize request and the value of ``return_to``
-    become ``[REDACTED]``.
+    The query of an OAuth authorize request, the value of ``return_to`` and the
+    query of a provider callback (authorization code, state) become
+    ``[REDACTED]``.
     """
     if "DETAIL:" in text:
         text = _PG_DETAIL_RE.sub(_REDACTED, text)
@@ -82,6 +88,8 @@ def _scrub_text(text: str) -> str:
         text = _AUTHORIZE_QUERY_RE.sub(_redact_value, text)
     if _RETURN_TO_MARKER in text:
         text = _RETURN_TO_RE.sub(_redact_value, text)
+    if "/callback" in text:
+        text = _PROVIDER_CALLBACK_RE.sub(r"\1[REDACTED]", text)
     return redact_oidc_credentials(redact_invite_tokens(text))
 
 

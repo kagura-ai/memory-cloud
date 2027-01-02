@@ -34,6 +34,7 @@ INNER = "reached only from a site that is default-only"
 # (count, what the site does on an additional host profile)
 SITES: dict[tuple[str, str, str], tuple[int, str]] = {
     ("api/routes/auth.py", "google_callback", "ensure_personal_workspace"): (1, DEFAULT_ONLY),
+    ("api/routes/auth.py", "google_callback", "_prepare_profile_workspace"): (1, PREPARES),
     ("api/routes/auth.py", "github_callback", "ensure_personal_workspace"): (1, DEFAULT_ONLY),
     ("api/routes/auth.py", "_complete_password_sign_in", "ensure_personal_workspace"): (
         1,

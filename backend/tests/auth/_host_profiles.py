@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from auth.session import SessionManager
+from config.host_profile_google import ProfileGoogleClient
 from config.host_profiles import HostProfile
 from tests.api.test_session_mfa_gate import RecordingRedis
 
@@ -34,6 +35,16 @@ LISTED = HostProfile(
     base_url="https://listed.example.org",
     enabled=False,
 )
+
+
+#: The Google clients of two of them; made-up values.
+SECOND_GOOGLE = ProfileGoogleClient("second", "second-client-id", "second-client-secret")
+THIRD_GOOGLE = ProfileGoogleClient("third", "third-client-id", "third-client-secret")
+
+
+def use_google_clients(monkeypatch, *clients: ProfileGoogleClient) -> None:
+    """Make the additional profiles have exactly ``clients``."""
+    monkeypatch.setattr("auth.profile_google._clients", lambda: tuple(clients))
 
 
 def use_profiles(monkeypatch, *profiles: HostProfile) -> None:

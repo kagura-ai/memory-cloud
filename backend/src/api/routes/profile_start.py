@@ -1,7 +1,7 @@
 """An account confirms that it starts using an additional host profile (#3401).
 
-The credential is the start ticket cookie that a password sign-in set when it
-answered ``profile_start_required`` (``services/profile_start.py``). Both
+The credential is the start ticket cookie that a password or Google sign-in set
+when it answered ``profile_start_required`` (``services/profile_start.py``). Both
 routes exist on an additional host profile only: on the default one they answer
 as an unknown path does (router-level dependency). They are registered while
 ``HOST_PROFILES`` lists an entry.
@@ -17,7 +17,9 @@ as an unknown path does (router-level dependency). They are registered while
   session could not be opened (sign in again).
 
 ``PASSWORD_LOGIN_ENABLED=false``: 403 ``AUTH-312`` before anything is read, as
-at the second step of a password sign-in; the ticket is kept.
+at the second step of a password sign-in; the ticket is kept. On a profile that
+offers the Google sign-in the ticket is read first, and only one of a password
+sign-in is refused this way.
 """
 
 from __future__ import annotations
@@ -31,7 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.routes import auth as auth_module
 from auth.host_profile import request_profile_id
-from auth.profile_surfaces import require_additional_profile
+from auth.profile_surfaces import google_sign_in_offered, require_additional_profile
 from auth.session import SessionAmr, SessionManager
 from auth.session_grant import decide_session_grant
 from auth.sign_in_policy import require_password_login
@@ -125,6 +127,29 @@ async def _ticket(
         raise SignupSessionUnavailableError(_TRY_AGAIN) from exc
 
 
+def _require_an_offered_sign_in(host_profile: str) -> None:
+    """403 ``AUTH-312`` while the profile offers no sign-in a ticket could be from."""
+    if not google_sign_in_offered(host_profile):
+        require_password_login()
+
+
+def _usable(ticket: StartTicket | None, host_profile: str) -> StartTicket:
+    """``ticket`` when it is of this profile and its sign-in is still offered here.
+
+    Raises:
+        ProfileStartTicketError: no ticket, one of another profile, or one of a
+            Google sign-in the profile does not offer any more.
+        PasswordLoginDisabledError: one of a password sign-in, which is off.
+    """
+    if ticket is None or ticket.host_profile != host_profile:
+        raise ProfileStartTicketError()
+    if ticket.method != "google":
+        require_password_login()
+    elif not google_sign_in_offered(host_profile):
+        raise ProfileStartTicketError()
+    return ticket
+
+
 def _ticket_value(request: Request) -> str | None:
     """The value of the ticket cookie; None when the request has none or several of the name.
 
@@ -149,9 +174,9 @@ def _session_manager() -> SessionManager:
 
 
 async def _write_started_session(
-    started: StartedAccount, *, amr: SessionAmr, proven_at: datetime, host_profile: str
+    started: StartedAccount, *, amr: SessionAmr, proven_at: datetime | None, host_profile: str
 ) -> str:
-    """Write the session of a confirmed start: the one a password sign-in writes.
+    """Write the session of a confirmed start: the one its sign-in would have written.
 
     ``amr`` and ``proven_at`` say how and when the identity was proven at the
     sign-in, not when the start was confirmed.
@@ -175,12 +200,10 @@ async def _write_started_session(
 @router.post("/preview", response_model=ProfileStartPreviewResponse)
 async def preview_start(request: Request) -> ProfileStartPreviewResponse:
     """What confirming the start of this host profile will do. Consumes nothing."""
-    require_password_login()
-    await _attempt(request)
     host_profile = request_profile_id(request)
-    ticket = await _ticket(read_start_ticket, _ticket_value(request))
-    if ticket is None or ticket.host_profile != host_profile:
-        raise ProfileStartTicketError()
+    _require_an_offered_sign_in(host_profile)
+    await _attempt(request)
+    ticket = _usable(await _ticket(read_start_ticket, _ticket_value(request)), host_profile)
     return ProfileStartPreviewResponse(
         terms_version=profile_terms_version(host_profile), expires_at=ticket.expires_at
     )
@@ -191,16 +214,14 @@ async def confirm_start(
     body: ProfileStartConfirmBody, request: Request, db: AsyncSession = Depends(get_db)
 ) -> Response:
     """Start using this host profile and sign in. The start ticket is used once."""
-    require_password_login()
+    host_profile = request_profile_id(request)
+    _require_an_offered_sign_in(host_profile)
     await _attempt(request)
     session_manager = _session_manager()
-    host_profile = request_profile_id(request)
     value = _ticket_value(request)
-    ticket = await _ticket(read_start_ticket, value)
     # A ticket of another profile, and one sent with an outdated terms
     # version, stay usable where and when they are right.
-    if ticket is None or ticket.host_profile != host_profile:
-        raise ProfileStartTicketError()
+    ticket = _usable(await _ticket(read_start_ticket, value), host_profile)
     current = profile_terms_version(host_profile)
     if current is not None and body.accepted_terms != current:
         raise ProfileStartTermsError()
@@ -234,7 +255,8 @@ async def confirm_start(
         session_id = await _write_started_session(
             started,
             amr=ticket.amr,
-            proven_at=ticket.identity_proven_at,
+            # A round trip to Google is no fresh proof, as at its callback.
+            proven_at=None if ticket.method == "google" else ticket.identity_proven_at,
             host_profile=host_profile,
         )
         try:
@@ -280,7 +302,10 @@ async def confirm_start(
     clear_start_cookie(response)
     # The sign-in the ticket stood for happens here: notice and record it.
     await note_browser_sign_in(
-        request, response, user_id=started.user_id, sign_in_method="Password"
+        request,
+        response,
+        user_id=started.user_id,
+        sign_in_method="Google" if ticket.method == "google" else "Password",
     )
     await sign_in_records.record_success(request, user_id=started.user_id, method=ticket.method)
     logger.info("profile_start_signed_in", account_id=started.id)

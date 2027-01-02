@@ -22,7 +22,14 @@ from auth.profile_surfaces import _MCP_PATHS, OAUTH_SURFACE
 from tests.api._profile_connection_routes import serve_connection_routes
 from tests.api._route_inventory import _iter_routes
 from tests.api.test_host_profile_gate import PROFILES, _settings
-from tests.auth._host_profiles import LISTED, SECOND, http_scope, use_profiles
+from tests.auth._host_profiles import (
+    LISTED,
+    SECOND,
+    SECOND_GOOGLE,
+    http_scope,
+    use_google_clients,
+    use_profiles,
+)
 from tests.auth.test_host_profile_resolver import _Untouchable
 from tests.auth.test_oauth_surface_table import SPLIT
 
@@ -62,6 +69,8 @@ BROWSER_ROWS = {
     ("POST", "/api/v1/auth/login"),
     ("POST", "/api/v1/auth/mfa/verify"),
     ("POST", "/api/v1/auth/logout"),
+    ("GET", "/api/v1/auth/google/login"),
+    ("GET", "/api/v1/auth/google/callback"),
     ("POST", "/api/v1/auth/signup/email/request"),
     ("POST", "/api/v1/auth/signup/email/preview"),
     ("POST", "/api/v1/auth/signup/email/complete"),
@@ -114,7 +123,7 @@ def _requests() -> list[tuple[str, str, str]]:
 
 def test_the_table() -> None:
     assert dict(PROFILE_ROUTES) == EXPECTED
-    assert len(PROFILE_ROUTES) == 37
+    assert len(PROFILE_ROUTES) == 39
     assert dict(PROFILE_ROUTE_PATTERNS) == {
         ("DELETE", CONNECTION): "browser",
         **{("GET", path): "browser" for path in OF_A_CONTEXT},
@@ -158,6 +167,7 @@ def test_the_module_does_not_import_the_application() -> None:
     assert {module for module in modules if module and module.startswith(("auth", "config"))} == {
         "auth.host_profile",
         "auth.oauth_profile",
+        "auth.profile_google",
         "auth.profile_route_scope",
         "config.host_profiles",
     }
@@ -199,6 +209,7 @@ def test_the_methods_of_a_path(path, methods) -> None:
 )
 def test_a_row_is_served_on_the_host_of_its_origin_only(monkeypatch, profile, hosts) -> None:
     use_profiles(monkeypatch, profile)
+    use_google_clients(monkeypatch, SECOND_GOOGLE)
     for method, path, origin in _requests():
         for asked in (method, "OPTIONS"):
             served = {host for host in (MAIN, WWW, ALIAS) if _served(host, asked, path)}

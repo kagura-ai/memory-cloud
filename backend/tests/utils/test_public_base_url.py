@@ -410,15 +410,12 @@ _CALL_SITES = {
     ("api/routes/well_known.py", "oauth_authorization_server"): True,
     ("api/routes/oauth.py", "oauth_authorize_get"): True,
     ("api/routes/auth.py", "_check_registration_allowed._run"): True,
-    ("api/routes/auth.py", "_email_in_use_redirect"): True,
+    ("api/routes/auth.py", "_front_origin"): True,
     ("api/routes/auth.py", "_refresh_expired_answer"): True,
     ("api/routes/auth.py", "_refresh_mismatch_answer"): True,
     ("api/routes/auth.py", "_maybe_refresh_redirect"): True,
     ("api/routes/auth.py", "_maybe_link_redirect"): True,
-    ("api/routes/auth.py", "_oauth_error_redirect"): True,
-    ("api/routes/auth.py", "_oauth_cancel_redirect"): True,
     ("api/routes/auth.py", "_invite_terms_bounce"): True,
-    ("api/routes/auth.py", "_terms_required_redirect"): True,
     ("api/routes/auth.py", "_safe_redirect_url"): True,
 }
 
@@ -462,8 +459,8 @@ def test_the_call_sites_and_their_slash_handling_are_the_known_ones() -> None:
             assert key not in found, f"two calls in {key}"
             found[key] = strips
     assert found == _CALL_SITES
-    assert len(found) == 21
-    assert sum(found.values()) == 20
+    assert len(found) == 18
+    assert sum(found.values()) == 17
 
 
 def test_no_call_site_strips_the_value_again() -> None:

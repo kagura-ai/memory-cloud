@@ -64,6 +64,7 @@ from auth.host_profile import profile_entry, request_profile_id
 from auth.oauth2 import OAuth2Manager
 from auth.password import hash_password, verify_password
 from auth.profile_account_id import answered_account_id
+from auth.profile_google import google_callback_url, profile_google_client
 from auth.provider_link import provider_link_established
 from auth.recovery_codes import RecoveryClaim, claim_login_code, is_recovery_code, settle_login_code
 from auth.roles import get_role_manager
@@ -99,6 +100,7 @@ from auth.sign_in_policy import (
 from auth.totp import verify_totp
 from auth.turnstile import TurnstileTokenField, require_turnstile, turnstile_site_key
 from config.constants import IDENTITY_LINK_SIGN_IN_WINDOW
+from config.host_profile_google import ProfileGoogleClient
 from config.host_profiles import DEFAULT_PROFILE_ID
 from config.settings import TERMS_VERSION_RE
 from db.base import get_db
@@ -178,6 +180,8 @@ google_router = APIRouter(prefix="/google", tags=["authentication", "google-oaut
 
 # Global instances (initialized on server startup)
 _oauth2_manager: OAuth2Manager | None = None
+# For the additional host profiles, built only when the default host has none.
+_profile_oauth2_manager: OAuth2Manager | None = None
 _session_manager: SessionManager | None = None
 
 # #2501: the Google callback's blocking OAuth2Manager calls (code exchange,
@@ -202,18 +206,37 @@ async def _run_google_sync(fn: Callable[..., _T], *args: Any) -> _T:
     return await loop.run_in_executor(_GOOGLE_OAUTH_EXECUTOR, contextvars.copy_context().run, call)
 
 
-def initialize_auth_routes(oauth2_manager: OAuth2Manager, session_manager: SessionManager):
+def initialize_auth_routes(
+    oauth2_manager: OAuth2Manager | None,
+    session_manager: SessionManager,
+    *,
+    profile_oauth2_manager: OAuth2Manager | None = None,
+):
     """Initialize auth routes with managers.
 
     Args:
-        oauth2_manager: OAuth2 manager instance
+        oauth2_manager: OAuth2 manager instance; None while the default host
+            has no Google client.
         session_manager: Session manager instance
+        profile_oauth2_manager: The manager of the additional host profiles
+            when ``oauth2_manager`` is None and one of them has a Google client.
     """
-    global _oauth2_manager, _session_manager
+    global _oauth2_manager, _profile_oauth2_manager, _session_manager
     _oauth2_manager = oauth2_manager
+    _profile_oauth2_manager = profile_oauth2_manager
     _session_manager = session_manager
     # Code outside the routes reads it through auth.session (#1809).
     set_session_manager(session_manager)
+
+
+def _google_manager(host_profile: str) -> OAuth2Manager | None:
+    """The manager of a Google sign-in on the profile; None when none was built.
+
+    The default host never uses the one that was built for the additional profiles.
+    """
+    if host_profile == DEFAULT_PROFILE_ID:
+        return _oauth2_manager
+    return _oauth2_manager or _profile_oauth2_manager
 
 
 # Models
@@ -344,7 +367,16 @@ async def _check_registration_allowed(
     return None
 
 
-def _email_in_use_redirect() -> RedirectResponse:
+def _front_origin(host_profile: str) -> str:
+    """The origin whose ``/login`` a provider sign-in of ``host_profile`` ends on.
+
+    The ``base_url`` of an additional host profile, else ``FRONTEND_URL``.
+    """
+    entry = None if host_profile == DEFAULT_PROFILE_ID else profile_entry(host_profile)
+    return entry.base_url if entry else frontend_base_url(strip_trailing_slash=True)
+
+
+def _email_in_use_redirect(*, host_profile: str = DEFAULT_PROFILE_ID) -> RedirectResponse:
     """Redirect to the frontend login page on cross-provider email collision.
 
     Issue #481: when ``RoleManager.ensure_user`` raises ``ConflictError`` (the
@@ -357,12 +389,15 @@ def _email_in_use_redirect() -> RedirectResponse:
     account — you probably want to *link* this provider, not log in fresh".
     ``&link_hint=true`` lets the login page nudge the user toward signing in
     with their original provider and then linking from the profile page. The
-    URL is built from the fixed ``FRONTEND_URL`` origin and passed through
-    ``_safe_redirect_url`` (CWE-601 defense-in-depth, edge case 5).
+    URL is built from the fixed origin of the host profile (``FRONTEND_URL`` on
+    the default one) and passed through ``_safe_redirect_url`` (CWE-601
+    defense-in-depth, edge case 5).
     """
-    frontend_url = frontend_base_url(strip_trailing_slash=True)
+    frontend_url = _front_origin(host_profile)
     return RedirectResponse(
-        _safe_redirect_url(f"{frontend_url}/login?error=email_in_use&link_hint=true"),
+        _safe_redirect_url(
+            f"{frontend_url}/login?error=email_in_use&link_hint=true", host_profile=host_profile
+        ),
         status_code=303,
     )
 
@@ -508,6 +543,7 @@ def _other_browser_refusal(
     request: Request,
     *,
     flow_record: bool,
+    host_profile: str = DEFAULT_PROFILE_ID,
 ) -> RedirectResponse:
     """End a sign-in that this browser did not start (#2791).
 
@@ -525,7 +561,7 @@ def _other_browser_refusal(
         flow_record=flow_record,
     )
     _drop_state_bound_keys(state)
-    return _oauth_error_redirect(provider, "oauth_other_browser")
+    return _oauth_error_redirect(provider, "oauth_other_browser", host_profile=host_profile)
 
 
 async def _offer_link_confirmation(
@@ -550,8 +586,10 @@ async def _offer_link_confirmation(
     an add-account intent or an identity-link proof: an intent that cannot be
     honoured is refused, never turned into another sign-in. Nor when the
     account may not use the host profile of the sign-in, or that cannot be
-    read (#3389). Never raises.
+    read (#3389). Nor on an additional host profile: it serves no page and no
+    route the mailed link could be completed on. Never raises.
     """
+    in_use = _email_in_use_redirect(host_profile=host_profile)
     try:
         redis = _session_manager._redis if _session_manager else None
         return_to: str | None = None
@@ -568,7 +606,14 @@ async def _offer_link_confirmation(
                 provider=provider,
                 reason="no_browser_binding" if browser_hash is None else "flow_intent",
             )
-            return _email_in_use_redirect()
+            return in_use
+        if host_profile != DEFAULT_PROFILE_ID:
+            logger.info(
+                "provider_link_confirmation_not_offered",
+                provider=provider,
+                reason="additional_profile",
+            )
+            return in_use
         safe_return_to = (
             return_to
             if isinstance(return_to, str) and _safe_redirect_url(return_to) == return_to
@@ -578,7 +623,7 @@ async def _offer_link_confirmation(
             logger.info(
                 "provider_link_confirmation_not_offered", provider=provider, reason="host_profile"
             )
-            return _email_in_use_redirect()
+            return in_use
         spawn_link_offer(
             account_user_id=exc.account_user_id,
             account_stamp=exc.account_stamp,
@@ -592,7 +637,7 @@ async def _offer_link_confirmation(
         )
     except Exception as e:
         logger.error("provider_link_confirmation_offer_failed", error_type=type(e).__name__)
-    return _email_in_use_redirect()
+    return in_use
 
 
 def _refresh_expired_answer() -> RedirectResponse:
@@ -1037,6 +1082,20 @@ def _get_enabled_providers() -> list[ProviderInfo]:
 # ============================================================================
 
 
+def _google_redirect_uri(client: ProfileGoogleClient | None) -> str:
+    """The callback address a Google sign-in is asked and exchanged with.
+
+    That of the profile ``client`` belongs to, or the configured
+    ``GOOGLE_REDIRECT_URI`` without one (the default host).
+    """
+    if client is not None:
+        return google_callback_url(client.host_profile)
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI")
+    if not redirect_uri:
+        raise HTTPException(status_code=500, detail="GOOGLE_REDIRECT_URI not configured")
+    return redirect_uri
+
+
 @google_router.get("/login")
 async def google_login(
     request: Request,
@@ -1059,7 +1118,8 @@ async def google_login(
     Args:
         redirect_uri: Ignored; the configured ``GOOGLE_REDIRECT_URI`` is always
             used (the callback exchanges the code with it, so no other value
-            can finish a sign-in).
+            can finish a sign-in); on an additional host profile the callback
+            address of that profile.
         return_to: If provided, auto-redirects browser to Google (for iOS/browser users)
         invite: Optional closed-beta invite token (#1581). Its hash is bound to
             this flow's state for the signup gate; malformed values are ignored.
@@ -1069,7 +1129,8 @@ async def google_login(
         link_proof: This sign-in proves the account for an identity link
             (#1818): Google is asked for ``auth_time``, and the callback
             records it from the verified ID token. Ordinary sign-ins send the
-            same request as before.
+            same request as before. Ignored on an additional host profile,
+            where no identity is linked.
         locale: The UI language the sign-in page was showing (``en`` / ``ja``,
             #2700). Bound to this flow's state; a NEW account starts in it,
             an existing one keeps its own. Unsupported values are ignored.
@@ -1104,7 +1165,7 @@ async def google_login(
         Frontend should redirect user to authorization_url.
         State token is stored in Redis for CSRF validation.
 
-    404 on a host profile that offers no provider sign-in, and for
+    404 on an additional host profile without a Google client of its own, and for
     ``add_account`` on any additional profile (#3389).
     """
     from fastapi.responses import RedirectResponse
@@ -1113,17 +1174,23 @@ async def google_login(
     if add_account and host_profile != DEFAULT_PROFILE_ID:
         # #3389: an additional profile holds one account per session.
         raise SurfaceSwitchedOffError()
-    if not profile_surfaces.provider_sign_in_offered(host_profile):
+    if not profile_surfaces.google_sign_in_offered(host_profile):
         raise SurfaceSwitchedOffError()
+    google_client = profile_google_client(host_profile)
 
-    if not _oauth2_manager:
+    google = _google_manager(host_profile)
+    if google is None:
         raise HTTPException(status_code=500, detail="OAuth2 manager not initialized")
 
-    # #1665: an invite sign-up that would be refused goes back to /join now,
-    # while the token is still at hand.
-    invite_bounce = _invite_terms_bounce(invite, accepted_terms, return_to)
-    if invite_bounce is not None:
-        return invite_bounce
+    if host_profile == DEFAULT_PROFILE_ID:
+        # #1665: an invite sign-up that would be refused goes back to /join now,
+        # while the token is still at hand.
+        invite_bounce = _invite_terms_bounce(invite, accepted_terms, return_to)
+        if invite_bounce is not None:
+            return invite_bounce
+    else:
+        # Neither /join nor identity linking exists on an additional profile.
+        link_proof = False
 
     # Generate CSRF state token
     state = secrets.token_urlsafe(32)
@@ -1179,15 +1246,17 @@ async def google_login(
     # Get authorization URL. The Google sign-in always uses the configured
     # redirect URI: the callback exchanges the code with it, and a caller's
     # ``redirect_uri`` must not shape the request sent to Google.
-    redirect = os.getenv("GOOGLE_REDIRECT_URI")
-    if not redirect:
-        raise HTTPException(status_code=500, detail="GOOGLE_REDIRECT_URI not configured")
+    redirect = _google_redirect_uri(google_client)
 
     # #1488: "add another account" must show Google's account chooser. Without
     # it, a user with one Google session is returned the identity they already
     # have and the switcher never gains a second account.
-    auth_url = _oauth2_manager.get_authorization_url_web(
-        redirect, state, select_account=add_account, request_auth_time=link_proof
+    auth_url = google.get_authorization_url_web(
+        redirect,
+        state,
+        select_account=add_account,
+        request_auth_time=link_proof,
+        client=google_client,
     )
 
     # Issue #102: Auto-redirect for browser/iOS users
@@ -1219,6 +1288,8 @@ def _state_hash(state: str | None) -> str | None:
 # start the sign-in (#2791); nothing was created.
 # ``profile_not_allowed``: the account may not use the host the sign-in came in
 # on (#3389); no session was opened.
+# ``registration_disabled``: an additional host profile's answer when the sign-up
+# controls refuse (the default host has a page of its own for it).
 _OAUTH_ERROR_REASONS = frozenset(
     {
         "oauth_failed",
@@ -1226,11 +1297,14 @@ _OAUTH_ERROR_REASONS = frozenset(
         "provider_unlinked",
         "oauth_other_browser",
         "profile_not_allowed",
+        "registration_disabled",
     }
 )
 
 
-def _oauth_error_redirect(provider: str, reason: str) -> RedirectResponse:
+def _oauth_error_redirect(
+    provider: str, reason: str, *, host_profile: str = DEFAULT_PROFILE_ID
+) -> RedirectResponse:
     """Redirect a non-cancel callback failure to the login page (#1381).
 
     Counterpart to ``_oauth_cancel_redirect`` for real failures: missing
@@ -1242,21 +1316,23 @@ def _oauth_error_redirect(provider: str, reason: str) -> RedirectResponse:
 
     ``reason`` is an internal literal (never IdP-derived); an unknown value
     collapses to ``oauth_failed`` so the URL vocabulary cannot widen by
-    accident. The base is the fixed ``FRONTEND_URL`` origin, so this is not
-    an open redirect (CWE-601).
+    accident. The base is the fixed origin of the host profile (``FRONTEND_URL``
+    on the default one), so this is not an open redirect (CWE-601).
     """
     from urllib.parse import quote
 
     if reason not in _OAUTH_ERROR_REASONS:
         reason = "oauth_failed"
-    frontend_url = frontend_base_url(strip_trailing_slash=True)
+    frontend_url = _front_origin(host_profile)
     return RedirectResponse(
         f"{frontend_url}/login?error={reason}&provider={quote(provider, safe='')}",
         status_code=303,
     )
 
 
-def _oauth_cancel_redirect(provider: str, error: str | None, state: str | None) -> RedirectResponse:
+def _oauth_cancel_redirect(
+    provider: str, error: str | None, state: str | None, *, host_profile: str = DEFAULT_PROFILE_ID
+) -> RedirectResponse:
     """Redirect a cancelled/errored IdP callback to the friendly login page.
 
     When a user cancels at the IdP (or the IdP rejects the request), the
@@ -1266,15 +1342,15 @@ def _oauth_cancel_redirect(provider: str, error: str | None, state: str | None) 
     (no PII — the CSRF ``state`` token is HMAC-hashed) and 303-redirect to
     ``/login?cancelled=1`` so the frontend renders a friendly banner.
 
-    The redirect base is the fixed ``FRONTEND_URL`` origin, so this is not an
-    open redirect (CWE-601). ``error`` is the only IdP-controlled value
+    The redirect base is the fixed origin of the host profile (``FRONTEND_URL`` on
+    the default one), so this is not an open redirect (CWE-601). ``error`` is the only IdP-controlled value
     reflected; it is constrained to a short ``[A-Za-z0-9_-]`` token before
     being url-encoded. ``error_description`` is intentionally NOT reflected —
     it is free-form IdP/attacker text.
     """
     from urllib.parse import quote
 
-    frontend_url = frontend_base_url(strip_trailing_slash=True)
+    frontend_url = _front_origin(host_profile)
 
     # Charset restriction is the primary defense against query-string
     # injection (``&``/``#``/CRLF); quote() below is belt-and-suspenders in
@@ -1368,6 +1444,54 @@ def _records_provider_refusals(
     return decorate
 
 
+async def _linked_account(provider: str, idp_sub: str) -> User | None:
+    """The account whose link row holds this provider identity, or None."""
+    async with asynccontextmanager(get_db)() as db:
+        return await db.scalar(
+            select(User)
+            .join(UserOAuthProvider, UserOAuthProvider.user_id == User.user_id)
+            .where(UserOAuthProvider.provider == provider, UserOAuthProvider.oauth_sub == idp_sub)
+        )
+
+
+async def _answer_google_start(state: str, idp_sub: str, *, host_profile: str) -> RedirectResponse:
+    """Answer a Google sign-in whose account may start the host profile: a start ticket.
+
+    The counterpart of ``_answer_profile_start``: no session, and nothing is
+    written on the account. The browser goes to the sign-in page of the profile,
+    which asks for the confirmation (``api/routes/profile_start.py``); a
+    ``return_to`` that stays on the profile rides along. Terms accepted at the
+    start of the sign-in do not count: the confirmation asks for its own.
+
+    Raises:
+        UnlinkedProviderSignInError: the identity was unlinked meanwhile.
+    """
+    from urllib.parse import urlencode
+
+    account = await _linked_account("google", idp_sub)
+    if account is None:
+        raise UnlinkedProviderSignInError()
+    redis = _session_manager._redis if _session_manager else None
+    return_to = redis.get(f"oauth2_return_to:{state}") if redis is not None else None
+    if return_to and _safe_redirect_url(return_to, host_profile=host_profile) != return_to:
+        return_to = None
+    # The ticket keeps the target for the confirmation, as at a password sign-in.
+    kept = return_to if return_to and len(return_to) <= _START_RETURN_TO_MAX else None
+    value = await issue_start_ticket(
+        account, amr="oauth", method="google", host_profile=host_profile, return_to=kept
+    )
+    query = {"profile_start_required": "1", "provider": "google"}
+    if return_to:
+        query["return_to"] = return_to
+    _drop_state_bound_keys(state)
+    response = RedirectResponse(
+        f"{_front_origin(host_profile)}/login?{urlencode(query)}", status_code=303
+    )
+    set_start_cookie(response, value)
+    logger.info("profile_start_ticket_issued", account_id=account.id)
+    return response
+
+
 @google_router.get("/callback")
 @_records_provider_refusals("google")
 async def google_callback(
@@ -1415,10 +1539,16 @@ async def google_callback(
         - HttpOnly cookie (XSS protection)
         - Secure cookie (HTTPS only)
         - SameSite=Lax (CSRF protection)
+
+    On an additional host profile the code is exchanged with the client of that
+    profile, every redirect stays on its ``base_url``, and an account that may
+    start using the profile gets a start ticket instead of a session
+    (``_answer_google_start``).
     """
     host_profile = request_profile_id(request)
-    if not profile_surfaces.provider_sign_in_offered(host_profile):
+    if not profile_surfaces.google_sign_in_offered(host_profile):
         raise SurfaceSwitchedOffError()
+    google_client = profile_google_client(host_profile)
 
     # Issue #727: a cancelled/errored IdP callback arrives as
     # ?error=access_denied&state=... with no code. Short-circuit BEFORE any
@@ -1428,16 +1558,17 @@ async def google_callback(
     # #1381: truthiness (not `is not None`) — a proxy echoing `?error=`
     # (empty) alongside a valid code must not abort the sign-in (#1375 lesson).
     if error:
-        return _oauth_cancel_redirect("google", error, state)
+        return _oauth_cancel_redirect("google", error, state, host_profile=host_profile)
     if not code or not state:
         # #1381: browser-facing route — redirect instead of a raw 400 JSON.
         # Truthiness also catches `?code=&state=` empty-string params.
         logger.warning("oauth_callback_missing_params", provider="google")
-        return _oauth_error_redirect("google", "oauth_failed")
+        return _oauth_error_redirect("google", "oauth_failed", host_profile=host_profile)
 
-    if not _oauth2_manager or not _session_manager:
+    google = _google_manager(host_profile)
+    if google is None or not _session_manager:
         logger.error("oauth_callback_managers_not_initialized", provider="google")
-        return _oauth_error_redirect("google", "oauth_failed")
+        return _oauth_error_redirect("google", "oauth_failed", host_profile=host_profile)
 
     # 1. Validate CSRF state
     stored_state = _session_manager._redis.get(f"oauth2_state:{state}")
@@ -1455,7 +1586,7 @@ async def google_callback(
             provider="google",
             state_hash=_state_hash(state),
         )
-        return _oauth_error_redirect("google", "oauth_expired")
+        return _oauth_error_redirect("google", "oauth_expired", host_profile=host_profile)
 
     # Delete state (one-time use)
     _session_manager._redis.delete(f"oauth2_state:{state}")
@@ -1483,20 +1614,25 @@ async def google_callback(
     # signed in there.
     browser_check = _starting_browser_check(state, browser_hash)
     if browser_check is None:
-        return _other_browser_refusal("google", state, request, flow_record=flow.record)
+        return _other_browser_refusal(
+            "google", state, request, flow_record=flow.record, host_profile=host_profile
+        )
 
     try:
         # 2. Exchange code for token
-        redirect_uri = os.getenv("GOOGLE_REDIRECT_URI")
-        if not redirect_uri:
-            raise HTTPException(status_code=500, detail="GOOGLE_REDIRECT_URI not configured")
+        redirect_uri = _google_redirect_uri(google_client)
 
         # #2501: blocking HTTP to Google — off the event loop, in the bounded
         # Google pool (see ``_GOOGLE_OAUTH_EXECUTOR``).
-        credentials = await _run_google_sync(_oauth2_manager.exchange_code_web, code, redirect_uri)
+        credentials = await _run_google_sync(
+            google.exchange_code_web,
+            code,
+            redirect_uri,
+            *((google_client,) if google_client else ()),
+        )
 
         # 3. Get user info from Google
-        user_info = await _run_google_sync(_oauth2_manager.get_user_info_web, credentials)
+        user_info = await _run_google_sync(google.get_user_info_web, credentials)
 
         # 3.4. Account-linking short-circuit (Issue #517). MUST precede the
         # registration gate + ensure_user: when intent="link", the returned
@@ -1518,7 +1654,9 @@ async def google_callback(
         # in the link branch above; its intent is gone, so stop before any
         # account is looked at or created.
         if browser_check == "link":
-            return _other_browser_refusal("google", state, request, flow_record=flow.record)
+            return _other_browser_refusal(
+                "google", state, request, flow_record=flow.record, host_profile=host_profile
+            )
         # A Profile refresh goes on only for the account that started it.
         refresh_mismatch = await _refresh_identity_mismatch(
             "google",
@@ -1538,7 +1676,19 @@ async def google_callback(
             target = await get_role_manager().provider_sign_in_target(
                 auth_provider="google", user_id=user_info["sub"], email=user_info["email"]
             )
-            if target.kind != "holder":
+            if target.kind == "account" and host_profile != DEFAULT_PROFILE_ID:
+                # Only the owner of the identity may start the profile; an
+                # address match never leads there.
+                access = await profile_access(target.user_id, host_profile=host_profile)
+                if access == "start" and browser_hash is not None:
+                    return await _answer_google_start(
+                        state, user_info["sub"], host_profile=host_profile
+                    )
+                if access == "unavailable":
+                    raise HostProfileAccessUnavailableError()
+                if access != "allow":
+                    raise HostProfileAccessRefusedError()
+            elif target.kind != "holder":
                 await require_profile_access(target.user_id, host_profile=host_profile)
 
         # 3.45. Terms gate (#1665). Runs BEFORE the signup gate: that gate may
@@ -1583,6 +1733,12 @@ async def google_callback(
         # admitted (a truthy record that must never become the response) or
         # None (an existing account): tested by type only.
         if isinstance(gate, RedirectResponse):
+            if host_profile != DEFAULT_PROFILE_ID:
+                # The gate's own answer is a page of the default host.
+                _drop_state_bound_keys(state)
+                return _oauth_error_redirect(
+                    "google", "registration_disabled", host_profile=host_profile
+                )
             return gate
 
         # 4. Ensure user exists in database & assign role.
@@ -1645,7 +1801,9 @@ async def google_callback(
         # #2791: no session is opened without the browser that started the
         # sign-in, whatever happened to a Profile intent since the first check.
         if browser_hash is None:
-            return _other_browser_refusal("google", state, request, flow_record=flow.record)
+            return _other_browser_refusal(
+                "google", state, request, flow_record=flow.record, host_profile=host_profile
+            )
 
         # 5. Create session
         # Note on key naming:
@@ -1682,14 +1840,14 @@ async def google_callback(
         # account already signed in, which is the opposite of what was asked.
         intent, add_to_session, active = _take_add_account_intent(state, request)
         if intent == "unusable":
-            return _oauth_error_redirect("google", "add_account_failed")
+            return _oauth_error_redirect("google", "add_account_failed", host_profile=host_profile)
         # #3162: before the sweep below, so a refusal deletes nothing.
         if intent == "add" and not await _session_may_add_account(active):
-            return _oauth_error_redirect("google", "add_account_failed")
+            return _oauth_error_redirect("google", "add_account_failed", host_profile=host_profile)
 
         if intent != "none" and host_profile != DEFAULT_PROFILE_ID:
             # #3389: an additional profile holds one account per session.
-            return _oauth_error_redirect("google", "add_account_failed")
+            return _oauth_error_redirect("google", "add_account_failed", host_profile=host_profile)
 
         # #3379: what allows the session write below, whichever branch makes it.
         # #3389: before the sweep, so a refusal signs nobody out.
@@ -1734,7 +1892,7 @@ async def google_callback(
         auth_time = None
         if link_proof:
             auth_time = await _run_google_sync(
-                _oauth2_manager.verified_auth_time, credentials, user_info["sub"]
+                google.verified_auth_time, credentials, user_info["sub"]
             )
             if auth_time is None:
                 logger.warning("link_proof_auth_time_missing", provider="google")
@@ -1763,7 +1921,9 @@ async def google_callback(
                 # The session died between the check and the write. Refuse for
                 # the same reason — better a retryable error than a silent loss.
                 logger.warning("add_account_write_failed")
-                return _oauth_error_redirect("google", "add_account_failed")
+                return _oauth_error_redirect(
+                    "google", "add_account_failed", host_profile=host_profile
+                )
             session_id = add_to_session
             logger.info(f"Added account to existing session: account={owner.account_id}")
         else:
@@ -1819,6 +1979,8 @@ async def google_callback(
                     exc_info=True,
                 )
                 # Non-blocking: User can create workspace manually if auto-creation fails
+        # #3400: an additional profile has a workspace of its own. Never raises.
+        await _prepare_profile_workspace(owner_id, host_profile=host_profile)
 
         # 6. Set HttpOnly cookie and redirect
         # Issue #102: Restore return_to from Redis if exists
@@ -1831,11 +1993,13 @@ async def google_callback(
 
         # Issue #776: server-side validation of the Redis-sourced return_to
         # (CWE-601 defense-in-depth). See _safe_redirect_url docstring.
-        redirect_url = _safe_redirect_url(return_to_url)
+        redirect_url = _safe_redirect_url(return_to_url, host_profile=host_profile)
         # #1833: only the page that asked for the proof reads the result, so
         # it rides on a return_to that passed validation — never on the
         # dashboard fallback.
-        if link_proof_result and redirect_url != _safe_redirect_url(None):
+        if link_proof_result and redirect_url != _safe_redirect_url(
+            None, host_profile=host_profile
+        ):
             redirect_url = _with_link_proof_result(redirect_url, link_proof_result)
 
         redirect = RedirectResponse(url=redirect_url, status_code=303)
@@ -1870,13 +2034,13 @@ async def google_callback(
     except HostProfileAccessRefusedError:
         # #3389: no sweep and no session; the flow ends here.
         _drop_state_bound_keys(state)
-        return _oauth_error_redirect("google", "profile_not_allowed")
+        return _oauth_error_redirect("google", "profile_not_allowed", host_profile=host_profile)
     except HostProfileAccessUnavailableError:
-        return _oauth_error_redirect("google", "oauth_failed")
+        return _oauth_error_redirect("google", "oauth_failed", host_profile=host_profile)
     except UnlinkedProviderSignInError:
         # The identity has no link row (its account removed this sign-in
         # method): no session, a banner that says so.
-        return _oauth_error_redirect("google", "provider_unlinked")
+        return _oauth_error_redirect("google", "provider_unlinked", host_profile=host_profile)
     except ProviderLinkConfirmable as exc:
         # #2786: the same answer as email_in_use; a confirmation may be mailed.
         return await _offer_link_confirmation(
@@ -1890,19 +2054,19 @@ async def google_callback(
             host_profile=host_profile,
         )
     except ConflictError:
-        return _email_in_use_redirect()
+        return _email_in_use_redirect(host_profile=host_profile)
     except SQLAlchemyError:
         # #1381: this route only ever renders in a browser mid-login, so the
         # app-wide SQLAlchemyError→503 JSON handler (correct for API routes)
         # is a dead-end here. The error log keeps the outage visible to
         # log-based alerting; every API route still surfaces the 503.
         logger.error("oauth_callback_db_error", provider="google", exc_info=True)
-        return _oauth_error_redirect("google", "oauth_failed")
+        return _oauth_error_redirect("google", "oauth_failed", host_profile=host_profile)
     except Exception as e:
         # #1381: exchange/userinfo/session failures redirect instead of the
         # former 401 JSON. The internal exception text stays in the log only.
         logger.error(f"OAuth2 callback failed: {e}")
-        return _oauth_error_redirect("google", "oauth_failed")
+        return _oauth_error_redirect("google", "oauth_failed", host_profile=host_profile)
 
 
 @router.post("/logout")
@@ -2603,20 +2767,22 @@ def _invite_terms_bounce(
     return RedirectResponse(url, status_code=303)
 
 
-def _terms_required_redirect(provider: str, return_to: str | None) -> RedirectResponse:
+def _terms_required_redirect(
+    provider: str, return_to: str | None, *, host_profile: str = DEFAULT_PROFILE_ID
+) -> RedirectResponse:
     """Send a refused sign-up back to the login page (#1665).
 
     ``error=terms_required`` is a fixed token the login page maps to an i18n'd
     banner, like ``registration_disabled``. The flow's own ``return_to`` is kept
     when it passes ``_safe_redirect_url`` unchanged, so agreeing and signing in
-    again resumes where the person was going. The base is the fixed
-    ``FRONTEND_URL`` origin (CWE-601).
+    again resumes where the person was going. The base is the fixed origin of
+    the host profile, ``FRONTEND_URL`` on the default one (CWE-601).
     """
     from urllib.parse import quote
 
-    frontend_url = frontend_base_url(strip_trailing_slash=True)
+    frontend_url = _front_origin(host_profile)
     url = f"{frontend_url}/login?error=terms_required&provider={quote(provider, safe='')}"
-    if return_to and _safe_redirect_url(return_to) == return_to:
+    if return_to and _safe_redirect_url(return_to, host_profile=host_profile) == return_to:
         url += f"&return_to={quote(return_to, safe='')}"
     return RedirectResponse(url, status_code=303)
 
@@ -2656,7 +2822,7 @@ async def _terms_refusal(
     redis = _session_manager._redis if _session_manager else None
     return_to = redis.get(f"oauth2_return_to:{state}") if redis is not None else None
     _drop_state_bound_keys(state)
-    return _terms_required_redirect(provider, return_to)
+    return _terms_required_redirect(provider, return_to, host_profile=host_profile)
 
 
 # The providers whose identities live in ``user_oauth_providers`` (#517): for
@@ -4887,8 +5053,8 @@ async def get_auth_config(request: Request):
     ``turnstile_site_key`` (#3243) is set while Turnstile is on: the web UI
     then renders the widget on the password sign-in, password reset request
     and email sign-up forms and sends its token as ``turnstile_token``.
-    ``google_oauth_enabled`` and ``github_oauth_enabled`` are false on a host
-    profile where provider sign-in is not offered (#3389).
+    On an additional host profile ``google_oauth_enabled`` says whether it has a
+    Google client of its own, and ``github_oauth_enabled`` is false (#3389).
     """
     host_profile = request_profile_id(request)
     # #3389: a provider is offered only where its sign-in can start.
@@ -4896,7 +5062,11 @@ async def get_auth_config(request: Request):
     providers = configured_sign_in_providers()
     return AuthConfigResponse(
         password_login_enabled=password_login_enabled(),
-        google_oauth_enabled=offered and "google" in providers,
+        google_oauth_enabled=(
+            "google" in providers
+            if host_profile == DEFAULT_PROFILE_ID
+            else profile_surfaces.google_sign_in_offered(host_profile)
+        ),
         github_oauth_enabled=offered and "github" in providers,
         turnstile_site_key=turnstile_site_key(),
     )

@@ -27,6 +27,8 @@ from tests.auth.test_role_manager_auto_link import _email_account, _patch_db, _r
 from utils.exceptions import HostProfileAccessRefusedError, HostProfileAccessUnavailableError
 
 SUB = "google-sub-1"
+#: The profile, where a new account may be created.
+OPEN = replace(SECOND, self_signup=True)
 VERSION = "2026-09"
 
 
@@ -130,7 +132,7 @@ async def test_the_default_profile_stages_nothing(monkeypatch, access_rows) -> N
 async def test_a_new_account_on_a_profile_gets_its_access_row_before_the_commit(
     monkeypatch, access_rows
 ) -> None:
-    use_profiles(monkeypatch, SECOND)
+    use_profiles(monkeypatch, OPEN)
     db = _new_account()
 
     assert await _ensure(db, host_profile="second") == Role.USER
@@ -146,7 +148,7 @@ async def test_a_new_account_on_a_profile_gets_its_access_row_before_the_commit(
 async def test_the_terms_row_needs_the_accepted_version(
     monkeypatch, access_rows, via, source
 ) -> None:
-    use_profiles(monkeypatch, replace(SECOND, terms_version=VERSION))
+    use_profiles(monkeypatch, replace(OPEN, terms_version=VERSION))
     columns = {
         "admitted_via": via or "unknown",
         "admitted_beta_invite_id": None,
@@ -174,7 +176,7 @@ async def test_the_terms_row_needs_the_accepted_version(
 async def test_an_account_without_the_acceptance_is_not_created(
     monkeypatch, access_rows, accepted
 ) -> None:
-    use_profiles(monkeypatch, replace(SECOND, terms_version=VERSION))
+    use_profiles(monkeypatch, replace(OPEN, terms_version=VERSION))
     db = _new_account()
 
     with pytest.raises(ValueError, match="cannot be created on this host profile"):
@@ -199,8 +201,24 @@ async def test_an_account_on_a_profile_without_an_entry_is_not_created(
 
 
 @pytest.mark.asyncio
+async def test_an_account_is_not_created_where_sign_up_is_not_offered(
+    monkeypatch, access_rows
+) -> None:
+    """The caller asked before; an account that held the address then is gone now."""
+    use_profiles(monkeypatch, SECOND)
+    db = _new_account()
+
+    with pytest.raises(HostProfileAccessRefusedError):
+        await _ensure(db, host_profile="second")
+
+    assert "commit" not in db.log
+    assert db.log[-1] == "rollback"
+    access_rows.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_the_creation_race_arm_adds_no_access_row(monkeypatch, access_rows) -> None:
-    use_profiles(monkeypatch, replace(SECOND, terms_version=VERSION))
+    use_profiles(monkeypatch, replace(OPEN, terms_version=VERSION))
     existing = _email_account(user_id=SUB, auth_provider="google")
     own_link = SimpleNamespace(user_id=SUB, last_used_at=None)
     db = _new_account(_result(one=existing), _result(one=own_link))
